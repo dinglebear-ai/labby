@@ -1131,7 +1131,7 @@ impl Core {
         );
         // `session/configChanged` changes only a config that is there, and no
         // action brings a schema. So a client that follows the start has the one
-        // `resolveSessionConfig` shows, and gets the values with that action.
+        // `resolveSessionConfig` shows for the agent, and gets the values with it.
         let mut config = crate::map::config::empty();
         config.schema.properties = self.offered_settings(&owner, provider);
         state.config = Some(config);

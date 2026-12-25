@@ -737,6 +737,43 @@ async fn a_form_question_is_asked_again_until_its_answers_fit() {
     );
 }
 
+/// The web client sends typed text without a choice as a skipped answer.
+#[tokio::test]
+async fn typed_text_answers_a_choice_that_only_requires_text() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        9,
+        "elicitation/create",
+        json!({
+            "sessionId": "acp-s1", "mode": "form", "message": "Pick a color",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "color": {"type": "string", "enum": ["red", "blue"]},
+                    "color_custom": {"type": "string"},
+                },
+                "required": ["color_custom"],
+            },
+        }),
+    )
+    .await;
+    let turn = json!(f.chat_state().active_turn.unwrap().response_parts);
+    let request = &turn[0]["request"];
+    assert_eq!(request["questions"][0]["required"], true, "{turn}");
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": request["id"], "response": "accept",
+        "answers": {"color": {"state": "skipped", "freeformValues": ["Purple"]}},
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0]["outcome"],
+        json!({"action": "accept", "content": {"color_custom": "Purple"}})
+    );
+}
+
 #[tokio::test]
 async fn a_cancelled_turn_ignores_what_the_agent_still_sends() {
     let mut f = Fixture::new().await;

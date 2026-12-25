@@ -257,7 +257,15 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
             .chat
             .filter(|_| kind == Kind::Chat)
             .and_then(|chat| input_refusal(chat, raw))
-            .or_else(|| Some("unknown action type".to_owned()));
+            .or_else(|| {
+                let known = raw["type"]
+                    .as_str()
+                    .filter(|t| CLIENT_DISPATCHABLE.contains(t));
+                Some(known.map_or_else(
+                    || "unknown action type".to_owned(),
+                    |known| format!("a field of {known} is missing or of the wrong type"),
+                ))
+            });
     }
     let action_type = type_of(action);
     if !CLIENT_DISPATCHABLE.contains(&action_type.as_str()) {
@@ -314,8 +322,8 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
             Some("a client can only remove its own active-client entry".to_owned())
         }
         StateAction::SessionConfigChanged(change) => {
-            // Until the agent runs, the settings are only what it offered before.
-            if session.lifecycle == SessionLifecycle::Creating {
+            // Until its agent has run, it only shows what another one offered.
+            if session.lifecycle != SessionLifecycle::Ready {
                 return Some("session is not ready".to_owned());
             }
             let Some(config) = session.config.as_ref() else {
@@ -469,6 +477,12 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             let Some(config) = env.agent.and_then(|agent| agent.config.as_ref()) else {
                 return Some("the chat has no configuration".to_owned());
             };
+            if env
+                .agent
+                .is_some_and(|agent| agent.lifecycle != SessionLifecycle::Ready)
+            {
+                return Some("session is not ready".to_owned());
+            }
             if change.replace == Some(true)
                 && let Some(dropped) = chat
                     .config
@@ -628,14 +642,15 @@ fn input_refusal(chat: &ChatState, action: &Value) -> Option<String> {
         Some(Value::Object(answers)) => answers,
         Some(_) => return Some("answers must be an object of answers by question id".to_owned()),
     };
+    // Nobody reads the answers otherwise, and there has to be a way out.
+    if response != Some("accept") {
+        return None;
+    }
     if let Some(refusal) = answers
         .iter()
         .find_map(|(id, answer)| answer_refusal(questions, id, answer))
     {
         return Some(refusal);
-    }
-    if response != Some("accept") {
-        return None;
     }
     let had = serde_json::to_value(&request.answers).unwrap_or_default();
     questions
@@ -644,13 +659,29 @@ fn input_refusal(chat: &ChatState, action: &Value) -> Option<String> {
         .find_map(|question| {
             let id = question["id"].as_str()?;
             let answer = answers.get(id).unwrap_or(&had[id]);
-            (answer["state"] != "submitted").then(|| {
+            // Own words without a choice count: only the form's schema says
+            // whether they are enough.
+            let own_words =
+                question["allowFreeformInput"] == true && own_words(answer).is_some_and(|own| own);
+            (answer["state"] != "submitted" && !own_words).then(|| {
                 format!(
                     "the required question {id:?} has no submitted answer; {}",
                     valid_answer(question)
                 )
             })
         })
+}
+
+/// Whether an answer, or the value in one, has text of the person's own; `None`
+/// when `freeformValues` is no list of texts.
+fn own_words(from: &Value) -> Option<bool> {
+    match from.get("freeformValues") {
+        None => Some(false),
+        Some(own) => {
+            let own: Option<Vec<&str>> = own.as_array()?.iter().map(Value::as_str).collect();
+            Some(own?.iter().any(|text| !text.is_empty()))
+        }
+    }
 }
 
 /// Why `answer` is none for the question `id`.
@@ -664,7 +695,9 @@ fn answer_refusal(questions: &[Value], id: &str, answer: &Value) -> Option<Strin
     };
     let value = &answer["value"];
     let wrong = match answer["state"].as_str() {
-        Some("skipped") => return None,
+        // Text beside it can also be why it was skipped.
+        Some("skipped") if own_words(answer).is_some() => return None,
+        Some("skipped") => "has freeformValues that are no list of texts",
         Some("draft" | "submitted") if value.is_null() => "has no value",
         Some("draft" | "submitted") => {
             let given = &value["value"];
@@ -672,10 +705,8 @@ fn answer_refusal(questions: &[Value], id: &str, answer: &Value) -> Option<Strin
             let listed = |given: &Value| {
                 options.is_some_and(|options| options.iter().any(|option| option["id"] == *given))
             };
-            let own_words = question["allowFreeformInput"] == true
-                && value["freeformValues"]
-                    .as_array()
-                    .is_some_and(|own| !own.is_empty());
+            let own = own_words(value);
+            let own_words = own == Some(true);
             let (kind, fits, offered) = match question["kind"].as_str() {
                 Some("text") => ("text", given.is_string(), true),
                 Some("number" | "integer") => ("number", given.is_number(), true),
@@ -693,6 +724,10 @@ fn answer_refusal(questions: &[Value], id: &str, answer: &Value) -> Option<Strin
             };
             if value["kind"] != kind || !fits {
                 "has a value of the wrong kind"
+            } else if own.is_none() {
+                "has freeformValues that are no list of texts"
+            } else if own_words && question["allowFreeformInput"] != true {
+                "has freeformValues, which it does not allow"
             } else if !offered {
                 "picks something that is not one of its options"
             } else {
@@ -717,7 +752,11 @@ fn valid_answer(question: &Value) -> String {
         Some("single-select") => r#"{"kind": "selected", "value": "<option id>"}"#,
         _ => r#"{"kind": "selected-many", "value": ["<option id>"]}"#,
     };
-    format!(r#"a valid one is {{"state": "submitted", "value": {value}}}"#)
+    let own = match question["allowFreeformInput"].as_bool() {
+        Some(true) => r#"; the value can have "freeformValues": ["<text>"] too"#,
+        _ => "",
+    };
+    format!(r#"a valid one is {{"state": "submitted", "value": {value}}}{own}"#)
 }
 
 /// A pending message's kind, where absent means queued.
@@ -932,6 +971,39 @@ mod tests {
             r#"no question "other" in this input request; it asks ["name","color","tags"]"#
         );
 
+        let own = |id: &str, own: Value| {
+            let mut answer = answer("selected-many", serde_json::json!(["a"]));
+            if id == "color" {
+                answer = serde_json::json!({"state": "draft", "value": {"kind": "selected", "value": "red"}});
+            }
+            answer["value"]["freeformValues"] = own;
+            change(id, answer)
+        };
+        assert_eq!(own("tags", serde_json::json!(["mine"])), None);
+        for odd in [serde_json::json!("mine"), serde_json::json!([7])] {
+            assert!(
+                own("tags", odd.clone())
+                    .unwrap()
+                    .contains("no list of texts")
+            );
+            let skipped = serde_json::json!({"state": "skipped", "freeformValues": odd});
+            assert!(
+                change("tags", skipped)
+                    .unwrap()
+                    .contains("no list of texts")
+            );
+        }
+        let not_allowed = own("color", serde_json::json!(["mine"])).unwrap();
+        assert!(not_allowed.contains("does not allow"), "{not_allowed}");
+        let blank = serde_json::json!({"state": "submitted", "value": {
+            "kind": "selected-many", "value": ["gone"], "freeformValues": ["mine"],
+        }});
+        assert!(
+            change("tags", blank)
+                .unwrap()
+                .contains("not one of its options")
+        );
+
         for (id, fits) in [
             ("name", answer("text", "Ada".into())),
             ("color", answer("selected", "red".into())),
@@ -964,6 +1036,8 @@ mod tests {
         assert_eq!(complete("accept", name("draft")).unwrap(), missing);
         assert_eq!(complete("accept", name("submitted")), None);
         assert_eq!(complete("decline", serde_json::json!({})), None);
+        let half = serde_json::json!({"name": {"state": "submitted", "value": {"kind": "number", "value": 7}}});
+        assert_eq!(complete("cancel", half), None);
         let lacking = complete(
             "accept",
             serde_json::json!({"name": {"state": "submitted"}}),
@@ -976,5 +1050,10 @@ mod tests {
             "type": "chat/inputCompleted", "requestId": "r0", "response": "accept",
         }));
         assert_eq!(gone.as_deref(), Some("no open input request r0"));
+        let malformed = refused(serde_json::json!({"type": "chat/turnCancelled"}));
+        assert_eq!(
+            malformed.as_deref(),
+            Some("a field of chat/turnCancelled is missing or of the wrong type")
+        );
     }
 }

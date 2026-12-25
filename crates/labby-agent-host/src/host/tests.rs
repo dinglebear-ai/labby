@@ -869,7 +869,8 @@ async fn a_client_that_joins_a_starting_session_learns_its_settings() {
     ready_session(&mut alice, "ahp-session:/modes1").await;
     let gate = provider.hold_starts();
     let uri = "ahp-session:/modes2";
-    let create = json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    let create =
+        json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
     alice.call("createSession", create).await;
     let joined = alice.call("subscribe", json!({"channel": uri})).await;
     let snapshot = joined["result"]["snapshot"].clone();
@@ -882,6 +883,14 @@ async fn a_client_that_joins_a_starting_session_learns_its_settings() {
         .wait(|m| m["params"]["rejectionReason"].is_string())
         .await;
     assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
+    // Nor through its first chat, whose settings are the session's.
+    let chat = snapshot["state"]["defaultChat"].as_str().unwrap();
+    let mode = json!({"type": "chat/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(chat, 2, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["channel"] == chat && m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
     gate.add_permits(5);
     alice
         .wait(|m| action_of(m, "session/ready") && m["params"]["channel"] == uri)
@@ -890,6 +899,26 @@ async fn a_client_that_joins_a_starting_session_learns_its_settings() {
     assert_eq!(config["values"]["mode"], "ask");
     assert!(config["schema"]["properties"]["mode"]["enum"].is_array());
     in_step(&mut alice, at, uri, &snapshot).await;
+
+    // One that never started has no agent to change.
+    provider.fail_next_start();
+    let uri = "ahp-session:/modes3";
+    let create =
+        json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    alice.call("createSession", create).await;
+    alice.call("subscribe", json!({"channel": uri})).await;
+    let dispatcher = host.dispatcher();
+    while dispatcher.session_state(uri).unwrap().lifecycle
+        != ahp_types::state::SessionLifecycle::Failed
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(uri, 3, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["channel"] == uri && m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
 }
 
 /// What an agent says of its settings and subagents while its history is read
