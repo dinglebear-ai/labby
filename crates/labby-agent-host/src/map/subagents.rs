@@ -207,10 +207,54 @@ impl Children {
 }
 
 impl Live {
+    /// AHP links a worker chat to the tool call that started it. Agents that
+    /// report subagents hide that call, or show it without naming the subagent,
+    /// and send its prompt as a message from the owner to the subagent, whose
+    /// id is the call's. So the first such message shows as that call.
+    pub(super) fn spawn_call(&mut self, lane: Option<&str>, params: &Value) -> Option<Value> {
+        let update = field(params, "update");
+        if text(update, "sessionUpdate") != Some("session_message") {
+            return None;
+        }
+        let call = text(update, "messageId")?;
+        let child = self.children.get(text(update, "recipientSessionId")?)?;
+        if child.origin.is_some() || child.parent.as_deref() != lane {
+            return None;
+        }
+        let mut shown = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call,
+            "content": [{"type": "session", "sessionId": child.id}],
+        });
+        let title = child.title().to_owned();
+        let lane = self.lane(lane)?;
+        let mapper = match &mut lane.history {
+            Some(history) => &mut history.mapper,
+            None => lane.mapper(),
+        };
+        if !mapper.has_call(call) {
+            shown["sessionUpdate"] = json!("tool_call");
+            shown["title"] = json!(title);
+            shown["name"] = json!("subagent");
+            // Nothing else is said of this call. The subagent's own chat shows
+            // how its work goes on.
+            shown["status"] = json!("completed");
+            let prompt: String = field(update, "content")
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| text(block, "text"))
+                .collect();
+            if !prompt.is_empty() {
+                shown["rawInput"] = json!({"prompt": prompt});
+            }
+        }
+        Some(json!({"update": shown}))
+    }
+
     /// Get a conversation ready for an update whose tool call names
     /// subagents: returns the ones whose spawning call this is.
-    pub(super) fn refer(&mut self, lane: Option<&str>, params: &Value) -> Vec<String> {
-        let update = field(params, "update");
+    pub(super) fn refer(&mut self, lane: Option<&str>, update: &Value) -> Vec<String> {
         let named: Vec<&str> = sessions_named(update).collect();
         if named.is_empty() {
             return Vec::new();

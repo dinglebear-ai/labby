@@ -3513,6 +3513,79 @@ async fn a_subagent_works_in_a_read_only_chat_of_its_own() {
     assert!(background(&f).is_empty(), "it stopped inside the turn");
 }
 
+/// As claude-agent-acp and codex-acp do: they hide the call that starts it.
+#[tokio::test]
+async fn a_subagent_whose_tool_call_is_hidden_is_linked_to_the_message_that_started_it() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let state = json!({"state": "running"});
+    announce(
+        &f,
+        "sub-1",
+        json!({"title": "Investigator", "state": state}),
+    )
+    .await;
+    f.update(told("toolu_1", "Find the bug.")).await;
+    from_child(&f, "sub-1", told("toolu_1", "Find the bug.")).await;
+    // A later message to it started nothing.
+    f.update(told("toolu_2", "Look again.")).await;
+
+    let chat = worker(&f);
+    let origin = json!({"kind": "tool", "chat": f.chat, "toolCallId": "toolu_1"});
+    assert_eq!(serde_json::to_value(&chat).unwrap()["origin"], origin);
+    let session = f
+        .host
+        .dispatcher()
+        .session_state("ahp-session:/s1")
+        .unwrap();
+    let listed = session.chats.iter().find(|c| c.resource == chat.resource);
+    assert_eq!(serde_json::to_value(listed).unwrap()["origin"], origin);
+    let own = f.chat_state().active_turn.unwrap();
+    let own = serde_json::to_value(&own.response_parts).unwrap();
+    assert_eq!(own.as_array().unwrap().len(), 1, "{own}");
+    let call = &own[0]["toolCall"];
+    assert_eq!(call["toolCallId"], "toolu_1");
+    assert_eq!(call["status"], "completed");
+    assert_eq!(call["content"][0]["resource"], json!(chat.resource));
+    assert!(call["toolInput"].to_string().contains("Find the bug."));
+}
+
+/// As claude-agent-acp does once it asked whether the call may run.
+#[tokio::test]
+async fn a_shown_call_that_never_names_its_subagent_is_linked_to_it() {
+    let mut f = Fixture::new().await;
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "toolu_1", "title": "Dig",
+        "status": "pending", "rawInput": {"prompt": "Find the bug."},
+    }))
+    .await;
+    announce(&f, "sub-1", json!({"title": "Investigator"})).await;
+    f.update(told("toolu_1", "Find the bug.")).await;
+    let call = |f: &Fixture| {
+        let turn = f.chat_state().active_turn.unwrap();
+        let parts = serde_json::to_value(&turn.response_parts).unwrap();
+        assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
+        parts[0]["toolCall"].clone()
+    };
+    assert_ne!(call(&f)["status"], "completed", "it still runs");
+    f.update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Found it."}}],
+    }))
+    .await;
+
+    let chat = worker(&f);
+    let origin = json!({"kind": "tool", "chat": f.chat, "toolCallId": "toolu_1"});
+    assert_eq!(serde_json::to_value(&chat).unwrap()["origin"], origin);
+    let call = call(&f);
+    assert_eq!(call["status"], "completed");
+    assert_eq!(call["content"][0]["text"], "Found it.");
+    assert_eq!(call["content"][1]["resource"], json!(chat.resource));
+}
+
 #[tokio::test]
 async fn a_message_to_a_subagent_shows_whole_and_one_from_it_opens_no_turn() {
     let f = Fixture::new().await;

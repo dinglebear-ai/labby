@@ -1344,7 +1344,12 @@ impl ChatMapper {
             }
         }
         if update.get("content").is_some_and(Value::is_array) {
+            // But a chat's origin names its call for good, so the link stays.
+            let mut content = std::mem::take(&mut call.content);
+            content.retain(|block| text(block, "type") == Some("subagent"));
+            content.retain(|link| blocks.iter().all(|b| b["resource"] != link["resource"]));
             call.content = blocks.clone();
+            call.content.append(&mut content);
         }
         let meta = field(update, "_meta");
         let terminal_block = field(update, "content").as_array().and_then(|blocks| {
@@ -1532,6 +1537,12 @@ impl ChatMapper {
                 Some("tool_call_update") => !self.is_left(update),
                 _ => false,
             }
+    }
+
+    /// Whether the open turn shows this tool call.
+    pub(super) fn has_call(&self, id: &str) -> bool {
+        let turn = self.turn.as_ref();
+        turn.is_some_and(|turn| turn.calls.contains_key(id))
     }
 
     /// Whether the agent reports the open turn's tokens call by call.

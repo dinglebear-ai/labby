@@ -1248,12 +1248,13 @@ impl AcpMapper {
         child: Option<&str>,
         params: &Value,
     ) {
-        let update = field(params, "update");
+        let spawn = self.with(session, |live| live.spawn_call(child, params));
+        let update = field(spawn.as_ref().unwrap_or(params), "update");
         let now = now_ms();
         if child.is_none() && self.with(session, |live| live.mapper().opens_turn(update)) {
             self.open_waiting(dispatcher, session);
         }
-        let origins = self.with(session, |live| live.refer(child, params));
+        let origins = self.with(session, |live| live.refer(child, update));
         for id in origins {
             self.show_child(dispatcher, session, &id);
         }
@@ -1279,7 +1280,10 @@ impl AcpMapper {
         let shown = without_mark(params);
         // Extension metadata, or content with no typed home, still reaches
         // clients beside what the update mapped to.
-        let extended = unmapped || update.get("_meta").is_some() || params.get("_meta").is_some();
+        let extended = unmapped
+            || spawn.is_some()
+            || update.get("_meta").is_some()
+            || params.get("_meta").is_some();
         match mapped {
             Some(actions) => {
                 self.publish_in(dispatcher, session, child, actions);
@@ -2598,11 +2602,6 @@ fn prompt_usage(
         .ok()
         .and_then(|shown| shown.as_object().cloned())
         .unwrap_or_default();
-    info.insert("_meta".to_owned(), json!(meta));
-    // The model calls' own counts stand.
-    for (from, to) in turns::TOKEN_COUNTS.iter().filter(|_| !counted) {
-        if let Some(count) = usage.and_then(|usage| usage.get(*from)?.as_u64()) {
-            turns::add_count(&mut info, to, count);
     if let Some(usage) = usage {
         meta.insert("acp".to_owned(), usage.clone());
     }
@@ -2616,6 +2615,11 @@ fn prompt_usage(
             }
         }
     }
+    info.insert("_meta".to_owned(), json!(meta));
+    // The model calls' own counts stand.
+    for (from, to) in turns::TOKEN_COUNTS.iter().filter(|_| !counted) {
+        if let Some(count) = usage.and_then(|usage| usage.get(*from)?.as_u64()) {
+            turns::add_count(&mut info, to, count);
         }
     }
     Some(Value::Object(info))
