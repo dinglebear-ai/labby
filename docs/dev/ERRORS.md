@@ -141,6 +141,11 @@ Supported code may emit additional stable kinds, including:
   `browser_call_capacity_exhausted`, `renderer_crashed`, and `worker_crashed`.
   The paired browser reports the kind, so only this vocabulary plus
   `permission_denied`, `result_too_large`, and `cancelled` is accepted;
+- CLI to daemon: `daemon_unavailable` (no Labby daemon answered at any address
+  that the CLI tries by itself) and `service_unavailable` from the probe of a
+  server that was named (the message gives the cause, such as a refused
+  connection). Both come before the action is sent, so they carry
+  `side_effects: none_expected` and say how to start Labby (`labby serve`);
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,

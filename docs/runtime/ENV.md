@@ -226,7 +226,9 @@ LABBY_SERVER_URL=https://labby.example.com
 - `LABBY_SERVER_URL` is the ordinary CLI/stdio client target. Both explicit
   targets fail closed: invalid, unreachable, unauthorized, incompatible, or
   post-detection failures are returned and never read or execute against a
-  local `config.toml`.
+  local `config.toml`. When the probe before the action fails, the error names
+  the server and the cause and says that no side effects are expected; if Labby
+  is not running there, start it with `labby serve`.
 - Without either explicit target, detection remains opportunistic: local bind,
   then `LABBY_MCP_GATEWAY_URL`, then `LABBY_PUBLIC_URL`. Bounded exhaustion may
   fall back to standalone local state for bootstrap compatibility.
