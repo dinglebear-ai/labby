@@ -22,6 +22,7 @@ const WATCHDOG_TIMER_NAME: &str = "labby-watchdog.timer";
 const WATCHDOG_ESCALATION_NAME: &str = "labby-watchdog-escalation.service";
 const SERVICE_INSTALLATION_ROOT: &str = "/home/labby/.labby";
 const SYSTEM_UNIT_DIR: &str = "/etc/systemd/system";
+const SERVICE_DROPIN_DIR: &str = "/etc/systemd/system/labby.service.d";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(300);
@@ -409,32 +410,19 @@ fn persist_full_recovery_journal_with_checkpoint(
             "watchdog-escalation.service",
             snapshot.watchdog_escalation.as_deref(),
         ),
-        ("service.env", snapshot.service_env.as_deref()),
     ] {
         restore_optional(&staging.join(name), bytes)?;
         checkpoint(name)?;
     }
-    let backups = snapshot
-        .env_backups
-        .iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let backups = serde_json::to_vec(&backups).map_err(|error| ToolError::Sdk {
-        sdk_kind: "host_service_state_capture_failed".into(),
-        message: format!("failed to encode service environment backups: {error}"),
-    })?;
-    atomic_write(&staging.join("env-backups.json"), &backups)?;
-    checkpoint("env-backups.json")?;
     let optional_hash = |bytes: Option<&[u8]>| bytes.map(sha256).unwrap_or_default();
     atomic_write(
         &staging.join("full-manifest"),
         format!(
-            "watchdog_service_present={}\nwatchdog_service_sha256={}\nwatchdog_timer_present={}\nwatchdog_timer_sha256={}\nwatchdog_escalation_present={}\nwatchdog_escalation_sha256={}\nwatchdog_active={}\nwatchdog_enabled={}\nservice_env_present={}\nservice_env_sha256={}\nenv_backups_sha256={}\n",
+            "watchdog_service_present={}\nwatchdog_service_sha256={}\nwatchdog_timer_present={}\nwatchdog_timer_sha256={}\nwatchdog_escalation_present={}\nwatchdog_escalation_sha256={}\nwatchdog_active={}\nwatchdog_enabled={}\n",
             snapshot.watchdog_service.is_some(), optional_hash(snapshot.watchdog_service.as_deref()),
             snapshot.watchdog_timer.is_some(), optional_hash(snapshot.watchdog_timer.as_deref()),
             snapshot.watchdog_escalation.is_some(), optional_hash(snapshot.watchdog_escalation.as_deref()),
             snapshot.watchdog_active.as_str(), snapshot.watchdog_enabled.as_str(),
-            snapshot.service_env.is_some(), optional_hash(snapshot.service_env.as_deref()), sha256(&backups),
         ).as_bytes(),
     )?;
     checkpoint("full-manifest")?;
@@ -537,9 +525,6 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     } else {
         (load_previous_host_release_at(root)?, None)
     };
-    let prior = retained.binary;
-    let desired_active = retained.active;
-    let desired_enabled = retained.enabled;
     let destination = Path::new("/usr/local/bin/labby");
     let current = read_optional(destination)?;
     let unit_path = unit_path();
@@ -549,28 +534,21 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
         current.as_deref(),
         &current_service,
     )?;
-    let prior_unit = retained.unit;
-    let prior_dropins = retained.dropins;
+    let mut message = "restored the retained previous host release; .env, config.toml and service drop-ins were left as they are".to_string();
+    if dropins_sha256(&retained.dropins)? != dropins_sha256(&current_service.dropins)? {
+        message.push_str(&format!(
+            "; the drop-ins in {SERVICE_DROPIN_DIR} changed since that release was replaced, so check that they still suit it"
+        ));
+    }
     let activation = async {
         if let Some(snapshot) = retained_snapshot {
-            restore_executable(destination, prior.as_deref())?;
+            restore_executable(destination, retained.binary.as_deref())?;
             snapshot.rollback(&unit_path).await
         } else {
-            restore_retained_generation_files_at(
-                &RetainedHostRelease {
-                    binary: prior,
-                    unit: prior_unit,
-                    dropins: prior_dropins,
-                    active: desired_active,
-                    enabled: desired_enabled,
-                },
-                destination,
-                &unit_path,
-                Path::new("/etc/systemd/system/labby.service.d"),
-            )?;
+            restore_retained_generation_files_at(&retained, destination, &unit_path)?;
             run_systemctl(&["daemon-reload"]).await?;
-            restore_captured_unit_file_state(SERVICE_NAME, desired_enabled).await?;
-            restore_captured_active_state(SERVICE_NAME, desired_active).await
+            restore_captured_unit_file_state(SERVICE_NAME, retained.enabled).await?;
+            restore_captured_active_state(SERVICE_NAME, retained.active).await
         }
     }
     .await;
@@ -597,7 +575,7 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     Ok(HostServiceOutcome {
         ok: true,
         changed: true,
-        message: "restored the retained previous host release".into(),
+        message,
         unit_path,
         stdout: String::new(),
         stderr: String::new(),
@@ -757,18 +735,6 @@ fn load_full_recovery_snapshot_at(
                 }),
             }
         };
-    let backup_bytes = std::fs::read(root.join("env-backups.json")).map_err(io_error)?;
-    if props.get("env_backups_sha256").copied().unwrap_or("") != sha256(&backup_bytes) {
-        return Err(ToolError::Sdk {
-            sdk_kind: "host_service_previous_generation_invalid".into(),
-            message: "environment backup set integrity mismatch".into(),
-        });
-    }
-    let backups: Vec<String> =
-        serde_json::from_slice(&backup_bytes).map_err(|error| ToolError::Sdk {
-            sdk_kind: "host_service_previous_generation_invalid".into(),
-            message: format!("invalid environment backup set: {error}"),
-        })?;
     let snapshot = HostServiceSnapshot {
         unit: retained.unit.clone(),
         watchdog_service: optional(
@@ -794,8 +760,6 @@ fn load_full_recovery_snapshot_at(
         watchdog_enabled: CapturedUnitFileState::parse(
             props.get("watchdog_enabled").copied().unwrap_or(""),
         )?,
-        service_env: optional("service.env", "service_env_present", "service_env_sha256")?,
-        env_backups: backups.into_iter().map(PathBuf::from).collect(),
         dropins: DirectorySnapshot {
             existed: retained.dropins.existed,
             files: retained.dropins.files.clone(),
@@ -838,11 +802,9 @@ fn restore_retained_generation_files_at(
     retained: &RetainedHostRelease,
     binary_path: &Path,
     unit_path: &Path,
-    dropins_path: &Path,
 ) -> Result<(), ToolError> {
     restore_executable(binary_path, retained.binary.as_deref())?;
-    restore_optional(unit_path, retained.unit.as_deref())?;
-    retained.dropins.restore(dropins_path)
+    restore_optional(unit_path, retained.unit.as_deref())
 }
 
 async fn recover_interrupted_host_service_rollback() -> Result<(), ToolError> {
@@ -1217,6 +1179,13 @@ fn host_checkpoint_from(configured: Option<&str>, label: &str) -> Result<(), Too
     Ok(())
 }
 
+/// The release-owned service state that a rollback puts back.
+///
+/// The service `.env`, its backups and `config.toml` are not part of it: they
+/// belong to the operator and to the running service. Credentials can change at
+/// any time, and an encryption key that this transaction added may already
+/// protect stored provider credentials. Drop-ins hold settings as well. They are
+/// captured to report a difference, never to be written back.
 struct HostServiceSnapshot {
     unit: Option<Vec<u8>>,
     watchdog_service: Option<Vec<u8>>,
@@ -1226,8 +1195,6 @@ struct HostServiceSnapshot {
     enabled: CapturedUnitFileState,
     watchdog_active: CapturedActiveState,
     watchdog_enabled: CapturedUnitFileState,
-    service_env: Option<Vec<u8>>,
-    env_backups: BTreeSet<PathBuf>,
     dropins: DirectorySnapshot,
 }
 
@@ -1243,10 +1210,7 @@ impl HostServiceSnapshot {
         let watchdog_service = read_optional(&unit_dir().join(WATCHDOG_SERVICE_NAME))?;
         let watchdog_timer = read_optional(&unit_dir().join(WATCHDOG_TIMER_NAME))?;
         let watchdog_escalation = read_optional(&unit_dir().join(WATCHDOG_ESCALATION_NAME))?;
-        let service_env_path = Path::new(SERVICE_INSTALLATION_ROOT).join(".env");
-        let service_env = read_optional(&service_env_path)?;
-        let env_backups = matching_sibling_files(&service_env_path, ".env.bak.")?;
-        let dropins = DirectorySnapshot::capture(Path::new("/etc/systemd/system/labby.service.d"))?;
+        let dropins = DirectorySnapshot::capture(Path::new(SERVICE_DROPIN_DIR))?;
         let (active, enabled) = if unit.is_some() {
             capture_systemd_state(SERVICE_NAME).await?
         } else {
@@ -1272,8 +1236,6 @@ impl HostServiceSnapshot {
             enabled,
             watchdog_active,
             watchdog_enabled,
-            service_env,
-            env_backups,
             dropins,
         })
     }
@@ -1316,30 +1278,6 @@ impl HostServiceSnapshot {
             &mut failures,
             "main unit",
             restore_optional(path, self.unit.as_deref()),
-        );
-        let service_env_path = Path::new(SERVICE_INSTALLATION_ROOT).join(".env");
-        collect_restore(
-            &mut failures,
-            "service environment",
-            restore_optional(&service_env_path, self.service_env.as_deref()),
-        );
-        if self.service_env.is_some() {
-            collect_async(
-                &mut failures,
-                "service environment ownership",
-                run_command("chown", &["labby:labby", "/home/labby/.labby/.env"]).await,
-            );
-        }
-        collect_restore(
-            &mut failures,
-            "service environment backups",
-            remove_new_matching_siblings(&service_env_path, ".env.bak.", &self.env_backups),
-        );
-        collect_restore(
-            &mut failures,
-            "service drop-ins",
-            self.dropins
-                .restore(Path::new("/etc/systemd/system/labby.service.d")),
         );
         collect_restore(
             &mut failures,
@@ -1559,37 +1497,6 @@ impl DirectorySnapshot {
         }
         Ok(())
     }
-}
-
-fn matching_sibling_files(path: &Path, prefix: &str) -> Result<BTreeSet<PathBuf>, ToolError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut matches = BTreeSet::new();
-    match std::fs::read_dir(parent) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(io_error)?;
-                if entry.file_name().to_string_lossy().starts_with(prefix) {
-                    matches.insert(entry.path());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error(error)),
-    }
-    Ok(matches)
-}
-
-fn remove_new_matching_siblings(
-    path: &Path,
-    prefix: &str,
-    prior: &BTreeSet<PathBuf>,
-) -> Result<(), ToolError> {
-    for candidate in matching_sibling_files(path, prefix)? {
-        if !prior.contains(&candidate) {
-            std::fs::remove_file(candidate).map_err(io_error)?;
-        }
-    }
-    Ok(())
 }
 
 fn collect_restore(failures: &mut Vec<String>, action: &str, result: Result<(), ToolError>) {
@@ -2805,10 +2712,10 @@ mod tests {
                 .unwrap();
             }
             let recovery = load_previous_host_release_at(&journal).unwrap();
-            restore_retained_generation_files_at(&recovery, &binary, &unit, &dropins).unwrap();
+            restore_retained_generation_files_at(&recovery, &binary, &unit).unwrap();
             assert!(!binary.exists());
             assert!(!unit.exists());
-            assert!(!dropins.exists());
+            assert_eq!(dropins.exists(), completed_phases >= 3);
             assert_eq!(recovery.active, CapturedActiveState::Inactive);
             assert_eq!(recovery.enabled, CapturedUnitFileState::Disabled);
         }
@@ -2842,8 +2749,8 @@ mod tests {
     }
 
     #[test]
-    fn first_install_journal_covers_watchdog_and_environment_crash_phases() {
-        for phase in ["watchdog-units", "watchdog-enable", "credential-provision"] {
+    fn first_install_journal_covers_watchdog_crash_phases() {
+        for phase in ["watchdog-units", "watchdog-enable"] {
             let dir = tempfile::tempdir().unwrap();
             let journal = dir.path().join("journal");
             let snapshot = HostServiceSnapshot {
@@ -2855,8 +2762,6 @@ mod tests {
                 enabled: CapturedUnitFileState::Disabled,
                 watchdog_active: CapturedActiveState::Inactive,
                 watchdog_enabled: CapturedUnitFileState::Disabled,
-                service_env: None,
-                env_backups: BTreeSet::new(),
                 dropins: DirectorySnapshot {
                     existed: false,
                     files: Vec::new(),
@@ -2869,8 +2774,6 @@ mod tests {
             assert!(recovery.watchdog_service.is_none());
             assert!(recovery.watchdog_timer.is_none());
             assert!(recovery.watchdog_escalation.is_none());
-            assert!(recovery.service_env.is_none());
-            assert!(recovery.env_backups.is_empty());
         }
     }
 
@@ -2881,8 +2784,6 @@ mod tests {
             "watchdog.service",
             "watchdog.timer",
             "watchdog-escalation.service",
-            "service.env",
-            "env-backups.json",
             "full-manifest",
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -2896,8 +2797,6 @@ mod tests {
                 enabled: CapturedUnitFileState::Disabled,
                 watchdog_active: CapturedActiveState::Active,
                 watchdog_enabled: CapturedUnitFileState::Enabled,
-                service_env: Some(b"SECRET=preserved".to_vec()),
-                env_backups: BTreeSet::from([PathBuf::from("/home/labby/.labby/.env.bak.1")]),
                 dropins: DirectorySnapshot {
                     existed: false,
                     files: Vec::new(),
@@ -2959,8 +2858,6 @@ mod tests {
             enabled: CapturedUnitFileState::Disabled,
             watchdog_active: CapturedActiveState::Inactive,
             watchdog_enabled: CapturedUnitFileState::Disabled,
-            service_env: None,
-            env_backups: BTreeSet::new(),
             dropins: DirectorySnapshot {
                 existed: false,
                 files: Vec::new(),
@@ -3197,14 +3094,16 @@ mod tests {
             }
 
             let recovery = load_previous_host_release_at(&journal).unwrap();
-            restore_retained_generation_files_at(&recovery, &binary, &unit, &dropins).unwrap();
+            restore_retained_generation_files_at(&recovery, &binary, &unit).unwrap();
             assert_eq!(std::fs::read(&binary).unwrap(), b"candidate binary");
             assert_eq!(std::fs::read(&unit).unwrap(), b"candidate unit");
-            assert_eq!(
-                std::fs::read(dropins.join("candidate.conf")).unwrap(),
-                b"candidate drop-in"
-            );
-            assert!(!dropins.join("previous.conf").exists());
+            // Drop-ins are operator settings: whatever is live stays live.
+            let live = if completed_phases >= 3 {
+                "previous.conf"
+            } else {
+                "candidate.conf"
+            };
+            assert!(dropins.join(live).exists());
         }
     }
 
@@ -3693,17 +3592,58 @@ mod tests {
     }
 
     #[test]
-    fn rollback_backup_cleanup_preserves_prior_and_removes_new_backups() {
-        let root = tempfile::tempdir().unwrap();
-        let env = root.path().join(".env");
-        let prior = root.path().join(".env.bak.prior");
-        let created = root.path().join(".env.bak.created");
-        std::fs::write(&prior, b"prior").unwrap();
-        let before = matching_sibling_files(&env, ".env.bak.").unwrap();
-        std::fs::write(&created, b"created").unwrap();
-        remove_new_matching_siblings(&env, ".env.bak.", &before).unwrap();
-        assert!(prior.exists());
-        assert!(!created.exists());
+    fn rollback_leaves_operator_configuration_alone() {
+        let source = include_str!("host_service.rs");
+        for (start, end) in [
+            ("impl HostServiceSnapshot {", "\n}\n"),
+            ("fn restore_retained_generation_files_at(", "\n}\n"),
+        ] {
+            let body = &source[source.find(start).unwrap()..];
+            let body = &body[..body.find(end).unwrap()];
+            for kept in ["\".env", "config.toml", "dropins.restore", "dropins\n"] {
+                assert!(!body.contains(kept), "{start} writes {kept}");
+            }
+        }
+    }
+
+    #[test]
+    fn retained_release_holds_no_service_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal");
+        let snapshot = HostServiceSnapshot {
+            unit: Some(b"prior unit".to_vec()),
+            watchdog_service: None,
+            watchdog_timer: None,
+            watchdog_escalation: None,
+            active: CapturedActiveState::Active,
+            enabled: CapturedUnitFileState::Enabled,
+            watchdog_active: CapturedActiveState::Inactive,
+            watchdog_enabled: CapturedUnitFileState::Disabled,
+            dropins: DirectorySnapshot {
+                existed: false,
+                files: Vec::new(),
+            },
+        };
+        persist_full_recovery_journal(&journal, Some(b"prior binary"), &snapshot).unwrap();
+        assert!(!journal.join("service.env").exists());
+        assert!(!journal.join("env-backups.json").exists());
+
+        // A release retained by an earlier Labby carries them. They are ignored.
+        std::fs::write(journal.join("service.env"), b"TOKEN=earlier").unwrap();
+        let manifest = std::fs::read_to_string(journal.join("full-manifest")).unwrap();
+        // An earlier Labby reads an absent marker as an error, not as an
+        // instruction to delete the live file.
+        assert!(!manifest.contains("service_env_present"));
+        std::fs::write(
+            journal.join("full-manifest"),
+            format!(
+                "{manifest}service_env_present=true\nservice_env_sha256=0\nenv_backups_sha256=0\n"
+            ),
+        )
+        .unwrap();
+        let (retained, snapshot) = load_full_recovery_snapshot_at(&journal).unwrap();
+        assert_eq!(retained.binary.as_deref(), Some(b"prior binary".as_slice()));
+        assert_eq!(snapshot.unit.as_deref(), Some(b"prior unit".as_slice()));
     }
 
     #[test]
