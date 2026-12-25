@@ -83,6 +83,9 @@ pub(super) struct SessionEntry {
     /// Whether the agent can open this session again after it stops. One that
     /// cannot is not stopped for being idle: the conversation would be lost.
     reopens: bool,
+    /// Its agent opened it as a new one and has had no message in it since, so
+    /// it may have kept nothing of it.
+    pub(super) unprompted: bool,
     /// How many times this session's adapter has exited, so a start that
     /// raced an exit can tell.
     pub(super) exits: u64,
@@ -210,6 +213,8 @@ pub(super) struct Core {
     resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
+    /// The name of the MCP server the host gives each agent, if it does.
+    pub(super) own_server: Option<String>,
     /// Bumped on every disposal, so a restore can tell its listing is stale.
     pub(super) disposals: u64,
 }
@@ -258,6 +263,7 @@ impl Core {
             disposing: HashSet::new(),
             resumed: HashMap::new(),
             stopping: 0,
+            own_server: None,
             disposals: 0,
         }
     }
@@ -753,6 +759,7 @@ impl Core {
                 lost: BTreeMap::new(),
                 held: None,
                 unanswered: None,
+                unprompted: false,
                 jobs,
             },
         );
@@ -878,7 +885,13 @@ impl Core {
                 modified_at,
                 Some(record),
             );
+            // What its next start gives the agent.
+            let mut given: Vec<String> = self.own_server.iter().cloned().collect();
+            let own = extras.mcp_servers.iter();
+            given.extend(own.filter_map(|server| Some(server["name"].as_str()?.to_owned())));
+            let servers = self.servers(&uri, &extras, &given);
             if let Some(entry) = self.sessions.get_mut(&uri) {
+                entry.state.customizations = serde_json::from_value(servers).ok();
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 entry.state.config = extras.config.clone().map(|mut config| {
@@ -1484,6 +1497,15 @@ impl Core {
         })
     }
 
+    /// Whether a steering message is on its way to the session's agent.
+    fn has_steering(&self, entry: &SessionEntry) -> bool {
+        let mut chats = entry.state.chats.iter();
+        chats.any(|c| {
+            let chat = self.chats.get(&c.resource);
+            chat.is_some_and(|chat| chat.state.steering_message.is_some())
+        })
+    }
+
     /// Why the session's agent cannot be stopped and started again now.
     fn reopen_refusal(&self, uri: &str) -> Option<&'static str> {
         let entry = self.sessions.get(uri)?;
@@ -1495,6 +1517,11 @@ impl Core {
             Some("this takes a restart of the agent, which cannot open a session again")
         } else if !self.is_quiet(entry) {
             Some("this takes a restart of the agent, which is working; stop it or wait first")
+        } else if self.has_steering(entry) {
+            // It starts a turn once it is its turn in the queue.
+            Some(
+                "this takes a restart of the agent, which a steering message still waits for; wait or remove that message first",
+            )
         } else {
             None
         }
@@ -1541,32 +1568,40 @@ impl Core {
         self.enqueue(uri, Job::Reopen(reopen));
     }
 
+    /// The session's MCP servers as a client sees them: those a client stopped,
+    /// those `given` to its agent, and the host's own, which it can fail to
+    /// give.
+    fn servers(&self, uri: &str, extras: &SessionExtras, given: &[String]) -> Value {
+        let not_given = json!({"kind": "error", "error": {"errorType": "notGiven",
+            "message": "Labby could not give this server to the agent; _meta.acp says why"}});
+        let stopped = extras.stopped_mcp_servers.iter();
+        let servers: BTreeMap<&String, Value> = (self.own_server.iter())
+            .map(|name| (name, not_given.clone()))
+            .chain(given.iter().map(|name| (name, json!({"kind": "ready"}))))
+            .chain(stopped.map(|name| (name, json!({"kind": "stopped"}))))
+            .collect();
+        let list = servers.into_iter().map(|(name, state)| {
+            json!({
+                "type": "mcpServer",
+                "id": dispatchable::server_id(name),
+                // The session itself names it, not a file.
+                "uri": uri,
+                "name": name,
+                "state": state,
+            })
+        });
+        list.collect()
+    }
+
     /// List the MCP servers the agent was started with, and those a client
     /// stopped.
     pub(super) fn list_servers(&mut self, uri: &str, given: &[String]) {
         let Some(entry) = self.sessions.get(uri) else {
             return;
         };
-        let stopped = entry.extras.stopped_mcp_servers.iter();
-        let servers: BTreeMap<&String, &str> = stopped
-            .map(|name| (name, "stopped"))
-            .chain(given.iter().map(|name| (name, "ready")))
-            .collect();
-        let list: Vec<Value> = servers
-            .into_iter()
-            .map(|(name, state)| {
-                json!({
-                    "type": "mcpServer",
-                    "id": dispatchable::server_id(name),
-                    // The session itself names it, not a file.
-                    "uri": uri,
-                    "name": name,
-                    "state": {"kind": state},
-                })
-            })
-            .collect();
+        let list = self.servers(uri, &entry.extras, given);
         let listed = entry.state.customizations.as_deref().unwrap_or_default();
-        if to_value(&listed) != json!(list) {
+        if to_value(&listed) != list {
             self.commit_internal(
                 uri,
                 action(json!({"type": "session/customizationsChanged", "customizations": list})),
@@ -1575,12 +1610,20 @@ impl Core {
     }
 
     /// Say what became of an MCP server a client started or stopped.
-    pub(super) fn show_server(&mut self, uri: &str, id: &str, start: bool, failed: Option<&str>) {
-        let state = match failed {
-            Some(why) if start => {
-                json!({"kind": "error", "error": {"errorType": "startFailed", "message": why}})
-            }
-            _ => json!({"kind": if start { "ready" } else { "stopped" }}),
+    pub(super) fn show_server(&mut self, uri: &str, id: &str, failed: Option<&str>) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let mut stopped = entry.extras.stopped_mcp_servers.iter();
+        let mut listed = entry.state.customizations.iter().flatten().map(to_value);
+        let state = if let Some(why) = failed {
+            json!({"kind": "error", "error": {"errorType": "restartFailed", "message": why}})
+        } else if stopped.any(|name| dispatchable::server_name(id) == Some(name)) {
+            json!({"kind": "stopped"})
+        } else if let Some(server) = listed.find(|one| one["id"] == id) {
+            server["state"].clone()
+        } else {
+            return;
         };
         self.commit_internal(
             uri,

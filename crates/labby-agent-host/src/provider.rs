@@ -1429,7 +1429,7 @@ async fn create(
 }
 
 /// Whether an agent's error is ACP's "resource not found".
-fn is_unknown_session(error: &str) -> bool {
+pub(crate) fn is_unknown_session(error: &str) -> bool {
     serde_json::from_str::<Value>(error).is_ok_and(|error| error["code"] == -32002)
 }
 

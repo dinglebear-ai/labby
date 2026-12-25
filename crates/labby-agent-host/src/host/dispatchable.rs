@@ -8,11 +8,14 @@
 //! rules follow go-ahp's `internal/reducer/validate.go` and the "Server
 //! Validation of Client Actions" tables of the AHP channel specifications.
 
+use std::collections::HashMap;
+
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatInteractivity, ChatState, ConfirmationOptionKind, Customization, Message, PendingMessage,
-    PendingMessageKind, ResponsePart, RootState, SessionActiveClient, SessionLifecycle,
-    SessionState, ToolCallContributor, ToolCallState, TurnState,
+    ChatInputAnswer, ChatInputRequest, ChatInputResponseKind, ChatInteractivity, ChatState,
+    ConfirmationOptionKind, Customization, Message, PendingMessage, PendingMessageKind,
+    ResponsePart, RootState, SessionActiveClient, SessionLifecycle, SessionState,
+    ToolCallContributor, ToolCallState, TurnState,
 };
 
 use serde_json::Value;
@@ -269,15 +272,14 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         }
         StateAction::SessionWorkingDirectoryReplaced(replace) => {
             match folder_index(session, &replace.directory) {
-                None => Some("the session has no such working directory".to_owned()),
+                None => Some(NO_SUCH_FOLDER.to_owned()),
                 Some(0) => Some(PRIMARY_STAYS.to_owned()),
                 Some(_) => folder_refusal(env, session, &replace.replacement),
             }
         }
         StateAction::SessionWorkingDirectoryRemoved(removed) => {
             match folder_index(session, &removed.directory) {
-                // Nothing to take from the agent.
-                None => None,
+                None => Some(NO_SUCH_FOLDER.to_owned()),
                 Some(0) => Some(PRIMARY_STAYS.to_owned()),
                 Some(_) => env.reopen_refusal.map(str::to_owned),
             }
@@ -325,6 +327,8 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
 const PRIMARY_STAYS: &str =
     "the agent keeps the folder its session started in; start or fork a session to work in another";
 
+const NO_SUCH_FOLDER: &str = "the session lists no such working directory";
+
 fn folder_index(session: &SessionState, directory: &str) -> Option<usize> {
     let mut folders = session.working_directories.iter().flatten();
     folders.position(|folder| folder == directory)
@@ -332,6 +336,14 @@ fn folder_index(session: &SessionState, directory: &str) -> Option<usize> {
 
 /// Why the session's agent cannot get this folder too.
 fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Option<String> {
+    let path = uri_path(directory);
+    let mut listed = session.working_directories.iter().flatten();
+    if let Some(same) =
+        listed.find(|one| *one == directory || (path.is_some() && uri_path(one) == path))
+    {
+        // It has the folder already. Under another spelling it would be listed twice.
+        return (same != directory).then(|| format!("the session lists this folder as {same}"));
+    }
     let agent = env.root.agents.iter();
     let takes_more = agent
         .filter(|agent| agent.provider == session.provider)
@@ -349,7 +361,7 @@ fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Opt
     {
         return Some("the session runs in a private folder and takes no other".to_owned());
     }
-    if uri_path(directory).is_none() {
+    if path.is_none() {
         return Some("a working directory must be a local file: URI".to_owned());
     }
     env.reopen_refusal.map(str::to_owned)
@@ -391,15 +403,20 @@ pub(super) fn client_offer_refusal(client: &SessionActiveClient) -> Option<Strin
 
 /// Why a message cannot go out as it says: the agent answers with the model it
 /// is set to, whatever a message names.
-fn message_refusal(env: &Env<'_>, message: &Message) -> Option<String> {
+pub(super) fn message_refusal(session: Option<&SessionState>, message: &Message) -> Option<String> {
     if message.agent.is_some() {
         return Some("this host cannot pick a custom agent for a message".to_owned());
     }
     let model = message.model.as_ref()?;
-    let config = env.session.and_then(|session| session.config.as_ref());
-    let current = config.and_then(|config| config.values.get("model"));
+    let offered = session.and_then(|session| session.meta.as_ref()?.get("acpSession"));
+    let key = offered.and_then(crate::map::config::model_option);
+    let config = session.and_then(|session| session.config.as_ref());
+    let current = config.and_then(|config| config.values.get(key.unwrap_or("model")));
+    let Some(current) = current else {
+        return Some("the agent has no model setting, so a message cannot name a model".to_owned());
+    };
     let plain = model.config.iter().flatten().next().is_none();
-    (!plain || current.and_then(Value::as_str) != Some(model.id.as_str())).then(|| {
+    (!plain || current.as_str() != Some(model.id.as_str())).then(|| {
         format!(
             "the agent is not set to model {:?} with these settings; change them with session/configChanged first",
             model.id
@@ -479,7 +496,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             {
                 return Some(format!("no pending message {id}"));
             }
-            message_refusal(env, &start.message)
+            message_refusal(env.session, &start.message)
         }
         StateAction::ChatTurnCancelled(cancel) => (active.map(|turn| turn.id.as_str())
             != Some(cancel.turn_id.as_str()))
@@ -489,7 +506,14 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                 return Some("a turn is already in progress".to_owned());
             }
             let resumable = resumable_turn(chat) == Some(resume.turn_id.as_str());
-            (!resumable).then(|| format!("turn {} is not a resumable errored turn", resume.turn_id))
+            if !resumable {
+                return Some(format!(
+                    "turn {} is not a resumable errored turn",
+                    resume.turn_id
+                ));
+            }
+            let again = chat.turns.iter().find(|turn| turn.id == resume.turn_id);
+            again.and_then(|turn| message_refusal(env.session, &turn.message))
         }
         StateAction::ChatToolCallConfirmed(confirm) => {
             match tool_call(chat, &confirm.turn_id, &confirm.tool_call_id) {
@@ -537,7 +561,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatPendingMessageSet(set) if set.id.is_empty() => {
             Some("pending message id is required".to_owned())
         }
-        StateAction::ChatPendingMessageSet(set) => message_refusal(env, &set.message),
+        StateAction::ChatPendingMessageSet(set) => message_refusal(env.session, &set.message),
         StateAction::ChatPendingMessageRemoved(removed) => {
             pending(chat, &removed.id, Some(&removed.kind))
                 .is_none()
@@ -567,10 +591,19 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                     Some(_) => None,
                 })
         }
-        StateAction::ChatInputAnswerChanged(change) => (!open_input(chat, &change.request_id))
+        StateAction::ChatInputAnswerChanged(change) => open_input(chat, &change.request_id)
+            .is_none()
             .then(|| format!("no open input request {}", change.request_id)),
-        StateAction::ChatInputCompleted(complete) => (!open_input(chat, &complete.request_id))
-            .then(|| format!("no open input request {}", complete.request_id)),
+        StateAction::ChatInputCompleted(complete) => {
+            match open_input(chat, &complete.request_id) {
+                None => Some(format!("no open input request {}", complete.request_id)),
+                Some(request) if complete.response == ChatInputResponseKind::Accept => {
+                    let id = unanswered(request, complete.answers.as_ref())?;
+                    Some(format!("the question {id} needs an answer"))
+                }
+                Some(_) => None,
+            }
+        }
         // Without the agent going back too, it would go on answering with
         // history the chat no longer shows.
         StateAction::ChatTruncated(_) if active.is_some() => {
@@ -644,13 +677,40 @@ fn client_tool(
     }
 }
 
-fn open_input(chat: &ChatState, request_id: &str) -> bool {
-    chat.active_turn.as_ref().is_some_and(|turn| {
-        turn.response_parts.iter().any(|part| {
-            matches!(part, ResponsePart::InputRequest(input)
-                if input.response.is_none() && input.request.id == request_id)
-        })
+fn open_input<'a>(chat: &'a ChatState, request_id: &str) -> Option<&'a ChatInputRequest> {
+    let turn = chat.active_turn.as_ref()?;
+    turn.response_parts.iter().find_map(|part| match part {
+        ResponsePart::InputRequest(input)
+            if input.response.is_none() && input.request.id == request_id =>
+        {
+            Some(&input.request)
+        }
+        _ => None,
     })
+}
+
+/// A required question that neither these answers nor the drafts answer.
+fn unanswered(
+    request: &ChatInputRequest,
+    answers: Option<&HashMap<String, ChatInputAnswer>>,
+) -> Option<String> {
+    let answered = |id: &str| {
+        let sent = answers.and_then(|answers| answers.get(id));
+        let drafts = request.answers.as_ref();
+        match sent.or_else(|| drafts.and_then(|drafts| drafts.get(id))) {
+            Some(ChatInputAnswer::Skipped(skipped)) => {
+                let mut words = skipped.freeform_values.iter().flatten();
+                words.any(|word| !word.is_empty())
+            }
+            answer => answer.is_some(),
+        }
+    };
+    let questions = request.questions.iter().flatten();
+    questions
+        .filter_map(|question| serde_json::to_value(question).ok())
+        .filter(|question| question["required"] == true)
+        .filter_map(|question| Some(question["id"].as_str()?.to_owned()))
+        .find(|id| !answered(id))
 }
 
 /// A pending message's kind, where absent means queued.

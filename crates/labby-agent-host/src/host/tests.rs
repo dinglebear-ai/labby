@@ -174,7 +174,12 @@ impl ProviderRuntime for Provider {
             result: modes_result(&request.session_id),
             reopens: !request.session_id.as_str().starts_with("once"),
             takes_directories: true,
-            mcp_servers: Vec::new(),
+            mcp_servers: (request.mcp_servers.iter().map(|server| server.name.clone()))
+                .chain(
+                    (request.extras.mcp_servers.iter())
+                        .map(|one| one["name"].as_str().unwrap().to_owned()),
+                )
+                .collect(),
         })
     }
     async fn request(&self, _: &SessionId, _: &str, _: Value) -> Result<Value> {
@@ -1780,7 +1785,10 @@ async fn wait_ready(client: &mut Client, uri: &str) -> bool {
         _ => {}
     }
     let ended = client
-        .wait(|m| action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        .wait(|m| {
+            m["params"]["channel"] == uri
+                && (action_of(m, "session/ready") || action_of(m, "session/creationFailed"))
+        })
         .await;
     action_of(&ended, "session/ready")
 }
@@ -2467,3 +2475,4 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 
 mod archive;
 mod manage;
+mod reopen;

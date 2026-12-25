@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::conformance_tests::{CustomAgent, MOCK_AGENT, eventually};
 
+const MOCK_V2_AGENT: &str = include_str!("mock_acp_v2_agent.py");
 const SESSION: &str = CustomAgent::SESSION;
 
 /// An agent that opens a session again, with more folders.
@@ -114,12 +115,8 @@ async fn the_agent_gets_each_change_of_the_folders() {
     }
 
     // Nothing changes, so the agent goes on undisturbed.
-    for action in [
-        folder("Set", "file:///tmp"),
-        folder("Removed", "file:///nowhere"),
-    ] {
-        assert_eq!(agent.dispatch(SESSION, action).await, None);
-    }
+    let same = folder("Set", "file:///tmp");
+    assert_eq!(agent.dispatch(SESSION, same).await, None);
     let chat = agent.chat.clone();
     assert_eq!(agent.dispatch(&chat, turn("t1", json!({}))).await, None);
     ended_turns(&agent, 1).await;
@@ -142,6 +139,45 @@ async fn a_message_right_after_a_change_is_answered_by_the_changed_agent() {
     assert_eq!(agent.sent("session/prompt").len(), 1);
 }
 
+/// Claude Code and Codex know a session only from its first message on, so one
+/// that had none starts over. One that had a message is never replaced.
+#[tokio::test]
+async fn a_change_before_the_first_message_starts_the_session_over() {
+    let script = MOCK_AGENT.replace(
+        "    elif method in (\"session/load\", ",
+        "    elif method == \"session/load\" and not os.path.exists(os.environ[\"MOCK_ACP_TRANSCRIPT\"] + \".kept\"):
+        send({\"jsonrpc\": \"2.0\", \"id\": request_id,
+              \"error\": {\"code\": -32002, \"message\": \"Resource not found\"}})
+    elif method in (\"session/load\", ",
+    );
+    assert_ne!(script, MOCK_AGENT);
+    let mut agent = CustomAgent::start_v1(&script, reopens(), with_servers()).await;
+    assert_eq!(
+        agent.dispatch(SESSION, server("Stop", "mcp:browser")).await,
+        None
+    );
+    eventually(|| agent.sent("session/new").len() == 2).await;
+    let change = folder("Set", "file:///var");
+    assert_eq!(agent.dispatch(SESSION, change).await, None);
+    eventually(|| agent.sent("session/new").len() == 3).await;
+    let new = &agent.sent("session/new")[2];
+    assert_eq!(new["additionalDirectories"], json!(["/var"]));
+    assert_eq!(new["mcpServers"].as_array().unwrap().len(), 1);
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(&chat, turn("t1", json!({}))).await, None);
+    ended_turns(&agent, 1).await;
+
+    // The agent lost a session with a message in it: that is an error.
+    let change = folder("Set", "file:///usr");
+    assert_eq!(agent.dispatch(SESSION, change).await, None);
+    assert_eq!(agent.dispatch(&chat, turn("t2", json!({}))).await, None);
+    ended_turns(&agent, 2).await;
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    let said = serde_json::to_string(&state.turns[1]).unwrap();
+    assert!(said.contains("Resource not found"), "{said}");
+    assert_eq!(agent.sent("session/new").len(), 3);
+}
+
 #[tokio::test]
 async fn a_folder_the_agent_cannot_get_is_refused() {
     let mut agent = start(reopens(), json!({})).await;
@@ -158,6 +194,16 @@ async fn a_folder_the_agent_cannot_get_is_refused() {
             "keeps the folder",
         ),
         (SESSION, unknown, "no such working directory"),
+        (
+            SESSION,
+            folder("Removed", "file:///nowhere"),
+            "no such working directory",
+        ),
+        (
+            SESSION,
+            folder("Set", "file://localhost/tmp"),
+            "lists this folder as file:///tmp",
+        ),
         (
             SESSION,
             folder("Set", "https://example.com/x"),
@@ -360,4 +406,88 @@ async fn archiving_the_default_chat_archives_the_session() {
         let state = agent.dispatcher.session_state(SESSION).unwrap();
         assert_eq!(state.status & 64 != 0, archived);
     }
+}
+
+/// ACP v2 has the same folders, in `session/new` and `session/resume`.
+#[tokio::test]
+async fn an_acp_v2_agent_gets_the_folders_too() {
+    let profile = json!({
+        "capabilities": {"session": {"additionalDirectories": {}}},
+        "session": {"configOptions": []}});
+    let limit = std::time::Duration::from_mins(1);
+    let mut agent = CustomAgent::start_v2(MOCK_V2_AGENT, profile, json!({}), limit).await;
+    let change = folder("Set", "file:///var");
+    assert_eq!(agent.dispatch(SESSION, change).await, None);
+    let opened = |agent: &CustomAgent| {
+        let mut opened = agent.sent("session/resume");
+        opened.extend(agent.sent("session/new").into_iter().skip(1));
+        opened
+    };
+    eventually(|| opened(&agent).len() == 1).await;
+    assert_eq!(
+        opened(&agent)[0]["additionalDirectories"],
+        json!(["/var"]),
+        "{:?}",
+        opened(&agent)
+    );
+}
+
+/// The model can change while a message waits for its turn.
+#[tokio::test]
+async fn a_queued_message_never_goes_to_another_model_than_it_names() {
+    let mut profile = reopens();
+    profile["prompt_requests"] = json!([{"method": "session/request_permission", "params": {
+        "toolCall": {"toolCallId": "c1", "title": "Run it", "kind": "execute", "status": "pending"},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}}]);
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(&chat, turn("t1", json!({}))).await, None);
+    eventually(|| {
+        let state = agent.dispatcher.chat_state(&chat).unwrap();
+        let state = serde_json::to_string(&state).unwrap();
+        state.contains("pending-confirmation")
+    })
+    .await;
+    let queued = json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q1",
+        "message": {"text": "hi", "origin": {"kind": "user"}, "model": {"id": "small"}}});
+    assert_eq!(agent.dispatch(&chat, queued).await, None);
+    assert_eq!(agent.set(json!({"model": "large"})).await, None);
+    eventually(|| agent.setting("model") == Some(json!("large"))).await;
+    let yes = json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "c1",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"});
+    assert_eq!(agent.dispatch(&chat, yes).await, None);
+    ended_turns(&agent, 2).await;
+    assert_eq!(agent.sent("session/prompt").len(), 1);
+    let state = agent.dispatcher.chat_state(&chat).unwrap();
+    let failed = serde_json::to_value(&state.turns[1]).unwrap();
+    assert!(failed.to_string().contains("modelChanged"), "{failed}");
+
+    // Nor when a client resumes the turn.
+    let resume = json!({"type": "chat/turnResume", "turnId": failed["id"],
+        "startedAt": "2026-12-25T00:00:01Z"});
+    let refused = agent.dispatch(&chat, resume).await.unwrap();
+    assert!(refused.contains("not set to model"), "{refused}");
+}
+
+/// An agent names its model setting as it likes, or has none.
+#[tokio::test]
+async fn a_message_s_model_is_held_against_the_agent_s_own_setting() {
+    let model = |id: &str| json!({"model": {"id": id}});
+    let mut profile = reopens();
+    profile["session"]["configOptions"][0]["id"] = json!("llm");
+    profile["session"]["configOptions"][0]["category"] = json!("model");
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    let refused = agent.dispatch(&chat, turn("t1", model("large"))).await;
+    assert!(refused.unwrap().contains("not set to model"));
+    let same = turn("t1", model("small"));
+    assert_eq!(agent.dispatch(&chat, same).await, None);
+    ended_turns(&agent, 1).await;
+
+    let mut profile = reopens();
+    profile["session"]["configOptions"] = json!([]);
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    let refused = agent.dispatch(&chat, turn("t1", model("small"))).await;
+    assert!(refused.unwrap().contains("has no model setting"));
 }

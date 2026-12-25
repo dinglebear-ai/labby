@@ -230,7 +230,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
 | `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
 | `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over |
-| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. A form's answer that misses a required field or a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
+| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. A form's answer that misses a required field is refused and the form stays open; one outside a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
@@ -392,21 +392,30 @@ these actions stop a running agent and open its session again with
 | `session/workingDirectorySet`, `session/workingDirectoryReplaced`, `session/workingDirectoryRemoved` | the session's folders after the first, as `additionalDirectories` |
 | `session/mcpServerStopRequested`, `session/mcpServerStartRequested` | `mcpServers` without or with that server. A stopped one stays stopped across restarts and in a fork |
 
-- **When it is refused.** While the agent works, also in the background, since
-  a restart would cut that off, and when the agent cannot open a session again.
+- **When it is refused.** While the agent works, also in the background, or a
+  steering message still waits for it, since a restart would cut that off, and
+  when the agent cannot open a session again.
 - **Folders.** The first one is the agent's working folder, which ACP keeps for
   the life of a session, so it is never replaced or removed. More folders need
   an agent that advertises `sessionCapabilities.additionalDirectories`. Clients
   see that as the agent's `multipleWorkingDirectories` capability with
   `immutablePrimary`: from the start for Claude and Codex, and for another
-  agent once it has run. A session in its private folder takes no others.
+  agent once it has run. A session in its private folder takes no others. A
+  folder the session does not list cannot be removed or replaced, and one it
+  lists cannot be added again under another spelling.
 - **MCP servers.** The session's `customizations` list the servers the agent was
   started with, Labby's own included, by name only: never their command,
   address, headers or environment. `ready` says that the agent was given the
-  server. ACP does not tell the host whether the agent reached it.
+  server, or gets it at its next start when none runs. ACP does not tell the
+  host whether the agent reached it. Labby's own server shows an `error` when
+  Labby could not give it.
 - **When the agent does not start again.** The reason is under `_meta.acp`, a
   server that was being started shows it as its `error`, and the next message
-  tries again.
+  tries again. An agent that did not close its session is reported the same
+  way, also for a server that was to stop: it may still have that server.
+- **Before the first message.** Claude and Codex know a session only once it
+  had a message. When such an agent does not know a session without one, the
+  host has it start a new one, since nothing is lost.
 
 ### A Claude session open elsewhere
 
@@ -527,10 +536,20 @@ agents' own history.
   | `session/mcpServerBackgroundRequested` | none needed: no MCP server holds up messages |
   | `chat/workingDirectorySet`, `chat/workingDirectoryRemoved` | change the session's folders, which all its work uses |
   | a message whose `model` is not the one the agent is set to, or that names an `agent` | set the model with `session/configChanged` first |
+  | `chat/inputCompleted` with `accept` that leaves a required question without an answer | answer it; the question stays open |
   | `editedToolInput` or `userSuggestion` in `chat/toolCallConfirmed`, or a `selectedOptionId` that the question does not offer for that answer | deny the call, and send a message |
 
   A steering message that the agent already has cannot be taken back; removing
   it says so under `_meta.acp`.
+
+  A message's `model` is checked again when the message goes out. If the
+  setting changed while it was queued, its turn ends with a `chat/error` of the
+  `errorType` `modelChanged`, and a steering message stays pending with the
+  reason under `_meta.acp`.
+
+  The `reasonMessage` of a denied tool call is shown to people, but ACP has no
+  place for it: the agent only learns that the call was denied. The host takes
+  it all the same, since nothing should keep a person from saying no.
 - **The host never auto-approves.** Permission requests and elicitations go to
   clients and wait for an answer. Full-access modes are something a client
   asks for.
