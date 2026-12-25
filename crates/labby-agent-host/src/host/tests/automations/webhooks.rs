@@ -407,6 +407,41 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     assert_ne!(entry["runs"][0]["primarySession"], first);
     assert!(!issued()[1].ends_with(" to read"), "{:?}", issued());
 
+    // Nor does a chat write that tells what one that reads was told.
+    let writes = entry["runs"][0]["primarySession"].clone();
+    let state = alice.call("subscribe", json!({"channel": first})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let state = alice.call("subscribe", json!({"channel": chat})).await;
+    let turn = state["result"]["snapshot"]["state"]["turns"][0]["id"].clone();
+    let copy = json!({"channel": first, "chat": "ahp-chat:/copy",
+        "source": {"kind": "fork", "chat": chat, "turnId": turn}});
+    let answer = alice.call("createChat", copy).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let to_other = json!({"channel": "ahp-chat:/copy",
+        "destination": {"kind": "session", "session": writes}});
+    let answer = alice.call("moveChat", to_other).await;
+    assert_eq!(answer["result"]["session"], writes, "{answer}");
+    let state = alice
+        .call("subscribe", json!({"channel": "ahp-chat:/copy"}))
+        .await;
+    let turn = state["result"]["snapshot"]["state"]["turns"][0]["id"].clone();
+    let aside = json!({"channel": writes, "chat": "ahp-chat:/aside",
+        "source": {"kind": "sideChat", "chat": "ahp-chat:/copy", "turnId": turn}});
+    let answer = alice.call("createChat", aside).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    for _ in 0..200 {
+        if issued().len() == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let issued = issued();
+    assert_eq!(issued.len(), 4, "{issued:?}");
+    assert!(
+        issued[2..].iter().all(|call| call.ends_with(" to read")),
+        "{issued:?}"
+    );
+
     // Codex cannot be kept to reading.
     let codex = |read_only: bool| {
         let mut definition = hooked("Answer it.");
@@ -586,6 +621,7 @@ async fn an_answer_that_may_not_be_for_the_sender_is_not_sent() {
     for (what, sent) in [
         ("nothing", 1),
         ("steer", 0),
+        ("answer", 0),
         ("off", 0),
         ("calls", 0),
         ("rename", 1),
@@ -606,6 +642,16 @@ async fn an_answer_that_may_not_be_for_the_sender_is_not_sent() {
             "steer" => {
                 alice.dispatch(&chat, 2, steer.clone()).await;
                 alice.wait(|m| action_of(m, "chat/pendingMessageSet")).await;
+            }
+            "answer" => {
+                let asks = json!({"type": "chat/inputRequested",
+                    "request": {"id": "q", "message": "Which?"}});
+                let asks = serde_json::from_value(asks).unwrap();
+                rig.host.dispatcher().dispatch(&chat, asks).unwrap();
+                let answer = json!({"type": "chat/inputCompleted", "requestId": "q",
+                    "response": "decline"});
+                alice.dispatch(&chat, 2, answer).await;
+                alice.wait(|m| action_of(m, "chat/inputCompleted")).await;
             }
             "off" => update(&mut alice, 2, json!({"enabled": false})).await,
             "calls" => {
@@ -663,6 +709,49 @@ async fn a_turn_that_a_person_stops_lets_the_run_behind_it_go_on() {
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
     let said = said(&mut alice, &json!(session)).await;
     assert_eq!(said[1..], ["hold", "the event"]);
+}
+
+/// What waits when Labby stops starts after it, and is not lost with it.
+#[tokio::test]
+async fn an_event_that_waits_does_not_start_while_labby_stops() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("hold")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    rig.entry("alice", runs(1, "running")).await;
+    rig.deliver(&to, &event("2", "x")).await;
+    drop(rig.host.dispatcher().end_sessions());
+    let over = |entry: &Value| entry["runs"][1]["lifecycle"]["status"] == "failed";
+    rig.entry("alice", over).await;
+    for _ in 0..3 {
+        rig.host.tick_automations(Timestamp::now()).await;
+    }
+    let entry = rig.entry("alice", over).await;
+    assert_eq!(entry["runs"][0]["lifecycle"]["status"], "pending");
+    assert_eq!(rig.starts(), 1);
+}
+
+/// While its session is being deleted, an event waits for the session after it.
+#[tokio::test]
+async fn an_event_does_not_join_a_session_that_is_going() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"].as_str().unwrap();
+    let deleting = |on| rig.host.dispatcher().lock().set_deleting(session, on);
+    deleting(true);
+    rig.deliver(&to, &event("2", "x")).await;
+    rig.host.tick_automations(Timestamp::now()).await;
+    rig.entry("alice", runs(2, "pending")).await;
+    // The agent refused to delete it.
+    deleting(false);
+    rig.host.tick_automations(Timestamp::now()).await;
+    let entry = rig.entry("alice", runs(2, "completed")).await;
+    assert_eq!(entry["runs"][0]["primarySession"], session);
 }
 
 /// A sender that hangs up at any moment leaves no event without its run.

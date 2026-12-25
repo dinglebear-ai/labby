@@ -1160,9 +1160,10 @@ both. A sender that fixes the key itself cannot be used.
   number of the event, and `{"$answer": true}` for the answer. Neither can choose
   the tool or add an argument. A call is made once and never again, since a
   repeat could post twice, so one that fails, takes over 30 seconds or is cut off
-  by a restart is lost. No answer is sent when somebody wrote to the agent while
-  it worked, since it may be for them, when the webhook changed meanwhile, or when
-  the agent said nothing after its last tool call. The log says which
+  by a restart is lost. No answer is sent when somebody wrote to the agent or
+  answered its question while it worked, since it may be for them, when the
+  webhook changed meanwhile, or when the agent said nothing after its last tool
+  call. The log says which
   (`webhook.call`), but for a restart. Calls need Code Mode on.
 
 ## Windowed delivery

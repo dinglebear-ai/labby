@@ -3269,7 +3269,7 @@ where
     let provider = inner.dispatcher.lock().provider_of(uri);
     let provider = provider.map(ProviderKind::as_str);
     let (resumed, forked) = (resume.is_some(), fork.is_some());
-    let outcome = attach_quietly(inner, uri, account, resume, fork, reading).await;
+    let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
     let elapsed_ms = began.elapsed().as_millis();
     match &outcome {
         Ok((record, _)) => tracing::info!(
@@ -3306,6 +3306,7 @@ async fn attach_quietly<S, P, A, M>(
     resume: Option<String>,
     fork: Option<ForkPoint>,
     reading: bool,
+    has_slot: bool,
 ) -> Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>
 where
     S: SessionStore + 'static,

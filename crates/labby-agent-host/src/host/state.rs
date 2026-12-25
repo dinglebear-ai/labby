@@ -2907,13 +2907,15 @@ impl Core {
                             if set.kind != ahp_types::state::PendingMessageKind::Steering));
                 // A person who stopped a turn of theirs did not stop the run
                 // whose message waits behind it.
-                let run_waits = matches!(
-                    action,
-                    StateAction::ChatTurnCancelled(_) | StateAction::ChatError(_)
-                ) && self.session_of(channel).is_some_and(|session| {
-                    self.default_chat(&session).as_deref() == Some(channel)
-                        && self.is_queued(&session)
-                });
+                let run_waits = !self.ending
+                    && matches!(
+                        action,
+                        StateAction::ChatTurnCancelled(_) | StateAction::ChatError(_)
+                    )
+                    && self.session_of(channel).is_some_and(|session| {
+                        self.default_chat(&session).as_deref() == Some(channel)
+                            && self.is_queued(&session)
+                    });
                 if run_waits && let Some(chat) = self.chats.get_mut(channel) {
                     chat.held = false;
                 }

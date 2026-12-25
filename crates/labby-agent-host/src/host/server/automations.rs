@@ -568,6 +568,10 @@ async fn start<S, P, A, M>(
     if let Some(event) = &event {
         message.text = event.told(&message.text);
     }
+    if inner.dispatcher.lock().is_ending() {
+        // Stored as started, it would have failed after the restart.
+        return;
+    }
     // Stored first: after a stop from here on, it counts as started.
     if let Err(error) = automations.store.put_run(&run).await {
         automations.waits(

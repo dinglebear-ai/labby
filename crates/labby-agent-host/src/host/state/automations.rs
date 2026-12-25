@@ -336,6 +336,8 @@ impl Core {
         let queued = chat.state.queued_messages.iter().flatten().next();
         if self.automations.waiting.contains_key(uri)
             || entry.state.lifecycle != SessionLifecycle::Ready
+            || entry.deleting
+            || entry.rewinding
             || chat.state.active_turn.is_some()
             || queued.is_some()
         {
@@ -345,6 +347,11 @@ impl Core {
             session: uri.clone(),
             running: entry.attached,
         }
+    }
+
+    /// Whether Labby is stopping, so that what waits is for its next start.
+    pub(in crate::host) const fn is_ending(&self) -> bool {
+        self.ending
     }
 
     /// Whether another agent can start, `starting` being about to. Triggers
@@ -771,6 +778,12 @@ impl Core {
             StateAction::ChatPendingMessageSet(set)
                 if set.kind == ahp_types::state::PendingMessageKind::Steering =>
             {
+                if let Some(waits) = self.automations.waiting.get_mut(&session) {
+                    waits.joined = true;
+                }
+                return;
+            }
+            StateAction::ChatInputCompleted(_) if source == Source::Client => {
                 if let Some(waits) = self.automations.waiting.get_mut(&session) {
                     waits.joined = true;
                 }

@@ -215,7 +215,8 @@ impl Core {
             mcp_servers: session.extras.mcp_servers.clone(),
             stopped_mcp_servers: session.extras.stopped_mcp_servers.clone(),
             system_prompt: session.extras.system_prompt.clone(),
-            read_only: session.extras.read_only,
+            // It can hold what the other chat read.
+            read_only: session.extras.read_only || agent.extras.read_only,
             ..SessionExtras::default()
         };
         if provider == agent.provider {
@@ -238,7 +239,6 @@ impl Core {
                 extras.agent_options = copied.extras.agent_options;
                 extras.approve_mcp_servers = copied.extras.approve_mcp_servers;
                 extras.context = copied.extras.context;
-                extras.read_only |= copied.extras.read_only;
                 extras.instructions_delivered = copied.extras.instructions_delivered;
                 config = copied.extras.settings;
                 fork = Some(copied.point);
