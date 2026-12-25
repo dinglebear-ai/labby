@@ -1108,7 +1108,7 @@ test('a changed snippet draft asks before it is discarded, in the builder and in
 
     await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
     await click('Edit')
-    await escape()
+    await click('Cancel')
     assert.equal(dialogs(), 0)
     await click('Edit')
     await act(async () => { reactChange(field<HTMLTextAreaElement>('snippet-edit-body'), 'async () => 1') })
@@ -1117,4 +1117,95 @@ test('a changed snippet draft asks before it is discarded, in the builder and in
     await click('Discard changes')
     assert.equal(dialogs(), 0)
   } finally { await unmount() }
+})
+
+const draftSnippet = async () => {
+  const { generateWorkflowCode } = await import('./workflow-model')
+  const steps = [{ id: 'read', tool: 'host::read', mapping: {}, dependsOn: [] }]
+  return {
+    name: 'flow', description: 'Flow', tags: [], inputs: {}, source: 'user', path: '/flow.md', shadowed: false, content_digest: 'flow',
+    body: `---\nname: flow\ndescription: Flow\n---\n\n\`\`\`js\n${generateWorkflowCode({ version: 1, steps })}\n\`\`\``,
+  }
+}
+const pressEscape = async () => act(async () => {
+  (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+})
+const press = async (name: string) => act(async () => { buttonNamed(name).click(); await new Promise((resolve) => setTimeout(resolve, 10)) })
+const draftDialogs = () => document.querySelectorAll('[role="dialog"]').length
+const discardQuestion = () => document.querySelector('[role="alertdialog"]')
+
+test('unfinished text in a workflow step asks before it is discarded, and an opened workflow does not', async () => {
+  const snippet = await draftSnippet()
+  const view = await remediationPage((async (url, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (String(url).includes('/tools/describe')) return jsonResponse({ path: 'host.read', id: 'host::read', namespace: 'host', name: 'read', description: 'Read', helper: 'host.read', signature: '()', tags: [], input_schema: { type: 'object', oneOf: [] } })
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    return jsonResponse({ receipts: [] })
+  }) as typeof fetch)
+  const field = (id: string) => document.body.querySelector<HTMLInputElement>(`#${id}`)!
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await waitFor(() => assert.ok(field('tool-mapping-0')))
+    await pressEscape()
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(draftDialogs(), 0, 'loading the tool schema is not a change')
+
+    for (const [id, value] of [['tool-mapping-0', '{'], ['step-name-0', 'renamed'], ['dependencies-read', 'other']] as const) {
+      await press('Edit workflow')
+      await waitFor(() => assert.ok(field('tool-mapping-0')))
+      await act(async () => reactChange(field(id), value))
+      await pressEscape()
+      assert.ok(discardQuestion(), id)
+      await press('Keep editing')
+      assert.equal(field(id).value, value)
+      await pressEscape()
+      await press('Discard changes')
+      assert.equal(draftDialogs(), 0)
+      await press('New snippet')
+      await pressEscape()
+      assert.equal(draftDialogs(), 0, 'the discarded text does not count in the next draft')
+    }
+  } finally { await view.unmount() }
+})
+
+for (const kind of ['new', 'edited'] as const) test(`the save of a ${kind} snippet is waited for and takes no more typing`, async () => {
+  const snippet = await draftSnippet()
+  let finish: () => void = () => {}
+  const commit = new Promise<void>((resolve) => { finish = resolve })
+  let writes = 0
+  const view = await remediationPage((async (_url, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    if (action === 'snippets.create') { writes += 1; await commit; return jsonResponse(snippet) }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    if (kind === 'new') {
+      await press('New snippet')
+      const custom = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!
+      await act(async () => custom.click())
+      await press('Use this pattern')
+      await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'flow'))
+      await press('Review code')
+      await press('Validate and save')
+    } else {
+      await press('Edit')
+      await act(async () => reactChange(document.body.querySelector<HTMLTextAreaElement>('#snippet-edit-body')!, 'async () => 1'))
+      await press('Validate and save')
+    }
+    await waitFor(() => assert.equal(writes, 1))
+    await pressEscape()
+    assert.equal(draftDialogs(), 1)
+    assert.equal(discardQuestion() === null, true)
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    assert.equal([...dialog.querySelectorAll('button')].some((button) => button.textContent === 'Close'), false)
+    assert.deepEqual([...dialog.querySelectorAll<HTMLInputElement>('input, textarea')].map((control) => control.disabled).filter((disabled) => !disabled), [])
+    await act(async () => { finish() })
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+  } finally { finish(); await view.unmount() }
 })

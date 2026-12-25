@@ -14,6 +14,8 @@ Each selected snippet has owner-scoped persisted run history. History is paginat
 
 The interface uses Aurora controls and responsive wrapping. History lists use buttons with explicit selection state; typed fields have labels and required markers; load/error/empty states are text that assistive technology can read. The builder lists its three steps and marks the current one, its source editor is named "Snippet source", and errors in the builder and edit dialogs are announced when they appear. Starting from code ignores tool parameters left unfinished in the guided steps. Advanced JSON remains available for schemas the form cannot fully express.
 
+Escape, Cancel, the close button and an outside click ask before they discard a changed draft in the builder or the edit dialog, including step text that is not in the plan yet. A save in progress is waited for: the dialog stays open and takes no edits until the result arrives.
+
 Browser mock previews serve an isolated, task-owned copy of the static export. Later production builds cannot replace the served mock assets. The intentional build-skew test publishes a fresh snapshot into that preview directory. Compilation phases remain sequential because Next.js builds share `.next` and `out`.
 
 ## Named workflows and execution review
