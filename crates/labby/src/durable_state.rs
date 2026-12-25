@@ -971,9 +971,8 @@ impl AuthFiles {
         }
         let mut read = || -> Result<()> {
             // The error names the line, never what the file holds.
-            let describe = |error| {
-                anyhow::anyhow!(labby_runtime::dotenv::describe_file_error(path, &error))
-            };
+            let describe =
+                |error| anyhow::anyhow!(labby_runtime::dotenv::describe_file_error(path, &error));
             for item in dotenvy::from_path_iter(path).map_err(describe)? {
                 let (key, value) = item.map_err(describe)?;
                 match key.as_str() {

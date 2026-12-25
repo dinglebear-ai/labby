@@ -2683,7 +2683,11 @@ mod tests {
                     .await
                     .expect("a response");
                 let seen = seen_requests(&seen);
-                assert_eq!(seen.len(), 1, "{arguments:?} did not reach it: {response:?}");
+                assert_eq!(
+                    seen.len(),
+                    1,
+                    "{arguments:?} did not reach it: {response:?}"
+                );
                 assert_eq!(seen[0].arguments.as_ref(), Some(&arguments));
             }
         }

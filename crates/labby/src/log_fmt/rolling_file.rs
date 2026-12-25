@@ -308,7 +308,9 @@ mod tests {
         let path = |dir: &tempfile::TempDir| dir.path().join(log_name(christmas(), 0));
 
         let created = tempfile::tempdir().unwrap();
-        log_in(created.path(), christmas).write_all(b"line\n").unwrap();
+        log_in(created.path(), christmas)
+            .write_all(b"line\n")
+            .unwrap();
         assert_eq!(mode(&path(&created)), 0o600);
 
         let kept = tempfile::tempdir().unwrap();

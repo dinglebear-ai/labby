@@ -1656,9 +1656,13 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
-                if let Some(refusal) =
-                    self.mistyped_envelope_refusal(&context, &service, synthetic_action, &args, start)
-                {
+                if let Some(refusal) = self.mistyped_envelope_refusal(
+                    &context,
+                    &service,
+                    synthetic_action,
+                    &args,
+                    start,
+                ) {
                     return Ok(refusal.into());
                 }
                 let result = match synthetic_action {
@@ -1760,9 +1764,13 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
-                if let Some(refusal) =
-                    self.mistyped_envelope_refusal(&context, &service, synthetic_action, &args, start)
-                {
+                if let Some(refusal) = self.mistyped_envelope_refusal(
+                    &context,
+                    &service,
+                    synthetic_action,
+                    &args,
+                    start,
+                ) {
                     return Ok(refusal.into());
                 }
                 let setup_action = match synthetic_action {

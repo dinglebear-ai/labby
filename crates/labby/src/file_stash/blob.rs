@@ -843,8 +843,8 @@ impl AsyncRead for OpenedBlob {
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
         let release = &this.admission.0;
-        let expired = release.cancel.is_cancelled()
-            || this.cancellation_wait.as_mut().poll(cx).is_ready();
+        let expired =
+            release.cancel.is_cancelled() || this.cancellation_wait.as_mut().poll(cx).is_ready();
         let mut held = release.lock();
         let Some(held) = held.as_mut().filter(|_| !expired) else {
             return Poll::Ready(Err(std::io::Error::new(

@@ -5829,13 +5829,7 @@ mod tests {
 
         let state = AppState::new().with_web_assets_dir(dir.path().to_path_buf());
         let app = build_router_with_bearer(state, None, None);
-        for route in [
-            "/gateways/",
-            "/browsers",
-            "/browsers/",
-            "/stash",
-            "/stash/",
-        ] {
+        for route in ["/gateways/", "/browsers", "/browsers/", "/stash", "/stash/"] {
             let response = app
                 .clone()
                 .oneshot(

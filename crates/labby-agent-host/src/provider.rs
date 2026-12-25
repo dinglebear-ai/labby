@@ -508,6 +508,8 @@ impl AcpProviderRuntime {
     /// Offer ACP v2 to the agents that start from now on, or stop doing so.
     pub fn offer_acp_v2(&self, offer: bool) {
         self.acp_v2.store(offer, Ordering::Relaxed);
+    }
+
     /// Have `accounts` clear what an agent leaves of an account that was
     /// removed while it ran.
     #[must_use]

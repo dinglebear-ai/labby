@@ -358,13 +358,12 @@ mod tests {
             (serde_json::json!([]), true),
             (serde_json::json!({"action": "gateway.list"}), false),
         ] {
-            let call =
-                super::CallToolRequestParams::new("gateway").with_arguments(serde_json::Map::from_iter(
-                    [
-                        ("action".to_owned(), serde_json::json!("schema")),
-                        ("params".to_owned(), params.clone()),
-                    ],
-                ));
+            let call = super::CallToolRequestParams::new("gateway").with_arguments(
+                serde_json::Map::from_iter([
+                    ("action".to_owned(), serde_json::json!("schema")),
+                    ("params".to_owned(), params.clone()),
+                ]),
+            );
             let response = super::CanonicalNativeProvider
                 .call(guard.token(), call, false)
                 .await

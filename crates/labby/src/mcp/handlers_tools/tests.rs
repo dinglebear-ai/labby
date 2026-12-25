@@ -805,15 +805,13 @@ async fn mistyped_params_do_not_change_the_answer_about_an_unreachable_service()
         );
         let mut answers = Vec::new();
         for params in [serde_json::json!({}), serde_json::json!("{}")] {
-            let result = Box::pin(
-                running.service().call_tool_impl(
-                    CallToolRequestParams::new(tool).with_arguments(envelope_arguments(
-                        serde_json::json!("server_logs.query"),
-                        Some(params),
-                    )),
-                    scoped_context(running.peer().clone(), &scopes),
-                ),
-            )
+            let result = Box::pin(running.service().call_tool_impl(
+                CallToolRequestParams::new(tool).with_arguments(envelope_arguments(
+                    serde_json::json!("server_logs.query"),
+                    Some(params),
+                )),
+                scoped_context(running.peer().clone(), &scopes),
+            ))
             .await
             .expect("call tool result");
             assert!(result.is_error.unwrap_or(false), "{label}");
