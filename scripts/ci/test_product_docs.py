@@ -403,7 +403,8 @@ class ProductDocsSnippetExampleTests(unittest.TestCase):
     GUIDE = "docs/snippets/README.md"
     TABLE = (
         "\n## Built-in Snippet Upstreams\n\n| Snippet | Upstream namespaces |\n| --- | --- |\n"
-        "| [pulse](pulse.md) | `time`, `log-store` |\n| [hosts](hosts.md) | `shell`, twice |\n\n## Next\n"
+        "| [pulse](pulse.md) | `time`, `log-store` |\n| [hosts](hosts.md) | `shell`, twice |\n\n"
+        "## Next\n\n| [other](other.md) | `not-an-upstream` |\n"
     )
     ADD = "```bash\nlabby snippet add hello --code 'async () => 1'\n```\n"
 
