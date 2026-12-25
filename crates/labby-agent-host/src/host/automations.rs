@@ -8,6 +8,7 @@
 pub(super) mod cron;
 #[cfg(test)]
 mod tests;
+pub(crate) mod webhook;
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
