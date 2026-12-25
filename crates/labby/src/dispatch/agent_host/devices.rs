@@ -39,10 +39,12 @@ const SETUP: &str = include_str!("../../../../../scripts/device-setup.sh");
 const INSTALL_LIMIT: Duration = Duration::from_secs(20 * 60);
 const REMOVE_LIMIT: Duration = Duration::from_secs(3 * 60);
 const QUESTION_LIMIT: Duration = Duration::from_secs(30);
-/// A sign-in waits up to 20 seconds for its owner to approve.
-const CALL_LIMIT: Duration = Duration::from_secs(60);
-/// How long a device counts as online after it answered.
-const ONLINE_FOR: Duration = Duration::from_secs(15);
+/// Longer than a device waits for Claude to take a sign-in code.
+const CALL_LIMIT: Duration = Duration::from_secs(90);
+/// How old an answer gets before `list` asks the device again, and before it
+/// says nothing any more.
+const ASK_AGAIN: Duration = Duration::from_secs(15);
+const ONLINE_FOR: Duration = Duration::from_secs(60);
 const MAX_ANSWER: usize = 4 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +108,8 @@ impl Device {
             view["version"] = json!(place.version);
         }
         if self.state == State::Ready
-            && let Some((_, online)) = self.live.online
+            && let Some((at, online)) = self.live.online
+            && at.elapsed() <= ONLINE_FOR
         {
             view["online"] = json!(online);
         }
@@ -164,13 +167,16 @@ impl Devices {
             Err(error) => return Err(error),
         };
         for device in &mut devices {
-            if matches!(device.state, State::Installing | State::Removing) {
-                device.state = State::Failed;
-                device.error = Some(Failure {
-                    kind: "device_interrupted".to_string(),
-                    message: "Labby restarted before it was done: try again".to_string(),
-                });
-            }
+            let again = match device.state {
+                State::Installing => "add",
+                State::Removing => "remove",
+                State::Ready | State::Failed => continue,
+            };
+            device.state = State::Failed;
+            device.error = Some(Failure {
+                kind: "device_interrupted".to_string(),
+                message: format!("Labby restarted before it was done: {again} the device again"),
+            });
         }
         Ok(Self {
             file,
@@ -453,7 +459,7 @@ impl Devices {
             let stale = device
                 .live
                 .online
-                .is_none_or(|(at, _)| at.elapsed() > ONLINE_FOR);
+                .is_none_or(|(at, _)| at.elapsed() > ASK_AGAIN);
             if device.state == State::Ready && stale && !device.live.checking {
                 device.live.checking = true;
                 let (this, device) = (self.clone(), device.clone());
@@ -756,7 +762,9 @@ fn check_free(
                 existing_id: name.to_string(),
             })
         }
-        Some(device) if device.ssh != host => Err(in_use(name, "another device")),
+        Some(device) if device.state == State::Ready || device.ssh != host => {
+            Err(in_use(name, "a device of yours"))
+        }
         _ => Ok(()),
     }
 }

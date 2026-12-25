@@ -141,7 +141,9 @@ impl IntoResponse for ApiError {
             | "device_unreachable"
             | "agent_host_peer_refused"
             | "agent_host_peer_unreachable" => StatusCode::BAD_GATEWAY,
-            "device_host_key_changed" | "device_host_key_unknown" | "conflict"
+            "device_host_key_changed"
+            | "device_host_key_unknown"
+            | "conflict"
             | "preview_stale"
             | "preview_unavailable"
             | "stale_document"
