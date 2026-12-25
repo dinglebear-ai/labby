@@ -11,7 +11,7 @@ use super::lifecycle::{
 };
 use super::local_io::{
     SnapshotFile, blocks_safe_export, ensure_export_destination, load_revision_files,
-    materialize_tree, revision_dir, snapshot_local_path, sync_directory,
+    materialize_tree, revision_dir, snapshot_local_path, snapshot_store_path, sync_directory,
 };
 use super::model::{
     ArtifactComponent, ArtifactDescriptor, ArtifactLineage, ArtifactPublication, ArtifactRecord,
@@ -451,7 +451,7 @@ impl ArtifactStore {
         let mut record = self.get(artifact_id)?;
         let base_revision_id = record.current_revision_id.clone();
         let workspace = self.workspace_path(artifact_id)?;
-        let snapshot = snapshot_local_path(&workspace)?;
+        let snapshot = snapshot_store_path(&workspace)?;
         if snapshot.len() > MAX_COMPONENTS {
             return Err(ArtifactError::LimitExceeded {
                 what: "component_count",
