@@ -582,3 +582,32 @@ async fn a_reconnect_brings_back_what_was_missed() {
     alice.dispatch(T1, 2, input("echo ba''ck\r")).await;
     shows(&mut alice, T1, "back").await;
 }
+
+/// A session's other chats hold terminals like its first, also after they moved.
+#[tokio::test]
+async fn a_terminal_goes_where_its_chat_goes() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let (s1, s2, two) = ("ahp-session:/s1", "ahp-session:/s2", "ahp-chat:/two");
+    ready_session(&mut alice, s1).await;
+    ready_session(&mut alice, s2).await;
+    let added = alice
+        .call("createChat", json!({"channel": s1, "chat": two}))
+        .await;
+    assert!(added.get("error").is_none(), "{added}");
+    open(&mut alice, T1, by_chat(s1, two)).await;
+    let to = json!({"kind": "session", "session": s2});
+    let moved = alice
+        .call("moveChat", json!({"channel": two, "destination": to}))
+        .await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    let claimed = alice.wait(|m| action_of(m, "terminal/claimed")).await;
+    assert_eq!(claimed["params"]["action"]["claim"], by_chat(s2, two));
+    alice.call("disposeSession", json!({"channel": s1})).await;
+    alice.dispatch(T1, 1, input("echo sti''ll\r")).await;
+    shows(&mut alice, T1, "still").await;
+    alice.call("disposeChat", json!({"channel": two})).await;
+    let gone = alice.call("subscribe", json!({"channel": T1})).await;
+    assert!(gone.get("error").is_some(), "{gone}");
+}

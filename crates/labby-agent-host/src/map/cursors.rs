@@ -135,13 +135,19 @@ impl Cursors {
                 }
                 if let Some((turn_id, side)) = &cursor.place {
                     entry["turnId"] = json!(turn_id);
-                    // The last turn a cut here keeps. The caller fills in the
-                    // one above.
-                    if cursor.child.is_none() && (cursor.takes("rewind") || cursor.takes("fork")) {
-                        match side {
-                            Side::Before => entry["truncate"] = json!({}),
-                            Side::After => entry["truncate"] = json!({"turnId": turn_id}),
-                            Side::Inside => {}
+                    // The last turn a cut or a copy here keeps. The caller
+                    // fills in the one above.
+                    let kept = match side {
+                        Side::Before => Some(json!({})),
+                        Side::After => Some(json!({"turnId": turn_id})),
+                        Side::Inside => None,
+                    };
+                    if let Some(kept) = kept.filter(|_| cursor.child.is_none()) {
+                        if cursor.takes("fork") {
+                            entry["fork"] = kept.clone();
+                        }
+                        if cursor.takes("rewind") || cursor.takes("fork") {
+                            entry["truncate"] = kept;
                         }
                     }
                 }
@@ -356,12 +362,18 @@ impl AcpMapper {
                 None => {
                     entry.remove("turnId");
                     entry.remove("truncate");
+                    entry.remove("fork");
                 }
-                // The `chat/truncated` that goes back there, without its type.
-                Some(Some(above)) if entry.get("truncate") == Some(&json!({})) => {
-                    entry.insert("truncate".to_owned(), json!({"turnId": above}));
+                // `truncate` is the `chat/truncated` that goes back there,
+                // without its type, and `fork` says which turn a copy ends at.
+                Some(Some(above)) => {
+                    for key in ["truncate", "fork"] {
+                        if entry.get(key) == Some(&json!({})) {
+                            entry.insert(key.to_owned(), json!({"turnId": above}));
+                        }
+                    }
                 }
-                Some(_) => {}
+                Some(None) => {}
             }
         }
         let mut cuts = Cuts::new();

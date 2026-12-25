@@ -715,6 +715,10 @@ async fn a_sessions_own_folder_is_open_to_its_owner_only() {
     if snapshot["result"]["snapshot"]["state"]["lifecycle"] != "ready" {
         desk.alice.wait(|m| action_of(m, "session/ready")).await;
     }
+    // Another chat there opens no second way in.
+    let chat = json!({"channel": "ahp-session:/s2", "chat": "ahp-chat:/two"});
+    let added = desk.alice.call("createChat", chat).await;
+    assert!(added.get("error").is_none(), "{added}");
     let note = desk.uri(&format!("{own}/note"));
     let write = json!({"uri": note, "data": "n", "encoding": "utf-8"});
     desk.ok("resourceWrite", write.clone()).await;
