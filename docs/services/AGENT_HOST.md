@@ -555,8 +555,10 @@ empty folders, symbolic links and special files; `skipped_files` in the answer c
 and special files.
 
 The session must be at rest: no turn, question or queued message, and not open in another
-Claude Code. One with [several chats](#several-chats-in-a-session) cannot move yet: move a chat
-into a session of its own first, or close it. It stops first, and a message sent to it during the move waits. Its history is
+Claude Code. [Its other chats](#several-chats-in-a-session) move with it, all of them or none, so
+that holds for each. A chat that runs in one of the session's folders gets the folder that one
+becomes. `account_id` is for the chats of the session's own agent; those of another agent get your
+default account there. It stops first, and a message sent to it during the move waits. Its history is
 then copied and checked, the first Labby gives it up, and only then can the other start it, so
 two agents never go on with one session. If anything fails before it is given up, the session
 goes on where it was. If something fails after that, the error is
@@ -576,6 +578,11 @@ id; its settings and MCP servers are then to be set again. Not moved are the app
 tools (`approveMcpServers`), which was for the first Labby's, the undo copies Claude Code keeps for `/rewind`, the
 separate threads of Codex subagents, sessions of custom agents, and secrets the MCP servers
 read from the first machine's environment.
+
+In the web UI, the arrows at the top of an open Phoenix chat move it to another machine.
+`agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
+`unfinished`), `step` (`stopping`, `copying` or `finishing`), `copied_bytes` and `total_bytes`. The
+list is in memory: after a restart of Labby, ask for an unfinished move again by its session id.
 
 A client that is connected to both hosts can go through the same steps itself, with the
 `_labby/move/` requests that `labby_agent_host`'s `host::moving` describes.

@@ -7,10 +7,14 @@
 //! has the link can do this, in either direction.
 
 use futures::{SinkExt as _, StreamExt as _};
+use labby_agent_host::OwnerId;
 use labby_agent_host::host::{Connection, MOVE_PART_BYTES};
 use labby_gateway::upstream::agent_host_peer::open_peer;
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -24,8 +28,178 @@ use crate::dispatch::helpers::{optional_str, require_str};
 const ANSWER: Duration = Duration::from_secs(300);
 /// JSON-RPC's code for a method the other side does not have.
 const METHOD_NOT_FOUND: i64 = -32601;
+/// The kind of error of a session that is on neither Labby.
+const UNFINISHED: &str = "agent_host_move_unfinished";
 /// AHP's code for a refusal, after which nothing has changed.
 const CONFLICT: i64 = -32011;
+
+/// How long a move that is over stays in the list.
+const SHOWN: Duration = Duration::from_secs(600);
+
+/// The moves of this process, by owner and session URI. A page shows them, and
+/// finds there what became of a move whose answer it lost.
+static MOVES: LazyLock<Mutex<HashMap<(OwnerId, String), Shown>>> = LazyLock::new(Mutex::default);
+
+struct Shown {
+    changed: Instant,
+    about: About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Moving,
+    Done,
+    /// It is where it was.
+    Failed,
+    /// It is on neither Labby, until the same move is asked for again.
+    Unfinished,
+}
+
+/// What a client sees of a move.
+#[derive(Debug, Clone, Serialize)]
+struct About {
+    session: String,
+    title: Option<String>,
+    /// The link or device at the other end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+    state: State,
+    /// What it does while it moves: `stopping`, `copying` or `finishing`.
+    step: &'static str,
+    copied_bytes: u64,
+    total_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Value>,
+}
+
+fn moves() -> MutexGuard<'static, HashMap<(OwnerId, String), Shown>> {
+    MOVES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// OWNER's moves that are under way, unfinished, or were over a while ago.
+pub(super) fn list(owner: &OwnerId) -> Value {
+    let mut moves = moves();
+    moves.retain(|_, shown| {
+        matches!(shown.about.state, State::Moving | State::Unfinished)
+            || shown.changed.elapsed() < SHOWN
+    });
+    let mut own: Vec<_> = moves.iter().filter(|((of, _), _)| of == owner).collect();
+    own.sort_by_key(|(_, shown)| std::cmp::Reverse(shown.changed));
+    own.into_iter()
+        .map(|(_, shown)| json!(shown.about))
+        .collect()
+}
+
+/// Keeps the list up to date about one move.
+struct Progress {
+    key: (OwnerId, String),
+    began: Instant,
+    /// An earlier try had the session given up.
+    was_unfinished: bool,
+}
+
+impl Progress {
+    fn start(owner: &OwnerId, uri: &str, name: &str, leaves: bool) -> Result<Self, ToolError> {
+        let key = (owner.clone(), uri.to_owned());
+        let mut moves = moves();
+        let before = moves.get(&key);
+        if before.is_some_and(|shown| shown.about.state == State::Moving) {
+            return Err(ToolError::Conflict {
+                message: "the session is already being moved".into(),
+                existing_id: uri.to_owned(),
+            });
+        }
+        let unfinished = before.filter(|shown| shown.about.state == State::Unfinished);
+        let about = About {
+            session: uri.to_owned(),
+            title: unfinished.and_then(|shown| shown.about.title.clone()),
+            to: leaves.then(|| name.to_owned()),
+            from: (!leaves).then(|| name.to_owned()),
+            state: State::Moving,
+            step: "stopping",
+            copied_bytes: 0,
+            total_bytes: 0,
+            error: None,
+        };
+        let was_unfinished = unfinished.is_some();
+        let changed = Instant::now();
+        moves.insert(key.clone(), Shown { changed, about });
+        Ok(Self {
+            key,
+            began: changed,
+            was_unfinished,
+        })
+    }
+
+    fn tell(&self, change: impl FnOnce(&mut About)) {
+        if let Some(shown) = moves().get_mut(&self.key) {
+            shown.changed = Instant::now();
+            change(&mut shown.about);
+        }
+    }
+
+    fn end(self, outcome: &Result<Value, ToolError>) {
+        let state = match outcome {
+            Ok(_) => State::Done,
+            Err(error) if error.kind() == UNFINISHED || self.was_unfinished => State::Unfinished,
+            Err(_) => State::Failed,
+        };
+        let mut bytes = 0;
+        self.tell(|about| {
+            about.state = state;
+            bytes = about.copied_bytes;
+            about.error = outcome
+                .as_ref()
+                .err()
+                .map(|error| json!({"kind": error.kind(), "message": error.user_message()}));
+        });
+        let (session, elapsed_ms) = (&self.key.1, self.began.elapsed().as_millis());
+        match outcome {
+            Ok(_) => tracing::info!(
+                service = "agent_host",
+                action = "sessions.move",
+                session,
+                bytes,
+                elapsed_ms,
+                "a session moved"
+            ),
+            Err(error) => tracing::warn!(
+                service = "agent_host",
+                action = "sessions.move",
+                session,
+                bytes,
+                elapsed_ms,
+                state = ?state,
+                kind = error.kind(),
+                "a session did not move"
+            ),
+        }
+    }
+}
+
+impl Drop for Progress {
+    /// It stopped without an end: the caller hung up before it began, or it
+    /// panicked.
+    fn drop(&mut self) {
+        let begun = self.was_unfinished;
+        self.tell(|about| {
+            if about.state == State::Moving {
+                about.state = if begun || about.step == "finishing" {
+                    State::Unfinished
+                } else {
+                    State::Failed
+                };
+                about.error = Some(json!({
+                    "kind": "internal_error",
+                    "message": "the move stopped before its end; ask for it again",
+                }));
+            }
+        });
+    }
+}
 
 /// Move the session that PARAMS name.
 pub(super) async fn move_session(
@@ -63,19 +237,32 @@ pub(super) async fn move_session(
         .host
         .clone()
         .ok_or_else(|| super::unavailable("it did not start"))?;
-    let other = other(context, &name).await?;
+    let progress = Progress::start(&context.owner, &uri, &name, leaves)?;
+    let other = match other(context, &name).await {
+        Ok(other) => other,
+        Err(error) => {
+            let outcome = Err(error);
+            progress.end(&outcome);
+            return outcome;
+        }
+    };
     let here = Ends::from(connect(context.owner.clone(), context.actor.clone()));
     // On a task of its own: a client that hangs up must not stop the move
     // halfway.
     let moving = tokio::spawn(async move {
-        let mut here = Side::open("this Labby", here).await?;
-        let mut there = Side::open(&format!("the Labby `{name}`"), other).await?;
-        let (from, to) = if leaves {
-            (&mut here, &mut there)
-        } else {
-            (&mut there, &mut here)
-        };
-        carry(&uri, wanted, from, to).await
+        let outcome = async {
+            let mut here = Side::open("this Labby", here).await?;
+            let mut there = Side::open(&format!("the Labby `{name}`"), other).await?;
+            let (from, to) = if leaves {
+                (&mut here, &mut there)
+            } else {
+                (&mut there, &mut here)
+            };
+            carry(&uri, wanted, from, to, &progress).await
+        }
+        .await;
+        progress.end(&outcome);
+        outcome
     });
     moving.await.map_err(|_| ToolError::Sdk {
         sdk_kind: "internal_error".into(),
@@ -89,10 +276,12 @@ async fn carry(
     wanted: Value,
     from: &mut Side,
     to: &mut Side,
+    progress: &Progress,
 ) -> Result<Value, ToolError> {
     let offer = from.ask(uri, "offer", json!({})).await?;
     if let Some(id) = offer["committed"].as_str() {
         // An earlier move gave the session up and got no further.
+        progress.tell(|about| about.step = "finishing");
         let mut finish = json!({"move": id, "agentSession": offer["agentSession"]});
         if let Some(account) = wanted.get("account") {
             finish["account"] = account.clone();
@@ -103,7 +292,7 @@ async fn carry(
         return Ok(json!({"session": uri, "resumed_move": true}));
     }
     let id = offer["manifest"]["move"].clone();
-    let copied = copy(uri, &offer, wanted, from, to).await;
+    let copied = copy(uri, &offer, wanted, from, to, progress).await;
     let folders = match copied {
         Ok(folders) => folders,
         Err(error) => {
@@ -115,6 +304,7 @@ async fn carry(
             return Err(error);
         }
     };
+    progress.tell(|about| about.step = "finishing");
     if let Err(error) = from.ask(uri, "commit", json!({"move": id})).await {
         // A refusal means that the session stays. After anything else it may be
         // given up, so the copy has to stay as well.
@@ -137,7 +327,7 @@ async fn carry(
 
 fn unfinished(error: &ToolError) -> ToolError {
     ToolError::Sdk {
-        sdk_kind: "agent_host_move_unfinished".into(),
+        sdk_kind: UNFINISHED.into(),
         message: format!(
             "one Labby gave the session up and the other did not say that it has it; ask for the same move again, with the same Labbys, to finish it ({})",
             error.user_message()
@@ -153,19 +343,22 @@ async fn copy(
     mut wanted: Value,
     from: &mut Side,
     to: &mut Side,
+    progress: &Progress,
 ) -> Result<Value, ToolError> {
     let manifest = &offer["manifest"];
+    let files = || manifest["files"].as_array().into_iter().flatten();
+    let size_of = |entry: &Value| entry["size"].as_u64().unwrap_or_default();
+    progress.tell(|about| {
+        about.step = "copying";
+        about.title = manifest["chats"][0]["title"].as_str().map(str::to_owned);
+        about.total_bytes = files().map(size_of).fold(0, u64::saturating_add);
+    });
     let id = &manifest["move"];
     wanted["manifest"] = manifest.clone();
     wanted["extras"] = offer["extras"].clone();
     let accepted = to.ask(uri, "receive", wanted).await?;
-    for (file, entry) in manifest["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        let size = entry["size"].as_u64().unwrap_or_default();
+    for (file, entry) in files().enumerate() {
+        let size = size_of(entry);
         let mut offset = 0;
         // Once also for an empty file, to make it.
         loop {
@@ -182,6 +375,8 @@ async fn copy(
                 json!({"move": id, "file": file, "offset": offset, "data": part["data"]}),
             )
             .await?;
+            let part = size.saturating_sub(offset).min(MOVE_PART_BYTES as u64);
+            progress.tell(|about| about.copied_bytes += part);
             offset += MOVE_PART_BYTES as u64;
             if offset >= size {
                 break;
@@ -409,6 +604,12 @@ mod tests {
         Side::open(name, Ends { inbound, outbound }).await.unwrap()
     }
 
+    /// Of a move that no other test has.
+    fn progress() -> Progress {
+        let owner = OwnerId::new(uuid::Uuid::new_v4().to_string());
+        Progress::start(&owner, "ahp-session:/s", "mac", true).unwrap()
+    }
+
     fn plain(step: &str) -> Option<Result<Value, i64>> {
         Some(Ok(match step {
             "offer" => json!({
@@ -431,7 +632,8 @@ mod tests {
         let respond = move |step: &str| if step == odd { answer() } else { plain(step) };
         let mut from = side("from", &log, respond).await;
         let mut to = side("to", &log, respond).await;
-        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to).await;
+        let progress = progress();
+        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
         let log = log.lock().unwrap();
         let after = log.iter().position(|step| step == "to check");
         (log[after.map_or(0, |at| at + 1)..].to_vec(), moved)
@@ -477,7 +679,72 @@ mod tests {
             _ => plain(step),
         })
         .await;
-        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to).await;
+        let progress = progress();
+        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
         assert_eq!(moved.unwrap_err().kind(), "agent_host_move_unfinished");
+    }
+
+    #[test]
+    fn a_move_is_listed_for_its_owner_until_it_is_finished() {
+        let (alice, eve) = (OwnerId::new("list-alice"), OwnerId::new("list-eve"));
+        let start = || Progress::start(&alice, "ahp-session:/s", "mac", true);
+        let state = || list(&alice)[0]["state"].clone();
+        let failed = |kind: &str| -> Result<Value, ToolError> {
+            Err(ToolError::Sdk {
+                sdk_kind: kind.into(),
+                message: "no".into(),
+            })
+        };
+        let first = start().unwrap();
+        assert_eq!(
+            (state(), list(&alice)[0]["to"].clone()),
+            (json!("moving"), json!("mac"))
+        );
+        assert_eq!(list(&eve), json!([]));
+        assert_eq!(start().err().unwrap().kind(), "conflict");
+        assert_eq!(state(), "moving", "the first one goes on");
+        first.end(&failed("conflict"));
+        assert_eq!(state(), "failed");
+        assert_eq!(list(&alice)[0]["error"]["message"], "no");
+        start().unwrap().end(&failed(UNFINISHED));
+        assert_eq!(state(), "unfinished");
+        // Another try that does not even reach the other side changes nothing.
+        start().unwrap().end(&failed("agent_host_peer_unreachable"));
+        assert_eq!(state(), "unfinished");
+        drop(start().unwrap());
+        assert_eq!(state(), "unfinished");
+        start().unwrap().end(&Ok(Value::Null));
+        assert_eq!(state(), "done");
+        assert!(list(&alice)[0].get("error").is_none());
+        // One that stops on its own does not look busy for ever.
+        drop(start().unwrap());
+        assert_eq!(state(), "failed");
+    }
+
+    #[tokio::test]
+    async fn what_is_copied_is_counted() {
+        let log = Log::default();
+        let respond = |step: &str| match step {
+            "offer" => Some(Ok(json!({
+                "manifest": {
+                    "move": "m", "chats": [{"agentSession": "a", "title": "Mine"}],
+                    "files": [{"size": 0}, {"size": MOVE_PART_BYTES + 5}],
+                },
+            }))),
+            step => plain(step),
+        };
+        let mut from = side("from", &log, respond).await;
+        let mut to = side("to", &log, respond).await;
+        let owner = OwnerId::new("counted");
+        let progress = Progress::start(&owner, "ahp-session:/s", "mac", false).unwrap();
+        let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
+        progress.end(&moved);
+        let shown = &list(&owner)[0];
+        assert_eq!(shown["total_bytes"], MOVE_PART_BYTES + 5);
+        assert_eq!(shown["copied_bytes"], shown["total_bytes"]);
+        assert_eq!(
+            (&shown["title"], &shown["from"]),
+            (&json!("Mine"), &json!("mac"))
+        );
     }
 }

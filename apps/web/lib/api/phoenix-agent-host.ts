@@ -3,6 +3,7 @@
 // subscriptions, the reducers that apply each action and dispatch. This file
 // only keeps one connection, mirrors the root, session and chat channels, and
 // answers the calls Phoenix's panel makes.
+import { listAgentSessionMoves, type AgentSessionMove } from './agent-moves-client.ts'
 import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
 import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
@@ -569,6 +570,11 @@ export class PhoenixAgentHost {
     })
   }
 
+  /** The caller's session moves that are not long over. */
+  moves(signal?: AbortSignal): Promise<AgentSessionMove[]> {
+    return listAgentSessionMoves(signal)
+  }
+
   async shutdown(): Promise<void> {
     const client = this.client
     this.client = undefined
@@ -589,7 +595,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'send' | 'steer' | 'interrupt' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'send' | 'steer' | 'interrupt' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
 let testHost: PhoenixHost | undefined

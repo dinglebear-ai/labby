@@ -133,6 +133,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.sessions.moves",
+        description: "List your session moves that this Labby has under way, that wait to be finished, or that ended in the last ten minutes, with how much is copied",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "SessionMove[]",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "help",
         description: "Show this action catalog",
         destructive: false,
@@ -632,6 +641,7 @@ pub async fn dispatch(
                 .map_err(tool_error)?,
         ),
         MOVE_SESSION => moves::move_session(context, &params).await,
+        "agent_host.sessions.moves" => Ok(moves::list(owner)),
         "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
         "agent_host.pools.create" => {
             let label = require_str(&params, "label")?;

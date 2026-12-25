@@ -36,6 +36,7 @@ export const phoenixTestHost: PhoenixHost = {
   offered: async () => [],
   configure: async () => undefined,
   onChange: () => () => undefined,
+  moves: async () => [],
 }
 
 export function installPhoenixTestHost(): void {

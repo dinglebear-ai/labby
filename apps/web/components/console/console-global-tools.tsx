@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
-import { ArrowDownUp, ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
+import { ArrowDownUp, ArrowRightLeft, ArrowUp, ArrowUpRight, Bot, File, Folder, MessageSquareText, MessagesSquare, Paperclip, Send, Settings, Square, Terminal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
@@ -15,6 +15,7 @@ import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeli
 import { PhoenixAgentPicker, useAgentChoices } from './phoenix-agent-settings'
 import { PhoenixAgentQuestion } from './phoenix-agent-question'
 import { PhoenixConversation } from './phoenix-conversation'
+import { PhoenixMoveMenu, usePhoenixMoves } from './phoenix-move'
 import { useOptionalConsoleShell } from './console-shell-context'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 
@@ -50,6 +51,7 @@ export function PhoenixAvailability() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [moveOpen, setMoveOpen] = useState(false)
   const [threadHistory, setThreadHistory] = useState<PhoenixSessionSummary[]>([])
   const agentHost = useMemo(() => phoenixAgentHost(String(identity ?? '')), [identity])
   const composerRef = useRef<HTMLFormElement>(null)
@@ -474,6 +476,14 @@ export function PhoenixAvailability() {
     setThreadMenuOpen(false)
   }
 
+  const moves = usePhoenixMoves(agentHost, open && session.status === 'authenticated' && status?.available === true, String(identity ?? ''), (moved, machine) => {
+    const name = threadHistory.find((thread) => thread.session_id === moved)?.title || 'The chat'
+    setThreadHistory((current) => current.filter((thread) => thread.session_id !== moved))
+    if (moved === sessionIdRef.current) startNewThread()
+    setMoveOpen(false)
+    setWorkflowNotice(machine ? `${name} now runs on ${machine}. Open it from there.` : `${name} now runs here.`)
+  })
+
   const commitTitle = async () => {
     const requestGeneration = requestGenerationRef.current
     const activeSessionId = sessionId
@@ -514,18 +524,20 @@ export function PhoenixAvailability() {
   ] : []
   const insertCompletion = (value: string) => setInput((current) => current.replace(/(?:\/|@)[\w./-]*$/, `${slashMatch ? '' : '@'}${value} `))
   if (!open) return null
-  return <aside ref={panelRef} tabIndex={-1} data-phoenix-panel aria-label="Phoenix session" className="orbit-glass phoenix-panel outline-none" onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); if (threadMenuOpen || settingsOpen || modelMenuOpen) { setThreadMenuOpen(false); setSettingsOpen(false); setModelMenuOpen(false) } else void closePanel() } }}>
+  return <aside ref={panelRef} tabIndex={-1} data-phoenix-panel aria-label="Phoenix session" className="orbit-glass phoenix-panel outline-none" onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); if (threadMenuOpen || settingsOpen || moveOpen || modelMenuOpen) { setThreadMenuOpen(false); setSettingsOpen(false); setMoveOpen(false); setModelMenuOpen(false) } else void closePanel() } }}>
     <header className="phoenix-head">
       <span className="orbit-icon-box phoenix-icon-box"><MessageSquareText aria-hidden/><span aria-label={available ? 'Phoenix available' : 'Phoenix unavailable'} data-available={available} className="phoenix-status-dot"/></span>
       <div className="min-w-0 flex-1">{editingTitle ? <input autoFocus aria-label="Conversation title" value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => void commitTitle()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setEditingTitle(false) } }} className="phoenix-title-input"/> : <h2 onClick={() => setEditingTitle(true)} title="Click to rename" className="phoenix-title">{title}</h2>}</div>
       {contextUsage !== undefined ? <span aria-label={contextLabel} title={contextLabel} className="phoenix-meta phoenix-ctx-meter"><span className="phoenix-ctx"><span style={{ width: `${contextUsage}%` }}/></span>{contextUsage}%</span> : null}
       <div className="phoenix-head-actions">
-        <button type="button" aria-expanded={threadMenuOpen} aria-label="Switch Phoenix thread" title="Threads" onClick={() => { setThreadMenuOpen(!threadMenuOpen); setSettingsOpen(false) }} className="orbit-icon-btn"><MessagesSquare size={15}/></button>
-        <button type="button" aria-expanded={settingsOpen} aria-label="Phoenix settings" title="Phoenix settings" onClick={() => { setSettingsOpen(!settingsOpen); setThreadMenuOpen(false) }} className="orbit-icon-btn"><Settings size={15}/></button>
+        <button type="button" aria-expanded={threadMenuOpen} aria-label="Switch Phoenix thread" title="Threads" onClick={() => { setThreadMenuOpen(!threadMenuOpen); setSettingsOpen(false); setMoveOpen(false) }} className="orbit-icon-btn"><MessagesSquare size={15}/></button>
+        {available && (sessionId || moves.open.length > 0) ? <button type="button" aria-expanded={moveOpen} aria-label={moves.open.some((move) => move.state === 'unfinished') ? 'Move chat, a move is not finished' : 'Move chat to another machine'} title="Move to another machine" data-unfinished={moves.open.some((move) => move.state === 'unfinished') || undefined} onClick={() => { setMoveOpen(!moveOpen); setThreadMenuOpen(false); setSettingsOpen(false) }} className="orbit-icon-btn"><ArrowRightLeft size={15}/></button> : null}
+        <button type="button" aria-expanded={settingsOpen} aria-label="Phoenix settings" title="Phoenix settings" onClick={() => { setSettingsOpen(!settingsOpen); setThreadMenuOpen(false); setMoveOpen(false) }} className="orbit-icon-btn"><Settings size={15}/></button>
         <Button data-visible-label variant="ghost" size="icon" className="size-11 min-w-11 sm:size-8 sm:min-w-8" aria-label="Close Phoenix panel" title="Close — ⌘J" onClick={() => void closePanel()}><X size={17}/></Button>
       </div>
     </header>
     {threadMenuOpen && <section aria-label="Phoenix threads" className="phoenix-menu"><div className="flex items-center justify-between px-2 py-1.5"><h3 className="text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Threads</h3><button type="button" onClick={startNewThread} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-bold text-aurora-accent-strong hover:bg-aurora-hover-bg"><span aria-hidden>+</span>New</button></div><div className="max-h-56 overflow-y-auto">{threadHistory.length === 0 ? <p className="px-2 py-5 text-center text-xs text-aurora-text-muted">No previous Phoenix threads</p> : threadHistory.map((thread) => <div key={thread.session_id} className="group/thread flex items-center rounded-lg hover:bg-aurora-hover-bg"><button type="button" aria-current={thread.session_id === sessionId ? 'true' : undefined} onClick={() => void switchThread(thread.session_id)} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left aria-[current=true]:bg-aurora-accent-pink/10"><span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-accent-pink/30 text-aurora-accent-pink"><PhoenixMark/></span><span className="min-w-0 flex-1 truncate text-xs font-semibold">{thread.title}</span></button><button type="button" aria-label={`Close ${thread.title}`} title="Close thread" disabled={sending && thread.session_id === sessionId} onClick={() => void closeThread(thread.session_id)} className="mr-1 grid size-7 place-items-center rounded-lg text-aurora-text-muted opacity-0 hover:bg-aurora-hover-bg hover:text-aurora-status-error group-hover/thread:opacity-100 focus-visible:opacity-100 disabled:opacity-30"><X size={13}/></button></div>)}</div></section>}
+    {moveOpen && available && (sessionId || moves.open.length > 0) ? <PhoenixMoveMenu key={sessionId ?? ''} session={sessionId} title={threadHistory.find((thread) => thread.session_id === sessionId)?.title || 'This chat'} working={sending || approvals.length > 0 || inputs.length > 0} moves={moves}/> : null}
     {settingsOpen && <section aria-label="Phoenix settings menu" className="phoenix-menu p-3"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Phoenix settings</h3><div className="space-y-2 text-xs"><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Runtime</span><strong>Labby agent host</strong></div><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Access</span><strong>Asks before tools</strong></div><label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Working folder on the host</span><Input aria-label="Working folder on the host" placeholder="/path/to/project" value={hostFolder} onChange={(event) => { setHostFolder(event.target.value); setAgentHostWorkingFolder(event.target.value) }}/></label></div><Link href="/settings/" onClick={() => setSettingsOpen(false)} className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold text-aurora-text-primary hover:border-aurora-accent-primary"><Settings size={13}/>Open Labby settings</Link></section>}
     {connecting ? <div role="status" className="m-auto flex items-center gap-2 rounded-[11px] border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.06] px-4 py-3 text-[11.5px] font-bold text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span>Connecting to Phoenix</div> : available ? <>
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
