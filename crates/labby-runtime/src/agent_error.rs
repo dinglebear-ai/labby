@@ -982,6 +982,7 @@ mod tests {
         let failed = metadata_for_kind("tool_failed", None);
         assert_eq!(failed.origin, AgentErrorOrigin::ToolExecution);
         assert_eq!(failed.side_effects, AgentSideEffectRisk::Possible);
+        assert!(failed.recovery.guidance.contains("Check the page"));
         for kind in [
             "tool_failed",
             "stale_document",
