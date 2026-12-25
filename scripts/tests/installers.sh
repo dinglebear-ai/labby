@@ -1402,6 +1402,244 @@ SH
     fi
 }
 
+test_recovery_copies_where_links_are_unsupported() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home copied-recovery
+    make_release "$fixtures" v3.0.0 release-v3
+    make_failing_tools "$fake_bin"
+    printf '#!/bin/sh\nexit 1\n' >"$fake_bin/ln"; chmod 755 "$fake_bin/ln"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+        LABBY_TEST_FAIL_STATE=binary-activated >"$case_root/out" 2>"$case_root/err"; then
+        fail "a failed activation was reported as success"
+    fi
+    assert_contains "$case_root/err" "interrupted installation transaction restored"
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "recovery did not copy the prior binary back"
+}
+
+# Wrap every tool the installer changes files with. LABBY_TEST_FAIL is a pattern
+# for one call ("tool arguments"); LABBY_TEST_FAIL_SKIP lets that many matches
+# through first; LABBY_TEST_BLOCK makes a later write to that path fail;
+# LABBY_TEST_FAIL_STATE refuses to publish that activation state.
+make_failing_tools() {
+    local bin=$1 tool
+    for tool in mkdir chmod mktemp install cp mv date sed tar sha256sum; do
+        cat >"$bin/$tool" <<'EOF'
+#!/bin/sh
+tool=${0##*/}
+destination=
+for argument do destination=$argument; done
+case "$tool $*" in
+    $LABBY_TEST_FAIL)
+        count=$(cat "$LABBY_TEST_FAIL_COUNT" 2>/dev/null || echo 0)
+        echo $((count + 1)) >"$LABBY_TEST_FAIL_COUNT"
+        [ "$count" -lt "${LABBY_TEST_FAIL_SKIP:-0}" ] || { echo "$tool: injected failure" >&2; exit 1; }
+        ;;
+esac
+if [ "$tool" = mv ] && [ -n "${LABBY_TEST_FAIL_STATE:-}" ]; then
+    case "$destination" in */state) [ "$(cat "$2")" != "$LABBY_TEST_FAIL_STATE" ] || exit 1 ;; esac
+fi
+for directory in /usr/bin /bin; do [ ! -x "$directory/$tool" ] || break; done
+if [ "$tool" = sha256sum ] && [ ! -x "$directory/$tool" ]; then exec /usr/bin/shasum -a 256 "$@"; fi
+"$directory/$tool" "$@" || exit
+if [ "$tool" = mkdir ] && [ "$destination" = "${LABBY_TEST_BLOCK%/*}" ]; then
+    /bin/mkdir "$destination/$(printf '%s' "${LABBY_TEST_BLOCK##*/}" | /usr/bin/sed "s/PID/$PPID/")"
+fi
+EOF
+        chmod 755 "$bin/$tool"
+    done
+}
+
+test_every_staging_step_stops_before_activation() {
+    local case_root fixtures fake_bin home metadata pattern skip message block
+    prepare_upgraded_home staging-steps
+    make_release "$fixtures" v3.0.0 release-v3
+    make_failing_tools "$fake_bin"
+    while IFS='|' read -r pattern skip message; do
+        rm -f "$case_root/count"
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_TEST_FAIL="$pattern" \
+            LABBY_TEST_FAIL_SKIP="$skip" LABBY_TEST_FAIL_COUNT="$case_root/count" >"$case_root/out" 2>"$case_root/err"; then
+            fail "a failed '$pattern' was reported as success"
+        fi
+        assert_contains "$case_root/err" "injected failure"
+        assert_contains "$case_root/err" "install.sh: $message"
+        assert_upgraded_home_unchanged "a failed '$pattern'"
+    done <<'EOF'
+mktemp -d|0|cannot create a private temporary directory
+mkdir -p */artifacts|0|cannot create
+chmod 700 */.labby-install */artifacts|0|cannot protect
+sha256sum *.tar.gz|1|cannot read lab-
+sha256sum */labby|0|cannot read the new binary
+mkdir -p */artifacts/*|0|cannot create
+chmod 700 */artifacts/*|0|cannot protect
+mktemp */artifacts/*|0|cannot stage the new binary
+mv -f */artifacts/*|0|cannot store the new binary
+mkdir */activation-journal|0|cannot create
+chmod 700 */activation-journal|0|cannot protect
+date *|0|cannot write the installation receipt
+chmod 600 */activation-journal/receipt|0|cannot write the installation receipt
+chmod 600 */new-previous|0|cannot stage the previous installation receipt
+chmod 600 */new-channel|0|cannot stage the update channel marker
+chmod 600 */.state.*|0|cannot record the prepared installation
+mv -f */.state.*|0|cannot record the prepared installation
+EOF
+    while IFS='|' read -r block message; do
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+            LABBY_TEST_BLOCK="$metadata/$block" >"$case_root/out" 2>"$case_root/err"; then
+            fail "a failed write to $block was reported as success"
+        fi
+        assert_contains "$case_root/err" "install.sh: $message"
+        assert_upgraded_home_unchanged "a failed write to $block"
+    done <<'EOF'
+transaction-lock/pid|cannot record the installer lock
+activation-journal/receipt|cannot write the installation receipt
+activation-journal/old-binary.present|cannot back up the installed binary
+activation-journal/channel-managed|cannot stage the update channel marker
+activation-journal/new-channel|cannot stage the update channel marker
+activation-journal/.state.PID|cannot record the prepared installation
+EOF
+}
+
+test_failed_activation_state_restores_the_prior_installation() {
+    local case_root fixtures fake_bin home metadata state
+    prepare_upgraded_home failed-state
+    make_release "$fixtures" v3.0.0 release-v3
+    make_failing_tools "$fake_bin"
+    for state in binary-activated previous-receipt-activated channel-activated receipt-activated; do
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+            LABBY_TEST_FAIL_STATE="$state" >"$case_root/out" 2>"$case_root/err"; then
+            fail "an unrecorded $state state was reported as success"
+        fi
+        [ "$("$home/bin/labby")" = release-v2 ] || fail "an unrecorded $state state kept the new binary"
+        cmp "$case_root/receipt.before" "$metadata/receipt" || fail "an unrecorded $state state changed the receipt"
+        cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "an unrecorded $state state changed the previous receipt"
+        [ ! -e "$metadata/activation-journal" ] || fail "an unrecorded $state state kept the journal"
+    done
+}
+
+test_unreadable_receipt_never_prunes_artifacts() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home unreadable-receipt
+    make_release "$fixtures" v3.0.0 release-v3
+    make_failing_tools "$fake_bin"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+        LABBY_TEST_FAIL='sed *sha256=*' LABBY_TEST_FAIL_COUNT="$case_root/count" >"$case_root/out" 2>&1
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 3 ] || fail "an unreadable receipt pruned artifacts"
+}
+
+test_incomplete_release_list_is_not_used() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home incomplete-list
+    printf '[{"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"lab-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$fixtures/releases.json"
+    cat >"$fake_bin/sed" <<'EOF'
+#!/bin/sh
+for directory in /usr/bin /bin; do [ ! -x "$directory/sed" ] || break; done
+"$directory/sed" "$@" || exit
+[ "$1" != 1d ]
+EOF
+    chmod 755 "$fake_bin/sed"
+    if run_installer "$home" "$fixtures" "$fake_bin" >"$case_root/out" 2>"$case_root/err"; then
+        fail "an incomplete release list selected a version"
+    fi
+    assert_contains "$case_root/err" "could not resolve a concrete latest release"
+    assert_upgraded_home_unchanged "an incomplete release list"
+}
+
+test_failed_source_build_keeps_the_installed_binary() {
+    local case_root fixtures fake_bin home metadata version
+    prepare_upgraded_home failed-build
+    printf '#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD\n' >"$fake_bin/git"
+    cat >"$fake_bin/cargo" <<'EOF'
+#!/bin/sh
+while [ "$1" != --root ]; do shift; done
+mkdir -p "$2/bin"; printf partial >"$2/bin/labby"; exit 101
+EOF
+    chmod 755 "$fake_bin/git" "$fake_bin/cargo"
+    for version in v3.0.0 latest; do
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION="$version" \
+            LABBY_ALLOW_SOURCE_FALLBACK=1 >"$case_root/out" 2>"$case_root/err"; then
+            fail "a failed source build of $version was installed"
+        fi
+        assert_contains "$case_root/err" "install.sh: source build failed"
+        assert_upgraded_home_unchanged "a failed source build of $version"
+    done
+}
+
+test_failed_companion_copy_leaves_no_partial_directory() {
+    local case_root fixtures fake_bin home metadata prior
+    prepare_upgraded_home failed-companions
+    prior=$(sed -n 's/^artifact_sha256=//p' "$metadata/previous-receipt")
+    mkdir "$metadata/artifacts/$prior/tailcat"
+    printf '{}' >"$metadata/artifacts/$prior/tailcat/manifest.json"
+    cat >"$fake_bin/cp" <<'EOF'
+#!/bin/sh
+[ "$1" != -Rp ] || { mkdir "$3"; exit 1; }
+exec /bin/cp "$@"
+EOF
+    chmod 755 "$fake_bin/cp"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "a rollback without its companion files was reported as success"
+    fi
+    assert_contains "$case_root/err" "cannot restore the companion files"
+    [ ! -e "$home/bin/tailcat" ] || fail "a failed companion copy left a partial directory"
+}
+
+test_unsafe_receipt_value_stops_rollback() {
+    local case_root fixtures fake_bin home metadata field
+    prepare_upgraded_home unsafe-receipt
+    for field in source requested_version resolved_version; do
+        sed "s/^$field=.*/$field=two words/" "$case_root/previous.before" >"$metadata/previous-receipt"
+        cp "$metadata/previous-receipt" "$case_root/previous.edited"
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err"; then
+            fail "a rollback recorded an unsafe $field"
+        fi
+        assert_contains "$case_root/err" "unsafe receipt value: two words"
+        cp "$case_root/previous.before" "$metadata/previous-receipt"
+        assert_upgraded_home_unchanged "an unsafe $field"
+    done
+}
+
+test_late_failure_keeps_the_activated_artifact() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home late-failure
+    make_release "$fixtures" v3.0.0 release-v3
+    cat >"$fake_bin/sync" <<'EOF'
+#!/bin/sh
+metadata="$LABBY_INSTALL_DIR/.labby-install"
+[ -e "$metadata/activation-journal" ] || ! grep -q 'resolved_version=v3' "$metadata/receipt"
+EOF
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "a failed final flush was reported as success"
+    fi
+    [ "$("$home/bin/labby")" = release-v3 ] || fail "a failed final flush changed the activated binary"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 3 ] || fail "a failed final flush removed a retained artifact"
+}
+
+test_exit_after_setup_keeps_another_installers_staging() {
+    local case_root fixtures fake_bin home metadata digest
+    prepare_upgraded_home setup-overlap
+    cat >"$case_root/labby" <<'EOF'
+#!/bin/sh
+# Setup runs after the lock is released; another installer starts staging.
+[ "$1" != setup ] || mkdir "$LABBY_INSTALL_DIR/.labby-install/activation-journal"
+EOF
+    chmod 755 "$case_root/labby"
+    digest=$(shasum -a 256 "$case_root/labby" | awk '{print $1}')
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_NO_SETUP=0 LABBY_SETUP_ROLE=client \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/labby" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>&1
+    [ -d "$metadata/activation-journal" ] || fail "the installer removed files staged by another installer"
+}
+
+test_directory_named_labby_is_refused() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home directory
+    rm "$home/bin/labby"; mkdir "$home/bin/labby"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "an installation into a directory named labby was reported as success"
+    fi
+    assert_contains "$case_root/err" "is a directory"
+    [ -z "$(ls -A "$home/bin/labby")" ] || fail "the installer wrote into the directory named labby"
+}
+
 # Install v1.0.0 and v2.0.0, and set the variables the failure cases share.
 prepare_upgraded_home() {
     case_root="$test_root/$1" fixtures="$test_root/$1/fixtures"
@@ -1476,15 +1714,22 @@ for argument do destination=$argument; done
 case "$3" in */old-binary) printf partial >"$destination"; exit 1 ;; esac
 exec /usr/bin/install "$@"
 EOF
-    chmod 755 "$fake_bin/mv" "$fake_bin/install"
+    printf '#!/bin/sh\nexit 1\n' >"$fake_bin/ln"
+    chmod 755 "$fake_bin/mv" "$fake_bin/install" "$fake_bin/ln"
     if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err"; then
         fail "failed activation and recovery reported success"
     fi
     assert_contains "$case_root/err" "activation recovery FAILED"
     [ "$("$home/bin/labby")" = release-v3 ] || fail "failed recovery left a partial binary"
-    rm "$fake_bin/mv" "$fake_bin/install"
+    [ ! -e "$metadata/activation-journal/restore" ] || fail "failed recovery kept its partial copy"
+    # On a full disk no copy succeeds, and recovery links the backups instead.
+    rm "$fake_bin/mv" "$fake_bin/ln"
+    printf '#!/bin/sh\nexit 1\n' >"$fake_bin/install"
+    printf partial >"$metadata/activation-journal/restore"
+    chmod 600 "$metadata/activation-journal/old-binary"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1
     [ "$("$home/bin/labby")" = release-v2 ] || fail "later recovery did not restore the prior binary"
+    [ "$(file_mode "$home/bin/labby")" = 755 ] || fail "later recovery did not restore the binary mode"
     cmp "$case_root/receipt.before" "$metadata/receipt" || fail "later recovery did not restore the receipt"
 }
 
@@ -1496,6 +1741,17 @@ fi
 
 test_first_run_setup_forwards_options_and_propagates_failure
 test_failed_journal_retirement_preserves_backups
+test_recovery_copies_where_links_are_unsupported
+test_every_staging_step_stops_before_activation
+test_failed_activation_state_restores_the_prior_installation
+test_unreadable_receipt_never_prunes_artifacts
+test_incomplete_release_list_is_not_used
+test_failed_source_build_keeps_the_installed_binary
+test_failed_companion_copy_leaves_no_partial_directory
+test_unsafe_receipt_value_stops_rollback
+test_late_failure_keeps_the_activated_artifact
+test_exit_after_setup_keeps_another_installers_staging
+test_directory_named_labby_is_refused
 test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
 

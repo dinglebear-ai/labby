@@ -423,6 +423,24 @@ receipt_field() {
     sed -n "s/^${key}=//p" "$receipt" | head -n 1
 }
 
+restore_backup() {
+    # $1 = backup, $2 = live file, $3 = mode.
+    # Prepare the file beside the backup, so a failure never leaves a partial
+    # live file. A link needs no free space. The backup itself stays until every
+    # file is restored.
+    # An interrupted recovery may already have linked it into place.
+    # shellcheck disable=SC3013 # Without -ef support, the steps below still run.
+    if [ "$1" -ef "$2" ] 2>/dev/null; then return 0; fi
+    restored="$ACTIVATION_JOURNAL/restore"
+    rm -f "$restored"
+    if { { chmod "$3" "$1" && ln "$1" "$restored"; } 2>/dev/null || install -m "$3" "$1" "$restored"; } &&
+        mv -f "$restored" "$2"; then
+        return 0
+    fi
+    rm -f "$restored"
+    return 1
+}
+
 recover_activation() {
     [ -d "$ACTIVATION_JOURNAL" ] || return 0
     if [ ! -f "$ACTIVATION_JOURNAL/state" ]; then
@@ -443,12 +461,8 @@ recover_activation() {
             previous) recovery_target="$PREVIOUS_RECEIPT_PATH"; recovery_mode=600 ;;
         esac
         if [ -f "$ACTIVATION_JOURNAL/old-${recovery_name}.present" ]; then
-            # Copy beside the backup first: a copy that fails must not leave a
-            # partial live file, and the backup stays until all are restored.
             if [ ! -f "$ACTIVATION_JOURNAL/old-${recovery_name}" ] ||
-                ! install -m "$recovery_mode" "$ACTIVATION_JOURNAL/old-${recovery_name}" "$ACTIVATION_JOURNAL/restore" ||
-                ! mv -f "$ACTIVATION_JOURNAL/restore" "$recovery_target"; then
-                rm -f "$ACTIVATION_JOURNAL/restore"
+                ! restore_backup "$ACTIVATION_JOURNAL/old-${recovery_name}" "$recovery_target" "$recovery_mode"; then
                 say "activation recovery FAILED restoring $recovery_name"
                 recovery_failed=1
             fi
@@ -514,7 +528,8 @@ back_up_live_file() {
     # $1 = live file, $2 = name in the activation journal.
     [ -f "$1" ] || return 0
     cp "$1" "$activation_dir/old-$2" || return 1
-    : >"$activation_dir/old-$2.present"
+    # Not ":": a failed redirection of a special builtin ends the whole shell.
+    true >"$activation_dir/old-$2.present"
 }
 
 # Every step checks its own status: callers may run this as a condition, where
@@ -528,6 +543,8 @@ install_binary_atomic() {
     mkdir -p "$INSTALL_DIR" "$ARTIFACTS_DIR" || fail "cannot create $ARTIFACTS_DIR"
     chmod 700 "$INSTALL_METADATA_DIR" "$ARTIFACTS_DIR" || fail "cannot protect $INSTALL_METADATA_DIR"
     recover_activation || fail "activation recovery FAILED; journal retained at $ACTIVATION_JOURNAL"
+    # mv would put the new binary inside a directory of that name.
+    [ ! -d "$INSTALL_DIR/labby" ] || fail "$INSTALL_DIR/labby is a directory; move it or set LABBY_INSTALL_DIR"
     digest=$(binary_sha256 "$source_binary") || fail "cannot read the new binary at $source_binary"
     artifact_identity=${4:-$digest}
     [ "${#artifact_identity}" -eq 64 ] || fail "invalid artifact identity"
@@ -558,7 +575,7 @@ install_binary_atomic() {
     back_up_live_file "$INSTALL_DIR/labby" binary || fail "cannot back up the installed binary"
     back_up_live_file "$RECEIPT_PATH" receipt || fail "cannot back up the installation receipt"
     back_up_live_file "$PREVIOUS_RECEIPT_PATH" previous || fail "cannot back up the previous installation receipt"
-    : >"$activation_dir/channel-managed" || fail "cannot stage the update channel marker"
+    true >"$activation_dir/channel-managed" || fail "cannot stage the update channel marker"
     if [ -e "$CHANNEL_PATH" ] || [ -L "$CHANNEL_PATH" ]; then
         [ -f "$CHANNEL_PATH" ] && [ ! -L "$CHANNEL_PATH" ] || fail "update channel marker must be a regular file"
         back_up_live_file "$CHANNEL_PATH" channel || fail "cannot back up the update channel marker"
