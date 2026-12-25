@@ -126,6 +126,7 @@ function fakeHost(lifecycle: 'ready' | 'failed' = 'ready', agents = [{ provider:
   const client = {
     connectionState: { status: 'connected' },
     initialize: async () => ({ protocolVersion: '1.1.0', serverSeq: 0, snapshots: [{ resource: 'ahp-root://', fromSeq: 0, state: { agents } }] }),
+    attachSubscription: () => empty,
     subscribe: async (uri: string) => ({
       result: {
         snapshot: uri.startsWith('ahp-chat:')
@@ -302,7 +303,8 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
     client.connect()
     return client as unknown as AgentHostClient
   }
-  return { open, session, chat, subscribes, dispatched, created, action, close: () => far.close() }
+  const notify = (method: string, params: Record<string, unknown>) => far.send(JSON.stringify({ jsonrpc: '2.0', method, params }))
+  return { open, session, chat, subscribes, dispatched, created, action, notify, close: () => far.close() }
 }
 
 const modeSchema = (choices: string[]) => ({ type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: choices, sessionMutable: true } } })
@@ -386,6 +388,21 @@ test('an answer the agent host refuses says why and leaves the question open', a
   host.action(host.chat, answer)
   await taken
   assert.deepEqual((await phoenix.read(host.session)).inputs, [])
+  host.close()
+})
+
+test('a chat closed by another client ends the turn and the answer that wait on it', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  const turn = assert.rejects(phoenix.send(host.session, 'hi'), { message: 'This chat was closed somewhere else' })
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/inputRequested', request: { id: 'q1', questions: [{ id: 'c', message: 'Which color?', kind: 'text' }] } })
+  await settle()
+  const answer = assert.rejects(phoenix.answerInput(host.session, 'q1', 'accept'), { message: 'This chat was closed somewhere else' })
+  await settle()
+  host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: host.session })
+  await Promise.all([turn, answer])
   host.close()
 })
 

@@ -838,7 +838,7 @@ fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool, source: &
     }
     let (action, message, next) = if failure.kind == "forbidden" {
         (
-            labby_runtime::agent_error::AgentRecoveryAction::InspectAndEscalate,
+            labby_runtime::agent_error::AgentRecoveryAction::DoNotRetry,
             format!("{server} does not allow this sign-in or token to manage it{suppression}."),
             "Ask an administrator of that Labby for access, or sign in as somebody who has it.",
         )

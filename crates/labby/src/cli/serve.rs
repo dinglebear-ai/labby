@@ -500,9 +500,8 @@ async fn run_server(
         .context("reconcile access-bootstrap prepare journal before serving")?;
     // Reconcile first: an existing journal with a missing identity must remain
     // a recovery error, not cause a new identity to be invented before refusal.
-    let installation_id =
-        crate::dispatch::setup::access_bootstrap::installation_id(&installation_paths)
-            .context("load durable Labby installation identity")?;
+    let installation_id = crate::installation::identity::installation_id(&installation_paths)
+        .context("load durable Labby installation identity")?;
     let capability_health = crate::runtime_health::SubsystemHealth::process();
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
@@ -2863,10 +2862,10 @@ async fn run_stdio_bridge(
         .context("connect to live labby serve daemon for stdio bridging")?;
     let (channel, messages) = if claude_channel || agent_messages {
         let paths = crate::installation::InstallationPaths::resolve()?;
-        let installation = crate::dispatch::setup::access_bootstrap::existing_installation_id(
-            &paths,
-        )
-        .context("local push and messaging require the Labby installation used by the daemon")?;
+        let installation = crate::installation::identity::existing_installation_id(&paths)
+            .context(
+                "local push and messaging require the Labby installation used by the daemon",
+            )?;
         let expected =
             crate::dispatch::codemode_notices::inbox_binding(paths.root(), &installation);
         let peer = service.peer_info();

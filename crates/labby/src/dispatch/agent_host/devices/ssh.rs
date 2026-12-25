@@ -333,7 +333,7 @@ fn refusal(host: &str, errors: &str) -> ToolError {
         failed(
             "device_not_ready",
             format!(
-                "SSH to `{host}` works, but its Labby does not answer. It can be restarting; if this stays, remove the device and add it again"
+                "SSH to `{host}` works, but its Labby does not answer. It can be restarting. If this stays, check that its SSH server allows TCP forwarding, or remove the device and add it again"
             ),
         )
     } else {

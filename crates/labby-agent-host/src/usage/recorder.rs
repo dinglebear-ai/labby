@@ -186,6 +186,12 @@ impl Recorder {
                 .get(&id)
                 .is_some_and(|one| one.row.is_counted());
             if counted {
+                // Codex counts each call without its model, and names it here.
+                if let Ok(models) = &read
+                    && let [(Some(model), _)] = models.as_slice()
+                {
+                    self.name_model(&id, model, now);
+                }
                 return;
             }
             let none = read.is_ok_and(|models| all_zero(&models));
@@ -220,6 +226,20 @@ impl Recorder {
                 self.missing(&id, problem, why, now);
             }
         }
+    }
+
+    /// What was counted in the row `id` without a model was `model`'s.
+    fn name_model(&mut self, id: &str, model: &str, now: i64) {
+        let unnamed = |segment: &Segment| segment.row.models.iter().any(|one| one.model.is_none());
+        if !self.segments.get(id).is_some_and(unnamed) {
+            return;
+        }
+        self.change(id, now, |segment| {
+            for one in std::mem::take(&mut segment.row.models) {
+                let name = one.model.as_deref().unwrap_or(model);
+                counts::add_model(&mut segment.row.models, Some(name), one.counts);
+            }
+        });
     }
 
     /// The last message the agent sent in a turn, by the agent's id. Only
@@ -268,7 +288,10 @@ impl Recorder {
                 return;
             }
         } else {
-            let reading = CostReading { micros, at_ms: now };
+            // Always later than the one before, also after the clock was set
+            // back, or the store would keep the older one.
+            let at_ms = before.map_or(now, |before| now.max(before.at_ms.saturating_add(1)));
+            let reading = CostReading { micros, at_ms };
             self.costs.insert(at.session.to_owned(), reading);
             self.dirty_costs.insert(at.session.to_owned());
             self.trim_costs();
@@ -432,16 +455,20 @@ impl Recorder {
     /// The last cost of sessions from before this start, for those that have
     /// reported none since.
     pub(super) fn load_costs(&mut self, costs: impl IntoIterator<Item = (String, CostReading)>) {
-        for (session, reading) in costs {
-            self.costs.entry(session).or_insert(reading);
+        for (session, saved) in costs {
+            let reading = self.costs.entry(session.clone()).or_insert(saved);
+            if *reading != saved && reading.at_ms <= saved.at_ms {
+                // Newer all the same: the clock was ahead in the last run.
+                reading.at_ms = saved.at_ms.saturating_add(1);
+                self.dirty_costs.insert(session);
+            }
         }
     }
 
-    /// Rows whose account has not been looked up in the pools.
+    /// Rows whose account has not been looked up in the pools, saved or not.
     pub(super) fn without_pool(&self) -> Vec<(String, OwnerId, AccountId)> {
-        self.dirty_rows
-            .iter()
-            .filter_map(|id| self.segments.get(id))
+        self.segments
+            .values()
             .filter(|segment| !segment.pool_known)
             .filter_map(|segment| {
                 let account = segment.row.account.clone()?;
@@ -453,8 +480,13 @@ impl Recorder {
 
     pub(super) fn set_pool(&mut self, id: &str, pool: Option<String>) {
         if let Some(segment) = self.segments.get_mut(id) {
-            segment.row.pool = pool;
             segment.pool_known = true;
+            if segment.row.pool != pool {
+                segment.row.pool = pool;
+                // It can be saved already without.
+                segment.row.rev += 1;
+                self.dirty_rows.insert(id.to_owned());
+            }
         }
     }
 

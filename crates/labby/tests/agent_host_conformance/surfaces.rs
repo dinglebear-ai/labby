@@ -532,7 +532,9 @@ async fn automations(host: &Host, report: &Report, peer: &Peer, hello: &Initiali
     };
     let uri = "ahp-automation:/conformance";
     let definition = |title: &str, agent: &str| {
-        json!({"title": title, "message": message(title), "enabled": true, "triggers": [],
+        // The protocol wants this origin on an automation's message.
+        let message = json!({"text": title, "origin": {"kind": "automation"}});
+        json!({"title": title, "message": message, "enabled": true, "triggers": [],
             "session": {"provider": agent, "workingDirectories": [host.uri("")]}})
     };
     let entry = async |uri: &str| -> Check<Option<Value>> {
@@ -596,6 +598,16 @@ async fn automations(host: &Host, report: &Report, peer: &Peer, hello: &Initiali
                 entry["definition"]["title"] == "Say hello",
                 format!("{entry}"),
             )
+        })
+        .await;
+    report
+        .check("action/automation/createRequested/refused", async {
+            offered().await?;
+            let mut wrong = definition("Say hello", "talker");
+            wrong["message"] = message("Not from an automation");
+            let action = json!({"type": "automation/createRequested",
+                "resource": "ahp-automation:/wrong", "definition": wrong});
+            peer.rejected(AUTOMATIONS, action).await
         })
         .await;
     report

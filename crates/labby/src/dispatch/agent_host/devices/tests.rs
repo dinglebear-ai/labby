@@ -227,7 +227,7 @@ async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
     assert!(message.starts_with("curl is missing 0"), "{message}");
     assert_eq!(message.len(), MAX_MESSAGE);
     let again = fixture.add("ana").await.unwrap();
-    assert_eq!(again["step"], serde_json::Value::Null);
+    assert_eq!(again["step"], Value::Null);
 }
 
 #[tokio::test]

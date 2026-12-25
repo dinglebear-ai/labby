@@ -968,7 +968,7 @@ mod tests {
     async fn only_people_who_sign_in_are_looked_up() {
         let access = AccessRuntime::blocked_for_test(crate::access::AccessBlockedReason::Locked);
         let machine = VerifiedIdentity::local_credential(
-            labby_auth::Authenticator::StaticBearer,
+            Authenticator::StaticBearer,
             "static-bearer",
         )
         .unwrap();

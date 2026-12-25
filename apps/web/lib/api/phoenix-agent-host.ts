@@ -16,7 +16,7 @@ const ROOT = 'ahp-root://'
 const IN_PROGRESS = 8
 
 /** What the agent host connection needs from Microsoft's client; tests pass a stand-in. */
-export type AgentHostClient = Pick<AhpClient, 'initialize' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
+export type AgentHostClient = Pick<AhpClient, 'initialize' | 'attachSubscription' | 'subscribe' | 'unsubscribe' | 'dispatch' | 'request' | 'shutdown' | 'connectionState'>
 export type AgentHostOpener = () => Promise<AgentHostClient>
 /** Labby's own providers, which run under the caller's Labby accounts (labby-agent-host `ProviderKind::has_accounts`). */
 const ACCOUNT_PROVIDERS = new Set(['claude', 'codex'])
@@ -125,6 +125,8 @@ export class PhoenixAgentHost {
   private generation = 0
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
+  // Sessions another client closed: nothing more is said on them.
+  private readonly removed = new Set<string>()
   private failure?: Error
   /** Per session: what this page last asked for, and why it did not take. */
   private readonly asked = new Map<string, Record<string, PhoenixSettingValue>>()
@@ -188,6 +190,8 @@ export class PhoenixAgentHost {
     // A subscribe still pending on the replaced socket must not stand in for this one's.
     this.subscribing.clear()
     this.failure = undefined
+    this.removed.clear()
+    void this.pump(client, this.generation, client.attachSubscription(ROOT))
     const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
@@ -301,7 +305,11 @@ export class PhoenixAgentHost {
   private async pump(client: AgentHostClient, generation: number, events: AsyncIterable<SubscriptionEvent>) {
     let failure: unknown
     try {
-      for await (const event of events) if (event.type === 'action' && generation === this.generation) this.applyAction(event.params)
+      for await (const event of events) {
+        if (generation !== this.generation) continue
+        if (event.type === 'action') this.applyAction(event.params)
+        else if (event.type === 'sessionRemoved') { this.removed.add(event.params.session); this.changed() }
+      }
     } catch (error) {
       failure = error
     }
@@ -357,6 +365,10 @@ export class PhoenixAgentHost {
       const stop = this.onChange(check)
       check()
     })
+  }
+
+  private checkOpen(sessionId: string) {
+    if (this.removed.has(sessionId)) throw new Error('This chat was closed somewhere else')
   }
 
   private async chatOf(sessionId: string): Promise<string> {
@@ -463,6 +475,7 @@ export class PhoenixAgentHost {
     await this.waitFor(() => {
       const reason = this.rejected.get(turnId)
       if (reason) { this.rejected.delete(turnId); throw new Error(`The agent host refused the turn: ${reason}`) }
+      this.checkOpen(sessionId)
       // Steering completes the turn and starts a successor that carries on,
       // so the send ends only once no turn is running.
       const state = this.chats.get(chat)
@@ -551,6 +564,7 @@ export class PhoenixAgentHost {
     await this.waitFor(() => {
       const reason = this.rejected.get(requestId)
       if (reason) { this.rejected.delete(requestId); throw new Error(reason) }
+      this.checkOpen(sessionId)
       return this.view(chat).inputs.some((request) => request.requestId === requestId) ? undefined : true
     })
   }

@@ -122,7 +122,7 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("action/annotations/removed", &["ok"]),
     ("action/annotations/entrySet", &["ok"]),
     ("action/annotations/entryRemoved", &["ok"]),
-    ("action/automation/createRequested", &["ok"]),
+    ("action/automation/createRequested", &["ok", "refused"]),
     ("action/automation/updateRequested", &["ok"]),
     ("action/automation/removed", &["ok"]),
     ("action/automationRun/cancelRequested", &["ok"]),
@@ -360,10 +360,10 @@ async fn a_browser_that_signs_out_loses_its_connection() {
         .expect("sign out");
     assert!(signed_out.status().is_success(), "{}", signed_out.status());
     let ended = tokio::time::timeout(std::time::Duration::from_secs(30), socket.next()).await;
-    let Ok(Some(Ok(Message::Close(Some(said))))) = ended else {
-        panic!("still connected, or closed without a reason: {ended:?}");
-    };
-    assert_eq!(u16::from(said.code), 1008);
+    assert!(
+        matches!(&ended, Ok(Some(Ok(Message::Close(Some(said))))) if u16::from(said.code) == 1008),
+        "still connected, or closed for another reason: {ended:?}"
+    );
     let cleanup = labby.finish().await;
     assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
 }
