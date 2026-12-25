@@ -373,6 +373,15 @@ Synchronous descriptor-relative filesystem batches run on the blocking pool.
 A recovery error changes the runtime to a blocked state and prevents the janitor
 from starting.
 
+Metadata is created only while `blobs/` is empty. If `metadata.sqlite3` is missing,
+zero-length, or has no schema while blobs are stored, the Stash stays blocked
+and removes nothing: starting empty would leave every blob unreferenced,
+and the scrub would remove them. Stop Labby and restore `metadata.sqlite3` and
+`snapshot-id` from the matching backup, then start it again. To give up the
+stored files and start empty, move the whole Stash root aside. Metadata older
+than the blobs beside it cannot be told apart from current metadata, and blobs it
+does not list are removed, so always restore the complete root.
+
 SQLite mutations retain one serialized transactional writer. Query-only work is
 distributed across a bounded four-connection read pool, with shared queue and
 deadline admission, so unrelated reads can overlap without weakening write
