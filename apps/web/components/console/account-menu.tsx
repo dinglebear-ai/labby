@@ -389,7 +389,7 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
       </button>
       )}
       {open ? (
-        <div id={menuId} role="menu" aria-label="Scope" data-anim="menu" style={{ position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', [variant === 'brand' ? 'left' : 'right']: 0, width: 280, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
+        <div id={menuId} role="menu" aria-label="Scope" data-anim="menu" className="aurora-scrollbar" style={{ maxHeight: 'calc(100dvh - 96px)', overflowY: 'auto', position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', [variant === 'brand' ? 'left' : 'right']: 0, width: 280, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
           <div className="orbit-eyebrow" style={{ padding: '8px 8px 6px' }}>Show me</div>
           <button type="button" role="menuitem" data-menurow="1" disabled={!authority} aria-disabled={!authority} title={authority ? undefined : 'Workspace selection is unavailable until the server projects your authority.'} onClick={() => choose({}, 'Personal')} style={{ ...workspaceRowStyle, background: authority?.activeOwner.kind === 'personal' ? 'var(--aurora-selected-bg)' : 'transparent', cursor: authority ? 'pointer' : 'not-allowed', opacity: authority ? 1 : 0.55 }}>
             <span style={{ width: 28, height: 28, borderRadius: 999, display: 'grid', placeItems: 'center', overflow: 'hidden' }}><LabbyAvatarImage /></span>
@@ -400,7 +400,7 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
           {authority?.teams.map((team) => (
             <button key={team.id} type="button" role="menuitem" data-menurow="1" onClick={() => choose({ teamId: team.id }, team.id)} style={{ ...workspaceRowStyle, background: authority.activeTeamId === team.id ? 'var(--aurora-selected-bg)' : 'transparent' }}>
               <span style={{ width: 27, height: 27, borderRadius: 7, display: 'grid', placeItems: 'center', background: 'color-mix(in srgb,var(--aurora-success) 12%,transparent)', border: '1px solid color-mix(in srgb,var(--aurora-success) 30%,transparent)', color: 'var(--aurora-success)', fontSize: 10 }}>{team.id.slice(0, 2).toUpperCase()}</span>
-              <span><strong style={{ display: 'block', fontSize: 12.5 }}>{team.id}</strong><small style={{ color: 'var(--aurora-text-muted)' }}>Team · {team.role}</small></span>
+              <span style={{ minWidth: 0 }}><strong style={{ display: 'block', fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{team.id}</strong><small style={{ color: 'var(--aurora-text-muted)' }}>Team · {team.role}</small></span>
               {authority.activeTeamId === team.id ? <Check size={14} color="var(--aurora-accent-strong)" /> : null}
             </button>
           ))}
