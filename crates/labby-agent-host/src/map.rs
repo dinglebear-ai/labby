@@ -57,6 +57,7 @@ use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
 use cursors::Cursors;
 use elicitation::{Folded, FormPlan};
+pub(crate) use prompt::needs_option;
 pub use rewind::REWIND_RESULT_METHOD;
 use rewind::{REWIND_DUE_METHOD, REWIND_TIMEOUT, Rewinding};
 use subagents::{Child, Children, close_lost};
@@ -117,6 +118,8 @@ const MAX_HELD_REQUESTS: usize = 64;
 struct Parked {
     turn_id: String,
     request_id: Value,
+    /// Its number among the questions about the call.
+    question: u32,
     options: Vec<Value>,
     /// The call only stands for the question, so its answer ends it.
     standalone: bool,
@@ -2473,20 +2476,21 @@ impl AcpMapper {
                 });
                 return Some(None);
             }
-            let shown = prompt::confirmation_options(&options);
+            let (question, actions) = lane
+                .mapper()
+                .confirmation_ready(tool_call, &options, asked)?;
             lane.parked.insert(
                 call_id.to_owned(),
                 Parked {
                     turn_id,
                     request_id: request_id.clone(),
+                    question,
                     options,
                     standalone,
                     next: Vec::new(),
                 },
             );
-            Some(Some(
-                lane.mapper().confirmation_ready(tool_call, shown, asked),
-            ))
+            Some(Some(actions))
         });
         let actions = match actions {
             None => return false,
@@ -2752,13 +2756,13 @@ impl AcpMapper {
         let child = child.as_deref();
         let parked = self.with(context.session, |live| {
             let lane = live.lane(child)?;
-            if lane
-                .parked
-                .get(tool_call_id)
-                .is_none_or(|parked| parked.turn_id != turn_id)
-            {
+            let open = lane.parked.get(tool_call_id)?;
+            if open.turn_id != turn_id {
                 return None;
             }
+            // Since the host took the answer, another question can have come up
+            // in place of the one it is for. That one still waits.
+            let answer = prompt::outcome(open.question, &open.options, approved, selected)?;
             lane.heard = Some(Instant::now());
             let parked = lane.parked.remove(tool_call_id);
             let mut flushed = Vec::new();
@@ -2766,15 +2770,11 @@ impl AcpMapper {
                 flushed.extend(end_standalone(lane.mapper(), tool_call_id, approved));
             }
             flushed.extend(lane.mapper().note_confirmed(tool_call_id));
-            parked.map(|parked| (parked, flushed))
+            parked.map(|parked| (parked, answer, flushed))
         });
-        let Some((parked, flushed)) = parked else {
+        let Some((parked, answer, flushed)) = parked else {
             return;
         };
-        let answer = prompt::choose_option(&parked.options, approved, selected).map_or_else(
-            || json!({"outcome": {"outcome": "cancelled"}}),
-            |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
-        );
         // A split the approval held lands before the agent can answer on.
         self.publish_in(context.dispatcher, context.session, child, flushed);
         if let Err(error) = context

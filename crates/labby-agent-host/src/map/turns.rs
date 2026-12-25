@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use ahp_types::state::{ActiveTurn, ResponsePart};
 use serde_json::{Map, Value, json};
 
+use super::prompt;
 use crate::provider::MARK;
 
 /// Longest tool output kept in a result, in characters.
@@ -112,6 +113,8 @@ struct Call {
     input: Option<String>,
     readied: bool,
     asked: bool,
+    /// How many questions about it clients were asked.
+    questions: u32,
     /// The host answered its question, as a client had asked for.
     by_setting: bool,
     finished: bool,
@@ -993,20 +996,17 @@ impl ChatMapper {
         actions
     }
 
-    /// Puts the call in pending confirmation with the offered options,
-    /// starting it first if no update named it yet.
+    /// Puts the call in pending confirmation with the agent's options, starting
+    /// it first if no update named it yet. Also returns the question's number
+    /// among those about the call.
     pub(super) fn confirmation_ready(
         &mut self,
         tool_call: &Value,
-        options: Vec<Value>,
+        options: &[Value],
         asked: Asked<'_>,
-    ) -> Vec<Value> {
-        let Some(tool_call_id) = text(tool_call, "toolCallId") else {
-            return Vec::new();
-        };
-        let Some(turn) = self.turn.as_mut() else {
-            return Vec::new();
-        };
+    ) -> Option<(u32, Vec<Value>)> {
+        let tool_call_id = text(tool_call, "toolCallId")?;
+        let turn = self.turn.as_mut()?;
         let mut actions = Vec::new();
         let turn_id = turn.id.clone();
         let known = turn.calls.contains_key(tool_call_id);
@@ -1021,6 +1021,8 @@ impl ChatMapper {
             call.input = Some(raw.to_string());
         }
         call.asked = true;
+        call.questions += 1;
+        let question = call.questions;
         call.by_setting = false;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
@@ -1041,12 +1043,14 @@ impl ChatMapper {
             ready["toolInput"] = json!(input);
         }
         extend(&mut ready, intention_of(call));
-        if !options.is_empty() {
-            ready["options"] = Value::Array(options);
+        let shown = prompt::confirmation_options(question, options);
+        if !shown.is_empty() {
+            ready["options"] = Value::Array(shown);
         }
         extend(&mut ready, call_meta(call));
+        prompt::mark_needs_option(&mut ready, question, options);
         actions.push(ready);
-        actions
+        Some((question, actions))
     }
 
     /// The agent withdrew its question about a call, so it goes on without a
