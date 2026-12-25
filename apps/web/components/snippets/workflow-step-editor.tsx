@@ -9,6 +9,7 @@ import {
   type ToolDescription,
   type ToolSearchHit,
 } from '@/lib/api/tool-browser-client'
+import { isComposing } from '@/lib/composing'
 import { ToolParameterForm } from './tool-parameter-form'
 import { containsSensitiveValue } from './execution-preview-model'
 import { objectSchema, type ParameterSchema } from './tool-parameter-model'
@@ -299,7 +300,7 @@ export function WorkflowStepEditor({
               }
               onBlur={() => rename(step.id)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') {
+                if (event.key === 'Enter' && !isComposing(event)) {
                   event.preventDefault()
                   rename(step.id)
                 }
@@ -364,7 +365,7 @@ export function WorkflowStepEditor({
                 patch(step.id, { dependsOn: dependencyDrafts[step.id].split(',').map(value => value.trim()).filter(Boolean) })
                 setDependencyDrafts(current => { const next = { ...current }; delete next[step.id]; return next })
               }}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !isComposing(event)) { event.preventDefault(); event.currentTarget.blur() } }}
             />
             <div className="flex flex-wrap gap-2">
               {plan.steps
