@@ -562,6 +562,13 @@ fn mutate_member(
     if changed != 1 {
         return Err(AccessStoreError::TeamUnavailable);
     }
+    let project_access_ended = status.is_some()
+        && super::team_provision::end_project_access_without_team(
+            &tx,
+            &actor.organization_id,
+            principal_id,
+            now,
+        )?;
     let team_epoch = advance_team_membership_epoch(&tx, &actor.organization_id, team_id, now)?;
     let revision = advance_global_revision(&tx, now)?;
     audit(
@@ -576,6 +583,20 @@ fn mutate_member(
         team_epoch,
         "team_manage",
     )?;
+    if project_access_ended {
+        audit(
+            &tx,
+            revision,
+            now,
+            &actor.id,
+            &actor.organization_id,
+            action,
+            "project_membership",
+            principal_id,
+            team_epoch,
+            "no_active_team",
+        )?;
+    }
     tx.commit().map_err(map_sqlite_error)
 }
 
