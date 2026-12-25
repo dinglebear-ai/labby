@@ -166,12 +166,12 @@ That is off until its owner turns it on for the pool, in Settings or with
 provider refuses a turn because the account's plan is used up:
 
 - the pool's next account that is signed in and has some left becomes the
-  active one, so new sessions use it too. One whose use is not known, or that is
+  active one, so new sessions use it too. One whose use is not known now, or that is
   used up for one model only, is taken when no other has some left for sure. An
   account at a limit is left alone until the time its provider gives. One that
   refused for a reason its usage does not show is left alone for 15 to 18
-  minutes, then for twice as long after each new refusal, up to 4 hours. Signing
-  in to it again ends that wait;
+  minutes, then for twice as long after each new refusal, up to almost 5 hours.
+  So is one that refused one model only. Signing in to it again ends that wait;
 - the chat goes on under that account with its history, and a notice in it says
   so. The refused message is not sent again, since part of its work may be done;
 - with no account left, or when the move fails, the chat stays where it is and
@@ -181,7 +181,8 @@ provider refuses a turn because the account's plan is used up:
   the background, such as a subagent, ends with the move.
 
 It moves every chat under an account of the pool, also one that was started
-under the account itself. Each move is a normal session under the other login:
+under the account itself. Each chat of a session with several has its own agent
+and moves by itself when its own turn is refused. Each move is a normal session under the other login:
 nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
 with the one it was forked from. The first account keeps its file, also when the

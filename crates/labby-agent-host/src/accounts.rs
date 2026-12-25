@@ -563,15 +563,10 @@ impl AccountResolver for Accounts {
                 env: BTreeMap::new(),
             });
         }
-        let mut why = "asked for";
         let record = if let Some(requested) = requested {
             let picked = self.picked(owner, requested).await?;
-            if picked != *requested {
-                why = "active in its pool";
-            }
             self.owned(owner, &picked).await?
         } else {
-            why = "the default";
             let (owner, chosen) = (owner.clone(), owner.clone());
             let default = self
                 .blocking(move |connection| store::default_for(connection, &owner, provider))
@@ -606,14 +601,6 @@ impl AccountResolver for Accounts {
                 );
             }
         }
-        tracing::info!(
-            surface = "agent_host",
-            provider = provider.as_str(),
-            account = %record.account.id,
-            requested = requested.map(AccountId::as_str),
-            why,
-            "picked an account"
-        );
         Ok(AccountLaunch {
             account_id: record.account.id,
             env,

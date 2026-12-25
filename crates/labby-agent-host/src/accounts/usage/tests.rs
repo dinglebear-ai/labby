@@ -537,7 +537,25 @@ async fn the_last_known_use_stands_in_when_codex_cannot_say() {
             .ends_with("this is the last known use")
     );
 
+    // A limit without a time cannot be kept, so nothing of that answer is.
+    let fails = std::fs::read(home.join("answer")).unwrap();
+    for lost in [
+        json!({"ordinaryUsageAllowed": false, "rateLimits": {
+            "primary": {"usedPercent": 12, "resetsAt": resets}}}),
+        json!({"rateLimits": {"primary": {"usedPercent": 12, "resetsAt": resets},
+            "secondary": {"usedPercent": 100}}}),
+    ] {
+        let answer = json!({"id": 2, "result": lost});
+        std::fs::write(home.join("answer"), format!("{answer}\n")).unwrap();
+        assert!(accounts.usage(&jake, &id).await.unwrap().limit_reached);
+        std::fs::write(home.join("answer"), &fails).unwrap();
+        assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows, []);
+    }
+
     // Another login can be another plan.
+    let again = Ok(((read.windows.clone(), None), false));
+    accounts.claude_reports.or_last(&id, Instant::now(), again);
+    assert_eq!(accounts.usage(&jake, &id).await.unwrap().windows.len(), 1);
     accounts.claude_reports.forget(&id);
     let last = accounts.usage(&jake, &id).await.unwrap();
     assert_eq!(last.windows, []);

@@ -221,6 +221,13 @@ impl ClaudeReports {
                 // One about the login before this one is not kept.
                 if kept.since.is_none_or(|since| asked >= since) {
                     kept.codex.clone_from(&windows);
+                    // Without a limit that cannot be kept, the rest would look
+                    // as if there was use left.
+                    let lost =
+                        |window: &UsageWindow| window.limit_reached && window.resets_at.is_none();
+                    if hidden || windows.iter().any(lost) {
+                        kept.codex.clear();
+                    }
                 }
                 ((windows, message), hidden)
             }
