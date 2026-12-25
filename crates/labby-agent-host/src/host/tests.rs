@@ -2734,3 +2734,5 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 
 mod archive;
 mod manage;
+#[cfg(unix)]
+mod terminals;
