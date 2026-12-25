@@ -1,0 +1,233 @@
+use std::sync::Arc;
+
+use super::super::tests::{TestSealer, fixture, owner};
+use super::super::{CLAUDE_TOKEN_ENV, CODEX_HOME_ENV};
+use super::*;
+use crate::{AccountResolver as _, SecretValue};
+
+async fn claude(accounts: &Accounts, who: &OwnerId, label: &str) -> AccountId {
+    let added = accounts.add_claude(who, label, SecretValue::new(format!("tok-{label}")));
+    added.await.unwrap().id
+}
+
+async fn runs_under(accounts: &Accounts, who: &OwnerId, asked: &AccountId) -> AccountId {
+    let launch = accounts.resolve(who, ProviderKind::Claude, Some(asked));
+    launch.await.unwrap().account_id
+}
+
+fn active(id: &AccountId) -> PoolChange {
+    PoolChange {
+        active: Some(id.clone()),
+        ..PoolChange::default()
+    }
+}
+
+fn members(ids: &[&AccountId]) -> PoolChange {
+    PoolChange {
+        accounts: Some(ids.iter().map(|id| (*id).clone()).collect()),
+        ..PoolChange::default()
+    }
+}
+
+#[tokio::test]
+async fn a_session_runs_under_the_pools_active_account_and_stays_there() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let home = claude(&accounts, &jake, "home").await;
+    let work = claude(&accounts, &jake, "work").await;
+    let pool = accounts
+        .create_pool(&jake, " main ", vec![home.clone(), work.clone()])
+        .await
+        .unwrap();
+    assert_eq!((pool.label.as_str(), &pool.active), ("main", &Some(home.clone())));
+    let launch = accounts
+        .resolve(&jake, ProviderKind::Claude, Some(&pool.id))
+        .await
+        .unwrap();
+    assert_eq!(launch.env[CLAUDE_TOKEN_ENV].expose(), "tok-home");
+
+    let pool = accounts
+        .update_pool(&jake, &pool.id, active(&work))
+        .await
+        .unwrap();
+    assert_eq!(pool.active, Some(work.clone()));
+    assert_eq!(runs_under(&accounts, &jake, &pool.id).await, work);
+    // What the first session keeps is its account, not the pool.
+    assert_eq!(runs_under(&accounts, &jake, &launch.account_id).await, home);
+}
+
+#[tokio::test]
+async fn a_pool_whose_accounts_go_uses_what_is_left() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let home = claude(&accounts, &jake, "home").await;
+    let work = claude(&accounts, &jake, "work").await;
+    let pool = accounts
+        .create_pool(&jake, "main", vec![home.clone(), work.clone()])
+        .await
+        .unwrap();
+    accounts.remove(&jake, &home).await.unwrap();
+    let left = accounts.pools(&jake).await.unwrap().remove(0);
+    assert_eq!((left.accounts, left.active), (vec![work.clone()], Some(work.clone())));
+    assert_eq!(runs_under(&accounts, &jake, &pool.id).await, work);
+    accounts.remove(&jake, &work).await.unwrap();
+    let empty = accounts
+        .resolve(&jake, ProviderKind::Claude, Some(&pool.id))
+        .await;
+    assert!(matches!(empty, Err(AgentHostError::NotFound(why)) if why.contains("main")));
+    // Dropping the active one by hand does the same.
+    let (a, b) = (
+        claude(&accounts, &jake, "a").await,
+        claude(&accounts, &jake, "b").await,
+    );
+    let filled = accounts.update_pool(&jake, &pool.id, members(&[&a, &b]));
+    assert_eq!(filled.await.unwrap().active, Some(a));
+    let changed = accounts.update_pool(&jake, &pool.id, members(&[&b]));
+    assert_eq!(changed.await.unwrap().active, Some(b));
+}
+
+#[tokio::test]
+async fn a_pool_belongs_to_its_owner() {
+    let (_dir, accounts) = fixture();
+    let (jake, eli) = (owner("user-jake"), owner("user-eli"));
+    let home = claude(&accounts, &jake, "home").await;
+    let theirs = claude(&accounts, &eli, "home").await;
+    let pool = accounts
+        .create_pool(&jake, "main", vec![home.clone()])
+        .await
+        .unwrap();
+    assert_eq!(accounts.pools(&eli).await.unwrap(), []);
+    let forbidden = [
+        accounts.update_pool(&eli, &pool.id, active(&home)).await,
+        accounts.remove_pool(&eli, &pool.id).await,
+        // Nor can anyone pool an account that is not theirs.
+        accounts.create_pool(&eli, "mine", vec![home.clone()]).await,
+        accounts
+            .update_pool(&jake, &pool.id, members(&[&home, &theirs]))
+            .await,
+    ];
+    for refused in forbidden {
+        assert!(matches!(refused, Err(AgentHostError::Forbidden)), "{refused:?}");
+    }
+    let run = accounts
+        .resolve(&eli, ProviderKind::Claude, Some(&pool.id))
+        .await;
+    assert!(matches!(run, Err(AgentHostError::Forbidden)));
+    assert_eq!(accounts.pools(&jake).await.unwrap(), [pool]);
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_made_changes_nothing() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let home = claude(&accounts, &jake, "home").await;
+    let work = claude(&accounts, &jake, "work").await;
+    let (codex, _) = accounts.add_codex(&jake, "codex").await.unwrap();
+    let pool = accounts
+        .create_pool(&jake, "main", vec![home.clone()])
+        .await
+        .unwrap();
+    let other = accounts
+        .create_pool(&jake, "other", vec![work.clone()])
+        .await
+        .unwrap();
+    let renamed = |change: PoolChange| PoolChange {
+        label: Some("renamed".into()),
+        ..change
+    };
+    for (change, kind) in [
+        (active(&work), "invalid_param"),
+        (members(&[&codex.id]), "invalid_param"),
+        (members(&[&home, &codex.id]), "invalid_param"),
+        (members(&[]), "invalid_param"),
+        (members(&[&home, &work]), "conflict"),
+        (members(&[&home, &home]), "conflict"),
+        (members(&[&AccountId::new("nope")]), "not_found"),
+    ] {
+        let refused = accounts.update_pool(&jake, &pool.id, renamed(change.clone()));
+        assert_eq!(refused.await.unwrap_err().kind(), kind, "{change:?}");
+    }
+    let taken = PoolChange {
+        label: Some("other".into()),
+        ..PoolChange::default()
+    };
+    let refused = accounts.update_pool(&jake, &pool.id, taken).await;
+    assert_eq!(refused.unwrap_err().kind(), "conflict");
+    for (label, ids) in [("", vec![codex.id.clone()]), ("empty", vec![])] {
+        let refused = accounts.create_pool(&jake, label, ids).await;
+        assert_eq!(refused.unwrap_err().kind(), "invalid_param");
+    }
+    assert_eq!(accounts.pools(&jake).await.unwrap(), [pool, other.clone()]);
+
+    // A pool that goes gives its accounts back.
+    accounts.remove_pool(&jake, &other.id).await.unwrap();
+    assert!(accounts.create_pool(&jake, "again", vec![work]).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_codex_pool_runs_in_its_active_accounts_home_and_never_for_claude() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let (codex, login) = accounts.add_codex(&jake, "work").await.unwrap();
+    let pool = accounts
+        .create_pool(&jake, "main", vec![codex.id])
+        .await
+        .unwrap();
+    let launch = accounts.resolve(&jake, ProviderKind::Codex, Some(&pool.id));
+    assert_eq!(
+        launch.await.unwrap().env[CODEX_HOME_ENV].expose(),
+        login.codex_home.to_string_lossy()
+    );
+    let wrong = accounts.resolve(&jake, ProviderKind::Claude, Some(&pool.id));
+    assert_eq!(wrong.await.unwrap_err().kind(), "invalid_param");
+}
+
+#[tokio::test]
+async fn the_account_pick_offers_pools_that_can_run() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let home = claude(&accounts, &jake, "home").await;
+    let work = claude(&accounts, &jake, "work").await;
+    let pool = accounts
+        .create_pool(&jake, "main", vec![work.clone()])
+        .await
+        .unwrap();
+    let pick = || async {
+        let offered = accounts.session_config_property(&jake, ProviderKind::Claude);
+        let offered = offered.await.unwrap().unwrap();
+        (offered.r#enum.unwrap(), offered.enum_labels.unwrap())
+    };
+    let ids = |ids: &[&AccountId]| ids.iter().map(|id| id.as_str().into()).collect::<Vec<_>>();
+    let (values, labels) = pick().await;
+    assert_eq!(values, ids(&[&home, &work, &pool.id]));
+    assert_eq!(labels, ["home", "work", "main (pool, now work)"]);
+    let codex = accounts.add_codex(&jake, "codex").await.unwrap().0;
+    let offered = accounts.session_config_property(&jake, ProviderKind::Codex);
+    assert_eq!(offered.await.unwrap().unwrap().r#enum, Some(ids(&[&codex.id])));
+    // An empty one could only fail.
+    accounts.remove(&jake, &work).await.unwrap();
+    assert_eq!(pick().await.0, ids(&[&home]));
+}
+
+/// A Labby from before pools must still open the file after a rollback.
+#[tokio::test]
+async fn pools_leave_the_schema_version_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("accounts.sqlite3");
+    let open = || Accounts::open(&database, dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
+    let jake = owner("user-jake");
+    let accounts = open();
+    let home = claude(&accounts, &jake, "home").await;
+    let pool = accounts.create_pool(&jake, "main", vec![home]).await.unwrap();
+    drop(accounts);
+    let file = Connection::open(&database).unwrap();
+    let version: i64 = file
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    // A file from before pools gets them.
+    assert_eq!(open().pools(&jake).await.unwrap(), [pool]);
+    file.execute_batch("DROP TABLE pools; DROP TABLE pool_members;")
+        .unwrap();
+    assert_eq!(open().pools(&jake).await.unwrap(), []);
+}

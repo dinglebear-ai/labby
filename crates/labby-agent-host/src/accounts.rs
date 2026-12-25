@@ -12,9 +12,11 @@
 //!
 //! Each owner has at most one default account per provider. A session that
 //! names no account runs under the default, or under the only account when
-//! there is just one. Team accounts and pools are a later phase.
+//! there is just one. Accounts can be grouped in [`Pool`]s. Team accounts are a
+//! later phase.
 
 mod codex;
+mod pools;
 mod sign_in;
 mod store;
 mod usage;
@@ -33,6 +35,7 @@ use crate::{
 };
 
 pub use codex::CodexLogin;
+pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
 pub use usage::{AccountUsage, UsageWindow};
 
@@ -393,6 +396,22 @@ impl Accounts {
             .find(|account| account.is_default)
             .or_else(|| (accounts.len() == 1).then(|| &accounts[0]))
             .map(|account| account.id.as_str().into());
+        let mut choices: Vec<_> = accounts
+            .iter()
+            .map(|account| (account.id.as_str().into(), account.label.clone()))
+            .collect();
+        for pool in self.pools(owner).await? {
+            // An empty one could only fail.
+            let Some(active) = accounts
+                .iter()
+                .find(|account| Some(&account.id) == pool.active.as_ref())
+            else {
+                continue;
+            };
+            let label = format!("{} (pool, now {})", pool.label, active.label);
+            choices.push((pool.id.as_str().into(), label));
+        }
+        let (values, labels) = choices.into_iter().unzip();
         Ok(Some(SessionConfigPropertySchema {
             r#type: "string".into(),
             title: "Account".into(),
@@ -401,18 +420,8 @@ impl Accounts {
                 provider.as_str()
             )),
             default,
-            r#enum: Some(
-                accounts
-                    .iter()
-                    .map(|account| account.id.as_str().into())
-                    .collect(),
-            ),
-            enum_labels: Some(
-                accounts
-                    .iter()
-                    .map(|account| account.label.clone())
-                    .collect(),
-            ),
+            r#enum: Some(values),
+            enum_labels: Some(labels),
             enum_descriptions: None,
             read_only: None,
             items: None,
@@ -508,7 +517,8 @@ impl AccountResolver for Accounts {
             });
         }
         let record = if let Some(requested) = requested {
-            self.owned(owner, requested).await?
+            let picked = self.picked(owner, requested).await?;
+            self.owned(owner, &picked).await?
         } else {
             let (owner, chosen) = (owner.clone(), owner.clone());
             let default = self

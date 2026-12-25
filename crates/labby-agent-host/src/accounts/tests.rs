@@ -5,7 +5,7 @@ use super::*;
 
 /// A stand-in sealer: reversible, and refuses a value sealed under another
 /// account's `aad`.
-struct TestSealer;
+pub(super) struct TestSealer;
 
 impl SecretSealer for TestSealer {
     fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {

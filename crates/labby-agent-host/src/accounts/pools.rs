@@ -1,0 +1,283 @@
+//! Pools: an owner's accounts of one provider under one name. A session that
+//! asks for a pool runs under the account its owner picked in it, and stays on
+//! that account.
+
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use serde::Serialize;
+
+use super::{Accounts, store, valid_label};
+use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
+
+/// Created beside the accounts without a new schema version: a Labby from
+/// before pools refuses a version it does not know, but leaves tables alone.
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS pools (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    label TEXT NOT NULL,
+    active TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (owner, provider, label)
+);
+CREATE TABLE IF NOT EXISTS pool_members (
+    account_id TEXT PRIMARY KEY NOT NULL,
+    pool_id TEXT NOT NULL,
+    position INTEGER NOT NULL
+);
+";
+
+/// One pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Pool {
+    /// Its id, which a session can ask for in an account's place.
+    pub id: AccountId,
+    /// Which agent its accounts sign in to.
+    pub provider: ProviderKind,
+    /// The owner's name for it, unique per owner and provider.
+    pub label: String,
+    /// Its accounts, in the owner's order. An account is in one pool at most.
+    pub accounts: Vec<AccountId>,
+    /// The account new sessions run under. `None` when the pool is empty,
+    /// because its accounts were removed.
+    pub active: Option<AccountId>,
+}
+
+/// What to change in a pool. `None` leaves it as it is.
+#[derive(Debug, Clone, Default)]
+pub struct PoolChange {
+    /// A new name.
+    pub label: Option<String>,
+    /// All of its accounts, in order.
+    pub accounts: Option<Vec<AccountId>>,
+    /// The account new sessions run under.
+    pub active: Option<AccountId>,
+}
+
+impl Accounts {
+    /// The owner's pools.
+    pub async fn pools(&self, owner: &OwnerId) -> Result<Vec<Pool>> {
+        let owner = owner.clone();
+        self.blocking(move |connection| list(connection, &owner))
+            .await
+    }
+
+    /// Group `accounts` under `label`. The first is the active one.
+    pub async fn create_pool(
+        &self,
+        owner: &OwnerId,
+        label: &str,
+        accounts: Vec<AccountId>,
+    ) -> Result<Pool> {
+        let (owner, label) = (owner.clone(), valid_label(label)?);
+        self.blocking(move |connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let provider = provider_of(&tx, &owner, &accounts)?;
+            let id = AccountId::new(uuid::Uuid::new_v4().to_string());
+            tx.execute(
+                "INSERT INTO pools (id, owner, provider, label, active, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id.as_str(),
+                    owner.as_str(),
+                    provider.as_str(),
+                    label,
+                    accounts[0].as_str(),
+                    jiff::Timestamp::now().to_string(),
+                ],
+            )
+            .map_err(|error| taken(error, &label))?;
+            set_members(&tx, &id, &accounts)?;
+            let pool = owned(&tx, &owner, &id)?;
+            tx.commit()?;
+            Ok(pool)
+        })
+        .await
+    }
+
+    /// Change a pool. Sessions that already run stay on their account.
+    pub async fn update_pool(
+        &self,
+        owner: &OwnerId,
+        pool: &AccountId,
+        change: PoolChange,
+    ) -> Result<Pool> {
+        let (owner, id) = (owner.clone(), pool.clone());
+        let label = change.label.as_deref().map(valid_label).transpose()?;
+        self.blocking(move |connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let before = owned(&tx, &owner, &id)?;
+            if let Some(label) = label {
+                tx.execute(
+                    "UPDATE pools SET label = ?2 WHERE id = ?1",
+                    params![id.as_str(), label],
+                )
+                .map_err(|error| taken(error, &label))?;
+            }
+            if let Some(accounts) = change.accounts {
+                if provider_of(&tx, &owner, &accounts)? != before.provider {
+                    return Err(AgentHostError::InvalidRequest(format!(
+                        "pool `{}` holds {} accounts only",
+                        before.label,
+                        before.provider.as_str()
+                    )));
+                }
+                set_members(&tx, &id, &accounts)?;
+            }
+            if let Some(active) = change.active {
+                if !owned(&tx, &owner, &id)?.accounts.contains(&active) {
+                    return Err(AgentHostError::InvalidRequest(format!(
+                        "account {active} is not in this pool"
+                    )));
+                }
+                tx.execute(
+                    "UPDATE pools SET active = ?2 WHERE id = ?1",
+                    params![id.as_str(), active.as_str()],
+                )?;
+            }
+            let pool = owned(&tx, &owner, &id)?;
+            tx.commit()?;
+            Ok(pool)
+        })
+        .await
+    }
+
+    /// Remove a pool. Its accounts stay.
+    pub async fn remove_pool(&self, owner: &OwnerId, pool: &AccountId) -> Result<Pool> {
+        let (owner, id) = (owner.clone(), pool.clone());
+        self.blocking(move |connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let pool = owned(&tx, &owner, &id)?;
+            tx.execute("DELETE FROM pool_members WHERE pool_id = ?1", [id.as_str()])?;
+            tx.execute("DELETE FROM pools WHERE id = ?1", [id.as_str()])?;
+            tx.commit()?;
+            Ok(pool)
+        })
+        .await
+    }
+
+    /// The account to run under for `requested`: the active one when it is a
+    /// pool, else itself.
+    pub(super) async fn picked(
+        &self,
+        owner: &OwnerId,
+        requested: &AccountId,
+    ) -> Result<AccountId> {
+        let (owner, id) = (owner.clone(), requested.clone());
+        self.blocking(move |connection| match owned(connection, &owner, &id) {
+            Ok(pool) => pool.active.ok_or_else(|| {
+                AgentHostError::NotFound(format!("an account in pool `{}`; add one", pool.label))
+            }),
+            Err(AgentHostError::NotFound(_)) => Ok(id),
+            Err(error) => Err(error),
+        })
+        .await
+    }
+}
+
+fn list(connection: &Connection, owner: &OwnerId) -> Result<Vec<Pool>> {
+    let mut statement =
+        connection.prepare("SELECT id FROM pools WHERE owner = ?1 ORDER BY provider, label")?;
+    let ids = statement.query_map([owner.as_str()], |row| row.get::<_, String>(0))?;
+    ids.map(|id| owned(connection, owner, &AccountId::new(id?)))
+        .collect()
+}
+
+fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Pool> {
+    let (of, provider, label, active) = connection
+        .query_row(
+            "SELECT owner, provider, label, active FROM pools WHERE id = ?1",
+            [id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AgentHostError::NotFound(format!("pool {id}")))?;
+    if of != owner.as_str() {
+        return Err(AgentHostError::Forbidden);
+    }
+    // Removing an account leaves its row here, so only accounts that exist count.
+    let mut statement = connection.prepare(
+        "SELECT account_id FROM pool_members JOIN accounts ON accounts.id = account_id
+         WHERE pool_id = ?1 ORDER BY position",
+    )?;
+    let accounts = statement
+        .query_map([id.as_str()], |row| {
+            row.get::<_, String>(0).map(AccountId::new)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let active = accounts
+        .iter()
+        .find(|account| account.as_str() == active)
+        .or(accounts.first())
+        .cloned();
+    Ok(Pool {
+        id: id.clone(),
+        provider: ProviderKind::from_name(&provider)?,
+        label,
+        accounts,
+        active,
+    })
+}
+
+/// The one provider of `accounts`, which must all be the owner's.
+fn provider_of(
+    connection: &Connection,
+    owner: &OwnerId,
+    accounts: &[AccountId],
+) -> Result<ProviderKind> {
+    let mut provider = None;
+    for id in accounts {
+        let account = store::owned(connection, owner, id)?;
+        if *provider.get_or_insert(account.provider) != account.provider {
+            return Err(AgentHostError::InvalidRequest(
+                "a pool holds accounts of one provider only".into(),
+            ));
+        }
+    }
+    provider.ok_or_else(|| AgentHostError::InvalidRequest("a pool needs an account".into()))
+}
+
+fn set_members(connection: &Connection, pool: &AccountId, accounts: &[AccountId]) -> Result<()> {
+    connection.execute(
+        "DELETE FROM pool_members WHERE pool_id = ?1",
+        [pool.as_str()],
+    )?;
+    for (position, account) in accounts.iter().enumerate() {
+        connection
+            .execute(
+                "INSERT INTO pool_members (account_id, pool_id, position) VALUES (?1, ?2, ?3)",
+                params![account.as_str(), pool.as_str(), position],
+            )
+            .map_err(|error| {
+                conflict(error, || {
+                    format!("account {account} is given twice or is in another pool")
+                })
+            })?;
+    }
+    Ok(())
+}
+
+fn taken(error: rusqlite::Error, label: &str) -> AgentHostError {
+    conflict(error, || format!("a pool named `{label}` already exists"))
+}
+
+fn conflict(error: rusqlite::Error, why: impl FnOnce() -> String) -> AgentHostError {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            AgentHostError::Conflict(why())
+        }
+        error => error.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
