@@ -514,7 +514,7 @@ where
                         if method != "session/update" && crate::accounts::refused_at_limit(params) {
                             // Before the turn ends, so that a message which
                             // waits for that starts in the next account.
-                            let core = inner.dispatcher.lock();
+                            let mut core = inner.dispatcher.lock();
                             if !core.of_subagent(&uri, params) {
                                 core.enqueue(&uri, Job::AtLimit(account, began));
                             }
@@ -1864,7 +1864,7 @@ async fn run_session<S, P, A, M>(
                     continue;
                 }
                 stop_adapter(&inner, &uri, &session).await;
-                let core = inner.dispatcher.lock();
+                let mut core = inner.dispatcher.lock();
                 if core
                     .sessions
                     .get(&uri)
