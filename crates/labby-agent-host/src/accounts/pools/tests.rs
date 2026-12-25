@@ -87,7 +87,9 @@ async fn a_pool_whose_accounts_go_uses_what_is_left() {
         claude(&accounts, &jake, "b").await,
     );
     let filled = accounts.update_pool(&jake, &pool.id, members(&[&a, &b]));
-    assert_eq!(filled.await.unwrap().active, Some(a));
+    assert_eq!(filled.await.unwrap().active, Some(a.clone()));
+    let turned = accounts.update_pool(&jake, &pool.id, members(&[&b, &a]));
+    assert_eq!(turned.await.unwrap().active, Some(a));
     let changed = accounts.update_pool(&jake, &pool.id, members(&[&b]));
     assert_eq!(changed.await.unwrap().active, Some(b));
 }
