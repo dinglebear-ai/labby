@@ -54,7 +54,12 @@ Codex fill again themselves: `skill-sources/` and each Codex account's
 lock so a separate browser writer cannot overlap the offline operation.
 Absolute `LABBY_AUTH_SQLITE_PATH` and
 `LABBY_AUTH_KEY_PATH` files selected by config, dotenv, or process environment
-are included when they live outside the installation root.
+are included when they live outside the installation root. Restore accepts such
+a file when the live configuration or the bundle's own config or dotenv names
+it, so a new host needs no configuration first. If only the old host's process
+environment named it, set the same variable for the restore. A live
+`config.toml` or `.env` that cannot be parsed does not stop a restore; it does
+stop an export, which could otherwise miss external files.
 
 `agent-host/workspaces/` holds the working files of agent sessions that have no
 working directory of their own. Agents fill it with ordinary project trees,
@@ -74,13 +79,13 @@ or size drift, an unsupported manifest schema, a different installation root,
 or a bundle from a newer or incompatible Labby version, development revisions
 (`-dev.N`) included. Bundle directories are
 created owner-only and payload/manifest files are created mode `0600`. Restore
-verifies the complete bundle before changing live state, stages replacement
-files beside their destinations, atomically renames each file, removes
-post-backup installation-root files, and retains adjacent rollback copies until
-the transaction completes. A failure restores already-changed paths in reverse
-order before the lifecycle lock is released. An incomplete rollback retains
-its journal and reports the residual failure; subsequent recovery reconciles
-that journal. A committed restore can report `maintenance_warning` when
+verifies the complete bundle before changing live state, records its whole plan
+in `restore.journal.json`, stages replacement files beside their destinations,
+atomically renames each file, removes post-backup installation-root files, and
+retains adjacent rollback copies until the transaction completes. A failure
+puts already-changed paths back before the lifecycle lock is released. An
+incomplete rollback retains its journal and reports the residual failure; see
+[An interrupted restore](#an-interrupted-restore). A committed restore can report `maintenance_warning` when
 cleanup fails. Inspect `labby --json state restore ...`'s `committed` field
 before deciding to retry: a cleanup warning does not mean restoration failed.
 
@@ -113,3 +118,25 @@ Durable-state recovery currently fails closed on Windows because owner-only ACL
 creation and verification are not yet implemented for this workflow. Use the
 supported Unix host/container recovery path; do not copy a plaintext bundle to
 Windows as a workaround.
+
+## An interrupted restore
+
+If a restore is stopped before it commits (a signal, a reboot, power loss), the
+installation is part old and part restored. Labby then refuses to start, and
+every offline command except these refuses to run, until you settle it:
+
+- `labby state restore --bundle DIR` undoes the interrupted restore and then
+  runs a complete one.
+- `labby state export --output DIR` undoes it, says so, and exports the state
+  from before the interrupted restore.
+
+`labby state verify` only checks a bundle and changes nothing.
+
+Undoing puts files back only where nothing would be lost. If a file changed
+after the interruption, for example because it was edited or an older Labby was
+started, both commands stop, change nothing, and list the files. Where such a
+file existed before the restore, that copy is beside it, named
+`.NAME.labby-rollback-ID`. Either move the listed files out of the installation
+and run the command again to go back to the earlier state, or remove `restore.journal.json` to keep the installation
+as it is. In the second case, check that no file is missing whose rollback copy
+is still there, and remove the copies you no longer need.
