@@ -1873,7 +1873,7 @@ impl AcpMapper {
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
-        turns: Vec<ahp_types::state::Turn>,
+        mut turns: Vec<ahp_types::state::Turn>,
     ) {
         let chat = match child {
             None => self.chat_of(dispatcher, session),
@@ -1892,6 +1892,11 @@ impl AcpMapper {
         }
         if child.is_none() {
             self.with(session, |live| live.shown_before = true);
+        }
+        // A replay does not say when a turn ran, only when it was replayed.
+        for turn in &mut turns {
+            turn.started_at = None;
+            turn.duration = None;
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
         self.publish_in(dispatcher, session, child, vec![loaded]);

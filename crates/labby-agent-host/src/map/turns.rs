@@ -50,6 +50,13 @@ pub(super) fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
+/// Whether a replayed message is Claude's note that the person stopped the reply
+/// above it.
+fn is_interruption(message: &str) -> bool {
+    let message = message.trim();
+    message.starts_with("[Request interrupted by user") && message.ends_with(']')
+}
+
 /// A message with `body` as its text and `kind` as its origin.
 pub(super) fn message_of(body: &str, kind: &str) -> Value {
     json!({"text": body, "origin": {"kind": kind}})
@@ -1178,6 +1185,11 @@ impl ChatMapper {
             actions = self.open_pending_user();
             self.pending_message = message.map(str::to_owned);
         }
+        // So does another message of an agent that names its messages.
+        let id = text(update, "messageId");
+        if id.is_some() && self.pending_id.is_some() && id != self.pending_id.as_deref() {
+            actions.extend(self.open_pending_user());
+        }
         let Some(body) = text(field(update, "content"), "text") else {
             // An attachment passes through, but still marks where the user
             // spoke, so the answer after it opens a turn of its own.
@@ -1192,6 +1204,10 @@ impl ChatMapper {
             self.unmapped = true;
             return Some(actions);
         };
+        if is_interruption(body) {
+            actions.extend(self.close_active("cancelled", at, None));
+            return Some(actions);
+        }
         match &mut self.pending_user {
             Some((held, _)) if mark["replace"] == true => body.clone_into(held),
             Some((held, _)) => held.push_str(body),
