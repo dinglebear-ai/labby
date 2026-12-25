@@ -32,7 +32,9 @@ use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
 
+pub mod devices;
 pub mod mcp_tokens;
+pub mod peers;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -51,7 +53,28 @@ const SIGN_IN_ID: ParamSpec = ParamSpec {
     description: "Sign-in id from agent_host.accounts.sign_in",
 };
 
-/// Action catalog for the agent host's accounts.
+const LINKED_LABBY: ParamSpec = ParamSpec {
+    name: "upstream",
+    ty: "string",
+    required: true,
+    description: "Name of the linked Labby in gateway.list",
+};
+
+const DEVICE_SSH: ParamSpec = ParamSpec {
+    name: "ssh",
+    ty: "string",
+    required: true,
+    description: "Host from gateway.ssh_hosts.list, a host name or user@host. This Labby signs in with its own SSH key",
+};
+
+const DEVICE_NAME: ParamSpec = ParamSpec {
+    name: "name",
+    ty: "string",
+    required: true,
+    description: "Your name for the device: lower case letters, digits, - and _",
+};
+
+/// Action catalog for the agent host's accounts, linked Labbys and devices.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         name: "help",
@@ -208,15 +231,91 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "CodexLogin",
         output_schema: None,
     },
+    ActionSpec {
+        name: "agent_host.peers.sign_in",
+        description: "Start your own sign-in to a linked Labby and return the link to approve it on, in a browser signed in to this Labby as you. Its agent host then opens your sessions there",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "BeginAuthorization",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.peers.sign_out",
+        description: "Forget your own sign-in to a linked Labby. Your sessions there stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "{ signed_out }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.check",
+        description: "Say whether this Labby can sign in to a machine over SSH, or the fingerprint of its host key to confirm first",
+        destructive: false,
+        requires_admin: true,
+        params: &[DEVICE_SSH],
+        returns: "{ host_key, signed_in, os?, arch?, user? }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.add",
+        description: "Install Labby on a machine over SSH, as a service of the SSH user, and add it as your device. Answers at once; follow it with agent_host.devices.list",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            DEVICE_SSH,
+            ParamSpec {
+                name: "host_key_fingerprint",
+                ty: "string",
+                required: false,
+                description: "For a machine this Labby does not know yet: the fingerprint from agent_host.devices.check, once you compared it",
+            },
+        ],
+        returns: "Device",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.list",
+        description: "List your devices: installing, ready, removing or failed, and whether they are online",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "{ devices: Device[] }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.remove",
+        description: "Close your connections to a device and remove the Labby installed there. Chats and accounts on it stay",
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            ParamSpec {
+                name: "forget",
+                ty: "boolean",
+                required: false,
+                description: "Only forget it here, for a machine that is gone",
+            },
+        ],
+        returns: "Device",
+        output_schema: None,
+    },
 ];
 
-/// What a bound surface supplies: the verified owner and the account store.
+/// What a bound surface supplies: the verified owner, the account store and
+/// the linked Labbys the owner can reach, or why they cannot reach any.
 #[derive(Clone, Debug)]
 pub struct AgentHostDispatchContext {
     /// The verified principal acting.
     pub owner: OwnerId,
     /// The installation's accounts.
     pub accounts: Arc<Accounts>,
+    /// The caller's way to linked Labbys.
+    pub links: Result<peers::Links, ToolError>,
+    /// The machines this Labby installed itself on.
+    pub devices: Result<devices::Devices, ToolError>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -308,6 +407,25 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.peers.sign_in" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_in(name).await
+        }
+        "agent_host.peers.sign_out" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_out(name).await
+        }
+        device if device.starts_with("agent_host.devices.") => {
+            let taken = async |name: &str| match &context.links {
+                Ok(links) => links.has(name).await,
+                Err(_) => false,
+            };
+            context
+                .devices
+                .clone()?
+                .dispatch(owner, device, &params, taken)
+                .await
+        }
         unknown => Err(unknown_action(unknown)),
     }
 }
@@ -648,6 +766,8 @@ mod tests {
         AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
+            links: peers::Links::new(None, "user-test", None),
+            devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         }
     }
 
@@ -809,6 +929,8 @@ mod tests {
         let other = AgentHostDispatchContext {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
+            links: context.links.clone(),
+            devices: context.devices.clone(),
         };
         let error = dispatch(
             &other,

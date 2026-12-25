@@ -1,62 +1,36 @@
 //! `/v1/agent-host/peers/{name}`: a linked Labby's agent host, relayed.
 //!
 //! Labbys link to each other as ordinary MCP upstreams. An AHP client of
-//! this Labby (VML, Phoenix) reaches another machine's agent host here
-//! without holding a sign-in for it: this Labby opens that Labby's
-//! `/v1/agent-host` WebSocket with the link's own credential and copies
-//! text frames both ways. Nothing is read or changed on the way; the peer
-//! checks its own scopes, owners and limits.
-//!
-//! Only an upstream that is a Labby (it named itself `labby` when the
-//! gateway connected), reached over HTTP with a bearer token, is relayed:
-//! the peer's agent host needs `lab:admin` on that token, and an OAuth link's
-//! token is never handed out here.
+//! this Labby (VML, Phoenix) reaches another machine's agent host here: this
+//! Labby opens that Labby's `/v1/agent-host` WebSocket as the person asking
+//! (`dispatch/agent_host/peers.rs`) and copies text frames both ways. Nothing
+//! is read or changed on the way; the peer checks its own scopes, owners and
+//! limits. A device (`dispatch/agent_host/devices.rs`) is relayed the same way,
+//! over SSH.
 
-use axum::extract::ws::{Message, WebSocket};
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use futures::{SinkExt as _, StreamExt as _};
-use tokio_tungstenite::tungstenite;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_tungstenite::{WebSocketStream, tungstenite};
 
-use crate::dispatch::error::ToolError;
-use crate::dispatch::gateway::manager::GatewayManager;
+pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 
-/// The name a Labby gives itself in its MCP `serverInfo` (`mcp/server.rs`).
-const LABBY_SERVER_NAME: &str = "labby";
+/// The most a side is waited for to take its close.
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
-pub(super) use labby_gateway::upstream::agent_host_peer::{PeerSocket, open_peer};
-
-/// The upgrade request for upstream NAME's agent host, after checking that
-/// NAME is a linked Labby. The gateway builds it from the upstream's config:
-/// the link's bearer token plus its configured custom headers.
-pub(super) async fn peer_request(
-    manager: &GatewayManager,
-    name: &str,
-) -> Result<labby_gateway::upstream::agent_host_peer::PeerRequest, ToolError> {
-    let unknown = || ToolError::UnknownInstance {
-        message: format!("no upstream named `{name}` on this Labby"),
-        valid: Vec::new(),
-    };
-    let config = manager.upstream_config(name).await.ok_or_else(unknown)?;
-    let status = manager.status(Some(name)).await?;
-    let server = status.first().and_then(|view| view.server_name.as_deref());
-    if server != Some(LABBY_SERVER_NAME) {
-        return Err(ToolError::InvalidParam {
-            message: match server {
-                Some(other) => format!("upstream `{name}` is {other}, not a Labby"),
-                None => format!(
-                    "upstream `{name}` has not said what it is yet: connect it, then try again"
-                ),
-            },
-            param: "upstream".to_string(),
-        });
-    }
-    labby_gateway::upstream::agent_host_peer::peer_request(&config)
-}
-
-/// Copy text frames both ways until either side closes; a close on one
-/// side closes the other.
-pub(super) async fn relay(client: WebSocket, peer: PeerSocket) {
+/// Copy text frames both ways until either side closes, or what the peer was
+/// opened with has ENDED; a close on one side closes the other. The close tells
+/// the client whether to open it again. Returns which of them ended it.
+pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
+    client: WebSocket,
+    peer: WebSocketStream<S>,
+    ended: impl Future<Output = ()>,
+) -> &'static str {
     let (mut client_sink, mut client_source) = client.split();
     let (mut peer_sink, mut peer_source) = peer.split();
+    // Each says whether it was the peer that went.
     let up = async {
         while let Some(Ok(message)) = client_source.next().await {
             match message {
@@ -66,14 +40,14 @@ pub(super) async fn relay(client: WebSocket, peer: PeerSocket) {
                         .await
                         .is_err()
                     {
-                        break;
+                        return true;
                     }
                 }
                 Message::Close(_) => break,
                 _ => {}
             }
         }
-        drop(peer_sink.close().await);
+        false
     };
     let down = async {
         while let Some(Ok(message)) = peer_source.next().await {
@@ -84,17 +58,47 @@ pub(super) async fn relay(client: WebSocket, peer: PeerSocket) {
                         .await
                         .is_err()
                     {
-                        break;
+                        return false;
                     }
                 }
                 tungstenite::Message::Close(_) => break,
                 _ => {}
             }
         }
-        drop(client_sink.close().await);
+        true
     };
-    tokio::select! {
-        () = up => {}
-        () = down => {}
-    }
+    let peer_went = tokio::select! {
+        went = up => Some(went),
+        went = down => Some(went),
+        () = ended => None,
+    };
+    let (ended_by, close) = match peer_went {
+        Some(false) => ("client", None),
+        Some(true) => (
+            "peer",
+            Some((
+                close_code::RESTART,
+                "the connection to the other machine ended: open it again",
+            )),
+        ),
+        None => (
+            "revoked",
+            Some((
+                close_code::POLICY,
+                "the device was removed or the sign-in to that Labby ended",
+            )),
+        ),
+    };
+    let closing = async {
+        if let Some((code, reason)) = close {
+            let frame = CloseFrame {
+                code,
+                reason: reason.into(),
+            };
+            drop(client_sink.send(Message::Close(Some(frame))).await);
+        }
+        drop(peer_sink.close().await);
+    };
+    drop(tokio::time::timeout(CLOSE_LIMIT, closing).await);
+    ended_by
 }

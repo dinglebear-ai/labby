@@ -11,6 +11,7 @@ use tracing::{info, warn};
 use crate::api::error::ApiError;
 use crate::api::services::gateway::require_platform_authority;
 use crate::api::state::AppState;
+use crate::dispatch::agent_host::peers::Filed;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::dispatch::redact::redact_url;
@@ -284,6 +285,31 @@ async fn callback_subject(
         sdk_kind: "oauth_state_invalid".to_string(),
         message: "oauth_state_invalid: authenticated browser session required".to_string(),
     })
+}
+
+/// The login issuer and subject of the browser's own session.
+async fn callback_identity(state: &AppState, headers: &HeaderMap) -> Option<(String, String)> {
+    let auth_state = state.oauth_state.as_ref()?;
+    let session_id =
+        labby_auth::session::read_cookie(headers, &auth_state.config.session_cookie_name)?;
+    let session = auth_state
+        .store
+        .find_bound_browser_session(&session_id)
+        .await
+        .inspect_err(|error| warn!(kind = error.kind(), "browser session lookup failed"))
+        .ok()??;
+    let identity = labby_auth::verified_browser_session_identity(
+        &session.binding.identity_issuer,
+        &session.value.subject,
+        &auth_state.config,
+    )
+    .ok()?;
+    match identity.principal_link() {
+        labby_auth::PrincipalLink::External { issuer, subject } => {
+            Some((issuer.clone(), subject.clone()))
+        }
+        labby_auth::PrincipalLink::LocalCredential { .. } => None,
+    }
 }
 
 fn public_url(state: &AppState) -> Result<&url::Url, ToolError> {
@@ -706,8 +732,26 @@ async fn callback(
     // Personal grants require the browser to belong to the initiating MCP caller.
     // The credential owner comes only from server-stored, expiring OAuth state.
     if state_subject != SHARED_GATEWAY_OAUTH_SUBJECT {
-        let browser_subject = callback_subject(&state, auth.map(|e| e.0), &headers).await;
-        if !matches!(browser_subject, Ok(ref subject) if subject == &state_subject) {
+        let same_person = match Filed::parse(&state_subject) {
+            Some(filed) => {
+                let link = manager.upstream_config(&upstream).await;
+                if link.and_then(|config| config.url) != filed.url {
+                    return ApiError::new(ToolError::Sdk {
+                        sdk_kind: "auth_failed".into(),
+                        message:
+                            "The link's address changed after this sign-in started. Start it again"
+                                .into(),
+                    })
+                    .into_response();
+                }
+                callback_identity(&state, &headers).await == Some((filed.issuer, filed.subject))
+            }
+            None => matches!(
+                callback_subject(&state, auth.map(|e| e.0), &headers).await,
+                Ok(subject) if subject == state_subject
+            ),
+        };
+        if !same_person {
             return ApiError::new(ToolError::Sdk {
                 sdk_kind: "auth_failed".into(),
                 message: "Sign into the same Labby account that initiated personal OAuth authorization, then retry the callback".into(),
@@ -906,7 +950,7 @@ mod tests {
     use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
     use super::{
-        browser_routes, callback_subject, gateway_routes, log_google_revoke_failure,
+        Filed, browser_routes, callback_subject, gateway_routes, log_google_revoke_failure,
         log_google_revoke_success,
     };
     use crate::{
@@ -1309,6 +1353,85 @@ mod tests {
                         .is_some()
                 );
             }
+        }
+    }
+
+    /// A sign-in to a linked Labby is finished by the person who started it,
+    /// at the same login, while the link is where it was.
+    #[tokio::test]
+    async fn a_linked_labby_sign_in_names_its_login_and_address() {
+        let (_dir, store, state) = callback_test_state().await;
+        let (_auth_dir, auth_state) = test_auth_state().await;
+        let session = labby_auth::types::BrowserSessionRow {
+            session_id: "anas-session".into(),
+            subject: "ana".into(),
+            email: Some("ana@example.com".into()),
+            csrf_token: "browser-csrf".into(),
+            created_at: now_seconds(),
+            expires_at: now_seconds() + 3600,
+            project_binding: None,
+        };
+        let binding = auth_state.inbound_provider_binding();
+        let login = binding.identity_issuer.clone();
+        auth_state
+            .store
+            .upsert_bound_browser_session(session, binding)
+            .await
+            .unwrap();
+        let cookie = format!("{}=anas-session", auth_state.config.session_cookie_name);
+        let link = "https://den.example/mcp";
+        let config = serde_json::from_value(serde_json::json!({
+            "name": "fixture", "enabled": true, "url": link
+        }))
+        .unwrap();
+        let manager = state.gateway_manager.clone().unwrap();
+        manager.replace_config_for_tests(vec![config]).await;
+        let state = state.with_oauth_state(auth_state);
+        for (issuer, subject, url, finishes) in [
+            (login.as_str(), "ana", link, true),
+            (login.as_str(), "ben", link, false),
+            ("https://login.example", "ana", link, false),
+            (login.as_str(), "ana", "https://old.example/mcp", false),
+        ] {
+            let filed = Filed {
+                issuer: issuer.into(),
+                subject: subject.into(),
+                url: Some(url.into()),
+            };
+            let csrf = format!("state-{}", labby_auth::util::fingerprint(&filed.key()));
+            store
+                .save_upstream_oauth_state(labby_auth::types::UpstreamOauthStateRow {
+                    upstream_name: "fixture".into(),
+                    subject: filed.key(),
+                    csrf_token: csrf.clone(),
+                    pkce_verifier: "verifier".into(),
+                    expected_issuer: None,
+                    require_issuer: false,
+                    requested_scopes: vec![],
+                    created_at: now_seconds(),
+                    expires_at: now_seconds() + 300,
+                })
+                .await
+                .unwrap();
+            let response = browser_routes(state.clone())
+                .router
+                .with_state(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/auth/upstream/callback?state={csrf}&error=access_denied"
+                        ))
+                        .header(header::COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status() == StatusCode::SEE_OTHER,
+                finishes,
+                "{filed:?}"
+            );
         }
     }
 
