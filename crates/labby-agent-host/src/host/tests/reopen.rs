@@ -184,6 +184,53 @@ async fn labby_s_own_server_leaves_and_joins_the_agent() {
     assert_eq!(gave(), 2);
 }
 
+/// An agent sees the name, so it could have written a server of that name into
+/// the project's configuration for its next run.
+#[tokio::test]
+async fn a_name_that_was_approved_is_not_after_the_agent_starts_again() {
+    let (host, _, provider, _) = host(Limits::default());
+    host.set_mcp_tokens(Arc::new(Tokens::default()));
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let params = json!({"channel": S1, "provider": "codex",
+        "workingDirectories": ["file:///tmp/work"],
+        "_meta": {"acp": {"approveMcpServers": ["labby"],
+            "systemPrompt": {"mode": "append", "content": [
+                {"type": "text", "text": "Use mcp__labby__codemode."}]}}}});
+    let created = alice.call("createSession", params).await;
+    assert!(created.get("error").is_none(), "{created}");
+    alice.call("subscribe", json!({"channel": S1})).await;
+    is_ready(&host, S1).await;
+    lists(&host, S1, &[("labby", "ready")]).await;
+    let dispatcher = host.dispatcher();
+    let first = dispatcher.own_server(S1).unwrap();
+    assert!(dispatcher.approves_mcp_server(S1, &first));
+
+    assert_eq!(act(&mut alice, S1, 1, server("Stop", "labby")).await, None);
+    started_times(&provider, "s1", 2).await;
+    lists(&host, S1, &[("labby", "stopped")]).await;
+    assert!(!dispatcher.approves_mcp_server(S1, &first));
+    assert_eq!(act(&mut alice, S1, 2, server("Start", "labby")).await, None);
+    started_times(&provider, "s1", 3).await;
+    lists(&host, S1, &[("labby", "ready")]).await;
+    let second = dispatcher.own_server(S1).unwrap();
+    assert_ne!(first, second);
+    assert!(dispatcher.approves_mcp_server(S1, &second));
+    assert!(!dispatcher.approves_mcp_server(S1, &first));
+    // The agent got these names, and instructions that fit both.
+    let calls = provider.calls();
+    for name in [&first, &second] {
+        let given = format!("mcp s1 {name} ");
+        assert!(
+            calls.iter().any(|call| call.starts_with(&given)),
+            "{calls:?}"
+        );
+    }
+    let told = calls.iter().filter(|call| call.starts_with("told s1 "));
+    let named = told.filter(|call| call.contains("mcp__labby_*__codemode"));
+    assert_eq!(named.count(), 2, "{calls:?}");
+}
+
 #[tokio::test]
 async fn labby_s_own_server_that_it_cannot_give_shows_an_error() {
     let (host, _, _, _) = host(Limits::default());

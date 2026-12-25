@@ -215,7 +215,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home. The machine's own login stays signed in",
+        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list but can no longer go on. The history in a Codex home goes with it; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],

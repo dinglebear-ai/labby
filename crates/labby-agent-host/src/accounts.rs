@@ -227,7 +227,8 @@ impl Accounts {
     }
 
     /// Add the login this machine already has as an account. It is never made
-    /// the default by itself.
+    /// the default by itself. Added again after it was removed, it is the same
+    /// account, with the chats it had.
     pub async fn add_machine_login(
         &self,
         owner: &OwnerId,
@@ -236,7 +237,7 @@ impl Accounts {
     ) -> Result<Account> {
         self.machine.allow(owner)?;
         let row = store::NewAccount {
-            id: machine::new_id(),
+            id: self.machine.id(owner, provider)?,
             owner: owner.clone(),
             provider,
             label: valid_label(label)?,
@@ -352,7 +353,10 @@ impl Accounts {
         let removed = self
             .blocking(move |connection| store::remove(connection, &owner, &id))
             .await?;
-        self.claude_reports.forget(account);
+        if !removed.machine_login {
+            // That one is the same login when it comes back.
+            self.claude_reports.forget(account);
+        }
         if has_home {
             // A sign-in that was just being stored can have made it again.
             let home = codex::home(&self.codex_root, account)?;
@@ -391,7 +395,7 @@ impl Accounts {
                     ProviderKind::Codex => &self.codex_program,
                     _ => &self.claude_program,
                 };
-                match self.machine.status(owner, provider, program).await {
+                match self.machine.status(owner, account, provider, program).await {
                     Ok(status) => status,
                     Err(AgentHostError::InvalidRequest(why)) => (false, why),
                     Err(error) => return Err(error),
@@ -785,7 +789,7 @@ impl AccountResolver for Accounts {
         }
         if record.account.machine_login {
             // Asked every time, so taking a name off the list counts.
-            self.machine.allow(owner)?;
+            self.machine.expect(owner, provider, &record.account.id)?;
             return Ok(AccountLaunch {
                 account_id: record.account.id,
                 env: self.machine.env(provider)?,

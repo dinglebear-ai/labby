@@ -269,7 +269,8 @@ Client setup saves the selected gateway URL and uses browser OAuth or a bearer
 token.
 
 For a fresh bearer-only server, explicit setup creates the durable first owner
-for its static credential. It preserves an existing owner and refuses a blocked
+for its static credential, with or without `--deployment`. A Labby that is already
+running sees its owner after a restart. Setup preserves an existing owner and refuses a blocked
 access store. OAuth deployments retain their authenticated owner-bootstrap flow.
 Browser token sign-in exchanges the configured bearer for an HttpOnly session
 cookie; the bearer is not retained by the browser, and restarting Labby invalidates

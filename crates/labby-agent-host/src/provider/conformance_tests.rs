@@ -82,6 +82,7 @@ impl Mock {
             custom: Default::default(),
             initialize_timeout: Duration::from_secs(10),
             open_timeout: Duration::from_secs(60),
+            close_timeout: Duration::from_secs(4),
             shutdown_grace: Duration::from_millis(500),
             acp_v2: false,
         };

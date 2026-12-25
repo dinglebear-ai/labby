@@ -26,7 +26,6 @@ labby-runtime = { path = "../labby-runtime" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The part of a lent tool's name that says whose it is.
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

@@ -75,7 +75,7 @@ use agent_client_protocol::v1::schema::{
     McpServerHttp,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 
 pub use process::{
     HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, LaunchSpec, OUTPUT_METHOD,
@@ -214,6 +214,11 @@ const CODEX_OPTIONS: &[&str] = &[
     "tool_output_token_limit",
 ];
 
+/// Claude Code deletes chats that nobody used for `cleanupPeriodDays`, 30 when
+/// not set, as a session starts: also those from a terminal, and those the index
+/// still lists. 100 years is never, and no person's own longer period is cut.
+const CLAUDE_KEEPS_CHATS_DAYS: u32 = 36_500;
+
 /// What codex-acp reads its Codex configuration from, once per process.
 const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 
@@ -245,6 +250,9 @@ pub struct ProviderConfig {
     pub initialize_timeout: Duration,
     /// How long an adapter may take to open a session, with its history.
     pub open_timeout: Duration,
+    /// How long an adapter may take to close a session, whose agent it may have
+    /// to stop first.
+    pub close_timeout: Duration,
     /// How long a stopping adapter gets before its process group is killed.
     pub shutdown_grace: Duration,
     /// Offer the draft ACP v2 to agents that speak it. The others are
@@ -260,6 +268,7 @@ impl Default for ProviderConfig {
             custom: BTreeMap::new(),
             initialize_timeout: Duration::from_secs(60),
             open_timeout: Duration::from_mins(5),
+            close_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(3),
             acp_v2: false,
         }
@@ -348,7 +357,8 @@ struct SessionEntry {
     provider_session_id: String,
     /// Set while [`ProviderRuntime::close`] runs: the session takes no more
     /// calls, but its host and adapter ids stay reserved until it is gone.
-    closing: bool,
+    /// Another close waits on it, and reads why that one failed, if it did.
+    closing: Option<watch::Receiver<Option<String>>>,
 }
 
 /// Removes every route of a host session that start never published. The
@@ -824,7 +834,7 @@ impl AcpProviderRuntime {
         let sessions = lock(&self.sessions);
         let entry = sessions
             .get(session_id)
-            .filter(|entry| !entry.closing)
+            .filter(|entry| entry.closing.is_none())
             .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
         if !entry.process.is_alive() {
             return Err(AgentHostError::ProviderExited(format!(
@@ -1182,7 +1192,7 @@ impl ProviderRuntime for AcpProviderRuntime {
             // run nothing, so each may start again.
             if sessions
                 .get(&request.session_id)
-                .is_some_and(|entry| !entry.closing && !entry.process.is_alive())
+                .is_some_and(|entry| entry.closing.is_none() && !entry.process.is_alive())
             {
                 sessions.remove(&request.session_id);
             }
@@ -1274,7 +1284,7 @@ impl ProviderRuntime for AcpProviderRuntime {
                 let entry = SessionEntry {
                     process: Arc::clone(&process),
                     provider_session_id: provider_session_id.clone(),
-                    closing: false,
+                    closing: None,
                 };
                 sessions.insert(request.session_id.clone(), entry);
                 unpublished.publish();
@@ -1578,18 +1588,27 @@ impl AcpProviderRuntime {
     /// Close a session, and archive it with its agent first if asked to.
     /// Returns whether the agent archived it.
     async fn close_with(&self, session_id: &SessionId, archived: bool) -> Result<bool> {
-        let (process, provider_session_id) = {
+        // Says that it failed until it has not, also when it is cancelled.
+        let (ended, closing) = watch::channel(Some("an earlier close did not finish".to_owned()));
+        let gone = || AgentHostError::NotFound(format!("agent session {session_id}"));
+        let (process, provider_session_id, earlier) = {
             let mut sessions = lock(&self.sessions);
-            let entry = sessions
-                .get_mut(session_id)
-                .filter(|entry| !entry.closing)
-                .ok_or_else(|| AgentHostError::NotFound(format!("agent session {session_id}")))?;
-            entry.closing = true;
+            let entry = sessions.get_mut(session_id).ok_or_else(gone)?;
+            let earlier = entry.closing.clone();
+            entry.closing.get_or_insert(closing);
             (
                 Arc::clone(&entry.process),
                 entry.provider_session_id.clone(),
+                earlier,
             )
         };
+        if let Some(mut earlier) = earlier {
+            // Gone only if that close says so when it ends. A session started
+            // under this id since then is not the one to close.
+            while earlier.changed().await.is_ok() {}
+            let failed = earlier.borrow().clone();
+            return Err(failed.map_or_else(gone, AgentHostError::Provider));
+        }
         let reservation = CloseReservation {
             sessions: &self.sessions,
             session_id,
@@ -1624,7 +1643,7 @@ impl AcpProviderRuntime {
             } else if process.advertises("/sessionCapabilities/close") {
                 let params = json!({ "sessionId": provider_session_id });
                 let closing = process.request("session/close", params, Follow::Nothing);
-                match tokio::time::timeout(grace, closing).await {
+                match tokio::time::timeout(self.config.close_timeout, closing).await {
                     Ok(Ok(_)) => {}
                     // One it no longer has is closed.
                     Ok(Err(AgentHostError::Provider(error))) if is_unknown_session(&error) => {}
@@ -1649,13 +1668,15 @@ impl AcpProviderRuntime {
         }
         drop(reservation);
         self.stop_if_idle(&process).await;
-        match unclosed {
-            // Other sessions keep the adapter running, and so maybe this one.
-            Some(why) if process.is_alive() => Err(AgentHostError::Provider(format!(
-                "the {} agent did not confirm that it closed the session: {why}",
-                process.provider().as_str()
-            ))),
-            _ => Ok(kept),
+        // Other sessions keep the adapter running, and so maybe this one.
+        let failed = unclosed.filter(|_| process.is_alive()).map(|why| {
+            let agent = process.provider().as_str();
+            format!("the {agent} agent did not confirm that it closed the session: {why}")
+        });
+        ended.send_replace(failed.clone());
+        match failed {
+            Some(why) => Err(AgentHostError::Provider(why)),
+            None => Ok(kept),
         }
     }
 }
@@ -1883,6 +1904,10 @@ fn session_params(
         for (name, value) in session_env {
             env[name] = json!(value);
         }
+    }
+    if request.provider == ProviderKind::Claude {
+        let settings = options.entry("settings").or_insert_with(|| json!({}));
+        settings["cleanupPeriodDays"] = json!(CLAUDE_KEEPS_CHATS_DAYS);
     }
     if !options.is_empty() {
         let meta = json!({ "claudeCode": { "options": options } });

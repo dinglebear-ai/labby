@@ -2164,3 +2164,38 @@ async fn a_reply_that_ends_with_a_done_call_cannot_go_on() {
         assert_eq!(last_turn(&f).1.is_some(), goes_on, "{stops} {status}");
     }
 }
+
+/// Opening a chat after a restart runs its agent only to read the history. The
+/// agent says how full its context is just after that.
+#[tokio::test]
+async fn an_agent_that_read_a_history_out_can_say_how_full_its_context_is() {
+    let mut f = Fixture::restored().await;
+    f.pump();
+    let send = |method: &str, params: Value| ProviderEvent::Notification {
+        session_id: SessionId::new("s1"),
+        method: method.into(),
+        params,
+    };
+    let update = |update: Value| {
+        let params = json!({"sessionId": "acp-s1", "update": update});
+        send("session/update", params)
+    };
+    for event in [
+        send(HISTORY_STARTED_METHOD, json!({})),
+        update(text_chunk("user_message_chunk", "hi")),
+        update(text_chunk("agent_message_chunk", "hello")),
+        send(HISTORY_LOADED_METHOD, json!({})),
+    ] {
+        f.mapper.events.send(event).await.unwrap();
+    }
+    f.eventually(|f| !f.chat_state().turns.is_empty()).await;
+    f.watch().await;
+    f.eventually(|f| f.adapter.calls("start").len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(f.adapter.calls("close").len(), 0);
+    let usage = json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000});
+    f.mapper.events.send(update(usage)).await.unwrap();
+    f.eventually(|f| f.adapter.calls("close").len() == 1).await;
+    let shown = super::super::meta_of(&f.host.dispatcher(), &f.session, super::super::CONTEXT_KEY);
+    assert_eq!(shown, Some(json!({"used": 100, "size": 1000})));
+}

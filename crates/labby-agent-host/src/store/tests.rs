@@ -217,7 +217,6 @@ fn extras() -> SessionExtras {
             serde_json::json!({"KEY": "made-up-secret"}),
         )]),
         approve_mcp_servers: Some(vec!["browser".into()]),
-        own_server: Some("labby_0123456789abcdef".into()),
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
         archived: true,
