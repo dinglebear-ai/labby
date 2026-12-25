@@ -43,7 +43,7 @@ pub use report::{Bucket, Dimension, Group, MAX_GROUPS, Query, Recording, Report,
 pub use row::{Problem, TurnState, UsageRow};
 
 use crate::accounts::Accounts;
-use crate::{AccountId, AgentHostError, OwnerId, Result};
+use crate::{AccountId, AgentHostError, OwnerId, Result, SessionId};
 use recorder::{Batch, Recorder};
 pub(crate) use recorder::{Ending, Place};
 
@@ -236,6 +236,11 @@ impl Usage {
     /// The agent answered a prompt.
     pub(crate) fn answered(&self, at: &Place<'_>, result: &Value, stopped: bool) {
         self.record(|recorder, now| recorder.answered(at, result, stopped, now));
+    }
+
+    /// The agent's id of the last message it sent in a turn.
+    pub(crate) fn said(&self, at: &Place<'_>, message: &str) {
+        self.record(|recorder, now| recorder.said(at, message, now));
     }
 
     /// The agent said what the session has cost so far.
@@ -505,6 +510,24 @@ impl Usage {
             failing_since: health.failing_since,
             message: health.message.clone(),
         }
+    }
+
+    /// What the turns of one of `owner`'s chats on this machine used, the
+    /// newest `limit` of them, oldest first. An agent that reads a chat out
+    /// again after a restart leaves this out and gives its turns new ids, so
+    /// match them by `message`.
+    pub async fn turns_of(
+        &self,
+        owner: &OwnerId,
+        session: &SessionId,
+        limit: usize,
+    ) -> Result<Vec<UsageRow>> {
+        let (owner, session) = (owner.clone(), session.as_str().to_owned());
+        let machine = self.inner.machine.clone();
+        self.with_store(move |connection| {
+            store::of_session(connection, &machine, &owner, &session, limit)
+        })
+        .await
     }
 
     // ── Copies between linked Labbys ───────────────────────────────────

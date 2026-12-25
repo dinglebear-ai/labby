@@ -31,6 +31,7 @@ CREATE TABLE usage_turns (
     session TEXT NOT NULL,
     chat TEXT NOT NULL,
     turn TEXT,
+    message TEXT,
     subagent INTEGER NOT NULL,
     provider TEXT NOT NULL,
     account TEXT,
@@ -46,6 +47,7 @@ CREATE TABLE usage_turns (
 CREATE UNIQUE INDEX usage_turns_seq ON usage_turns (seq);
 CREATE INDEX usage_turns_started ON usage_turns (started_ms);
 CREATE INDEX usage_turns_owner ON usage_turns (owner, started_ms);
+CREATE INDEX usage_turns_session ON usage_turns (session, started_ms);
 CREATE TABLE usage_models (
     machine TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -71,7 +73,7 @@ CREATE TABLE usage_lost (
 
 const COLUMNS: &str = "t.machine, t.id, t.rev, t.owner, t.session, t.chat, t.turn, t.subagent, \
      t.provider, t.account, t.account_home, t.pool, t.started_ms, t.updated_ms, t.state, \
-     t.problem, t.cost_micros, m.model, m.input, m.cache_read, m.cache_write, m.output";
+     t.problem, t.cost_micros, m.model, m.input, m.cache_read, m.cache_write, m.output, t.message";
 
 /// Open or create the store at `path` for writing.
 pub(super) fn open(path: &Path) -> Result<Connection> {
@@ -211,13 +213,13 @@ fn save_rows(tx: &Transaction<'_>, rows: &[UsageRow]) -> Result<usize> {
             .prepare_cached(
                 "INSERT INTO usage_turns (machine, id, rev, seq, owner, session, chat, turn,
                      subagent, provider, account, account_home, pool, started_ms, updated_ms,
-                     state, problem, cost_micros)
+                     state, problem, cost_micros, message)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18)
+                     ?17, ?18, ?19)
                  ON CONFLICT (machine, id) DO UPDATE SET rev = excluded.rev, seq = excluded.seq,
                      pool = excluded.pool, updated_ms = excluded.updated_ms,
                      state = excluded.state, problem = excluded.problem,
-                     cost_micros = excluded.cost_micros
+                     cost_micros = excluded.cost_micros, message = excluded.message
                  WHERE excluded.rev > usage_turns.rev AND excluded.owner = usage_turns.owner",
             )?
             .execute(params![
@@ -239,6 +241,7 @@ fn save_rows(tx: &Transaction<'_>, rows: &[UsageRow]) -> Result<usize> {
                 row.state.as_str(),
                 row.problem.map(Problem::as_str),
                 row.cost_micros,
+                row.message,
             ])?;
         if changed == 0 {
             continue;
@@ -299,11 +302,34 @@ pub(super) fn rows_since(
         &mut rows,
         |row| found.push(row),
         |row| {
-            last = row.get(22)?;
+            last = row.get("seq")?;
             Ok(())
         },
     )?;
     Ok((found, last))
+}
+
+/// `machine`'s own rows of one of `owner`'s chats, the newest `limit` of them,
+/// oldest first.
+pub(super) fn of_session(
+    connection: &Connection,
+    machine: &str,
+    owner: &OwnerId,
+    session: &str,
+    limit: usize,
+) -> Result<Vec<UsageRow>> {
+    let mut query = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM
+             (SELECT * FROM usage_turns WHERE session = ?1 AND machine = ?2 AND owner = ?3
+              AND state <> 'void' ORDER BY started_ms DESC LIMIT ?4) AS t
+         LEFT JOIN usage_models AS m ON m.machine = t.machine AND m.id = t.id
+         ORDER BY t.started_ms, t.id, m.model"
+    ))?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut rows = query.query(params![session, machine, owner.as_str(), limit])?;
+    let mut found = Vec::new();
+    collect(&mut rows, |row| found.push(row), |_| Ok(()))?;
+    Ok(found)
 }
 
 /// Give every row that started in a time span to `each`. Only `owner`'s when
@@ -364,6 +390,7 @@ fn turn_of(row: &Row<'_>) -> Result<UsageRow> {
         session: row.get(4)?,
         chat: row.get(5)?,
         turn: row.get(6)?,
+        message: row.get(22)?,
         subagent: row.get(7)?,
         provider: row.get(8)?,
         account: row.get(9)?,

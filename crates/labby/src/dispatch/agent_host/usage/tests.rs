@@ -15,7 +15,8 @@ struct Fixture {
 }
 
 fn row(id: &str, owner: &str, account: &str) -> UsageRow {
-    let now = Timestamp::now().as_millisecond();
+    // A report ends right before the moment it is asked for.
+    let now = Timestamp::now().as_millisecond() - 1000;
     UsageRow {
         machine: "there-0123456789".into(),
         id: id.into(),
@@ -27,6 +28,7 @@ fn row(id: &str, owner: &str, account: &str) -> UsageRow {
         subagent: false,
         provider: "codex".into(),
         account: Some(account.into()),
+        message: None,
         account_home: None,
         pool: None,
         started_ms: now,

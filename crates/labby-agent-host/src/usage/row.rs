@@ -74,6 +74,11 @@ pub struct UsageRow {
     pub chat: String,
     /// The turn. `None` for work between turns.
     pub turn: Option<String>,
+    /// The agent's own id of the last message it sent in the turn, once it is
+    /// known. An agent that reads its history out again gives a turn a new
+    /// `turn`, but the message keeps its id.
+    #[serde(default)]
+    pub message: Option<String>,
     /// Whether a subagent ran it.
     pub subagent: bool,
     /// The agent.
@@ -119,6 +124,7 @@ impl UsageRow {
             Some(&self.chat),
             Some(&self.provider),
             self.turn.as_ref(),
+            self.message.as_ref(),
             self.account.as_ref(),
             self.account_home.as_ref(),
             self.pool.as_ref(),

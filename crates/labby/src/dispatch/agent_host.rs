@@ -1172,11 +1172,11 @@ mod tests {
     }
 
     #[test]
-    fn every_account_action_requires_admin() {
+    fn every_action_but_a_persons_own_usage_requires_admin() {
         for spec in ACTIONS {
             assert_eq!(
                 spec.requires_admin,
-                !matches!(spec.name, "help" | "schema"),
+                !matches!(spec.name, "help" | "schema" | usage::REPORT),
                 "{}",
                 spec.name
             );

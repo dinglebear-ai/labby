@@ -1199,19 +1199,25 @@ impl AcpMapper {
         let Some(chat) = self.chat_of(dispatcher, session) else {
             return;
         };
-        // A steered prompt goes on in the turn now on screen.
-        let shown = self.with(session, |live| {
+        let (turn, message) = self.with(session, |live| {
             let mapper = live.mapper();
-            (mapper.active_origin_id() == Some(turn_id))
-                .then(|| mapper.active_turn_id().map(str::to_owned))
-                .flatten()
+            // A steered prompt goes on in the turn now on screen.
+            let steered = mapper.active_origin_id() == Some(turn_id);
+            let shown = mapper.active_turn_id().filter(|_| steered);
+            let turn = shown.unwrap_or(turn_id);
+            (
+                turn.to_owned(),
+                mapper.last_message(turn).map(str::to_owned),
+            )
         });
-        let turn = shown.as_deref().unwrap_or(turn_id);
         let result = field(params, "result");
         let stopped = text(params, "error").is_some()
             || matches!(text(result, "stopReason"), Some("cancelled" | "error"));
-        dispatcher.record_usage(&chat, Some(turn), |usage, at| {
+        dispatcher.record_usage(&chat, Some(&turn), |usage, at| {
             usage.answered(at, result, stopped);
+            if let Some(message) = &message {
+                usage.said(at, message);
+            }
         });
     }
 
@@ -1234,13 +1240,16 @@ impl AcpMapper {
             if lane.history.is_some() {
                 return None;
             }
-            let turn = lane.mapper().active_turn_id().map(str::to_owned);
+            let mapper = lane.mapper();
+            let turn = mapper.active_turn_id();
+            let message = turn.and_then(|turn| mapper.last_message(turn));
             Some((
-                turn,
+                turn.map(str::to_owned),
+                message.map(str::to_owned),
                 child.and_then(|id| Some(live.children.get(id)?.chat.clone())),
             ))
         });
-        let Some((turn, worker)) = found else {
+        let Some((turn, message, worker)) = found else {
             return;
         };
         let chat = match child {
@@ -1250,9 +1259,14 @@ impl AcpMapper {
         let Some(chat) = chat else {
             return;
         };
-        dispatcher.record_usage(&chat, turn.as_deref(), |usage, at| match cost {
-            Some(cost) => usage.cost(at, cost),
-            None => usage.call(at, text(update, "model"), field(update, "usage")),
+        dispatcher.record_usage(&chat, turn.as_deref(), |usage, at| {
+            match cost {
+                Some(cost) => usage.cost(at, cost),
+                None => usage.call(at, text(update, "model"), field(update, "usage")),
+            }
+            if let Some(message) = &message {
+                usage.said(at, message);
+            }
         });
     }
 

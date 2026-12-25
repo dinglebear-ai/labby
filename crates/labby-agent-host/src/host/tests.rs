@@ -3141,6 +3141,7 @@ async fn an_agents_updates_reach_the_account_it_runs_under() {
         conn: host.connect(OwnerId::new("alice")),
         next_id: 0,
         seen: Vec::new(),
+        patience: Duration::from_secs(5),
     };
     alice.initialize("c1").await;
     for (session, account) in [("s1", "personal"), ("s2", "work")] {
@@ -3195,6 +3196,7 @@ async fn an_agent_that_starts_again_reports_with_its_new_start() {
         conn: host.connect(OwnerId::new("alice")),
         next_id: 0,
         seen: Vec::new(),
+        patience: Duration::from_secs(5),
     };
     alice.initialize("c1").await;
     ready_session(&mut alice, "ahp-session:/modes3").await;

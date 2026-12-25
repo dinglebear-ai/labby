@@ -81,6 +81,34 @@ async fn a_turn_is_recorded_for_its_person_account_agent_and_model() {
     );
 }
 
+/// After a restart the agent reads the chat out again without its use, so a
+/// row has to be found by something the agent gives again.
+#[tokio::test]
+async fn a_turn_can_be_found_by_the_agents_last_message() {
+    let mut r = Recorded::new().await;
+    r.f.adapter
+        .answer("session/prompt", claude_answer("end_turn", 100, 20));
+    r.f.start_turn("t1").await;
+    for (kind, id) in [
+        ("agent_message_chunk", "m1"),
+        ("agent_message_chunk", "m2"),
+        ("user_message_chunk", "u1"),
+    ] {
+        r.f.update(json!({"sessionUpdate": kind, "messageId": id,
+            "content": {"type": "text", "text": "hello"}}))
+            .await;
+    }
+    r.f.feed_answer(PROMPT_RESULT_METHOD).await;
+    r.usage.flush().await;
+    let (alice, session) = (OwnerId::new("alice"), SessionId::new("s1"));
+    let turns = r.usage.turns_of(&alice, &session, 10).await.unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].turn.as_deref(), Some("t1"));
+    assert_eq!(turns[0].message.as_deref(), Some("m2"));
+    let bobs = r.usage.turns_of(&OwnerId::new("bob"), &session, 10).await;
+    assert_eq!(bobs.unwrap(), []);
+}
+
 #[tokio::test]
 async fn a_turn_a_client_stops_is_counted_when_the_agent_answers() {
     let mut r = Recorded::new().await;

@@ -20,6 +20,8 @@ const AFTER_TURN_MS: i64 = 10 * 60 * 1000;
 /// A stretch of use between turns gets a new row after this long, so that it
 /// shows at about the time it was used.
 const BETWEEN_TURNS_MS: i64 = 60 * 60 * 1000;
+/// Longest id of an agent's message that is kept.
+const MAX_ID: usize = 512;
 /// Chats whose last cost reading is kept in memory.
 const MAX_COSTS: usize = 20_000;
 
@@ -220,6 +222,22 @@ impl Recorder {
         }
     }
 
+    /// The last message the agent sent in a turn, by the agent's id. Only
+    /// noted for a turn that has a row.
+    pub(super) fn said(&mut self, at: &Place<'_>, message: &str, now: i64) {
+        let key = (at.chat.to_owned(), at.turn.map(str::to_owned));
+        let Some(id) = self.by_turn.get(&key).cloned() else {
+            return;
+        };
+        let known = |one: &Segment| one.row.message.as_deref() == Some(message);
+        if at.turn.is_none() || message.len() > MAX_ID || self.segments.get(&id).is_none_or(known) {
+            return;
+        }
+        self.change(&id, now, |segment| {
+            segment.row.message = Some(message.to_owned());
+        });
+    }
+
     /// What the session has cost so far.
     pub(super) fn cost(&mut self, at: &Place<'_>, cost: &Value, now: i64) {
         let is_usd = cost
@@ -315,6 +333,7 @@ impl Recorder {
             session: at.session.to_owned(),
             chat: at.chat.to_owned(),
             turn: at.turn.map(str::to_owned),
+            message: None,
             subagent: at.subagent,
             provider: at.provider.as_str().to_owned(),
             account: account.map(str::to_owned),

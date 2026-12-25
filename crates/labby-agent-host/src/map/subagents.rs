@@ -368,13 +368,17 @@ impl AcpMapper {
             let child = live.children.get_mut(id)?;
             let mapper = child.lane.mapper();
             let turn = mapper.active_turn_id()?.to_owned();
-            Some((child.chat.clone(), turn, mapper.is_counted()))
+            let message = mapper.last_message(&turn).map(str::to_owned);
+            Some((child.chat.clone(), turn, mapper.is_counted(), message))
         });
         let used = ended.filter(|_| usage.is_object()).map(|ended| {
-            let (chat, turn, counted) = ended;
+            let (chat, turn, counted, message) = ended;
             let stopped = text(state, "stopReason") != Some("end_turn");
             dispatcher.record_usage(&chat, Some(&turn), |record, at| {
                 record.answered(at, state, stopped);
+                if let Some(message) = &message {
+                    record.said(at, message);
+                }
             });
             let usage = prompt_usage(dispatcher, Some(&chat), &turn, usage, counted);
             (turn, usage)

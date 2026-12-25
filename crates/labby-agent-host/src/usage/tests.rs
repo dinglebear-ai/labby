@@ -100,6 +100,7 @@ fn row(id: &str, owner: &str, started_ms: i64) -> UsageRow {
         subagent: false,
         provider: "claude".into(),
         account: Some("work".into()),
+        message: None,
         account_home: None,
         pool: None,
         started_ms,
