@@ -361,7 +361,9 @@ one. The main Labby's name is `name` under `[agent_host]`, or its host's name.
 Nobody can do that until you allow it, because a chat can run any command on its
 machine and so reach every account there, shared or not. `invite --open-chats`
 lets the machine open chats on the main Labby and on your other machines, and
-`join --open-chats` lets them open chats on this one.
+`join --open-chats` lets them open chats on this one. A connection opened this way
+ends with the sign-in it was opened with: see "Open connections" under
+[Devices](#devices).
 
 When the main Labby is away, chats that run go on. A new chat starts with a login
 the machine still has on loan, for up to 12 hours. Without one, a chat that named
@@ -787,14 +789,16 @@ accept an SSH key of the OS user this Labby runs as. The
   setup.
 - **Open connections.** Removing a device closes them. So does signing out
   here or losing `lab:admin`, within about 30 seconds, as for this host's own
-  socket and linked Labbys. The client gets code 1008, unless it has stopped
-  reading. Until then Labby carries out what the connection asks for. Chats
-  that run go on, and so does a [terminal](#terminals) until nobody has watched
-  it for 30 minutes. [Automations](#automations) do not depend on a connection:
-  Labby checks before every run whether their owner may still have them. A new
-  static token takes a restart of Labby, which closes every connection. An OAuth
-  client keeps its connection when it
-  renews its token. It loses it when its grant is revoked or runs out, or when
+  socket, linked Labbys and
+  [joined machines](#share-accounts-with-your-other-machines). The client gets
+  code 1008, unless it has stopped reading. Until then Labby carries out what the
+  connection asks for. Chats that run go on, and so does a
+  [terminal](#terminals) until nobody has watched it for 30 minutes.
+  [Automations](#automations) do not depend on a connection: Labby checks before
+  every run whether their owner may still have them. A new static token takes a
+  restart of Labby, which closes every connection. An OAuth client keeps its
+  connection when it renews its token. It loses it when its grant is revoked or
+  runs out, or when
   this Labby would not renew it any more: the address is not allowed, or the
   sign-in is too old. With Linear and OpenID Connect sign-in that includes
   anyone who is no configured administrator, and with OpenID Connect also a

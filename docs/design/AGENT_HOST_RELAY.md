@@ -89,9 +89,11 @@ a limit there moves only them.
 A key is good for as long as whoever made its code is an administrator here: with
 an address in `LABBY_AUTH_ADMIN_EMAIL`, or with `platform.manage`. Every call
 checks that, and once a minute everything that stays open does. A person who is
-no administrator any more has their machines removed. Signing out changes nothing:
-Labby forgets a person's address some time after it, so the one the code was made
-under is kept with the machine. After a change of sign-in
+no administrator any more has their machines removed. Signing out takes no machine
+away: Labby forgets a person's address some time after it, so the one the code was
+made under is kept with the machine. It does close the agent hosts of other
+machines that were opened with that sign-in
+([Open connections](../services/AGENT_HOST.md#devices)). After a change of sign-in
 provider the machines have to join again. A code made with the installation's own
 token has no person behind it, and its machines stay until they are removed. A
 product credential cannot make a code.
