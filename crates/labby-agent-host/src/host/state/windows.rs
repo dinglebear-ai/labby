@@ -77,15 +77,19 @@ impl Core {
             .transpose()
             .map_err(|why| rpc_error(rpc_codes::INVALID_PARAMS, why))?
             .flatten();
-        let full = self
-            .conns
-            .get(&conn)
-            .is_some_and(|entry| window.is_some() && !entry.windows.has_room(channel));
-        if full {
-            return Err(rpc_error(
-                rpc_codes::INVALID_REQUEST,
-                "the snapshots of earlier subscribe requests still wait for credit",
-            ));
+        let entry = self.conns.get(&conn);
+        let full = entry.and_then(|entry| match window {
+            Some(_) if !entry.windows.has_room(channel) => {
+                Some("the snapshots of earlier subscribe requests still wait for credit")
+            }
+            // It would have to pass the window, or be lost.
+            None if entry.windows.waits(channel) => {
+                Some("data on the channel still waits for credit; give it before ending the window")
+            }
+            _ => None,
+        });
+        if let Some(why) = full {
+            return Err(rpc_error(rpc_codes::INVALID_REQUEST, why));
         }
         let snapshot = self
             .subscribe(conn, channel)
@@ -95,17 +99,29 @@ impl Core {
             .get_mut(&conn)
             .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
         let Some(window) = window else {
-            let waited = entry.windows.close_for_ordinary(channel);
-            entry.incoming.remove(channel);
-            for message in waited {
-                self.send(conn, message);
+            entry.windows.close(channel);
+            if let Some(incoming) = entry.incoming.get_mut(channel) {
+                incoming.end();
             }
             return Ok(json!({"snapshot": snapshot}));
         };
         let first = snapshot_message(channel, &snapshot);
         entry.windows.open(channel, window, Some(first), Vec::new());
-        entry.incoming.entry(channel.to_owned()).or_default();
+        let incoming = entry.incoming.entry(channel.to_owned()).or_default();
+        incoming.go_on();
+        self.had_window(conn, channel);
         Ok(json!({"flowControl": flow_control(window)}))
+    }
+
+    /// Remember that a client's subscription had a window. Other channels'
+    /// actions can have overtaken what waited there.
+    fn had_window(&mut self, conn: ConnId, uri: &str) {
+        if let Some(key) = self.client_key(conn)
+            && let Some(record) = self.clients.get_mut(&key)
+            && let Some(info) = record.subs.get_mut(uri)
+        {
+            info.windowed = true;
+        }
     }
 
     /// Go on with a windowed subscription on a client's new connection.
@@ -119,20 +135,28 @@ impl Core {
     ) -> Option<Value> {
         let inc = self.visible_inc(conn, uri)?;
         // The client has the channel's state once it applied the snapshot the
-        // subscription began with, which is the floor.
+        // subscription began with, which is the floor. Zero can also be what a
+        // client says that applied nothing.
         let applied = offer.applied.filter(|applied| {
-            *applied <= self.seq
+            *applied > 0
+                && *applied <= self.seq
                 && self.ring.covers(*applied)
                 && old.is_some_and(|old| old.inc == inc && *applied >= old.floor)
         });
-        let (recovery, first, actions) = if let (Some(applied), Some(old)) = (applied, old) {
+        let missed =
+            applied.map(|applied| self.ring.since(&HashMap::from([(uri.to_owned(), applied)])));
+        // A replay that nearly fills what may wait would end the connection
+        // with the next action.
+        let waiting = self.conns.get(&conn)?.windows.waiting();
+        let room = (self.limits.replay_bytes / 2).saturating_sub(waiting);
+        let missed = missed.filter(|missed| missed.iter().map(String::len).sum::<usize>() <= room);
+        let (recovery, first, actions) = if let (Some(missed), Some(old)) = (missed, old) {
             self.add_subscriber(conn, uri);
             if let Some(key) = self.client_key(conn)
                 && let Some(record) = self.clients.get_mut(&key)
             {
                 record.subs.insert(uri.to_owned(), *old);
             }
-            let missed = self.ring.since(&HashMap::from([(uri.to_owned(), applied)]));
             let actions = missed
                 .iter()
                 .filter_map(|envelope| serde_json::from_str(envelope).ok())
@@ -147,6 +171,7 @@ impl Core {
         let entry = self.conns.get_mut(&conn)?;
         entry.windows.open(uri, offer.window, first, actions);
         entry.incoming.insert(uri.to_owned(), Incoming::default());
+        self.had_window(conn, uri);
         Some(json!({
             "channel": uri,
             "flowControl": flow_control(offer.window),
@@ -213,6 +238,9 @@ impl Core {
                 self.data(conn, method, params);
             };
         };
+        if incoming.ignores(method) {
+            return self.data(conn, method, params);
+        }
         match incoming.receive(method, params, bytes, MOST_JOINED.saturating_sub(held)) {
             Ok(Received::Whole) if tcp => {
                 return self.tcp_sent(conn, channel, bytes, Some((method, params)));

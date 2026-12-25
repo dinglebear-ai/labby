@@ -129,8 +129,6 @@ enum Item {
 #[derive(Debug)]
 struct Outgoing {
     window: Window,
-    /// The limits of the last `subscribe`, whose result may be on its way.
-    asked: Window,
     opened: u64,
     sent: u64,
     consumed: u64,
@@ -291,13 +289,11 @@ impl Windows {
             .entry(channel.to_owned())
             .or_insert_with(|| Outgoing {
                 window,
-                asked: window,
                 opened: 0,
                 sent: 0,
                 consumed: 0,
                 queue: VecDeque::new(),
             });
-        sub.asked = window;
         sub.queue.push_back(Item::Gate(id));
         let message = |text, snapshot| {
             Item::Message(Message {
@@ -354,7 +350,8 @@ impl Windows {
             })) = sub.queue.back_mut()
             && join(last, next)
         {
-            *waiting += next["action"]["content"].to_string().len();
+            // Without the quotes, which the text it joins has already.
+            *waiting += next["action"]["content"].to_string().len() - 2;
         } else {
             *waiting += text.len();
             let body = match delta {
@@ -429,21 +426,17 @@ impl Windows {
         self.lock().close(channel);
     }
 
-    /// End a windowed subscription that goes on as an ordinary one. Returns
-    /// what still waited, which the client gets before its new snapshot. It no
-    /// longer wants a window, so only the size of a frame still counts.
-    pub(super) fn close_for_ordinary(&self, channel: &str) -> Vec<String> {
-        let Some(mut sub) = self.lock().close(channel) else {
-            return Vec::new();
-        };
-        sub.opened = u64::MAX;
-        sub.window = Window {
-            bytes: u64::MAX,
-            frame: sub.asked.frame,
-        };
-        std::iter::from_fn(|| sub.next(channel))
-            .map(|(text, _)| text)
-            .collect()
+    /// Whether something still waits on a subscription.
+    pub(super) fn waits(&self, channel: &str) -> bool {
+        let state = self.lock();
+        let sub = state.subs.get(channel);
+        let waits = |item: &Item| matches!(item, Item::Message(_));
+        sub.is_some_and(|sub| sub.queue.iter().any(waits))
+    }
+
+    /// The text waiting behind the snapshots, in bytes.
+    pub(super) fn waiting(&self) -> usize {
+        self.lock().waiting
     }
 
     /// Drop everything, for a connection that is over.
@@ -530,28 +523,21 @@ impl State {
 pub struct Outbound {
     queue: mpsc::Receiver<Out>,
     windows: Arc<Windows>,
-    /// The windowed subscriptions go next.
-    windowed: bool,
 }
 
 impl Outbound {
     pub(super) const fn new(queue: mpsc::Receiver<Out>, windows: Arc<Windows>) -> Self {
-        Self {
-            queue,
-            windows,
-            windowed: false,
-        }
+        Self { queue, windows }
     }
 
     /// The next message for the client; `None` when the connection is over.
     /// Loses nothing when dropped before it is done.
+    ///
+    /// What waits in a window never overtakes the queue: a client that
+    /// reconnects names the last action it saw on any channel, and the host
+    /// takes it that every earlier one without a window arrived.
     pub async fn recv(&mut self) -> Option<String> {
         loop {
-            if std::mem::take(&mut self.windowed)
-                && let Some(text) = self.windows.next()
-            {
-                return Some(text);
-            }
             let out = match self.queue.try_recv() {
                 Ok(out) => Some(out),
                 Err(mpsc::error::TryRecvError::Disconnected) => return None,
@@ -566,10 +552,7 @@ impl Outbound {
                 }
             };
             match out {
-                Some(Out::Text(text)) => {
-                    self.windowed = true;
-                    return Some(text);
-                }
+                Some(Out::Text(text)) => return Some(text),
                 Some(Out::Opened(opened)) => self.windows.opened(opened),
                 None => {}
             }
@@ -594,9 +577,32 @@ pub(super) struct Incoming {
     released: u64,
     credited: u64,
     joined: Option<String>,
+    /// The subscription has no window any more. Frames the client began before
+    /// it knew are still joined.
+    ended: bool,
 }
 
 impl Incoming {
+    /// The subscription goes on without a window.
+    pub(super) const fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// The subscription has a window again, or still.
+    pub(super) fn go_on(&mut self) {
+        if self.ended {
+            *self = Self {
+                joined: self.joined.take(),
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Whether a message is outside any window.
+    pub(super) fn ignores(&self, method: &str) -> bool {
+        self.ended && method != "channel/frame"
+    }
+
     /// The text of the unfinished framed message, in UTF-16 bytes at most.
     pub(super) fn held(&self) -> usize {
         self.joined.as_ref().map_or(0, |text| text.len() * 2)
@@ -663,10 +669,11 @@ impl Incoming {
     /// once that is a good part of the window.
     pub(super) fn release(&mut self, bytes: u64) -> Option<u64> {
         self.released += bytes;
-        (self.released - self.credited >= HOST_RECEIVE.bytes / 4).then(|| {
-            self.credited = self.released;
-            self.released
-        })
+        if self.released - self.credited < HOST_RECEIVE.bytes / 4 {
+            return None;
+        }
+        self.credited = self.released;
+        (!self.ended).then_some(self.released)
     }
 }
 
