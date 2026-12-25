@@ -1066,6 +1066,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_reader_that_pauses_past_the_idle_deadline_can_continue() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = super::super::FileStashRuntime::initialize_with_preferences(
+            root(&temp),
+            FileStashPreferences {
+                download_idle_seconds: 1,
+                ..FileStashPreferences::default()
+            },
+        )
+        .await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let (reservation, admission) = blobs
+            .reserve_for_owner("owner", "a".into(), "a".into(), 6)
+            .await
+            .unwrap();
+        let id = blobs
+            .write_reserved(
+                reservation,
+                admission,
+                &b"abcdef"[..],
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let mut opened = blobs
+            .open_blob(&super::super::PrincipalId::for_test("owner"), &id, 6, false)
+            .await
+            .unwrap();
+        let mut part = [0_u8; 3];
+        opened.read_exact(&mut part).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        opened.read_exact(&mut part).await.unwrap();
+        assert_eq!(&part, b"def");
+    }
+
+    #[tokio::test]
     async fn directory_scrub_streams_bounded_batches_and_honors_cancellation() {
         let temp = tempfile::TempDir::new().unwrap();
         for index in 0..5 {
@@ -1805,7 +1841,7 @@ mod tests {
         let blob_key = store.delete_file("owner".into(), file_id).await.unwrap();
         blobs.remove_blob(&blob_key).unwrap();
         let mut bytes = Vec::new();
-        already_open.file.read_to_end(&mut bytes).await.unwrap();
+        already_open.read_to_end(&mut bytes).await.unwrap();
         assert_eq!(bytes, b"abc");
     }
 }

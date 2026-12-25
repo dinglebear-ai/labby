@@ -725,7 +725,10 @@ The remaining keys are bounded resource controls: `max_file_bytes`,
 `max_header_bytes`, `grant_recipients_page_size`, `max_mcp_read_bytes`,
 `queue_capacity`, `database_deadline_ms`, upload/download/MCP concurrency
 limits, upload and download idle/total deadlines, pending-upload TTL, and janitor batch/backoff/interval
-limits. Defaults and accepted maxima are defined in
+limits. `download_idle_seconds` (default 30, 1 to 30) ends an HTTP download whose
+client stops reading, and `download_total_seconds` (default 600, at most 600 and
+at least the idle value) ends any download still running. Defaults and accepted
+maxima are defined in
 [the File Stash service contract](../services/STASH.md). Invalid or internally
 inconsistent values fail configuration validation; there are no environment
 aliases for these settings.

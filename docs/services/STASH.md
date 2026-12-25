@@ -330,6 +330,25 @@ are rejected. The runtime reserves exactly the declared bytes transactionally,
 checks the incremental byte count while reading, and compares the final persisted
 byte count exactly to `Content-Length` before publication. Upload and download
 idle and total deadlines default to 30 seconds and 10 minutes, respectively.
+
+Both download deadlines run beside the response, so they also end a download
+whose client has stopped reading. An HTTP download is idle when, for
+`download_idle_seconds`, the HTTP layer has taken no more of the file and the
+client has acknowledged none of what is still queued on its connection. The
+check runs every tenth of that period, so a stalled download ends at most about
+a tenth late. A slow client that keeps reading is not idle; only the total
+deadline bounds it. The client's queue is visible on Linux for HTTP/1.1 over
+TCP. For HTTP/2, Unix-socket listeners, and clients behind a reverse proxy,
+progress is what the connection's other end takes: over a Unix socket, a client
+too slow to make room in the socket buffer for a whole idle period is ended.
+
+A deadline closes the file and returns the download's concurrency slots at once,
+even if the connection stays open because the client still does not read. The
+status and `Content-Length` are already sent, so there is no error response: a
+client that resumes receives what was buffered, fewer bytes than declared, and
+the connection closes. A download also returns its file and slots as soon as its
+last byte is handed to the HTTP layer.
+
 Pending reservations expire after 30 minutes. A
 bounded janitor processes at most 100 expired items per pass with exponential
 backoff capped at five minutes; the cap cannot be shorter than the normal
