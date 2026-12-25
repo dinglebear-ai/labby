@@ -4,6 +4,7 @@ import * as React from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { XIcon } from 'lucide-react'
 
+import { useReturnFocus } from '@/lib/hooks/use-return-focus'
 import { cn } from '@/lib/utils'
 
 function Dialog({
@@ -51,11 +52,13 @@ function DialogContent({
   children,
   showCloseButton = true,
   overlayClassName,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
   overlayClassName?: string
 }) {
+  const returnFocus = useReturnFocus(onCloseAutoFocus)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay className={overlayClassName} />
@@ -66,7 +69,9 @@ function DialogContent({
           className,
         )}
         {...props}
+        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
       >
+        {returnFocus.marker}
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close
