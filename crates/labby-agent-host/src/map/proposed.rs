@@ -9,8 +9,8 @@ fn is_diff(entry: &Value) -> bool {
     text(entry, "type") == Some("diff")
 }
 
-/// The entries of `content` that still describe the change. Text of a call that
-/// already runs is what it printed.
+/// The entries of newly arrived `content` that describe the change. Text that
+/// comes while the call `runs` is what it printed.
 pub(super) fn describing(content: &[Value], runs: bool) -> Vec<Value> {
     let kept = content.iter().filter(|entry| !runs || is_diff(entry));
     kept.cloned().collect()

@@ -23,9 +23,9 @@ scrolls inside the card, which then gives its length, and the answers stay below
 it. Input that its fields cannot show exactly, such as text that is not JSON or a
 number too large for the browser, shows as it was sent. The card also lists the
 file changes that a host announces for the call, with their old and new text when
-the announcement holds it, and says so when no input came at all. Everything on it is the agent's text and is never read as markup. Characters
-that draw nothing or change the direction of text show by their code, such as
-`[U+202E]`. The row of the call in the timeline stays a one-line summary.
+the announcement holds it, and says so when no input came at all. Everything on it
+is the agent's text and is never read as markup. Characters that draw nothing or
+change the direction of text show by their code, such as `[U+202E]`. The row of the call in the timeline stays a one-line summary.
 
 An approval or a question comes into view once, a question first when both wait, and
 the conversation then stays where the operator scrolls it until the answer is given.
