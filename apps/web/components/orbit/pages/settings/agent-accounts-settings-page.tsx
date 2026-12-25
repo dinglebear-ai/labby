@@ -24,8 +24,10 @@ import {
   type AgentSignIn,
   type AgentSignInFor,
 } from '@/lib/api/agent-accounts-client'
+import { shareWithMachines } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentMachinesCard } from './agent-machines-card'
 import { AgentPoolsCard } from './agent-pools-card'
 import { AgentSignInSteps } from './agent-sign-in'
 import { AgentUsageLines } from './agent-usage-lines'
@@ -248,8 +250,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
           return (
             <SettingsRow
               key={account.id}
-              label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null}</>}
-              description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · added ${new Date(account.created_at).toLocaleDateString()}`}
+              label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null} {account.shared ? <OrbitBadge tone="accent">Shared</OrbitBadge> : null}</>}
+              description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
                 <AgentUsageLines name={named(account)} usage={usage[account.id]} />
                 {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
@@ -268,12 +270,23 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                       return { ok: health.ready, text: health.message }
                     })}
                   >Check</OrbitButton>
-                  {account.machine_login ? null : (
+                  {account.machine_login || (account.borrowed && account.provider === 'claude') ? null : <OrbitButton
+                    aria-label={`Sign in to ${named(account)} again`}
+                    disabled={busy !== undefined || adding || signIn !== undefined}
+                    onClick={() => void startSignIn({ account_id: account.id }, named(account))}
+                  >Sign in again</OrbitButton>}
+                  {account.borrowed || account.machine_login || device ? null : (
                     <OrbitButton
-                      aria-label={`Sign in to ${named(account)} again`}
-                      disabled={busy !== undefined || adding || signIn !== undefined}
-                      onClick={() => void startSignIn({ account_id: account.id }, named(account))}
-                    >Sign in again</OrbitButton>
+                      aria-label={account.shared ? `Stop sharing ${named(account)}` : `Share ${named(account)} with your machines`}
+                      disabled={busy !== undefined}
+                      onClick={() => void run(account, async () => {
+                        await shareWithMachines(account.id, !account.shared)
+                        await load()
+                        return account.shared
+                          ? { ok: true, text: 'Your other machines can start no more chats with it.' }
+                          : { ok: true, text: 'Every machine that joined this Labby can use it now.' }
+                      })}
+                    >{account.shared ? 'Stop sharing' : 'Share'}</OrbitButton>
                   )}
                   {account.is_default ? null : (
                     <OrbitButton
@@ -286,7 +299,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                       })}
                     >Make default</OrbitButton>
                   )}
-                  <OrbitButton aria-label={`Remove ${named(account)}`} disabled={busy !== undefined} onClick={() => setRemoving(account)}>Remove</OrbitButton>
+                  {account.borrowed && !account.borrowed.withdrawn ? null : <OrbitButton aria-label={`Remove ${named(account)}`} disabled={busy !== undefined} onClick={() => setRemoving(account)}>Remove</OrbitButton>}
                 </>
               }
             />
@@ -295,6 +308,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       </SettingsCard>
 
       {accounts && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} reloadAccounts={load} /> : null}
+
+      {accounts && !device ? <AgentMachinesCard onChanged={() => void load()} /> : null}
 
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>

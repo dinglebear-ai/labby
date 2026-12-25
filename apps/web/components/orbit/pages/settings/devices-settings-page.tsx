@@ -8,6 +8,7 @@ import { ActionConfirmationDialog } from '@/components/action-confirmation-dialo
 import { OrbitBadge, OrbitButton, type OrbitTone } from '@/components/orbit/orbit-page'
 import { SETTINGS_CONTROL_STYLE, SettingsCard, SettingsRow } from '@/components/settings/SettingsChrome'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { AgentAccountsApiError } from '@/lib/api/agent-accounts-client'
 import {
   DEVICE_STEPS,
@@ -15,6 +16,7 @@ import {
   checkSshHost,
   listAgentDevices,
   removeAgentDevice,
+  shareWithDevice,
   type AgentDevice,
   type SshCheck,
 } from '@/lib/api/agent-devices-client'
@@ -23,6 +25,9 @@ import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
 import { AgentAccounts } from './agent-accounts-settings-page'
 import { SettingsPageHead } from './settings-nav'
+
+/** What turning it on means, said wherever it can be. */
+const SHARING = 'The device can then use the accounts and pools marked Shared under Agent accounts. So can anybody who uses that machine as the SSH user, and the agents that run there.'
 
 const WORKING_POLL_MS = 2000
 const IDLE_POLL_MS = 30_000
@@ -103,6 +108,10 @@ export function DevicesSettingsPage(): React.ReactElement {
   const [addError, setAddError] = useState<string>()
   // Why a failed device could not be tried again, said on its own row.
   const [retryError, setRetryError] = useState<{ name: string; text: string }>()
+  // Off until the person turns it on, for each device anew.
+  const [share, setShare] = useState(false)
+  const [sharing, setSharing] = useState<{ device: AgentDevice; busy?: boolean; error?: string }>()
+  const [shareError, setShareError] = useState<{ name: string; text: string }>()
   const [newKey, setNewKey] = useState<{ ssh: string; name: string; key: SshCheck['host_key']; retried: boolean }>()
   const [removing, setRemoving] = useState<{ device: AgentDevice; forget: boolean }>()
   const [removeBusy, setRemoveBusy] = useState(false)
@@ -111,6 +120,8 @@ export function DevicesSettingsPage(): React.ReactElement {
   const [open, setOpen] = useState<string>()
   // Added on this page, so its accounts open once it is ready.
   const added = useRef(new Set<string>())
+  // Of those, the ones to share accounts with.
+  const toShare = useRef(new Set<string>())
   // Only the newest list counts.
   const latestLoad = useRef(0)
   const fingerprint = useRef<HTMLElement>(null)
@@ -128,6 +139,11 @@ export function DevicesSettingsPage(): React.ReactElement {
       const ready = listed.find((device) => device.state === 'ready' && device.online && added.current.has(device.name))
       if (ready) {
         added.current.delete(ready.name)
+        if (toShare.current.delete(ready.name)) {
+          shareWithDevice(ready.name, true).then(() => load(signal), (reason: unknown) => {
+            if (!isAbortError(reason)) setShareError({ name: ready.name, text: `It shares no accounts yet. ${getErrorMessage(reason, 'Try it with Share accounts.')}` })
+          })
+        }
         // Accounts that are open can have a sign-in under way.
         setOpen((current) => listed.some((device) => device.name === current && device.state === 'ready') ? current : ready.name)
       }
@@ -194,10 +210,13 @@ export function DevicesSettingsPage(): React.ReactElement {
   async function install(ssh: string, as: string, retried: boolean, trusted?: string): Promise<void> {
     const device = await addAgentDevice(ssh, as, trusted)
     added.current.add(device.name)
+    toShare.current.delete(device.name)
+    if (share && !retried) toShare.current.add(device.name)
     setNewKey(undefined)
     // Trying a device again leaves what is typed for another one.
     if (!retried) {
       setSsh('')
+      setShare(false)
       setTypedName(undefined)
     }
     // A list asked for before this one does not know the device.
@@ -239,6 +258,22 @@ export function DevicesSettingsPage(): React.ReactElement {
     }
   }
 
+  async function changeSharing(device: AgentDevice, on: boolean): Promise<void> {
+    if (sharing?.busy) return
+    setShareError(undefined)
+    setSharing({ device, busy: true })
+    try {
+      await shareWithDevice(device.name, on)
+      setSharing(undefined)
+      await load()
+    } catch (reason) {
+      const text = getErrorMessage(reason, 'That did not work. Try again.')
+      if (on) return setSharing({ device, error: text })
+      setSharing(undefined)
+      setShareError({ name: device.name, text })
+    }
+  }
+
   const opened = devices?.find((device) => device.name === open && device.state === 'ready')
 
   return (
@@ -254,12 +289,12 @@ export function DevicesSettingsPage(): React.ReactElement {
           {devices?.length === 0 ? <p className="hs-card-desc" style={{ paddingBottom: 14 }}>No devices yet. Add one that this Labby can reach over SSH.</p> : null}
           {devices?.map((device) => {
             const state = badge(device)
-            const problem = retryError?.name === device.name ? retryError.text : device.error?.message
+            const problem = retryError?.name === device.name ? retryError.text : device.error?.message ?? (shareError?.name === device.name ? shareError.text : undefined)
             return (
               <SettingsRow
                 key={device.name}
                 label={<span className="[overflow-wrap:anywhere]">{device.name} <OrbitBadge tone={state.tone} pulse={state.pulse}>{state.label}</OrbitBadge></span>}
-                description={<span className="[overflow-wrap:anywhere]">{[device.ssh, device.version && `Labby ${device.version}`].filter(Boolean).join(' · ')}</span>}
+                description={<span className="[overflow-wrap:anywhere]">{[device.ssh, device.version && `Labby ${device.version}`, device.sharing && (device.sharing.loans.length ? `uses ${device.sharing.loans.map((loan) => loan.label).join(', ')}` : 'can use your shared accounts')].filter(Boolean).join(' · ')}</span>}
                 meta={device.state === 'ready' && !problem ? undefined : (
                   <div className="grid gap-2">
                     {isWorking(device) && stepOf(device) < 0 ? <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />{progress(device)}</p> : null}
@@ -273,6 +308,11 @@ export function DevicesSettingsPage(): React.ReactElement {
                     {canInstallAgain(device) ? <OrbitButton aria-label={`Set up ${device.name} again`} disabled={adding || newKey !== undefined} onClick={() => void connect(device.ssh, device.name, true)}>Set up again</OrbitButton> : null}
                     {device.state === 'ready' && (device.online || open === device.name) ? (
                       <OrbitButton aria-label={`Accounts on ${device.name}`} aria-expanded={open === device.name} onClick={() => setOpen(open === device.name ? undefined : device.name)}>Accounts</OrbitButton>
+                    ) : null}
+                    {device.sharing ? (
+                      <OrbitButton aria-label={`Stop sharing accounts with ${device.name}`} disabled={sharing !== undefined} onClick={() => void changeSharing(device, false)}>Stop sharing</OrbitButton>
+                    ) : device.state === 'ready' && device.online ? (
+                      <OrbitButton aria-label={`Share accounts with ${device.name}`} disabled={sharing !== undefined} onClick={() => { setShareError(undefined); setSharing({ device }) }}>Share accounts</OrbitButton>
                     ) : null}
                     <OrbitButton aria-label={`Remove ${device.name}`} onClick={() => setRemoving({ device, forget: false })}>Remove</OrbitButton>
                     {device.online || isUntried(device) ? null : <OrbitButton tone="ghost" aria-label={`Forget ${device.name}`} onClick={() => setRemoving({ device, forget: true })}>Forget</OrbitButton>}
@@ -328,6 +368,12 @@ export function DevicesSettingsPage(): React.ReactElement {
               control={<Input id="device-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={adding} onChange={(event) => setTypedName(event.target.value)} />}
             />
             <SettingsRow
+              label="Share my accounts with it"
+              htmlFor="device-share"
+              description={`${SHARING} You can also do this later.`}
+              control={<Switch id="device-share" checked={share} disabled={adding} onCheckedChange={setShare} />}
+            />
+            <SettingsRow
               control={<OrbitButton type="submit" tone="primary" disabled={adding || !ssh.trim() || !name.trim()} icon={adding ? <Loader2 className="motion-safe:animate-spin" /> : <Plus aria-hidden="true" />}>{adding ? 'Connecting…' : 'Add device'}</OrbitButton>}
             />
             {addError ? <Problem>{addError}</Problem> : null}
@@ -335,6 +381,16 @@ export function DevicesSettingsPage(): React.ReactElement {
         </form>
       )}
 
+      <ActionConfirmationDialog
+        open={sharing !== undefined && !sharing.device.sharing}
+        title={`Share accounts with ${sharing?.device.name ?? 'this device'}?`}
+        description={SHARING}
+        confirmLabel="Share accounts"
+        busy={sharing?.busy ?? false}
+        error={sharing?.error ? { title: 'That did not work', detail: sharing.error } : undefined}
+        onOpenChange={(next) => { if (!next && !sharing?.busy) setSharing(undefined) }}
+        onConfirm={() => { if (sharing) void changeSharing(sharing.device, true) }}
+      />
       <ActionConfirmationDialog
         open={removing !== undefined}
         title={`${removing?.forget ? 'Forget' : 'Remove'} ${removing?.device.name ?? 'this device'}?`}

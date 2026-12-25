@@ -50,7 +50,12 @@ pub enum AuthMode {
 }
 
 impl AuthMode {
-    fn parse(value: Option<&str>, env_key_for_diagnostics: &str) -> Result<Self, AuthError> {
+    /// Read a mode as `LABBY_AUTH_MODE` gives it.
+    ///
+    /// # Errors
+    ///
+    /// When `value` names no mode.
+    pub fn parse(value: Option<&str>, env_key_for_diagnostics: &str) -> Result<Self, AuthError> {
         match value
             .unwrap_or("bearer")
             .trim()

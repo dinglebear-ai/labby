@@ -18,6 +18,7 @@
 
 mod automations;
 mod looks;
+pub(crate) use automations::Webhook;
 mod schema;
 
 use std::collections::HashSet;
@@ -37,7 +38,7 @@ use crate::{
 const EXTRAS_AAD: &str = "labby-agent-host/session-extras/v1:";
 
 const COLUMNS: &str = "id, owner, provider, account, provider_session_id, \
-                       working_directories, title, created_at, updated_at";
+                       working_directories, title, created_at, updated_at, read_only";
 
 /// [`SessionStore`] over one SQLite file. Clones share the connection.
 #[derive(Clone)]
@@ -100,6 +101,46 @@ impl SqliteSessionStore {
     }
 }
 
+impl SqliteSessionStore {
+    /// Everyone's sessions, newest activity first. Only an administrator may
+    /// learn of them.
+    pub async fn list_everyones(&self) -> Result<Vec<SessionRecord>> {
+        self.list(None).await
+    }
+
+    async fn list(&self, owner: Option<&OwnerId>) -> Result<Vec<SessionRecord>> {
+        let owner = owner.map(|owner| owner.as_str().to_owned());
+        let rows: Vec<RawRecord> = self
+            .run(move |db| {
+                let mut query = db.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM agent_sessions {} ORDER BY updated_at DESC, id",
+                    owner
+                        .as_ref()
+                        .map_or("WHERE ?1 IS NULL", |_| "WHERE owner = ?1")
+                ))?;
+                let rows = query.query_map([owner], raw_row)?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let session = row.id.clone();
+            match row.into_record() {
+                Ok(record) => records.push(record),
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    action = "restore",
+                    %session,
+                    kind = error.kind(),
+                    %error,
+                    "left out a session whose row in the index is damaged"
+                ),
+            }
+        }
+        Ok(records)
+    }
+}
+
 impl SessionStore for SqliteSessionStore {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
         let record = record.clone();
@@ -108,7 +149,7 @@ impl SessionStore for SqliteSessionStore {
         let updated = timestamp_ns(record.updated_at)?;
         self.run(move |db| {
             db.execute(
-                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
                 params![
                     record.id.as_str(),
                     record.owner.as_str(),
@@ -119,6 +160,7 @@ impl SessionStore for SqliteSessionStore {
                     record.title,
                     created,
                     updated,
+                    record.read_only,
                 ],
             )?;
             Ok(())
@@ -143,33 +185,7 @@ impl SessionStore for SqliteSessionStore {
 
     /// Newest activity first (`updated_at`), ties broken by id.
     async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
-        let owner = owner.as_str().to_owned();
-        let rows: Vec<RawRecord> = self
-            .run(move |db| {
-                let mut query = db.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
-                     ORDER BY updated_at DESC, id"
-                ))?;
-                let rows = query.query_map([owner], raw_row)?;
-                Ok(rows.collect::<rusqlite::Result<_>>()?)
-            })
-            .await?;
-        let mut records = Vec::with_capacity(rows.len());
-        for row in rows {
-            let session = row.id.clone();
-            match row.into_record() {
-                Ok(record) => records.push(record),
-                Err(error) => tracing::warn!(
-                    surface = "agent_host",
-                    action = "restore",
-                    %session,
-                    kind = error.kind(),
-                    %error,
-                    "left out a session whose row in the index is damaged"
-                ),
-            }
-        }
-        Ok(records)
+        self.list(Some(owner)).await
     }
 
     async fn find_by_provider_session(
@@ -301,6 +317,7 @@ struct RawRecord {
     title: Option<String>,
     created_at: i64,
     updated_at: i64,
+    read_only: bool,
 }
 
 fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRecord> {
@@ -314,6 +331,7 @@ fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRecord> {
         title: row.get(6)?,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+        read_only: row.get(9)?,
     })
 }
 
@@ -332,6 +350,7 @@ impl RawRecord {
             title: self.title,
             created_at: timestamp_from_ns(self.created_at)?,
             updated_at: timestamp_from_ns(self.updated_at)?,
+            read_only: self.read_only,
         })
     }
 }
@@ -362,3 +381,5 @@ pub(crate) fn create_private_file(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::TagSealer;

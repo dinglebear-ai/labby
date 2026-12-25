@@ -1514,6 +1514,17 @@ impl ProviderRuntime for AcpProviderRuntime {
         }
     }
 
+    fn left_alone(&self, provider: ProviderKind, account: &AccountId) -> Option<Duration> {
+        let now = Instant::now();
+        let failing = lock(&self.failing);
+        let left = failing.iter().filter(|(key, _)| {
+            key.provider == provider && key.account.as_ref().is_none_or(|one| one == account)
+        });
+        left.map(|(_, failing)| failing.until.saturating_duration_since(now))
+            .filter(|left| !left.is_zero())
+            .max()
+    }
+
     async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
         match self.entry(session_id) {
             Ok((process, id)) => process.is_held_elsewhere(&id).await,
@@ -1990,6 +2001,11 @@ fn session_params(
         }
         Vec::new()
     };
+    if request.extras.read_only && !request.extras.mcp_servers.is_empty() {
+        return Err(AgentHostError::InvalidRequest(
+            "this session only reads, so it takes no MCP servers but Labby's".into(),
+        ));
+    }
     let mut servers = serde_json::to_value(servers)?;
     if let Some(list) = servers.as_array_mut() {
         for server in &request.extras.mcp_servers {
@@ -1998,12 +2014,19 @@ fn session_params(
         }
     }
     params.insert("mcpServers".to_owned(), servers);
-    let meta = session_meta(
-        request.provider,
-        request.extras.agent_options.clone(),
-        session_env,
-    );
-    if let Some(meta) = meta {
+    // Codex got its options with its process.
+    let options = match request.provider {
+        ProviderKind::Claude if request.extras.read_only => read_only_options(),
+        ProviderKind::Claude => request.extras.agent_options.clone(),
+        other if request.extras.read_only => {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "this session only reads, which the {} agent cannot be kept to; use Claude",
+                other.as_str()
+            )));
+        }
+        _ => Map::new(),
+    };
+    if let Some(meta) = session_meta(request.provider, options, session_env) {
         params.insert("_meta".to_owned(), meta);
     }
     let mut instructions = None;
@@ -2056,6 +2079,24 @@ fn session_meta(
     let settings = options.entry("settings").or_insert_with(|| json!({}));
     settings["cleanupPeriodDays"] = json!(CLAUDE_KEEPS_CHATS_DAYS);
     Some(json!({ "claudeCode": { "options": options } }))
+}
+
+/// A Claude session that changes nothing: of its own tools only web search, and
+/// Labby's, which its token keeps to reading. The settings files could bring
+/// hooks, plugins and more servers, and `@/a/file` in a message would attach
+/// that file. Any other tool of Labby's asks the owner first.
+fn read_only_options() -> Map<String, Value> {
+    let labby = format!("mcp__{}__codemode_read", crate::mcp_token::LABBY_MCP_SERVER);
+    let mut options = Map::new();
+    options.insert("tools".to_owned(), json!(["WebSearch"]));
+    options.insert("allowedTools".to_owned(), json!(["WebSearch", labby]));
+    options.insert("settingSources".to_owned(), json!([]));
+    options.insert("strictMcpConfig".to_owned(), json!(true));
+    options.insert(
+        "env".to_owned(),
+        json!({"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}),
+    );
+    options
 }
 
 /// Refuse options a client may not set, or any at all for an agent with no

@@ -14,10 +14,13 @@
 //!
 //! Each owner has at most one default account per provider. A session that
 //! names no account runs under the default, or under the only account when
-//! there is just one. Accounts can be grouped in [`Pool`]s. Team accounts are a
-//! later phase.
+//! there is just one. Accounts can be grouped in [`Pool`]s, shared with the
+//! owner's other machines ([`Catalog`]) and borrowed from one ([`Lender`]).
+//! Team accounts are a later phase.
 
+mod borrowed;
 mod codex;
+mod lending;
 mod login;
 mod machine;
 mod pools;
@@ -28,7 +31,7 @@ mod usage;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use ahp_types::state::SessionConfigPropertySchema;
@@ -42,7 +45,12 @@ use crate::{
     Result, SecretValue, UsableAccount,
 };
 
+pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, valid_home};
 pub use codex::CodexLogin;
+pub use lending::{
+    Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, LimitReport, Loan, Machine, MadeBy,
+    NextAccount, Renewed, SharedAccount, SharedPool, is_relay_key,
+};
 pub(crate) use login::login_refused;
 pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
 pub use pools::{Pool, PoolChange};
@@ -134,6 +142,20 @@ pub struct Account {
     pub machine_login: bool,
     /// When it was added.
     pub created_at: jiff::Timestamp,
+    /// Where it is from, when another of the owner's Labbys holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub borrowed: Option<BorrowedFrom>,
+    /// Whether the owner's machines that joined this Labby can use it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+}
+
+impl Account {
+    /// Whether it was borrowed and is not shared with this machine any more.
+    #[must_use]
+    pub fn is_withdrawn(&self) -> bool {
+        self.borrowed.as_ref().is_some_and(|from| from.withdrawn)
+    }
 }
 
 /// Whether an account can start a session now.
@@ -161,6 +183,9 @@ pub struct Accounts {
     machine: machine::Machine,
     /// Accounts that refused a turn at a limit their usage does not show.
     refused: Arc<Mutex<HashMap<AccountId, pools::Refused>>>,
+    lender: borrowed::LenderSlot,
+    /// Told when something that can be shared changed.
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -204,6 +229,8 @@ impl Accounts {
             claude_reports: usage::ClaudeReports::default(),
             machine: machine::Machine::default(),
             refused: Arc::default(),
+            lender: Arc::new(OnceLock::new()),
+            changed: tokio::sync::watch::Sender::new(()),
         })
     }
 
@@ -345,6 +372,8 @@ impl Accounts {
     /// and the removal can be retried.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
         let record = self.owned(owner, account).await?;
+        // Before its login is deleted.
+        borrowed::can_be_removed(&record.account)?;
         self.cancel_sign_in_to(owner, account);
         let has_home =
             record.account.provider == ProviderKind::Codex && !record.account.machine_login;
@@ -360,6 +389,7 @@ impl Accounts {
             // That one is the same login when it comes back.
             self.claude_reports.forget(account);
         }
+        self.changed.send_replace(());
         if has_home {
             // A sign-in that was just being stored can have made it again.
             let home = codex::home(&self.codex_root, account)?;
@@ -391,6 +421,9 @@ impl Accounts {
     /// sealed token opens, since only Anthropic can say whether it is valid.
     pub async fn check(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountHealth> {
         let record = self.owned(owner, account).await?;
+        if let Some(mirrored) = &record.mirrored {
+            return self.check_borrowed(&record, mirrored).await;
+        }
         let provider = record.account.provider;
         let (ready, message) = match provider {
             _ if record.account.machine_login => {
@@ -507,14 +540,21 @@ impl Accounts {
     ) -> Result<Option<SessionConfigPropertySchema>> {
         // Also the machine's login of an owner who may no longer use it: a pick
         // of it is refused at the start, not swapped for another account.
-        let accounts = self.list(owner, Some(provider)).await?;
+        let mut accounts = self.list(owner, Some(provider)).await?;
+        accounts.retain(|account| !account.is_withdrawn());
         let default = store::unnamed(&accounts).map(|account| account.id.as_str().into());
         if accounts.is_empty() {
             return Ok(None);
         }
         let mut choices: Vec<_> = accounts
             .iter()
-            .map(|account| (account.id.as_str().into(), account.label.clone()))
+            .map(|account| {
+                let label = match &account.borrowed {
+                    Some(from) => format!("{}, shared by {}", account.label, from.name),
+                    None => account.label.clone(),
+                };
+                (account.id.as_str().into(), label)
+            })
             .collect();
         for pool in self.pools(owner).await? {
             // An empty one could only fail.
@@ -565,10 +605,13 @@ impl Accounts {
     }
 
     /// `None` for an account that is not signed in, or that its owner may not
-    /// use any more.
+    /// use any more. A borrowed one may turn out not to be ready.
     fn usable_as(&self, record: &store::StoredAccount) -> Option<UsableAccount> {
         let account = &record.account;
         let (owner, provider) = (&account.owner, account.provider);
+        if account.is_withdrawn() {
+            return None;
+        }
         let login = if account.machine_login {
             self.machine.expect(owner, provider, &account.id).ok()?;
             // Labby does not look at the login itself.
@@ -578,6 +621,8 @@ impl Accounts {
             let home = codex::home(&self.codex_root, &account.id).ok()?;
             let written = std::fs::metadata(home.join(LOGIN_FILE)).ok()?.modified();
             format!("{:?}", written.ok()?)
+        } else if let Some(mirrored) = &record.mirrored {
+            mirrored.version.clone()
         } else {
             // Sealed anew by each sign-in.
             URL_SAFE_NO_PAD.encode(Sha256::digest(record.sealed.as_deref()?))
@@ -663,8 +708,9 @@ impl AccountResolver for Accounts {
             return Some(own_login(provider));
         }
         let Some(requested) = requested else {
-            let accounts = self.list(owner, Some(provider)).await.ok()?;
-            return store::unnamed(&accounts).map(|account| account.id.clone());
+            let of = owner.clone();
+            let default = move |connection: &mut _| store::default_for(connection, &of, provider);
+            return self.blocking(default).await.ok()?;
         };
         let picked = self.picked(owner, requested).await.ok()?;
         let account = self.owned(owner, &picked).await.ok()?.account;
@@ -689,7 +735,7 @@ impl AccountResolver for Accounts {
         account: &AccountId,
         began: Instant,
     ) -> Result<Option<LimitReached>> {
-        self.next_in_pool(owner, account, began).await
+        self.next_in_pool(owner, account, began, None).await
     }
 
     async fn copy_session(
@@ -750,7 +796,12 @@ impl AccountResolver for Accounts {
         }
         for other in self.list(owner, Some(provider)).await? {
             let found = async {
-                let launch = self.resolve(owner, provider, Some(&other.id)).await?;
+                // The Labby that lends one is not asked: only its folder here counts.
+                let launch = if other.borrowed.is_some() {
+                    codex_launch(other.id.clone(), &codex::home(&self.codex_root, &other.id)?)
+                } else {
+                    self.resolve(owner, provider, Some(&other.id)).await?
+                };
                 let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
                     return Ok((launch, codex::Kept::Missing));
                 };
@@ -821,23 +872,62 @@ impl AccountResolver for Accounts {
                 env: BTreeMap::new(),
             });
         }
-        let record = if let Some(requested) = requested {
+        if let Some(requested) = requested {
             let picked = self.picked(owner, requested).await?;
-            self.owned(owner, &picked).await?
-        } else {
-            let (owner, chosen) = (owner.clone(), owner.clone());
-            let default = self
-                .blocking(move |connection| store::default_for(connection, &owner, provider))
-                .await?
-                .ok_or_else(|| {
-                    AgentHostError::NotFound(format!(
-                        "no default {} account for {chosen}; pick an account for this chat, or add one under Settings, Agent accounts, or with `labby auth account add {} NAME`",
-                        provider.as_str(),
-                        provider.as_str()
-                    ))
-                })?;
-            self.owned(&chosen, &default).await?
+            return self.launch(owner, provider, &picked).await;
+        }
+        let of = owner.clone();
+        let default = self
+            .blocking(move |connection| store::default_for(connection, &of, provider))
+            .await?
+            .ok_or_else(|| {
+                AgentHostError::NotFound(format!(
+                    "no default {} account for {owner}; pick an account for this chat, or add one under Settings, Agent accounts, or with `labby auth account add {} NAME`",
+                    provider.as_str(),
+                    provider.as_str()
+                ))
+            })?;
+        let failed = match self.launch(owner, provider, &default).await {
+            Ok(launch) => return Ok(launch),
+            Err(error) => error,
         };
+        // Nobody asked for the borrowed one by name, so a new chat need not
+        // wait for the Labby that holds it.
+        let accounts = self.list(owner, Some(provider)).await?;
+        let borrowed = |id: &AccountId| {
+            let found = accounts.iter().find(|account| account.id == *id);
+            found.is_some_and(|account| account.borrowed.is_some())
+        };
+        // The machine's own login runs only when somebody picked it.
+        let own = accounts
+            .iter()
+            .find(|account| account.borrowed.is_none() && !account.machine_login);
+        match own.filter(|_| borrowed(&default)) {
+            Some(own) => {
+                let launch = self.launch(owner, provider, &own.id).await?;
+                tracing::warn!(
+                    surface = "agent_host",
+                    kind = failed.kind(),
+                    reason = %failed,
+                    account = %own.label,
+                    "a borrowed default account cannot start a chat now; this machine's own is used"
+                );
+                Ok(launch)
+            }
+            None => Err(failed),
+        }
+    }
+}
+
+impl Accounts {
+    /// How to start an agent under `account`.
+    async fn launch(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> Result<AccountLaunch> {
+        let record = self.owned(owner, account).await?;
         if record.account.provider != provider {
             return Err(AgentHostError::InvalidRequest(format!(
                 "account `{}` is a {} account, not {}; pick another",
@@ -845,6 +935,9 @@ impl AccountResolver for Accounts {
                 record.account.provider.as_str(),
                 provider.as_str()
             )));
+        }
+        if let Some(mirrored) = &record.mirrored {
+            return self.launch_borrowed(&record, mirrored).await;
         }
         if record.account.machine_login {
             // Asked every time, so taking a name off the list counts.
@@ -854,30 +947,42 @@ impl AccountResolver for Accounts {
                 env: self.machine.env(provider)?,
             });
         }
-        let mut env = BTreeMap::new();
-        match provider {
-            ProviderKind::Claude => {
-                env.insert(CLAUDE_TOKEN_ENV.to_owned(), self.claude_token(&record)?);
-            }
-            ProviderKind::Custom(_) => {}
-            ProviderKind::Codex => {
-                let home = codex::home(&self.codex_root, &record.account.id)?;
-                env.insert(
-                    CODEX_HOME_ENV.to_owned(),
-                    SecretValue::new(home.to_string_lossy().into_owned()),
-                );
-            }
+        if provider == ProviderKind::Claude {
+            let token = self.claude_token(&record)?;
+            return Ok(claude_launch(record.account.id, token));
         }
-        Ok(AccountLaunch {
-            account_id: record.account.id,
-            env,
-        })
+        let home = codex::home(&self.codex_root, &record.account.id)?;
+        Ok(codex_launch(record.account.id, &home))
     }
 }
 
 /// What a custom agent runs under: it brings its own login.
 pub(crate) fn own_login(provider: ProviderKind) -> AccountId {
     AccountId::new(format!("{}:own-login", provider.as_str()))
+}
+
+fn claude_launch(account_id: AccountId, token: SecretValue) -> AccountLaunch {
+    AccountLaunch {
+        account_id,
+        env: BTreeMap::from([(CLAUDE_TOKEN_ENV.to_owned(), token)]),
+    }
+}
+
+fn codex_launch(account_id: AccountId, home: &Path) -> AccountLaunch {
+    let home = SecretValue::new(home.to_string_lossy().into_owned());
+    AccountLaunch {
+        account_id,
+        env: BTreeMap::from([(CODEX_HOME_ENV.to_owned(), home)]),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a string cannot fail.
+        write!(text, "{byte:02x}").ok();
+        text
+    })
 }
 
 fn aad(id: &AccountId) -> Vec<u8> {

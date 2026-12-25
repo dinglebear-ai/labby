@@ -1,4 +1,5 @@
 import { agentHostAction } from './agent-accounts-client.ts'
+import type { AgentLoan } from './agent-relay-client.ts'
 
 /** What Labby is doing on a device, in this order. */
 export const DEVICE_STEPS = ['checking', 'labby', 'node', 'adapters', 'service', 'starting'] as const
@@ -14,6 +15,8 @@ export interface AgentDevice {
   /** Only when it is ready and was tried once. */
   online?: boolean
   version?: string
+  /** There when it can borrow the accounts shared here. */
+  sharing?: { connected: boolean; seen_at: string; loans: AgentLoan[] }
 }
 
 export interface SshCheck {
@@ -37,6 +40,11 @@ export function checkSshHost(ssh: string): Promise<SshCheck> {
 /** Start installing Labby there. `fingerprint` is the new host key the person confirmed. */
 export function addAgentDevice(ssh: string, name: string, fingerprint?: string): Promise<AgentDevice> {
   return agentHostAction('devices.add', { ssh, name, ...(fingerprint ? { host_key_fingerprint: fingerprint } : {}) })
+}
+
+/** Let the device borrow the accounts shared here, or end that at once. */
+export function shareWithDevice(name: string, shared: boolean): Promise<unknown> {
+  return agentHostAction('devices.share', { name, shared })
 }
 
 /** Take Labby off the device, or with `forget` only off the list. */

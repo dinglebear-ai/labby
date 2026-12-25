@@ -262,6 +262,37 @@ impl Links {
         self.manager.upstream_config(name).await.is_some()
     }
 
+    /// The linked Labbys that this person is signed in to.
+    pub async fn signed_in_to(&self) -> Result<Vec<String>, ToolError> {
+        let LinkCaller::Person(person) = &self.caller else {
+            return Ok(Vec::new());
+        };
+        let Some(store) = self.manager.oauth_sqlite() else {
+            return Ok(Vec::new());
+        };
+        let known = store.upstream_oauth_identities().await.map_err(|error| {
+            ToolError::internal_message(format!(
+                "your sign-ins to linked Labbys could not be read: {error}"
+            ))
+        })?;
+        let mut names = Vec::new();
+        for (upstream, key) in known {
+            let theirs = Filed::parse(&key)
+                .filter(|filed| filed.issuer == person.issuer && filed.subject == person.subject);
+            let Some(filed) = theirs else {
+                continue;
+            };
+            // Not one for an address the link no longer has.
+            let config = self.manager.upstream_config(&upstream).await;
+            if config.is_some_and(|config| config.enabled && config.url == filed.url) {
+                names.push(upstream);
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    }
+
     /// The upgrade request for upstream NAME's agent host as this caller,
     /// after checking that NAME is a linked Labby, and what it is open with.
     pub async fn request(&self, name: &str) -> Result<(PeerRequest, OpenLink), ToolError> {
@@ -488,7 +519,7 @@ fn signs_people_in(name: &str) -> ToolError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashMap;
 
     use labby_auth::upstream::encryption::{EncryptionKey, load_key};
@@ -502,9 +533,9 @@ mod tests {
     use crate::dispatch::gateway::config_store::test_gateway_manager;
 
     /// This Labby with one OAuth link, `den`, and the sign-ins to it.
-    struct Fixture {
+    pub(in crate::dispatch::agent_host) struct Fixture {
         _directory: tempfile::TempDir,
-        _peer: MockServer,
+        pub(in crate::dispatch::agent_host) peer: MockServer,
         store: SqliteStore,
         key: EncryptionKey,
         issuer: String,
@@ -517,7 +548,7 @@ mod tests {
     }
 
     impl Fixture {
-        async fn new() -> Self {
+        pub(in crate::dispatch::agent_host) async fn new() -> Self {
             drop(rustls::crypto::ring::default_provider().install_default());
             let peer = MockServer::start().await;
             let issuer = format!("{}/mcp", peer.uri());
@@ -559,7 +590,7 @@ mod tests {
             manager.replace_config_for_tests(vec![config.clone()]).await;
             Self {
                 _directory: directory,
-                _peer: peer,
+                peer,
                 store,
                 key: key(),
                 issuer,
@@ -569,7 +600,7 @@ mod tests {
         }
 
         /// SUBJECT signed in for the relay.
-        async fn signed_in(&self, subject: &str, token: &str) {
+        pub(in crate::dispatch::agent_host) async fn signed_in(&self, subject: &str, token: &str) {
             let filed = filed(subject, self.config.url.as_deref());
             self.stored(&filed, token).await;
         }
@@ -606,7 +637,7 @@ mod tests {
             self.manager.replace_config_for_tests(vec![config]).await;
         }
 
-        fn person(&self, subject: &str) -> Links {
+        pub(in crate::dispatch::agent_host) fn person(&self, subject: &str) -> Links {
             Links::new(
                 Some(Arc::clone(&self.manager)),
                 subject,
@@ -679,7 +710,7 @@ mod tests {
                         "jsonrpc": "2.0", "id": call["id"], "result": result
                     }))
                 })
-                .mount(&fixture._peer)
+                .mount(&fixture.peer)
                 .await;
             fixture
                 .relink(|link| {
@@ -905,7 +936,7 @@ mod tests {
                         "access_token": "anas-token", "token_type": "Bearer", "expires_in": 3600
                     })),
             )
-            .mount(&fixture._peer)
+            .mount(&fixture.peer)
             .await;
         let anas = filed("ana", fixture.config.url.as_deref());
         for signs_out in [false, true] {

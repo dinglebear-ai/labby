@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::activity;
 use super::counts::{self, Counts, ModelUse, all_zero};
 use super::row::{MAX_MICROS, Problem, TurnState, UsageRow};
 use crate::{AccountId, OwnerId, ProviderKind};
@@ -120,11 +121,15 @@ pub(super) struct Batch {
     pub(super) rows: Vec<UsageRow>,
     pub(super) costs: BTreeMap<String, CostReading>,
     pub(super) lost: Vec<Lost>,
+    pub(super) activity: activity::Batch,
 }
 
 impl Batch {
     pub(super) fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.costs.is_empty() && self.lost.is_empty()
+        self.rows.is_empty()
+            && self.costs.is_empty()
+            && self.lost.is_empty()
+            && self.activity.is_empty()
     }
 }
 
@@ -167,6 +172,8 @@ pub(super) struct Recorder {
     dirty_rows: HashSet<String>,
     dirty_costs: HashSet<String>,
     lost: Vec<Lost>,
+    /// How turns go.
+    pub(super) activity: activity::Recorder,
 }
 
 impl Recorder {
@@ -614,7 +621,8 @@ impl Recorder {
         }
     }
 
-    /// Rows whose account has not been looked up in the pools, saved or not.
+    /// Rows whose account has not been looked up, saved or not: its pool, and
+    /// the Labby that lent it.
     pub(super) fn without_pool(&self) -> Vec<(String, OwnerId, AccountId)> {
         self.segments
             .values()
@@ -627,11 +635,12 @@ impl Recorder {
             .collect()
     }
 
-    pub(super) fn set_pool(&mut self, id: &str, pool: Option<String>) {
+    pub(super) fn set_pool(&mut self, id: &str, pool: Option<String>, home: Option<String>) {
         if let Some(segment) = self.segments.get_mut(id) {
             segment.pool_known = true;
-            if segment.row.pool != pool {
+            if segment.row.pool != pool || segment.row.account_home != home {
                 segment.row.pool = pool;
+                segment.row.account_home = home;
                 // It can be saved already without.
                 segment.row.rev += 1;
                 self.dirty_rows.insert(id.to_owned());
@@ -645,11 +654,14 @@ impl Recorder {
     }
 
     pub(super) fn waiting(&self) -> usize {
-        self.dirty_rows.len()
+        self.dirty_rows.len() + self.activity.waiting()
     }
 
     pub(super) fn batch_is_empty(&self) -> bool {
-        self.dirty_rows.is_empty() && self.dirty_costs.is_empty() && self.lost.is_empty()
+        self.dirty_rows.is_empty()
+            && self.dirty_costs.is_empty()
+            && self.lost.is_empty()
+            && self.activity.batch_is_empty()
     }
 
     /// What is not saved yet. It stays until [`Self::saved`].
@@ -667,6 +679,7 @@ impl Recorder {
                 .filter_map(|session| Some((session.clone(), self.costs.get(session)?.clone())))
                 .collect(),
             lost: self.lost.clone(),
+            activity: self.activity.batch(),
         }
     }
 
@@ -684,6 +697,7 @@ impl Recorder {
             }
         }
         self.lost.retain(|lost| !batch.lost.contains(lost));
+        self.activity.saved(&batch.activity);
         while self.ended.len() > MAX_ENDED {
             let Some(id) = self.ended.pop_front() else {
                 break;

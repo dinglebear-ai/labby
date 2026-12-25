@@ -290,6 +290,7 @@ impl Core {
             "duration": super::elapsed_ms(&turn.started_at),
         }));
         apply_action_to_chat(&mut entry.state, &cancel);
+        self.record_step(chat, &cancel);
         self.observe(chat, Kind::Chat, &cancel);
     }
 

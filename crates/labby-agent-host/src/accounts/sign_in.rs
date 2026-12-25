@@ -465,6 +465,18 @@ impl Accounts {
             }
             SignInFor::Existing(id) => {
                 let account = self.owned(owner, &id).await?.account;
+                if let Some(from) = &account.borrowed {
+                    if from.withdrawn {
+                        let why = super::borrowed::withdrawn(&account.label, &from.name);
+                        return Err(AgentHostError::InvalidRequest(why));
+                    }
+                    if account.provider == ProviderKind::Claude {
+                        return Err(AgentHostError::InvalidRequest(format!(
+                            "`{}` belongs to {}, which sends its login here: sign in to it there",
+                            account.label, from.name
+                        )));
+                    }
+                }
                 refuse_machine_login(&account)?;
                 (account.provider, Target::Existing(account))
             }
@@ -738,6 +750,7 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id_kept);
+        accounts.changed.send_replace(());
         return kept;
     };
     let row = store::NewAccount {

@@ -7,12 +7,20 @@ use super::*;
 use crate::host::{Admission, OwnerGate};
 use crate::store::SqliteSessionStore;
 
+mod webhooks;
+
 const CATALOGUE: &str = "ahp-automations://";
 const A: &str = "ahp-automation:/a";
 
 /// Answers `Yes`, but for the owners named here.
 #[derive(Default, Clone)]
-pub(super) struct Gate(pub(super) Arc<Mutex<HashMap<&'static str, Admission>>>);
+pub(super) struct Gate(
+    pub(super) Arc<Mutex<HashMap<&'static str, Admission>>>,
+    /// The tools it called: whose, which and with what.
+    Arc<Mutex<Vec<(String, String, Value)>>>,
+    /// Each answer takes one of these, once there are any.
+    Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+);
 
 impl OwnerGate for Gate {
     fn admits<'a>(
@@ -20,7 +28,24 @@ impl OwnerGate for Gate {
         owner: &'a OwnerId,
     ) -> std::pin::Pin<Box<dyn Future<Output = Admission> + Send + 'a>> {
         let answer = self.0.lock().unwrap().get(owner.as_str()).cloned();
-        Box::pin(async { answer.unwrap_or(Admission::Yes) })
+        Box::pin(async {
+            let held = self.2.lock().unwrap().clone();
+            if let Some(held) = held {
+                held.acquire().await.unwrap().forget();
+            }
+            answer.unwrap_or(Admission::Yes)
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        owner: &'a OwnerId,
+        tool: &'a str,
+        arguments: serde_json::Map<String, Value>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send + 'a>> {
+        let call = (owner.to_string(), tool.to_owned(), Value::Object(arguments));
+        self.1.lock().unwrap().push(call);
+        Box::pin(async { Err("it is a test".to_owned()) })
     }
 }
 
@@ -33,7 +58,14 @@ struct Rig {
 }
 
 async fn rig_on(store: SqliteSessionStore, limits: Limits) -> Rig {
-    let (host, sessions, provider, _) = host(limits);
+    rig_over(store, Store::default(), limits).await
+}
+
+/// On a session index that may hold sessions already.
+async fn rig_over(store: SqliteSessionStore, sessions: Store, limits: Limits) -> Rig {
+    let provider = Provider::default();
+    let (index, agents) = (sessions.clone(), provider.clone());
+    let host = Host::new(limits, index, agents, Accounts, Recorder::default());
     let gate = Gate::default();
     host.start_automations(store.clone(), Arc::new(gate.clone()))
         .await
@@ -533,7 +565,7 @@ async fn what_the_host_will_not_do_is_refused() {
 
     let list = json!({"channel": "ahp-root://"});
     let answer = alice.call("listAutomationTriggerDefinitions", list).await;
-    assert_eq!(answer["result"], json!({"items": []}));
+    assert_eq!(answer["result"]["items"][0]["type"], "webhook");
     let elsewhere = json!({"channel": "ahp-root://", "automation": A, "requestId": "r"});
     let answer = alice.call("runAutomation", elsewhere).await;
     assert_eq!(answer["error"]["code"], -32602);

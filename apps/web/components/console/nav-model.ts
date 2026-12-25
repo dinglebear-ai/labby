@@ -127,7 +127,7 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     items: [
       { id: 'Devices', label: 'Devices', href: '/devices', icon: RadioTower, capability: 'platform.manage', tooltipDetail: 'devices, agents and servers', map: 'fleet' },
       { id: 'Sessions', label: 'Sessions', href: '/agents', icon: Bot, capability: 'scope.operate', tooltipDetail: 'agent sessions' },
-      { id: 'AgentUsage', label: 'Agent usage', href: '/agent-usage', icon: ChartColumn, capability: 'scope.operate', tooltipDetail: 'tokens and cost of agent chats' },
+      { id: 'AgentUsage', label: 'Agent usage', href: '/agent-usage', icon: ChartColumn, capability: 'scope.operate', tooltipDetail: 'sessions, tokens and cost of agent chats' },
       { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read', tooltipDetail: 'shared files' },
     ],
   },

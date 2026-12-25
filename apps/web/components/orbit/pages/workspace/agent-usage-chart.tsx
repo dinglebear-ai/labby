@@ -53,7 +53,7 @@ export function AgentUsageChart({ series, size, shown }: {
         <CartesianGrid vertical={false} stroke="var(--aurora-border-default)" />
         <XAxis
           dataKey="start"
-          tickFormatter={(start: string) => bucketLabel({ start } as UsageBucket, size)}
+          tickFormatter={(start: string) => bucketLabel({ start }, size)}
           tickLine={false}
           axisLine={false}
           minTickGap={28}

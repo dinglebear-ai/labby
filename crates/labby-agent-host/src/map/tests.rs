@@ -400,6 +400,7 @@ impl Fixture {
                 title: None,
                 created_at: now,
                 updated_at: now,
+                read_only: false,
             },
         );
         let mut fixture = Self::build(store).await;
@@ -4213,6 +4214,7 @@ fn a_refused_message_stays_refused_when_the_agent_stops() {
     assert_eq!(live.refused_turn, Some(("t1".into(), "why".into())));
 }
 
+mod activity;
 mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
