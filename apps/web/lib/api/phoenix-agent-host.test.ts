@@ -196,7 +196,8 @@ test('Phoenix starts a session, then steers and stops it, through AHP actions', 
   await phoenix.rename(started.session_id, 'Gateway health')
   assert.deepEqual(host.dispatched[1], { channel: started.session_id, action: { type: 'session/titleChanged', title: 'Gateway health' } })
 
-  await phoenix.confirm(started.session_id, { turnId: 't', toolCallId: 'c', title: 'Run', options: [{ id: 'reject_once', label: 'Deny', kind: 'deny' }] }, 'reject_once')
+  const deny = { id: 'reject_once', label: 'Deny', kind: 'deny' as const }
+  await phoenix.confirm(started.session_id, { turnId: 't', toolCallId: 'c', title: 'Run', options: [deny] }, deny)
   assert.equal(host.dispatched[2].action.type, 'chat/toolCallConfirmed')
   assert.equal(host.dispatched[2].action.approved, false)
 
@@ -480,7 +481,7 @@ test('what a subagent waits for changes the watched chat but not its messages, a
   assert.deepEqual(waiting.approvals?.map(({ title, asker }) => [title, asker]), [['ls', { chat, name: 'cleanup', subagent: true }]])
   assert.equal(waiting.messages, read.messages)
   assert.equal(phoenix.watched(host.session), waiting)
-  const answers = [phoenix.confirm(host.session, waiting.approvals![0], 'yes'), phoenix.confirm(host.session, waiting.approvals![0], 'yes')]
+  const answers = [phoenix.confirm(host.session, waiting.approvals![0], waiting.approvals![0].options[0]), phoenix.confirm(host.session, waiting.approvals![0], waiting.approvals![0].options[0])]
   await settle()
   host.action(host.session, { type: 'session/inputNeededRemoved', id: 'n1' })
   // The host refuses the second of two answers, once the first one was taken.
@@ -503,7 +504,7 @@ test('an answer is done once its own chat has it, while another chat waits with 
   }
   await settle()
   const { approvals = [], inputs = [] } = phoenix.watched(host.session)!
-  const answers = [phoenix.confirm(host.session, approvals[0], 'yes'), phoenix.answerInput(host.session, 'q', 'accept', undefined, inputs[0].asker)]
+  const answers = [phoenix.confirm(host.session, approvals[0], approvals[0].options[0]), phoenix.answerInput(host.session, 'q', 'accept', undefined, inputs[0].asker)]
   await settle()
   for (const id of ['one call', 'one question']) host.action(host.session, { type: 'session/inputNeededRemoved', id })
   const late = new Promise((resolve) => { setTimeout(() => resolve('it waits for the other chat'), 200) })
