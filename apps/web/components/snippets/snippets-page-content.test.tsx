@@ -1548,3 +1548,127 @@ test('a builder draft does not carry over to another signed-in user', async () =
     assert.deepEqual([field('snippet-name'), field('snippet-description')], ['', ''])
   } finally { await view.unmount() }
 })
+
+/** Two saved snippets; `beta` takes a whole number. Every validation waits until the test finishes it. */
+async function resultPage() {
+  const make = (name: string, inputs = {}) => ({ name, source: 'user', path: `/${name}.md`, shadowed: false, tags: [], description: name, content_digest: name, inputs, body: 'async () => 1' })
+  let snippets = [make('alpha'), make('beta', { count: { ty: 'integer', required: false } })]
+  let user = 'first'
+  const finish: Record<string, () => void> = {}
+  const executed: string[] = []
+  const view = await remediationPage((async (url, init) => {
+    if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: user }, expires_at: 9999999999, csrf_token: 'csrf' })
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets })
+    if (action === 'snippets.get') return jsonResponse(snippets.find(({ name }) => name === params.name))
+    if (action === 'snippets.validate') {
+      await new Promise<void>((resolve) => { finish[params.name] = resolve })
+      return jsonResponse({ valid: true, name: params.name })
+    }
+    if (action === 'snippets.remove') { snippets = snippets.filter(({ name }) => name !== params.name); return jsonResponse({ removed: true }) }
+    if (action === 'snippets.preview') return jsonResponse({ name: params.name, mode: 'metadata', coverage: 'declared_tools_only', can_execute: true, preview_fingerprint: 'p', drift: [], declared_tools: [], warnings: [] })
+    if (action === 'snippets.exec') { executed.push(params.name); return jsonResponse({ result: { ok: true }, ran: params.name }) }
+    return jsonResponse({ receipts: [] })
+  }) as typeof fetch)
+  await waitFor(() => assert.equal(buttonNamed('Validate').disabled, false))
+  const signIn = async (sub: string) => { user = sub; const { loadBrowserSession } = await import('@/lib/auth/session-store'); await act(async () => { await loadBrowserSession() }) }
+  const select = (name: string) => act(async () => snippetRow(name).click())
+  const done = (name: string) => act(async () => { finish[name](); await new Promise((resolve) => setTimeout(resolve, 20)) })
+  return { view, select, done, signIn, executed, restore: (name: string) => { snippets = [...snippets, make(name)] } }
+}
+const pageText = () => document.body.textContent ?? ''
+
+test('a snippet result shows only with its own snippet and is kept for it', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await press('Validate')
+    await done('alpha')
+    assert.match(pageText(), /Validate completed[^]*"name": "alpha"/)
+    await select('beta')
+    assert.doesNotMatch(pageText(), /Validate completed/)
+    await press('Validate')
+    await done('beta')
+    assert.match(pageText(), /Validate completed[^]*"name": "beta"/)
+    await select('alpha')
+    assert.match(pageText(), /Validate completed[^]*"name": "alpha"/)
+  } finally { await view.unmount() }
+})
+
+test('an action that finishes after another snippet is selected reports to its own snippet', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await press('Validate')
+    await select('beta')
+    assert.doesNotMatch(pageText(), /Validate running/)
+    assert.match(pageText(), /Waiting for validate of alpha to finish/)
+    assert.equal(buttonNamed('Validate').disabled, true)
+    assert.equal(buttonNamed('Validate').querySelector('.animate-spin') === null, true)
+    await done('alpha')
+    assert.doesNotMatch(pageText(), /Validate completed|Waiting for/)
+    assert.equal(buttonNamed('Validate').disabled, false)
+    await select('alpha')
+    assert.match(pageText(), /Validate completed[^]*"name": "alpha"/)
+  } finally { await view.unmount() }
+})
+
+test('executing from a row that is not selected reports under that row', async () => {
+  const { view, select } = await resultPage()
+  try {
+    await select('beta')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, 'many'))
+    await select('alpha')
+    await act(async () => buttonNamed('Execute beta').click())
+    assert.equal(snippetRow('beta').getAttribute('aria-pressed'), 'true')
+    assert.match(pageText(), /Execute failed[^]*must be an integer/)
+    await act(async () => buttonNamed('Execute beta').click())
+    assert.equal(snippetRow('beta').getAttribute('aria-pressed'), 'true')
+  } finally { await view.unmount() }
+})
+
+test('a confirmed run reports to the snippet that ran', async () => {
+  const { view, select, executed } = await resultPage()
+  try {
+    await press('Execute')
+    await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
+    await press('Run now')
+    await waitFor(() => assert.match(pageText(), /Execute completed[^]*"ran": "alpha"/))
+    assert.deepEqual(executed, ['alpha'])
+    await select('beta')
+    assert.doesNotMatch(pageText(), /Execute completed/)
+  } finally { await view.unmount() }
+})
+
+test('a snippet result is dropped when the signed-in user changes, also when it arrives late', async () => {
+  const { view, done, signIn } = await resultPage()
+  try {
+    await signIn('first')
+    await press('Validate')
+    await done('alpha')
+    assert.match(pageText(), /Validate completed/)
+    await press('Validate')
+    await signIn('second')
+    assert.doesNotMatch(pageText(), /Validate (completed|running)/)
+    assert.equal(buttonNamed('Validate').disabled, false)
+    await done('alpha')
+    assert.doesNotMatch(pageText(), /Validate completed/)
+  } finally { await view.unmount() }
+})
+
+test('a snippet saved again under a removed name starts without the old result', async () => {
+  const { view, done, restore } = await resultPage()
+  const remove = async () => {
+    await press('Remove')
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button, [role="dialog"] button')].find((button) => /Remove/.test(button.textContent ?? ''))!.click())
+  }
+  try {
+    await press('Validate')
+    await done('alpha')
+    await remove()
+    await waitFor(() => assert.equal(snippetRow('alpha') === undefined, true))
+    // Removing the other snippet reloads the list, which then holds `alpha` again.
+    restore('alpha')
+    await remove()
+    await waitFor(() => assert.equal(snippetRow('beta') === undefined && snippetRow('alpha').getAttribute('aria-pressed') === 'true', true))
+    assert.doesNotMatch(pageText(), /Validate completed/)
+  } finally { await view.unmount() }
+})
