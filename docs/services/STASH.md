@@ -1,7 +1,7 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # File Stash
@@ -373,14 +373,12 @@ Synchronous descriptor-relative filesystem batches run on the blocking pool.
 A recovery error changes the runtime to a blocked state and prevents the janitor
 from starting.
 
-Metadata is created only while `blobs/` is empty. If `metadata.sqlite3` is missing,
-zero-length, or has no schema while blobs are stored, the Stash stays blocked
-and removes nothing: starting empty would leave every blob unreferenced,
-and the scrub would remove them. Stop Labby and restore `metadata.sqlite3` and
-`snapshot-id` from the matching backup, then start it again. To give up the
-stored files and start empty, move the whole Stash root aside. Metadata older
-than the blobs beside it cannot be told apart from current metadata, and blobs it
-does not list are removed, so always restore the complete root.
+Metadata is created only while `blobs/` is empty; any entry there counts. If
+`metadata.sqlite3` is missing, zero-length, or has no schema while `blobs/` is
+not empty, the Stash stays blocked and removes nothing: starting empty would
+leave every blob unreferenced, and the scrub would remove them. `snapshot-id` is
+created only together with new metadata, so metadata without it is blocked too.
+[Restoring a blocked Stash](#restoring-a-blocked-stash) describes the way back.
 
 SQLite mutations retain one serialized transactional writer. Query-only work is
 distributed across a bounded four-connection read pool, with shared queue and
@@ -398,6 +396,35 @@ Policy of `default-src 'none'; sandbox`, private no-store caching, and a generic
 binary media type. Header construction replaces control characters, quotes, and
 path separators that cannot be represented safely. The web UI never executes,
 frames, or previews uploaded content inline.
+
+### Restoring a blocked Stash
+
+The startup log names the reason: `file stash runtime initialization blocked`
+with `MetadataMissing`, `Corrupt`, `BackupMismatch`, or another cause. The stored
+files are still in `blobs/`. Keep them there until the Stash is ready again:
+
+1. Stop Labby.
+2. Copy the **entire** Stash root somewhere outside it, with ownership and
+   permissions preserved. Metadata from a backup does not list blobs stored after
+   that backup, and once the Stash is ready the scrub removes blobs that
+   metadata does not list. This copy is then the only place that has them.
+3. Restore the complete Stash root from one backup: `metadata.sqlite3`, its
+   WAL/SHM files if the backup has them, `snapshot-id`, `blobs/`, and `tmp/`. Leave no
+   other `metadata.sqlite3-wal` or `metadata.sqlite3-shm` beside the restored
+   database, because SQLite could apply a leftover WAL to it. `labby state restore`
+   does all of this for a root beneath `LABBY_HOME`, and also returns the rest of the
+   installation to the backup time.
+4. Start Labby, wait for readiness, and check a listing and a download.
+5. Compare `blobs/` with the copy. A blob that only the copy has was stored, or
+   not yet deleted, after the backup. Its name is an opaque ID and its bytes are
+   the unmodified file, so it can be identified by content and uploaded again.
+
+Restoring only `metadata.sqlite3` and `snapshot-id` beside the current blobs also
+works, but Labby cannot tell older metadata from current metadata: it removes
+every blob the restored database does not list. Without any backup, the files can
+still be read from the copy by content; names, owners, and folders were only in the
+metadata. To start empty, move the whole Stash root aside, never only the
+database.
 
 ## Surfaces and errors
 
