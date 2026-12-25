@@ -24,6 +24,8 @@ const isPage = (url: string): boolean => url.startsWith('https://')
 interface AgentSignInStepsProps {
   signIn: AgentSignIn
   agentName: string
+  /** The device it is on, if not this gateway. */
+  device?: string
   onDone: (account: AgentAccount) => void
   /** The sign-in is over without an account. */
   onFailed: (message: string) => void
@@ -31,7 +33,7 @@ interface AgentSignInStepsProps {
 }
 
 /** The steps of one sign-in: open the page, then bring its code here or type ours there. */
-export function AgentSignInSteps({ signIn, agentName, onDone, onFailed, onCancel }: AgentSignInStepsProps): React.ReactElement {
+export function AgentSignInSteps({ signIn, agentName, device, onDone, onFailed, onCancel }: AgentSignInStepsProps): React.ReactElement {
   const [hasCode, setHasCode] = useState(false)
   // Claude has nothing to wait for until it was given a code.
   const [waiting, setWaiting] = useState(!signIn.needs_code)
@@ -50,7 +52,7 @@ export function AgentSignInSteps({ signIn, agentName, onDone, onFailed, onCancel
     let typed = first
     try {
       while (!signal.aborted) {
-        const answer = await finishAgentSignIn(signIn.sign_in_id, typed, signal).catch((reason: unknown) => {
+        const answer = await finishAgentSignIn(signIn.sign_in_id, typed, signal, device).catch((reason: unknown) => {
           // A phone drops the call when the other page opens. The server still
           // waits, and says how the sign-in went when it is asked again.
           if (isDroppedCall(reason) && Date.now() < Date.parse(signIn.expires_at)) return { status: 'waiting' as const, dropped: true }
