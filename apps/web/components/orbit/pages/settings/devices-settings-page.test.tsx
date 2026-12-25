@@ -7,6 +7,7 @@ import { installTestDom } from '@/lib/testing/dom-install'
 installTestDom()
 Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: window.HTMLInputElement })
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 const originalFetch = globalThis.fetch
 test.afterEach(() => {
@@ -397,3 +398,56 @@ test('a name is suggested from the host', async () => {
     ['dev', 'build-1', '10-0-0-5', '', 'my-host'],
   )
 })
+
+const lent = { connected: true, seen_at: '2026-12-25T09:00:00Z', loans: [{ account_id: 'a', label: 'personal', expires_at: '2026-12-25T21:00:00Z' }] }
+
+test('sharing accounts is off when a device is added, and asks first when it is turned on later', async () => {
+  let device: Record<string, unknown> = ready
+  const page = await open((call) => {
+    if (call.action === 'agent_host.devices.list') return Response.json({ devices: [device] })
+    if (call.action === 'agent_host.devices.share') {
+      if (call.params.shared && page.sent('devices.share').length === 1) return refused('device_join_failed', 'the Labby on `dev` did not join this one')
+      device = call.params.shared ? { ...ready, sharing: lent } : ready
+      return Response.json({})
+    }
+    return undefined
+  })
+  try {
+    assert.equal(page.input('device-share').getAttribute('aria-checked'), 'false')
+    await page.click('Share accounts with dev')
+    assert.equal(page.sent('devices.share').length, 0)
+    assert.match(document.querySelector('[role=alertdialog]')?.textContent ?? '', /anybody who uses that machine as the SSH user, and the agents/)
+    await page.click('Share accounts')
+    assert.match(document.querySelector('[role=alertdialog]')?.textContent ?? '', /did not join this one/)
+    await page.click('Share accounts')
+    assert.equal(document.querySelector('[role=alertdialog]'), null)
+    assert.match(page.text(), /uses personal/)
+    await page.click('Stop sharing accounts with dev')
+    assert.deepEqual(page.sent('devices.share').map((call) => call.params.shared), [true, true, false])
+    assert.ok(page.button('Share accounts with dev'))
+  } finally { await page.unmount() }
+})
+
+for (const wanted of [false, true]) {
+  test(`a new device ${wanted ? 'shares accounts once it is ready when that was turned on, and says when it could not' : 'shares nothing by itself'}`, async () => {
+    let listed: unknown[] = []
+    const page = await open((call) => {
+      if (call.action === 'agent_host.devices.list') return Response.json({ devices: listed })
+      if (call.action === 'agent_host.devices.check') return Response.json(known)
+      if (call.action === 'agent_host.devices.add') return Response.json({ name: 'dev', ssh: 'dev', state: 'installing' })
+      if (call.action === 'agent_host.devices.share') return refused('invalid_param', 'this Labby has no public address')
+      return undefined
+    })
+    try {
+      await page.type('device-ssh', 'dev')
+      if (wanted) await act(async () => page.input('device-share').click())
+      await page.submit()
+      assert.equal(page.input('device-share').getAttribute('aria-checked'), 'false')
+      assert.equal(page.sent('devices.share').length, 0)
+      listed = [ready]
+      await page.settle(2100)
+      assert.deepEqual(page.sent('devices.share').map((call) => call.params), wanted ? [{ name: 'dev', shared: true }] : [])
+      assert.equal(/It shares no accounts yet\. this Labby has no public address/.test(page.text()), wanted)
+    } finally { await page.unmount() }
+  })
+}

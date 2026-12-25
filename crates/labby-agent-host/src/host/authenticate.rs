@@ -1,20 +1,28 @@
 //! AHP `authenticate`: a client hands the host a token for a resource that the
 //! host asked it to sign in to.
 //!
-//! This host asks for none. Agents run under the owner's Labby accounts or
-//! their own login, so no agent lists a protected resource, no MCP server's
-//! sign-in goes through a client, and `auth/required` is never sent. A token is
-//! refused with that reason, and neither kept nor repeated in an answer.
+//! Only an agent whose configuration names such a resource asks
+//! (`[agent_host.<name>.sign_in]`, see `state/sign_in.rs`). Claude and Codex run
+//! under the owner's Labby accounts or the machine's login: neither provider
+//! lets another app get a token for its agent. No MCP server's sign-in goes
+//! through a client. An answer never repeats what the client sent.
 
 use ahp_types::commands::{AuthenticateParams, AuthenticateTarget};
 use ahp_types::errors::json_rpc_error_codes as rpc_codes;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::state::{RpcError, rpc_error};
+use super::Dispatcher;
+use super::state::{ConnId, RpcError, rpc_error};
 
-/// Why a sign-in is refused. The text never holds anything the client sent: a
-/// token can be in the wrong field.
-pub(super) fn refusal(raw: &Value) -> RpcError {
+const MAX_TOKEN_BYTES: usize = 64 * 1024;
+
+/// Take the token, or say why not. The text never holds anything the client
+/// sent: a token can be in the wrong field.
+pub(super) fn authenticate(
+    dispatcher: &Dispatcher,
+    conn: ConnId,
+    raw: &Value,
+) -> Result<Value, RpcError> {
     let why = match serde_json::from_value::<AuthenticateParams>(raw.clone()) {
         // Not serde's own words, which can quote the token.
         Err(_) => {
@@ -28,9 +36,15 @@ pub(super) fn refusal(raw: &Value) -> RpcError {
             "expiresIn must be a positive number of seconds"
         }
         Ok(p) if p.account_id.as_deref() == Some("") => "accountId must not be empty",
+        Ok(p) if p.token.len() > MAX_TOKEN_BYTES || p.token.contains(char::is_control) => {
+            "token is too long or has control characters"
+        }
         Ok(p) => match p.target {
             None => {
-                "this host asks for no sign-in: agents run under a Labby account or their own login, so add or renew the account in Labby"
+                if dispatcher.lock().sign_in(conn, p) {
+                    return Ok(json!({}));
+                }
+                "no agent of this host asks for a sign-in to this resource: see protectedResources of the agents. Claude and Codex run under a Labby account or their own login, so add or renew the account in Labby"
             }
             Some(AuthenticateTarget::McpServer(_)) => {
                 "no MCP server of this session asks a client to sign in"
@@ -38,5 +52,5 @@ pub(super) fn refusal(raw: &Value) -> RpcError {
             Some(AuthenticateTarget::Unknown(_)) => "unknown kind of sign-in target",
         },
     };
-    rpc_error(rpc_codes::INVALID_PARAMS, why)
+    Err(rpc_error(rpc_codes::INVALID_PARAMS, why))
 }

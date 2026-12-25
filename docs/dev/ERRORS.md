@@ -101,6 +101,12 @@ Supported code may emit additional stable kinds, including:
   upstream-health classification; see the classifier note below), `timeout`,
   `cancelled` (the upstream reported the proxied call was cancelled; not
   automatically retryable), `unexpected_response`;
+- [agent host relay](../design/AGENT_HOST_RELAY.md): `relay_key_refused` (401) when
+  the relay key of a joined machine is not good on this Labby any more. It is the
+  only answer that ends the machine's link, so no other failure may use it; join
+  again with a new code. `relay_key_missing` (401) when no relay key came with the
+  request, which means that something in between removed or replaced the
+  `Authorization` header; the machine goes on trying;
 - MCP policy and dispatch: `route_scope_denied` when the loadout forbids the operation,
   `app_disabled` for reads of disabled owned apps, `feature_not_compiled` when the build
   lacks the requested feature, and `tool_error` for completed tool failures without a more specific kind;

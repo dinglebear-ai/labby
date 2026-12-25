@@ -10,6 +10,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
 
 use super::*;
 
+mod sharing;
+
 const SSH: &str = r#"#!/bin/bash
 d=$(cd "$(dirname "$0")" && pwd)
 echo "$*" >> "$d/calls"

@@ -15,24 +15,24 @@ use ahp_types::commands::{
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, ChatState, MultipleWorkingDirectoriesCapability, SessionConfigPropertySchema,
-    SessionState,
+    AgentInfo, ChatState, MultipleWorkingDirectoriesCapability, RootConfigState,
+    SessionConfigPropertySchema, SessionState,
 };
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-mod automations;
+pub(super) mod automations;
 
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
-use super::state::{ConnId, Core, RpcError, rpc_error};
+use super::state::{ConnId, Core, RpcError, canvases, plugins, rpc_error};
 use super::window::{Outbound, Windows};
 use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
 use crate::mcp_token::McpTokens;
-use crate::usage::{Place, Usage};
+use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
@@ -91,6 +91,25 @@ impl Dispatcher {
     #[must_use]
     pub fn session_state(&self, uri: &str) -> Option<SessionState> {
         self.lock().session_state(uri)
+    }
+
+    /// What the sessions of `owner`, or of everyone, do now.
+    #[must_use]
+    pub fn live(&self, owner: Option<&OwnerId>) -> super::Live {
+        self.lock().live(owner)
+    }
+
+    /// The sessions of `owner`, or of everyone, that run a further chat of
+    /// another one, which is the one people see.
+    #[must_use]
+    pub fn further_chats(&self, owner: Option<&OwnerId>) -> HashSet<String> {
+        self.lock().further_chats(owner)
+    }
+
+    /// A copy of the state clients see of the session that has this one's chat.
+    pub(crate) fn shown_session(&self, session: &SessionId) -> Option<SessionState> {
+        let core = self.lock();
+        core.session_state(&core.shown_in(&self.session_uri(session)))
     }
 
     /// Whether the host still has a session.
@@ -252,6 +271,15 @@ impl Dispatcher {
     #[must_use]
     pub fn chat_state(&self, uri: &str) -> Option<ChatState> {
         self.lock().chat_state(uri)
+    }
+
+    /// What `look` finds in a chat's state, without a copy of it.
+    pub(crate) fn look_at<T>(
+        &self,
+        uri: &str,
+        look: impl FnOnce(&ChatState) -> Option<T>,
+    ) -> Option<T> {
+        self.lock().look_at(uri, look)
     }
 
     /// Replace a session's config: its schema and values. AHP has no action
@@ -463,6 +491,50 @@ where
         }
     }
 
+    /// Let clients change settings of the host itself, the root state's `config`.
+    /// `apply` gets each change after the last one is done, and may block. One
+    /// that fails is taken back. Must be called inside a Tokio runtime.
+    pub fn set_settings(
+        &self,
+        settings: RootConfigState,
+        apply: impl Fn(&serde_json::Map<String, Value>) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        let mut kept = settings.values.clone();
+        let mut changes = self.inner.dispatcher.lock().set_settings(settings);
+        let core = Arc::downgrade(&self.inner);
+        let apply = Arc::new(apply);
+        tokio::spawn(async move {
+            while let Some(change) = changes.recv().await {
+                let (apply, asked) = (Arc::clone(&apply), change.clone());
+                let applied = tokio::task::spawn_blocking(move || apply(&asked)).await;
+                let applied = applied.unwrap_or_else(|_| Err("it panicked".to_owned()));
+                let names: Vec<&String> = change.keys().collect();
+                match applied {
+                    Ok(()) => {
+                        tracing::info!(surface = "agent_host", settings = ?names, "a client changed settings of the agent host");
+                        kept.extend(change);
+                    }
+                    Err(error) => {
+                        tracing::error!(surface = "agent_host", settings = ?names, %error, "settings of the agent host could not be changed; they stay as they were");
+                    }
+                }
+                let Some(inner) = core.upgrade() else {
+                    return;
+                };
+                let mut core = inner.dispatcher.lock();
+                // Changes come in under this lock, and each has its say first.
+                if changes.is_empty() {
+                    core.show_settings(&kept);
+                }
+            }
+        });
+    }
+
+    /// Have clients sign in to the agent `provider` with AHP's `authenticate`.
+    pub fn set_sign_in(&self, provider: ProviderKind, spec: crate::SignInSpec) {
+        self.inner.dispatcher.lock().set_sign_in(provider, spec);
+    }
+
     /// Give every agent session a Labby MCP endpoint from `tokens`. Set once,
     /// before the first connection; a later call is ignored.
     pub fn set_mcp_tokens(&self, tokens: Arc<dyn McpTokens>) {
@@ -583,6 +655,14 @@ where
                             // waits for that starts in the next account.
                             let mut core = inner.dispatcher.lock();
                             if !core.of_subagent(&uri, params) {
+                                core.record_event(
+                                    &uri,
+                                    Some(&account),
+                                    Event {
+                                        reason: Some(Reason::Limit),
+                                        ..Event::new(EventKind::AtLimit)
+                                    },
+                                );
                                 core.enqueue(&uri, Job::AtLimit(account, began));
                             }
                         }
@@ -591,6 +671,19 @@ where
                         // The turn's own error tells the client.
                         continue;
                     }
+                }
+                if let Some((request, asked)) = shows_artifact(&event) {
+                    // It looks at files, which must not hold up other agents.
+                    tokio::spawn(async move {
+                        let workspaces = inner.workspaces.get().map(PathBuf::as_path);
+                        let shown = canvases::show(&inner.dispatcher, &uri, workspaces, &asked);
+                        let answer = json!({"result": shown.await});
+                        let sent = inner.provider.respond(&session, request, Ok(answer)).await;
+                        if let Err(error) = sent {
+                            tracing::warn!(surface = "agent_host", %session, kind = error.kind(), "an agent did not get the answer to an artifact it shows");
+                        }
+                    });
+                    continue;
                 }
                 let event = name_refused_login(&inner, &uri, event).await;
                 let context = MapContext {
@@ -730,6 +823,12 @@ where
             .send(conn, reply(&Value::Null, Err(error)));
         return;
     };
+    if message.get("method").is_none()
+        && (message.get("result").is_some() || message.get("error").is_some())
+    {
+        inner.dispatcher.lock().answered(conn, &message);
+        return;
+    }
     let method = message["method"].as_str().unwrap_or_default().to_owned();
     let raw = message.get("params").cloned().unwrap_or(Value::Null);
     let id = message.get("id").cloned();
@@ -804,7 +903,8 @@ where
         core.index_is_unread(conn) && (method == "listSessions" || core.names_unknown(raw))
     };
     let read = if unread {
-        restore(inner, conn).await
+        let owner = inner.dispatcher.lock().owner_of(conn);
+        restore(inner, owner).await
     } else {
         Ok(())
     };
@@ -846,8 +946,9 @@ where
                     )
                 })?
                 .to_owned();
+            let owner = inner.dispatcher.lock().owner_of(conn);
             // It works without: what is not known is only left out.
-            drop(restore(inner, conn).await);
+            drop(restore(inner, owner).await);
             let initial = p.initial_subscriptions.unwrap_or_default();
             inner
                 .dispatcher
@@ -856,7 +957,8 @@ where
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
-            let read = restore(inner, conn).await;
+            let owner = inner.dispatcher.lock().owner_of(conn);
+            let read = restore(inner, owner).await;
             // Its answer says which are gone, and these can still be there. The
             // client can go on with `initialize`.
             if !p
@@ -989,7 +1091,7 @@ where
             raw["cursor"].as_str(),
         ),
         "completions" => completions(inner, conn, raw),
-        "authenticate" => Err(super::authenticate::refusal(raw)),
+        "authenticate" => super::authenticate::authenticate(&inner.dispatcher, conn, raw),
         "fetchTurns" => {
             let p: FetchTurnsParams = params(raw)?;
             inner
@@ -1134,7 +1236,8 @@ where
                     "activeClient.clientId must be the caller's clientId",
                 ));
             }
-            if let Some(why) = dispatchable::client_offer_refusal(&client) {
+            let lacks = inner.dispatcher.lock().lacks_client_tools(provider);
+            if let Some(why) = dispatchable::client_offer_refusal(None, &client, lacks) {
                 return Err(rpc_error(rpc_codes::INVALID_PARAMS, why));
             }
             Some(serde_json::to_value(client).unwrap_or_default())
@@ -1155,6 +1258,7 @@ where
         }
         account = source.account;
         directories = source.directories;
+        extras.chat_directories = source.extras.chat_directories;
         if extras.approve_mcp_servers.is_none() {
             extras.approve_mcp_servers = source.extras.approve_mcp_servers;
             // An older Labby also kept names of the client's own servers.
@@ -1177,6 +1281,7 @@ where
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
         extras.context = source.extras.context;
+        extras.read_only = source.extras.read_only;
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;
         }
@@ -1787,14 +1892,17 @@ where
 /// Add the owner's stored sessions that this process does not hold yet. The
 /// error is for a client, and the owner's index counts as unread until this
 /// works.
-async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId) -> Result<(), RpcError>
+async fn restore<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    owner: Option<OwnerId>,
+) -> Result<(), RpcError>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let Some(owner) = inner.dispatcher.lock().owner_of(conn) else {
+    let Some(owner) = owner else {
         return Ok(());
     };
     // A disposal during the read makes the listing stale: read it again.
@@ -2040,6 +2148,7 @@ async fn run_session<S, P, A, M>(
                 {
                     discard_workspace(&folder).await;
                 }
+                copy_plugins(&inner, &uri).await;
                 // Keep the tombstone until the row is really gone, so restore
                 // never brings back a session whose disposal was answered.
                 drop(inner);
@@ -2096,6 +2205,7 @@ async fn run_session<S, P, A, M>(
             }
             Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
             Job::Archive => sync_archive(&inner, &uri).await,
+            Job::Asked(run) => automations::asked(&inner, &run).await,
             Job::Rename => {
                 let waits = {
                     let core = inner.dispatcher.lock();
@@ -2143,7 +2253,32 @@ async fn run_session<S, P, A, M>(
                 inner.mapper.settings_kept(&session, &change.config);
                 inner.dispatcher.lock().keep_settings(&uri, &change.config);
             }
+            Job::Action { ref action, .. }
+                if matches!(
+                    **action,
+                    StateAction::SessionActiveClientSet(_)
+                        | StateAction::SessionActiveClientRemoved(_)
+                        | StateAction::SessionCustomizationToggled(_)
+                ) =>
+            {
+                lend(&inner, &uri, &session).await;
+            }
+            Job::Lend => lend(&inner, &uri, &session).await,
             Job::Action { channel, action } => {
+                if matches!(*action, StateAction::ChatTurnStarted(_)) {
+                    copy_plugins(&inner, &uri).await;
+                }
+                if matches!(*action, StateAction::ChatTurnStarted(_))
+                    && let Some(method) = outdated(&inner, &uri, &session)
+                    && inner.dispatcher.lock().begin_lending(&uri)
+                {
+                    let reopen = Reopen {
+                        method: method.to_owned(),
+                        server: None,
+                        waited: false,
+                    };
+                    reopen_agent(&inner, &uri, &session, reopen).await;
+                }
                 if ensure_attached(&inner, &uri, &channel, &action)
                     .await
                     .is_err()
@@ -2158,6 +2293,100 @@ async fn run_session<S, P, A, M>(
                 inner.mapper.client_action(context, &channel, &action).await;
             }
         }
+    }
+}
+
+/// What an agent needs to change a session that it need not run.
+async fn account_of<S, P, A: AccountResolver, M>(
+    inner: &Inner<S, P, A, M>,
+    record: &SessionRecord,
+) -> crate::Result<crate::AccountLaunch> {
+    let (owner, provider) = (&record.owner, record.provider);
+    let account = inner
+        .accounts
+        .resolve(owner, provider, record.account.as_ref());
+    let mut account = account.await?;
+    let signed_in = inner.dispatcher.lock().signed_in(owner, provider);
+    account.env.extend(signed_in);
+    Ok(account)
+}
+
+/// What clients changed since the session's agent started that it only gets by
+/// opening the session again, by the message that changed it.
+fn outdated<S, P: ProviderRuntime, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+    session: &SessionId,
+) -> Option<&'static str> {
+    let core = inner.dispatcher.lock();
+    if core.misses_sign_in(uri) {
+        return Some("authenticate");
+    }
+    let lent = core.misses_plugins(uri) || inner.provider.misses_client_tools(session);
+    lent.then_some("session/activeClientSet")
+}
+
+/// An agent's call of the host's own tool, which shows an artifact: the request
+/// and what it asks. No client's tool has that name.
+fn shows_artifact(event: &ProviderEvent) -> Option<(Value, Value)> {
+    let ProviderEvent::Request {
+        request_id,
+        method,
+        params,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let asked = &params["params"];
+    if method != crate::provider::MESSAGE_METHOD || asked["name"] != canvases::TOOL {
+        return None;
+    }
+    Some((request_id.clone(), asked.clone()))
+}
+
+/// Copy the plugins that clients brought to the session, for its next agent.
+async fn copy_plugins<S, P, A, M>(inner: &Inner<S, P, A, M>, uri: &str) {
+    let folder = inner
+        .workspaces
+        .get()
+        .map(|root| root.join(plugins::FOLDER));
+    let shown = inner.dispatcher.lock().shown_in(uri);
+    plugins::copy(&inner.dispatcher, &shown, folder.as_deref()).await;
+}
+
+/// Tell a session's agent what tools its clients lend it now, and begin to copy
+/// their plugins. The copy goes on beside the session's queue, where a client
+/// could want to stop a turn, and its next message waits for it.
+async fn lend<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let (copying, copied) = (Arc::clone(inner), uri.to_owned());
+    tokio::spawn(async move { copy_plugins(&copying, &copied).await });
+    let Some(state) = inner.dispatcher.shown_session(session) else {
+        return;
+    };
+    let mut tools = crate::client_tools::descriptors(&state);
+    let count = tools.len();
+    // Clients read an artifact with file requests, which need Unix.
+    if cfg!(unix) {
+        tools.push(canvases::descriptor());
+    }
+    match inner.provider.set_client_tools(session, tools).await {
+        Ok(()) => {
+            tracing::debug!(surface = "agent_host", %session, count, "clients lend the session tools");
+        }
+        Err(error) => tracing::warn!(
+            surface = "agent_host",
+            %session,
+            kind = error.kind(),
+            %error,
+            "an agent was not told of a change of the tools clients lend"
+        ),
     }
 }
 
@@ -2327,10 +2556,7 @@ async fn rename<S, P, A, M>(
         if let Some(agent_session) = &record.provider_session_id {
             let options = agent_options(&inner, &uri);
             let result = async {
-                let account = inner
-                    .accounts
-                    .resolve(&record.owner, record.provider, record.account.as_ref())
-                    .await?;
+                let account = account_of(&inner, &record).await?;
                 inner
                     .provider
                     .set_title(
@@ -2473,10 +2699,7 @@ where
                 ),
             )
         };
-        let account = inner
-            .accounts
-            .resolve(&record.owner, record.provider, record.account.as_ref())
-            .await;
+        let account = account_of(inner, &record).await;
         let account = match (account, &record.account) {
             (Ok(account), _) => Some(account),
             // Its Codex home went with it, and the chat's file in there.
@@ -2599,10 +2822,7 @@ where
         return;
     };
     let result = async {
-        let account = inner
-            .accounts
-            .resolve(&record.owner, record.provider, record.account.as_ref())
-            .await?;
+        let account = account_of(inner, &record).await?;
         inner
             .provider
             .set_archived(
@@ -2903,6 +3123,7 @@ where
     let Some((owner, (account, began))) = running else {
         return event;
     };
+    inner.dispatcher.lock().sign_in_refused(uri);
     let Some(told) = inner.accounts.login_refused(&owner, &account, &why).await else {
         return event;
     };
@@ -3019,6 +3240,14 @@ async fn switch_account<S, P, A, M>(
                 limit.pool
             ),
             Err(error) => {
+                let event = Event {
+                    reason: Some(Reason::of("", &error.with_advice())),
+                    to_account: Some(&to),
+                    ..Event::new(EventKind::AccountMoveFailed)
+                };
+                let core = inner.dispatcher.lock();
+                core.record_event(uri, Some(account), event);
+                drop(core);
                 tracing::warn!(
                     surface = "agent_host",
                     session = uri,
@@ -3123,6 +3352,11 @@ where
         "moved a session to another account"
     );
     let mut core = inner.dispatcher.lock();
+    let event = Event {
+        to_account: moved.account.as_ref(),
+        ..Event::new(EventKind::AccountMoved)
+    };
+    core.record_event(uri, record.account.as_ref(), event);
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
     }
@@ -3522,6 +3756,10 @@ where
     let (resumed, forked) = (resume.is_some(), fork.is_some());
     let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
     let elapsed_ms = began.elapsed().as_millis();
+    // One that only reads the history is no start a person asked for.
+    if !reading || outcome.is_err() {
+        record_start(inner, uri, &outcome, resumed, began);
+    }
     match &outcome {
         Ok((record, _)) => tracing::info!(
             surface = "agent_host",
@@ -3549,6 +3787,42 @@ where
     outcome
 }
 
+/// Note how the start of a session's agent went in the record of activity.
+fn record_start<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    outcome: &Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>,
+    resumed: bool,
+    began: Instant,
+) {
+    let ms = |time: std::time::Duration| i64::try_from(time.as_millis()).ok();
+    let (account, event) = match outcome {
+        Ok((record, _)) => {
+            let kind = if resumed {
+                EventKind::StartedAgain
+            } else {
+                EventKind::Started
+            };
+            let amount = ms(began.elapsed());
+            let event = Event::new(kind);
+            (record.account.as_ref(), Event { amount, ..event })
+        }
+        Err(why) => {
+            let (kind, amount) = match why.set_aside {
+                Some(left) => (EventKind::SetAside, ms(left)),
+                None => (EventKind::StartFailed, ms(began.elapsed())),
+            };
+            let event = Event {
+                reason: Some(why.reason),
+                amount,
+                ..Event::new(kind)
+            };
+            (why.account.as_ref(), event)
+        }
+    };
+    inner.dispatcher.lock().record_event(uri, account, event);
+}
+
 /// [`attach`], without a word in the log.
 async fn attach_quietly<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
@@ -3565,7 +3839,7 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (id, owner, provider, directories, title, created_at, updated_at, exits, extras) = {
+    let (id, owner, provider, (directories, agents), title, created_at, updated_at, exits, extras) = {
         let core = inner.dispatcher.lock();
         let Some(entry) = core.sessions.get(uri) else {
             if has_slot {
@@ -3584,13 +3858,12 @@ where
             )
             .into());
         }
-        let directories: Option<Vec<PathBuf>> = entry
-            .state
-            .working_directories
-            .iter()
-            .flatten()
-            .map(|dir| dispatchable::uri_path(dir))
-            .collect();
+        let paths = |folders: &[String]| -> Option<Vec<PathBuf>> {
+            let paths = folders.iter().map(|dir| dispatchable::uri_path(dir));
+            paths.collect()
+        };
+        let all = entry.state.working_directories.as_deref();
+        let directories = paths(all.unwrap_or_default()).zip(paths(&core.agent_folders(uri)));
         let Some(directories) = directories else {
             inner.starting.fetch_sub(1, Ordering::SeqCst);
             return Err("working directories must be local file: URIs".into());
@@ -3618,6 +3891,7 @@ where
         inner.dispatcher.lock().agent_archived(uri, false);
         keep_extras(inner, &id, &extras).await;
     }
+    let read_only = extras.read_only;
     // Also none for a new session: an earlier one with its id may have left
     // some.
     let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
@@ -3635,7 +3909,6 @@ where
     if resume.is_some() {
         read_past_use(&inner.dispatcher, uri, &owner, &id).await;
     }
-    let began = Instant::now();
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let asked_for = resume.clone();
@@ -3644,7 +3917,7 @@ where
         &id,
         &owner,
         provider,
-        &directories,
+        &agents,
         account,
         resume,
         fork,
@@ -3652,7 +3925,7 @@ where
         created_at.is_none(),
     )
     .await;
-    let (account_id, started) = match outcome {
+    let (account_id, picked, started) = match outcome {
         Ok(started) => started,
         Err(message) => {
             if let Some(folder) = &new_folder {
@@ -3677,6 +3950,7 @@ where
         title,
         created_at: created_at.unwrap_or(now),
         updated_at: updated_at.unwrap_or(now),
+        read_only,
     };
     let stored = inner.store.put_session(&record).await;
     if stored.is_ok()
@@ -3693,7 +3967,7 @@ where
         inner.starting.fetch_sub(1, Ordering::SeqCst);
         return Err(error.into());
     }
-    if !hand_over(inner, uri, &record, started, exits, began, reading) {
+    if !hand_over(inner, uri, &record, started, exits, picked, reading) {
         // The adapter exited before the handoff, or the one before it was only
         // reported gone now and this one still runs.
         drop_adapter(inner, &id).await;
@@ -3758,15 +4032,15 @@ async fn read_past_use(dispatcher: &Dispatcher, uri: &str, owner: &OwnerId, id: 
 }
 
 /// Make the started adapter the session's, unless one exited since the start
-/// began, which `exits` counts. Returns whether it is, and then the slot
-/// reserved for it is handed over.
+/// began, which `exits` counts. Its login was picked at `picked`. Returns whether
+/// it is, and then the slot reserved for it is handed over.
 fn hand_over<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     uri: &str,
     record: &SessionRecord,
     started: crate::StartedSession,
     exits: u64,
-    began: Instant,
+    picked: Instant,
     reading: bool,
 ) -> bool
 where
@@ -3782,12 +4056,23 @@ where
     }
     // The attached count takes the reserved slot over under the same lock the
     // cap check takes, so no other start sees it free in between.
-    core.set_attached(uri, Some(record.clone()), started.reopens, began);
+    core.set_attached(uri, Some(record.clone()), started.reopens, picked);
     core.takes_directories(record.provider, started.takes_directories);
+    core.takes_client_tools(record.provider, started.takes_client_tools);
     inner.starting.fetch_sub(1, Ordering::SeqCst);
     if reading {
         // It stops again before it does anything with its settings.
         return true;
+    }
+    if !started.takes_client_tools && core.has_client_tools(uri) {
+        tracing::info!(surface = "agent_host", session = %record.id, "the session's agent cannot call the tools its clients lend");
+        drop(core.update_meta(uri, |meta| {
+            let error = dispatchable::NO_CLIENT_TOOLS;
+            meta.insert(
+                "acp".to_owned(),
+                json!({"method": "session/activeClientSet", "error": error}),
+            );
+        }));
     }
     if record.provider == ProviderKind::Claude
         && let Some(usage) = &core.usage
@@ -3834,7 +4119,7 @@ async fn launch<S, P, A, M>(
     fork: Option<ForkPoint>,
     mut extras: SessionExtras,
     fresh: bool,
-) -> Result<(AccountId, crate::StartedSession), NotStarted>
+) -> Result<(AccountId, Instant, crate::StartedSession), NotStarted>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -3860,7 +4145,12 @@ where
             cwd
         }
     };
-    let launch = inner
+    let uri = inner.dispatcher.session_uri(id);
+    let signed_in = inner
+        .dispatcher
+        .lock()
+        .give_sign_in(&uri, owner, provider)?;
+    let mut launch = inner
         .accounts
         .resolve(owner, provider, account.as_ref())
         .await
@@ -3874,6 +4164,10 @@ where
                 "no account to start an agent under"
             );
         })?;
+    // Not before: picking a borrowed account can tell that its login is new, and
+    // this agent runs under that one.
+    let picked = Instant::now();
+    launch.env.extend(signed_in);
     let account_id = launch.account_id.clone();
     tracing::info!(
         surface = "agent_host",
@@ -3887,6 +4181,19 @@ where
         },
         "picked an account"
     );
+    lend(inner, &uri, id).await;
+    copy_plugins(inner, &uri).await;
+    let plugins = inner.dispatcher.lock().give_plugins(&uri);
+    if !plugins.is_empty() {
+        let given = extras
+            .agent_options
+            .entry("plugins")
+            .or_insert_with(|| json!([]));
+        if let Some(given) = given.as_array_mut() {
+            let folders = plugins.iter().map(|folder| folder.to_string_lossy());
+            given.extend(folders.map(|path| json!({"type": "local", "path": path})));
+        }
+    }
     let stopped = std::mem::take(&mut extras.stopped_mcp_servers);
     let runs = |name: &str| !stopped.iter().any(|one| one == name);
     extras
@@ -3895,7 +4202,7 @@ where
     let tokens = inner.mcp_tokens.get();
     let tokens = tokens.filter(|_| runs(crate::mcp_token::LABBY_MCP_SERVER));
     let mut own = None;
-    let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id)) {
+    let mcp_servers = match tokens.map(|tokens| tokens.issue(owner, id, extras.read_only)) {
         Some(Ok(mut endpoint)) => {
             if provider == ProviderKind::Codex && approves_own(&extras) {
                 endpoint.name = crate::mcp_token::unique_name();
@@ -3955,14 +4262,24 @@ where
             inner.revoke_mcp(id);
             if let crate::AgentHostError::Provider(said) = &error
                 && let Some(why) = crate::accounts::login_refused(said)
-                && let Some(told) = inner.accounts.login_refused(owner, &account_id, &why).await
             {
-                return Err(told.into());
+                inner.dispatcher.lock().sign_in_refused(&uri);
+                if let Some(told) = inner.accounts.login_refused(owner, &account_id, &why).await {
+                    return Err(NotStarted {
+                        reason: Reason::SignIn,
+                        account: Some(account_id),
+                        ..told.into()
+                    });
+                }
             }
-            return Err(error.into());
+            return Err(NotStarted {
+                set_aside: inner.provider.left_alone(provider, &account_id),
+                account: Some(account_id),
+                ..error.into()
+            });
         }
     };
-    Ok((account_id, started))
+    Ok((account_id, picked, started))
 }
 
 /// The folder a session with no working directory runs in: `root/` and the

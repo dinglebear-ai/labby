@@ -38,13 +38,18 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
+pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
+pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
-pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, tool_call_id_of};
 pub(crate) use state::WorkerChat;
+#[cfg(test)]
+pub(crate) use state::canvases;
 
 use crate::{AccountId, ForkPoint, ProviderEvent, SessionId};
 
@@ -79,6 +84,8 @@ enum Job {
     /// Stop the agent and start it again, for a change that ACP lets it take
     /// only when it opens a session.
     Reopen(Reopen),
+    /// The session's chats moved to where clients lend other tools and plugins.
+    Lend,
     /// Every message accepted before one was held back has had its turn in the
     /// queue, so the ones after it were sent knowing why.
     EndHold,
@@ -100,6 +107,8 @@ enum Job {
     /// Write the session's extras beside the index. Who waits hears whether
     /// that worked.
     PersistExtras(Option<tokio::sync::oneshot::Sender<bool>>),
+    /// Note that the agent was sent the message of this run.
+    Asked(String),
     /// Tell the agent whether the session is archived, if it is stopped.
     Archive,
     /// Tell the agent the title a client gave the session.
@@ -173,25 +182,44 @@ struct NotStarted {
     logged: String,
     /// Another process has the agent's session open.
     held_elsewhere: bool,
+    /// For the record of activity.
+    reason: crate::usage::Reason,
+    /// The account it was to start under, once that was known.
+    account: Option<AccountId>,
+    /// It failed so often that it is left alone this long.
+    set_aside: Option<std::time::Duration>,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
     fn from(message: T) -> Self {
         let message = message.into();
         Self {
+            reason: crate::usage::Reason::of("providerUnavailable", &message),
             logged: message.clone(),
             message,
             held_elsewhere: false,
+            account: None,
+            set_aside: None,
         }
     }
 }
 
 impl From<crate::AgentHostError> for NotStarted {
     fn from(error: crate::AgentHostError) -> Self {
+        let held_elsewhere = matches!(error, crate::AgentHostError::HeldElsewhere);
+        let message = error.with_advice();
+        let kind = if held_elsewhere {
+            HELD_ELSEWHERE
+        } else {
+            "providerUnavailable"
+        };
         Self {
-            held_elsewhere: matches!(error, crate::AgentHostError::HeldElsewhere),
-            message: error.with_advice(),
+            reason: crate::usage::Reason::of(kind, &message),
+            held_elsewhere,
+            message,
             logged: error.to_string(),
+            account: None,
+            set_aside: None,
         }
     }
 }

@@ -27,10 +27,7 @@ const AHP_REPO: &str = "https://github.com/microsoft/agent-host-protocol.git";
 /// The reducers of channels the host does not serve yet, and of watches, whose
 /// changes have no state to change; how many fixtures each has, and what the
 /// host says to them. Whoever adds a channel takes its line out.
-const UNSERVED: &[(&str, usize, &str)] = &[
-    ("canvas", 3, "unknown channel"),
-    ("resourceWatch", 2, "watches have no fixtures"),
-];
+const UNSERVED: &[(&str, usize, &str)] = &[("resourceWatch", 2, "watches have no fixtures")];
 
 fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
     let status = Command::new("git")
@@ -168,6 +165,7 @@ fn run(fixture: &Value) -> Result<(), String> {
         }
         "terminal" => Ok(core.terminal_state(channel).unwrap_or_default()),
         "changeset" => Ok(core.changeset_state(channel).unwrap_or_default()),
+        "canvas" => serde_json::to_value(core.canvas_state(channel)),
         other => return Err(format!("{other} state is not compared yet")),
     }
     .map_err(|e| e.to_string())?;

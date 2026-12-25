@@ -31,7 +31,8 @@ pub enum AgentHostError {
     /// The adapter process exited.
     #[error("agent provider process exited: {0}")]
     ProviderExited(String),
-    /// Something the host needs does not work now. The text says what to do.
+    /// Something the host needs does not work now, such as another Labby that
+    /// is away. The text says what, why and what to do.
     #[error("{0}")]
     Unavailable(String),
     /// Spawning or talking to a process or file failed.

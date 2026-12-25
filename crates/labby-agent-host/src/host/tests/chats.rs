@@ -954,7 +954,6 @@ async fn a_chat_keeps_the_folders_it_was_opened_with() {
     alice.call("subscribe", json!({"channel": S1})).await;
     let mut seq = 0;
     for (channel, kind) in [
-        ("ahp-chat:/two", "chat/workingDirectorySet"),
         ("ahp-chat:/two", "chat/workingDirectoryRemoved"),
         (S1, "session/workingDirectoryRemoved"),
     ] {
@@ -1398,4 +1397,25 @@ async fn a_new_chat_with_a_message_takes_its_session_out_of_the_archive() {
         })
         .await;
     assert!(!archived());
+}
+
+/// Taking out a folder that a chat never chose changes nothing.
+#[tokio::test]
+async fn a_chat_without_folders_of_its_own_stays_in_its_sessions() {
+    let Rig {
+        store, mut alice, ..
+    } = rig(Limits::default()).await;
+    created(&mut alice, S1, "ahp-chat:/two", json!({})).await;
+    let gone = json!({"type": "chat/workingDirectoryRemoved", "directory": "file:///elsewhere"});
+    alice.dispatch("ahp-chat:/two", 1, gone).await;
+    alice.call("subscribe", json!({"channel": S1})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let records = store.0.lock().unwrap();
+    assert_eq!(records.len(), 2);
+    for record in records.values() {
+        let record = format!("{record:?}");
+        assert!(record.contains("/tmp/work"), "{record}");
+    }
+    let extras = store.1.lock().unwrap();
+    assert!(extras.values().all(|extras| !extras.own_directories));
 }

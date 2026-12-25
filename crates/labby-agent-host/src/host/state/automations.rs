@@ -11,10 +11,12 @@ use ahp_types::actions::{
 };
 use ahp_types::state::{
     AutomationEntry, AutomationOperation, AutomationRunLifecycle, AutomationRunSummary,
-    AutomationState, ErrorInfo, Message, UsageInfo,
+    AutomationState, AutomationTriggeredRunOrigin, ErrorInfo, Message, ResponsePart, Turn,
+    UsageInfo,
 };
 
 use super::*;
+use crate::host::automations::webhook::Event;
 use crate::host::automations::{
     AutomationRecord, MAX_AUTOMATIONS, RUN_HISTORY_LIMIT, RUN_PAGE, RunRecord,
 };
@@ -23,7 +25,8 @@ use crate::host::dispatchable::AUTOMATIONS_URI;
 /// How a run's session ended its work.
 #[derive(Debug)]
 pub(in crate::host) enum RunEnd {
-    Completed(Option<UsageInfo>),
+    /// With what the agent said last, or why that cannot be sent to anyone.
+    Completed(Option<UsageInfo>, Result<String, &'static str>),
     Failed(Box<ErrorInfo>),
     Cancelled,
 }
@@ -33,6 +36,18 @@ pub(in crate::host) enum RunEnd {
 pub(in crate::host) enum Signal {
     Wake,
     Ended { run: String, end: RunEnd },
+}
+
+/// Where an event's conversation is.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::host) enum Conversation {
+    /// It has no session, or none that can go on.
+    New,
+    /// Its session waits for the next message. `running` says whether its
+    /// agent does too.
+    Open { session: String, running: bool },
+    /// Something in it is not over.
+    Busy,
 }
 
 struct Held {
@@ -51,6 +66,15 @@ struct RunEntry {
     run: RunRecord,
 }
 
+struct Waiting {
+    run: String,
+    /// The queued message that its turn starts with.
+    message: String,
+    /// Somebody wrote to the agent while it worked, so what it says last may
+    /// be meant for them.
+    joined: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Automations {
     /// `None` until the host runs automations.
@@ -60,8 +84,8 @@ pub(super) struct Automations {
     held: Vec<Held>,
     catalogues: HashMap<OwnerId, AutomationState>,
     runs: HashMap<String, RunEntry>,
-    /// The run that waits for each session's first turn.
-    waiting: HashMap<String, String>,
+    /// For each session, the run that waits for a turn of it.
+    waiting: HashMap<String, Waiting>,
 }
 
 /// Each owner's catalogue has the same URI, so the replay ring keeps it under
@@ -74,8 +98,22 @@ pub(super) fn ring_key(owner: &OwnerId, uri: &str) -> String {
     }
 }
 
+fn created_at(lifecycle: &AutomationRunLifecycle) -> jiff::Timestamp {
+    let at = match lifecycle {
+        AutomationRunLifecycle::Pending(run) => &run.created_at,
+        AutomationRunLifecycle::Running(run) => &run.created_at,
+        AutomationRunLifecycle::Completed(run) => &run.created_at,
+        AutomationRunLifecycle::Failed(run) => &run.created_at,
+        AutomationRunLifecycle::Cancelled(run) => &run.created_at,
+    };
+    at.parse().unwrap_or_default()
+}
+
 /// How long a session made for a run keeps its agent when nobody watches it.
 const RUN_IDLE: Duration = Duration::from_secs(30);
+/// The same when more events of its conversation may come: an agent that still
+/// runs answers them sooner.
+const CONVERSATION_IDLE: Duration = Duration::from_mins(5);
 
 impl Core {
     pub(in crate::host) fn start_automations(
@@ -181,9 +219,10 @@ impl Core {
             .filter(|held| held.record.is_due(held.next, now))
             .map(|held| {
                 let busy = held.runs.iter().filter_map(|uri| runs.get(uri));
-                let busy = busy
-                    .map(|entry| &entry.run)
-                    .any(|run| run.trigger().is_some() && !run.is_over());
+                let busy = busy.map(|entry| &entry.run).any(|run| {
+                    let scheduled = |o: &AutomationTriggeredRunOrigin| o.scheduled_for.is_some();
+                    run.trigger().is_some_and(scheduled) && !run.is_over()
+                });
                 (held.record.clone(), busy)
             })
             .collect()
@@ -196,15 +235,12 @@ impl Core {
 
     /// The runs yet to start, oldest first.
     pub(in crate::host) fn pending_runs(&self) -> Vec<RunRecord> {
-        let mut pending: Vec<(jiff::Timestamp, RunRecord)> = self
+        let mut pending: Vec<(u64, RunRecord)> = self
             .automations
             .runs
             .values()
             .filter_map(|entry| match &entry.run.state.lifecycle {
-                AutomationRunLifecycle::Pending(pending) => {
-                    let at = pending.created_at.parse().unwrap_or_default();
-                    Some((at, entry.run.clone()))
-                }
+                AutomationRunLifecycle::Pending(_) => Some((entry.inc, entry.run.clone())),
                 _ => None,
             })
             .collect();
@@ -218,6 +254,104 @@ impl Core {
         runs.map(|entry| &entry.run)
             .filter(|run| run.owner == *owner && run.trigger().is_none() && !run.is_over())
             .count()
+    }
+
+    /// How many runs a webhook trigger made in the last hour, and how many of
+    /// its automation's are not over. When the automation had so many that some
+    /// may be forgotten, all of them count.
+    pub(in crate::host) fn event_runs(
+        &self,
+        owner: &OwnerId,
+        automation: &str,
+        trigger: &str,
+        now: jiff::Timestamp,
+    ) -> (usize, usize) {
+        let held = self.position(owner, automation).into_iter();
+        let uris = held.flat_map(|at| &self.automations.held[at].runs);
+        let runs = uris.filter_map(|uri| Some(&self.automations.runs.get(uri)?.run));
+        let hour = jiff::SignedDuration::from_hours(1);
+        let (mut lately, mut all, mut active) = (0, 0, 0);
+        for run in runs {
+            active += usize::from(!run.is_over());
+            let own = run
+                .trigger()
+                .is_some_and(|origin| origin.trigger_id == trigger);
+            let at = created_at(&run.state.lifecycle);
+            let late = now.duration_since(at) < hour;
+            all += usize::from(late);
+            lately += usize::from(own && late);
+        }
+        if all >= RUN_HISTORY_LIMIT {
+            lately = all;
+        }
+        (lately, active)
+    }
+
+    /// Where the conversation of a run that is about to start is. Its runs go
+    /// one at a time, in the order their events came.
+    pub(in crate::host) fn conversation_of(
+        &self,
+        run: &RunRecord,
+        conversation: &str,
+    ) -> Conversation {
+        let automation = &run.state.automation;
+        let held = self.position(&run.owner, automation);
+        let held = held
+            .into_iter()
+            .flat_map(|at| &self.automations.held[at].runs);
+        // Those that came before it.
+        let mut before = held
+            .take_while(|uri| **uri != run.state.resource)
+            .filter_map(|uri| self.automations.runs.get(uri));
+        if before.any(|other| {
+            let event = other.run.event.as_ref();
+            event.is_some_and(|event| event.conversation.as_deref() == Some(conversation))
+        }) {
+            return Conversation::Busy;
+        }
+        let sessions = self.sessions.iter().filter(|(_, entry)| {
+            let made_for = entry.extras.automation.as_ref();
+            entry.owner == run.owner
+                && entry.extras.conversation.as_deref() == Some(conversation)
+                && made_for.is_some_and(|made| made.automation == *automation)
+                // One a person put away stays so.
+                && !entry.extras.archived
+                && entry.state.lifecycle != SessionLifecycle::Failed
+        });
+        let newest = sessions.max_by_key(|(_, entry)| entry.created_at.clone());
+        let Some((uri, entry)) = newest else {
+            return Conversation::New;
+        };
+        let chat = entry.state.default_chat.as_ref();
+        let Some(chat) = chat.and_then(|chat| self.chats.get(chat)) else {
+            return Conversation::New;
+        };
+        let failed = chat.state.turns.last();
+        let failed = failed.is_some_and(|turn| turn.state == ahp_types::state::TurnState::Error);
+        if failed && !entry.attached {
+            // Its agent may not be able to open it again, as when its history
+            // was cleaned up, and every later event would fail the same way.
+            return Conversation::New;
+        }
+        let queued = chat.state.queued_messages.iter().flatten().next();
+        if self.automations.waiting.contains_key(uri)
+            || entry.state.lifecycle != SessionLifecycle::Ready
+            || entry.deleting
+            || entry.rewinding
+            || chat.state.active_turn.is_some()
+            || queued.is_some()
+        {
+            return Conversation::Busy;
+        }
+        Conversation::Open {
+            session: uri.clone(),
+            running: entry.attached,
+        }
+    }
+
+    /// Whether Labby is stopping, so that what waits is for its next start.
+    pub(in crate::host) const fn is_ending(&self) -> bool {
+        self.ending
     }
 
     /// Whether another agent can start, `starting` being about to. Triggers
@@ -365,6 +499,11 @@ impl Core {
     /// Show where a run is now: on its own channel, then in its automation.
     pub(in crate::host) fn set_run(&mut self, next: &RunRecord) {
         let uri = &next.state.resource;
+        let pending = matches!(next.state.lifecycle, AutomationRunLifecycle::Pending(_));
+        if let Some(entry) = self.automations.runs.get_mut(uri).filter(|_| !pending) {
+            entry.run.event = None;
+            entry.run.answered = next.answered.clone();
+        }
         for session in &next.state.sessions {
             let set = AutomationRunSessionSetAction {
                 session: session.clone(),
@@ -415,7 +554,7 @@ impl Core {
     }
 
     fn drop_run(&mut self, uri: &str) {
-        self.automations.waiting.retain(|_, run| run != uri);
+        self.automations.waiting.retain(|_, waits| waits.run != uri);
         for conn in self
             .automations
             .runs
@@ -502,12 +641,15 @@ impl Core {
         &mut self,
         run: &RunRecord,
         uri: &str,
+        event: Option<&Event>,
         provider: ProviderKind,
         working_directories: Vec<String>,
-        message: Message,
+        message: &Message,
         job: Job,
     ) -> mpsc::UnboundedReceiver<Job> {
         let extras = SessionExtras {
+            conversation: event.and_then(|event| event.conversation.clone()),
+            read_only: event.is_some_and(|event| event.read_only),
             automation: Some(ahp_types::state::AutomationSessionOrigin {
                 automation: run.state.automation.clone(),
                 run: run.state.resource.clone(),
@@ -516,21 +658,47 @@ impl Core {
         };
         let owner = run.owner.clone();
         let jobs = self.open_session(owner, uri, provider, working_directories, None, extras, job);
-        self.automations
-            .waiting
-            .insert(uri.to_owned(), run.state.resource.clone());
+        self.queue_for_run(run, uri, message);
+        jobs
+    }
+
+    /// Go on with the session of a run's conversation.
+    pub(in crate::host) fn continue_run_session(
+        &mut self,
+        run: &RunRecord,
+        uri: &str,
+        message: &Message,
+    ) {
+        let Some(chat) = self.default_chat(uri) else {
+            return;
+        };
+        self.queue_for_run(run, uri, message);
+        // Stopping the turn before did not stop the conversation.
+        if let Some(entry) = self.chats.get_mut(&chat) {
+            entry.held = false;
+        }
+        self.consume_queued(&chat);
+    }
+
+    fn queue_for_run(&mut self, run: &RunRecord, uri: &str, message: &Message) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let waits = Waiting {
+            run: run.state.resource.clone(),
+            message: id.clone(),
+            joined: false,
+        };
+        self.automations.waiting.insert(uri.to_owned(), waits);
         if let Some(chat) = self.default_chat(uri) {
             self.commit_internal(
                 &chat,
                 action(json!({
                     "type": "chat/pendingMessageSet",
                     "kind": "queued",
-                    "id": uuid::Uuid::new_v4().to_string(),
-                    "message": to_value(&message),
+                    "id": id,
+                    "message": to_value(message),
                 })),
             );
         }
-        jobs
     }
 
     pub(super) fn default_chat(&self, session: &str) -> Option<String> {
@@ -539,15 +707,17 @@ impl Core {
 
     /// Have the session of a run stop what the run asked of it.
     pub(in crate::host) fn stop_run(&mut self, session: &str) {
-        if !self.automations.waiting.contains_key(session) {
+        let Some(waits) = self.automations.waiting.get(session) else {
             return;
-        }
+        };
+        let id = waits.message.clone();
+        let queued = self.is_queued(session);
         let chat = self.default_chat(session);
         let Some((uri, chat)) = chat.and_then(|uri| Some((uri.clone(), self.chats.get(&uri)?)))
         else {
             return;
         };
-        if let Some(turn) = &chat.state.active_turn {
+        if let Some(turn) = chat.state.active_turn.as_ref().filter(|_| !queued) {
             let cancelled = action(json!({
                 "type": "chat/turnCancelled",
                 "turnId": turn.id,
@@ -557,14 +727,7 @@ impl Core {
             self.commit_internal(&uri, cancelled);
             return;
         }
-        let queued: Vec<String> = chat
-            .state
-            .queued_messages
-            .iter()
-            .flatten()
-            .map(|message| message.id.clone())
-            .collect();
-        for id in queued {
+        if queued {
             self.commit_internal(
                 &uri,
                 action(json!({"type": "chat/pendingMessageRemoved", "kind": "queued", "id": id})),
@@ -573,8 +736,27 @@ impl Core {
         self.run_ended(session, RunEnd::Cancelled);
     }
 
+    /// Whether the message of the run a session waits for has had no turn yet.
+    pub(super) fn is_queued(&self, session: &str) -> bool {
+        let waits = self.automations.waiting.get(session);
+        let chat = self.default_chat(session);
+        let chat = chat.and_then(|chat| self.chats.get(&chat));
+        waits.zip(chat).is_some_and(|(waits, chat)| {
+            let mut queued = chat.state.queued_messages.iter().flatten();
+            queued.any(|message| message.id == waits.message)
+        })
+    }
+
+    /// The run whose message the agent of `session` is sent, while its turn goes on.
+    pub(super) fn run_asked(&self, session: &str) -> Option<String> {
+        let waits = self.automations.waiting.get(session)?;
+        let chat = self.chats.get(&self.default_chat(session)?)?;
+        let its = !self.is_queued(session) && chat.state.active_turn.is_some();
+        its.then(|| waits.run.clone())
+    }
+
     pub(super) fn run_ended(&mut self, session: &str, end: RunEnd) {
-        if let Some(run) = self.automations.waiting.remove(session) {
+        if let Some(Waiting { run, .. }) = self.automations.waiting.remove(session) {
             self.signal(Signal::Ended { run, end });
         }
     }
@@ -588,28 +770,63 @@ impl Core {
         if !self.automations.waiting.contains_key(&session) {
             return;
         }
+        let removed = |id: &str| {
+            let waits = self.automations.waiting.get(&session);
+            waits.is_some_and(|waits| waits.message == id)
+        };
         let end = match action {
             StateAction::SessionCreationFailed(failed) => {
                 RunEnd::Failed(Box::new(failed.error.clone()))
             }
+            // The turn of a person who was faster.
+            _ if self.is_queued(&session) => return,
+            // Also a question that a subagent asked.
+            StateAction::ChatInputCompleted(_) if source == Source::Client => {
+                if let Some(waits) = self.automations.waiting.get_mut(&session) {
+                    waits.joined = true;
+                }
+                return;
+            }
             // A subagent's chat does not end it.
             _ if self.default_chat(&session).as_deref() != Some(channel) => return,
+            StateAction::ChatTurnStarted(_) => {
+                let chat = self.chats.get(channel);
+                // The agent gets this along with the run's message.
+                let steered = chat.is_some_and(|chat| chat.state.steering_message.is_some());
+                if let Some(waits) = self.automations.waiting.get_mut(&session) {
+                    waits.joined |= steered;
+                }
+                return;
+            }
+            StateAction::ChatPendingMessageSet(set)
+                if set.kind == ahp_types::state::PendingMessageKind::Steering =>
+            {
+                if let Some(waits) = self.automations.waiting.get_mut(&session) {
+                    waits.joined = true;
+                }
+                return;
+            }
             // Its prompt goes on in the next turn.
             StateAction::ChatTurnComplete(done) if is_steered(done.meta.as_ref()) => return,
             StateAction::ChatTurnComplete(_) => {
                 let turns = self.chats.get(channel).map(|chat| &chat.state.turns);
-                let usage = turns.and_then(|turns| turns.last()?.usage.clone());
-                RunEnd::Completed(usage)
+                let turn = turns.and_then(|turns| turns.last());
+                let usage = turn.and_then(|turn| turn.usage.clone());
+                let waits = self.automations.waiting.get(&session);
+                let answer = match turn.map(answer_of) {
+                    _ if waits.is_some_and(|waits| waits.joined) => Err(
+                        "somebody wrote to the agent while it worked, so its answer may be for them",
+                    ),
+                    Some(answer) if !answer.is_empty() => Ok(answer),
+                    _ => Err("the agent said nothing after its last tool call"),
+                };
+                RunEnd::Completed(usage, answer)
             }
             StateAction::ChatTurnCancelled(_) => RunEnd::Cancelled,
             StateAction::ChatError(failed) => RunEnd::Failed(Box::new(failed.part.error.clone())),
             // Someone took its message out before the turn began.
-            StateAction::ChatPendingMessageRemoved(_)
-                if source == Source::Client
-                    && self.chats.get(channel).is_some_and(|chat| {
-                        chat.state.active_turn.is_none()
-                            && chat.state.queued_messages.iter().flatten().next().is_none()
-                    }) =>
+            StateAction::ChatPendingMessageRemoved(gone)
+                if source == Source::Client && removed(&gone.id) =>
             {
                 RunEnd::Cancelled
             }
@@ -628,14 +845,28 @@ impl Core {
     /// run stops soon after it, or frequent runs would take every slot.
     pub(in crate::host) fn idle_timeout_of(&self, uri: &str) -> Duration {
         let timeout = self.limits.idle_timeout;
-        let reopens = self.sessions.get(uri).is_some_and(|entry| entry.reopens);
-        let for_run = reopens && self.is_for_run(uri);
-        if for_run {
-            timeout.min(RUN_IDLE)
-        } else {
-            timeout
+        let entry = self.sessions.get(uri).filter(|entry| entry.reopens);
+        match entry.map(|entry| &entry.extras) {
+            Some(extras) if extras.conversation.is_some() => timeout.min(CONVERSATION_IDLE),
+            Some(extras) if extras.automation.is_some() => timeout.min(RUN_IDLE),
+            _ => timeout,
         }
     }
+}
+
+/// What the agent said after the last tool it used: before that it tells what
+/// it is about to do.
+fn answer_of(turn: &Turn) -> String {
+    let parts = turn.response_parts.iter().rev();
+    let last = parts.take_while(|part| !matches!(part, ResponsePart::ToolCall(_)));
+    let mut said: Vec<&str> = last
+        .filter_map(|part| match part {
+            ResponsePart::Markdown(part) => Some(part.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    said.reverse();
+    said.concat().trim().to_owned()
 }
 
 #[cfg(test)]
@@ -650,6 +881,8 @@ impl Core {
             owner,
             request_id: None,
             state,
+            event: None,
+            answered: None,
         };
         let entry = RunEntry {
             inc: 1,

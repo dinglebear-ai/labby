@@ -8,15 +8,18 @@
 pub(super) mod cron;
 #[cfg(test)]
 mod tests;
+pub(crate) mod webhook;
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use ahp_types::state::{
     AutomationDefinition, AutomationDefinitionPatch, AutomationDisableCondition,
-    AutomationMisfirePolicy, AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState,
-    AutomationSchedule, AutomationTrigger, AutomationTriggeredRunOrigin, MessageKind,
+    AutomationEventTrigger, AutomationMisfirePolicy, AutomationPendingRunLifecycle,
+    AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState, AutomationSchedule,
+    AutomationTrigger, AutomationTriggeredRunOrigin, MessageKind,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -36,13 +39,24 @@ const MAX_DEFINITION_BYTES: usize = 32 << 10;
 /// An occurrence this late was missed.
 const LATE: SignedDuration = SignedDuration::from_secs(60);
 
-/// Whether an owner may still have agents started for them. A connection
-/// proves that; an automation runs without one.
+/// Whether an owner may still have agents started for them, and what is done
+/// for them besides. A connection proves the first; an automation runs without
+/// one.
 pub trait OwnerGate: Send + Sync {
     fn admits<'a>(
         &'a self,
         owner: &'a OwnerId,
     ) -> Pin<Box<dyn Future<Output = Admission> + Send + 'a>>;
+
+    /// Call an MCP tool, named `upstream::tool`, with the owner's access, for a
+    /// webhook of theirs. `Err` says why it failed, without what was sent or
+    /// returned.
+    fn call<'a>(
+        &'a self,
+        owner: &'a OwnerId,
+        tool: &'a str,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 }
 
 /// An [`OwnerGate`]'s answer.
@@ -79,11 +93,36 @@ pub(crate) struct RunRecord {
     /// The client's key for a run it asked for.
     pub(crate) request_id: Option<String>,
     pub(crate) state: AutomationRunState,
+    /// The event it was made of, until it starts.
+    pub(crate) event: Option<Arc<webhook::Event>>,
+    /// What to call with its answer. Not stored: a run that a restart cuts off
+    /// has none.
+    pub(crate) answered: Option<Answered>,
+}
+
+/// What a webhook's run calls with its answer, and the trigger that says so.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Answered {
+    pub(crate) trigger: AutomationEventTrigger,
+    pub(crate) call: webhook::Call,
 }
 
 impl RunRecord {
     pub(crate) fn is_over(&self) -> bool {
         is_over(&self.state.lifecycle)
+    }
+
+    /// Have one that was starting wait for its start again.
+    pub(crate) fn wait_again(&mut self) -> bool {
+        let AutomationRunLifecycle::Running(running) = &self.state.lifecycle else {
+            return false;
+        };
+        self.state.lifecycle = AutomationRunLifecycle::Pending(AutomationPendingRunLifecycle {
+            created_at: running.created_at.clone(),
+        });
+        self.state.sessions.clear();
+        self.state.primary_session = None;
+        true
     }
 
     pub(crate) const fn trigger(&self) -> Option<&AutomationTriggeredRunOrigin> {
@@ -103,6 +142,17 @@ pub(crate) const fn is_over(lifecycle: &AutomationRunLifecycle) -> bool {
 
 fn schedule_of(schedule: &AutomationSchedule) -> Result<Cron, String> {
     Cron::parse(&schedule.expression, &schedule.time_zone)
+}
+
+/// The webhook triggers of a definition.
+pub(crate) fn webhooks_of(
+    definition: &AutomationDefinition,
+) -> impl Iterator<Item = &AutomationEventTrigger> {
+    let triggers = definition.triggers.iter();
+    triggers.filter_map(|trigger| match trigger {
+        AutomationTrigger::Event(trigger) if trigger.r#type == webhook::WEBHOOK => Some(trigger),
+        _ => None,
+    })
 }
 
 fn after_runs(definition: &AutomationDefinition) -> Option<i64> {
@@ -161,15 +211,20 @@ fn check(definition: &AutomationDefinition) -> Result<(), String> {
     }
     let mut ids = HashSet::new();
     for trigger in &definition.triggers {
-        let AutomationTrigger::Schedule(trigger) = trigger else {
-            return Err("this host has no event triggers, only schedules".to_owned());
+        let id = match trigger {
+            AutomationTrigger::Schedule(trigger) => &trigger.id,
+            AutomationTrigger::Event(trigger) => &trigger.id,
         };
-        if trigger.id.is_empty() || !ids.insert(&trigger.id) {
-            return Err(format!(
-                "trigger id {:?} is empty or used twice",
-                trigger.id
-            ));
+        if id.is_empty() || !ids.insert(id) {
+            return Err(format!("trigger id {id:?} is empty or used twice"));
         }
+        let trigger = match trigger {
+            AutomationTrigger::Schedule(trigger) => trigger,
+            AutomationTrigger::Event(trigger) => {
+                webhook::check(trigger).map_err(|why| format!("trigger {id:?}: {why}"))?;
+                continue;
+            }
+        };
         if let Some(AutomationMisfirePolicy::Unknown(policy)) = &trigger.misfire_policy {
             return Err(format!("unknown misfire policy {policy:?}"));
         }
@@ -293,13 +348,15 @@ impl AutomationRecord {
     }
 
     fn disable_if_met(&mut self, now: Timestamp) {
-        let used_up = after_runs(&self.definition)
-            .zip(self.run_count)
-            .is_some_and(|(max, count)| count >= max);
-        let over = after_date(&self.definition).is_some_and(|date| now > date);
-        if used_up || over {
+        if self.is_used_up(now) {
             self.definition.enabled = false;
         }
+    }
+
+    fn is_used_up(&self, now: Timestamp) -> bool {
+        let runs = after_runs(&self.definition).zip(self.run_count);
+        runs.is_some_and(|(max, count)| count >= max)
+            || after_date(&self.definition).is_some_and(|date| now > date)
     }
 
     /// The earliest occurrence that still waits, which can be in the past.
@@ -335,6 +392,29 @@ impl AutomationRecord {
         for considered in self.considered.values_mut() {
             *considered = now.min(*considered);
         }
+    }
+
+    /// The webhook triggers.
+    pub(crate) fn webhooks(&self) -> impl Iterator<Item = &AutomationEventTrigger> {
+        webhooks_of(&self.definition)
+    }
+
+    /// Whether the owner switched it off, rather than that it is used up.
+    pub(crate) fn is_switched_off(&self, now: Timestamp) -> bool {
+        !self.definition.enabled && !self.is_used_up(now)
+    }
+
+    /// Count a run made of an event, unless the automation takes none now.
+    pub(crate) fn take_event(&mut self, now: Timestamp) -> bool {
+        self.disable_if_met(now);
+        if !self.definition.enabled {
+            return false;
+        }
+        if let Some(count) = &mut self.run_count {
+            *count += 1;
+        }
+        self.disable_if_met(now);
+        true
     }
 
     /// Deal with what is due: mark it considered, count it, and return the run

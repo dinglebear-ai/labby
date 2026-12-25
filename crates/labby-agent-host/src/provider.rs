@@ -54,6 +54,7 @@
 //! Adapter stderr, non-JSON output and stray answers arrive as notifications
 //! named by the constants below, redacted, so no provider notice is lost.
 
+mod client_tools;
 mod process;
 pub(crate) use process::inherited_env;
 mod redact;
@@ -81,6 +82,8 @@ pub use process::{
     REQUEST_SETTLED_METHOD, STDERR_METHOD, STRAY_RESPONSE_METHOD, not_blank,
 };
 
+pub(crate) use client_tools::MESSAGE_METHOD;
+pub(crate) use rpc::error_object as rpc_error_object;
 pub(crate) use v2::{AGENT_STATE_METHOD, MARK};
 
 /// Most subagents one session's messages are followed for.
@@ -104,6 +107,7 @@ pub(crate) const RATE_LIMITED_METHOD: &str = "_labby/rate_limited";
 /// Tells the mapper which of `fork`, `delete` and `title` the agent offers.
 pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
 
+use client_tools::ClientTools;
 use process::{AdapterProcess, Follow, Lease};
 
 /// Shuts an adapter down unless initialisation finished, including when the
@@ -361,6 +365,7 @@ struct SessionEntry {
 /// host id is reserved for this start, so no other session owns those routes.
 struct UnpublishedRoutes<'a> {
     process: &'a AdapterProcess,
+    client_tools: &'a ClientTools,
     session_id: &'a SessionId,
     armed: bool,
 }
@@ -375,6 +380,7 @@ impl Drop for UnpublishedRoutes<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.process.unregister_session(self.session_id);
+            self.client_tools.close(self.session_id);
         }
     }
 }
@@ -430,8 +436,12 @@ pub struct AcpProviderRuntime {
     /// Providers whose agent turned ACP v2 down, so it is not offered again,
     /// with the `agentInfo` it had: another one means that it was updated.
     v1_only: Mutex<HashMap<ProviderKind, Value>>,
+    /// Whether agents are offered ACP v2 now.
+    acp_v2: AtomicBool,
     /// Agents whose last start failed.
     failing: Mutex<HashMap<ProcessKey, Failing>>,
+    /// The tools clients lend each session.
+    client_tools: Arc<ClientTools>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -450,6 +460,7 @@ impl AcpProviderRuntime {
     #[must_use]
     pub fn new(config: ProviderConfig, events: ProviderEventSink) -> Self {
         Self {
+            acp_v2: AtomicBool::new(config.acp_v2),
             config,
             events,
             processes: Mutex::default(),
@@ -460,8 +471,14 @@ impl AcpProviderRuntime {
             offers: Mutex::default(),
             v1_only: Mutex::default(),
             failing: Mutex::default(),
+            client_tools: Arc::default(),
             stopped: AtomicBool::new(false),
         }
+    }
+
+    /// Offer ACP v2 to the agents that start from now on, or stop doing so.
+    pub fn offer_acp_v2(&self, offer: bool) {
+        self.acp_v2.store(offer, Ordering::Relaxed);
     }
 
     /// Whether each provider's adapter command can be found.
@@ -671,7 +688,7 @@ impl AcpProviderRuntime {
     /// started afresh, since the two versions' `initialize` differ. Only one
     /// that turned it down is not asked again.
     async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
-        let v2 = self.config.acp_v2;
+        let v2 = self.acp_v2.load(Ordering::Relaxed);
         let mut refused = false;
         if v2 && !lock(&self.v1_only).contains_key(&key.provider) {
             match self.launch(key, ProtocolVersion::V2).await? {
@@ -733,7 +750,14 @@ impl AcpProviderRuntime {
         }
         let grace = self.config.shutdown_grace;
         let events = self.events.clone();
-        let process = AdapterProcess::spawn(key.provider, &spec, &key.env, grace, events)?;
+        let process = AdapterProcess::spawn(
+            key.provider,
+            &spec,
+            &key.env,
+            grace,
+            events,
+            Arc::clone(&self.client_tools),
+        )?;
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),
@@ -1193,6 +1217,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         // is dropped if start ends early, including by cancellation.
         let unpublished = UnpublishedRoutes {
             process: &process,
+            client_tools: &self.client_tools,
             session_id: &request.session_id,
             armed: true,
         };
@@ -1200,7 +1225,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         let opened = match session_params(&request, &session_env, |pointer| {
             process.advertises(pointer)
         }) {
-            Ok((params, pending)) => {
+            Ok((mut params, pending)) => {
                 let given = params.get("mcpServers").and_then(Value::as_array);
                 let names = given.into_iter().flatten();
                 mcp_servers.extend(names.filter_map(|one| Some(one["name"].as_str()?.to_owned())));
@@ -1216,6 +1241,16 @@ impl ProviderRuntime for AcpProviderRuntime {
                         lock(&self.instructions).insert(request.session_id.clone(), text);
                     }
                 }
+                if !request.extras.read_only
+                    && process.advertises(client_tools::CAPABILITY)
+                    && let Some(servers) =
+                        params.get_mut("mcpServers").and_then(Value::as_array_mut)
+                {
+                    let own = self
+                        .client_tools
+                        .declare(&request.session_id, process.number);
+                    servers.push(own);
+                }
                 self.open(&process, &request, params).await
             }
             Err(error) => Err(error),
@@ -1223,6 +1258,7 @@ impl ProviderRuntime for AcpProviderRuntime {
         let (provider_session_id, result) = match opened {
             Ok(opened) => opened,
             Err(error) => {
+                self.end_client_tools(&process, &request.session_id).await;
                 drop(lease);
                 self.stop_if_idle(&process).await;
                 return Err(error);
@@ -1262,10 +1298,12 @@ impl ProviderRuntime for AcpProviderRuntime {
                         || process.advertises("/sessionCapabilities/resume"),
                     takes_directories: process.advertises(DIRECTORIES_CAPABILITY),
                     mcp_servers,
+                    takes_client_tools: process.advertises(client_tools::CAPABILITY),
                 });
             }
         }
         process.unregister(&provider_session_id, &request.session_id);
+        self.end_client_tools(&process, &request.session_id).await;
         drop(lease);
         self.stop_if_idle(&process).await;
         if self.stopped.load(Ordering::Acquire) {
@@ -1373,6 +1411,17 @@ impl ProviderRuntime for AcpProviderRuntime {
         }
     }
 
+    fn left_alone(&self, provider: ProviderKind, account: &AccountId) -> Option<Duration> {
+        let now = Instant::now();
+        let failing = lock(&self.failing);
+        let left = failing.iter().filter(|(key, _)| {
+            key.provider == provider && key.account.as_ref().is_none_or(|one| one == account)
+        });
+        left.map(|(_, failing)| failing.until.saturating_duration_since(now))
+            .filter(|left| !left.is_zero())
+            .max()
+    }
+
     async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
         match self.entry(session_id) {
             Ok((process, id)) => process.is_held_elsewhere(&id).await,
@@ -1384,6 +1433,20 @@ impl ProviderRuntime for AcpProviderRuntime {
     fn forget(&self, session_id: &SessionId) {
         lock(&self.instructions).remove(session_id);
         lock(&self.instructed).remove(session_id);
+        self.client_tools.forget(session_id);
+    }
+
+    async fn set_client_tools(&self, session_id: &SessionId, tools: Vec<Value>) -> Result<()> {
+        let lines = self.client_tools.set(session_id, tools);
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let (process, _) = self.entry(session_id)?;
+        process.write_all(lines).await
+    }
+
+    fn misses_client_tools(&self, session_id: &SessionId) -> bool {
+        self.client_tools.is_outdated(session_id)
     }
 
     fn instructed_in(&self, session_id: &SessionId) -> Option<String> {
@@ -1424,6 +1487,17 @@ impl ProviderRuntime for AcpProviderRuntime {
 }
 
 impl AcpProviderRuntime {
+    /// The agent no longer has the session, or never got it: answer what it still
+    /// listens for.
+    async fn end_client_tools(&self, process: &AdapterProcess, session_id: &SessionId) {
+        let unheard = self.client_tools.close(session_id);
+        if process.is_alive()
+            && let Err(error) = process.write_all(unheard).await
+        {
+            tracing::debug!(%error, "could not end an agent's subscriptions");
+        }
+    }
+
     /// The process an account's session with these options runs in, and the
     /// environment that goes to the session itself. Codex reads its options,
     /// over those in the operator's own `CODEX_CONFIG`, once per process.
@@ -1596,7 +1670,10 @@ impl AcpProviderRuntime {
         // no more can, then settle what is left.
         process.unregister(&provider_session_id, session_id);
         if process.is_alive() {
-            let settle = self.settle_open_requests(&process, session_id);
+            let settle = async {
+                self.end_client_tools(&process, session_id).await;
+                self.settle_open_requests(&process, session_id).await;
+            };
             if tokio::time::timeout(grace, settle).await.is_err() {
                 tracing::debug!(%session_id, "an adapter took no answers");
             }
@@ -1821,6 +1898,11 @@ fn session_params(
         }
         Vec::new()
     };
+    if request.extras.read_only && !request.extras.mcp_servers.is_empty() {
+        return Err(AgentHostError::InvalidRequest(
+            "this session only reads, so it takes no MCP servers but Labby's".into(),
+        ));
+    }
     let mut servers = serde_json::to_value(servers)?;
     if let Some(list) = servers.as_array_mut() {
         for server in &request.extras.mcp_servers {
@@ -1831,7 +1913,14 @@ fn session_params(
     params.insert("mcpServers".to_owned(), servers);
     // Codex got its options with its process.
     let mut options = match request.provider {
+        ProviderKind::Claude if request.extras.read_only => read_only_options(),
         ProviderKind::Claude => request.extras.agent_options.clone(),
+        other if request.extras.read_only => {
+            return Err(AgentHostError::InvalidRequest(format!(
+                "this session only reads, which the {} agent cannot be kept to; use Claude",
+                other.as_str()
+            )));
+        }
         _ => Map::new(),
     };
     if !session_env.is_empty() {
@@ -1878,6 +1967,24 @@ fn session_params(
     Ok((params, instructions))
 }
 
+/// A Claude session that changes nothing: of its own tools only web search, and
+/// Labby's, which its token keeps to reading. The settings files could bring
+/// hooks, plugins and more servers, and `@/a/file` in a message would attach
+/// that file. Any other tool of Labby's asks the owner first.
+fn read_only_options() -> Map<String, Value> {
+    let labby = format!("mcp__{}__codemode_read", crate::mcp_token::LABBY_MCP_SERVER);
+    let mut options = Map::new();
+    options.insert("tools".to_owned(), json!(["WebSearch"]));
+    options.insert("allowedTools".to_owned(), json!(["WebSearch", labby]));
+    options.insert("settingSources".to_owned(), json!([]));
+    options.insert("strictMcpConfig".to_owned(), json!(true));
+    options.insert(
+        "env".to_owned(),
+        json!({"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}),
+    );
+    options
+}
+
 /// Refuse options a client may not set, or any at all for an agent with no
 /// agreed place for them.
 pub(crate) fn check_agent_options(
@@ -1922,6 +2029,11 @@ fn check_client_mcp_server(
         .and_then(Value::as_str)
         .ok_or_else(|| AgentHostError::InvalidRequest("an MCP server has no name".into()))?;
     let kind = server.get("type").and_then(Value::as_str);
+    if name == crate::client_tools::SERVER {
+        return Err(AgentHostError::InvalidRequest(format!(
+            "an MCP server cannot be named {name:?}: the host gives the agent the clients' own tools under it"
+        )));
+    }
     let allowed = match kind {
         None | Some("stdio") => server.get("command").is_some_and(Value::is_string),
         Some(transport @ ("http" | "sse")) => {

@@ -20,6 +20,7 @@
 //! What an account has left of its plan is another matter, and the provider's
 //! to say: see [`crate::accounts::Accounts::usage`].
 
+mod activity;
 mod counts;
 mod recorder;
 mod report;
@@ -38,6 +39,12 @@ use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+pub use activity::report::{
+    Activity, ActivityBucket, ActivityDimension, ActivityGroup, ActivityQuery, ActivityReport,
+    AgentEvent, AgentEvents, Lengths, ReasonCount, SessionActivity, SessionReport, ToolCount,
+    TurnActivity,
+};
+pub use activity::{EventKind, Reason, TurnOutcome};
 pub use counts::{Counts, ModelUse};
 pub(crate) use counts::{all_zero, of_prompt};
 pub use report::{Bucket, Dimension, Group, MAX_GROUPS, Query, Recording, Report, Use};
@@ -45,7 +52,8 @@ pub use row::{Problem, TurnState, UsageRow};
 
 use crate::accounts::Accounts;
 use crate::{AccountId, AgentHostError, OwnerId, Result, SessionId};
-use recorder::{Batch, Recorder};
+pub(crate) use activity::{Event, LeftAlone, OpenTurn, Spot, Step};
+use recorder::{Batch, MAX_ROWS, Recorder};
 pub(crate) use recorder::{Ending, Place};
 
 /// Most rows handed over or taken in one go.
@@ -102,6 +110,8 @@ struct Saver {
     costs: BTreeMap<String, recorder::CostReading>,
     /// Turns of earlier runs whose tokens and cost are known, for the recorder.
     priced: Vec<UsageRow>,
+    /// When old records of activity are deleted next.
+    prune_at: i64,
 }
 
 /// How looking up the pools of accounts goes.
@@ -269,6 +279,26 @@ impl Usage {
         self.record(|recorder, now| recorder.cost(at, cost, now));
     }
 
+    /// Something happened in `chat`, which now `waits` for a person or not.
+    pub(crate) fn step(&self, at: &Spot<'_>, chat: &str, step: Option<Step<'_>>, waits: bool) {
+        self.record(|recorder, now| recorder.activity.step(at, chat, step, waits, now));
+    }
+
+    /// Something happened to a session's agent.
+    pub(crate) fn event(&self, at: &Spot<'_>, event: Event<'_>) {
+        self.record(|recorder, now| recorder.activity.event(at, event, now));
+    }
+
+    /// The agents that are left alone because they kept failing to start.
+    pub(crate) fn left_alone(&self) -> Vec<LeftAlone> {
+        lock(&self.inner.recorder).activity.left_alone(now_ms())
+    }
+
+    /// What each chat that is busy does, by its address.
+    pub(crate) fn open_turns(&self) -> HashMap<String, OpenTurn> {
+        lock(&self.inner.recorder).activity.open_turns()
+    }
+
     // ── Saving ─────────────────────────────────────────────────────────
 
     /// How long to wait before saving is tried again. `None` when it works.
@@ -413,8 +443,9 @@ impl Usage {
         }
     }
 
-    /// Note the pool of each row that has none noted, as it is now. After a
-    /// failure all that are still in memory are looked up again.
+    /// Note the pool of each row that has none noted, as it is now, and whose
+    /// the account is. After a failure all that are still in memory are looked
+    /// up again.
     async fn find_pools(&self) {
         let rows = lock(&self.inner.recorder).without_pool();
         if rows.is_empty() {
@@ -426,7 +457,7 @@ impl Usage {
             if std::mem::take(&mut lookups.failures) > 0 {
                 tracing::info!(
                     surface = "agent_host",
-                    "the pools of a person can be read again, and the token use that waited for them names its pool"
+                    "the pools and accounts of a person can be read again, and the token use that waited names its pool and lender"
                 );
             }
             return;
@@ -436,7 +467,7 @@ impl Usage {
             tracing::warn!(
                 surface = "agent_host",
                 reason = %why,
-                "the pools of a person could not be read, so their newest token use names no pool for now; it is looked up again"
+                "the pools or accounts of a person could not be read, so their newest token use names no pool or lender for now; it is looked up again"
             );
         }
         if std::mem::replace(&mut lookups.is_due, true) {
@@ -458,11 +489,16 @@ impl Usage {
         rows: Vec<(String, OwnerId, AccountId)>,
     ) -> std::result::Result<(), String> {
         let mut pools: HashMap<OwnerId, HashMap<AccountId, AccountId>> = HashMap::new();
+        let mut homes: HashMap<AccountId, Option<String>> = HashMap::new();
+        let Some(accounts) = &self.inner.accounts else {
+            return Ok(());
+        };
         for (id, owner, account) in rows {
+            if !homes.contains_key(&account) {
+                let home = home_of(accounts, &account).await?;
+                homes.insert(account.clone(), home);
+            }
             if !pools.contains_key(&owner) {
-                let Some(accounts) = &self.inner.accounts else {
-                    return Ok(());
-                };
                 let found = tokio::time::timeout(POOL_TIMEOUT, accounts.pools(&owner)).await;
                 let found = found
                     .map_err(|_| "it took too long".to_owned())?
@@ -474,7 +510,9 @@ impl Usage {
                 pools.insert(owner.clone(), members.collect());
             }
             let pool = pools.get(&owner).and_then(|pools| pools.get(&account));
-            lock(&self.inner.recorder).set_pool(&id, pool.map(|pool| pool.as_str().to_owned()));
+            let pool = pool.map(|pool| pool.as_str().to_owned());
+            let home = homes.get(&account).cloned().flatten();
+            lock(&self.inner.recorder).set_pool(&id, pool, home);
         }
         Ok(())
     }
@@ -485,6 +523,15 @@ impl Usage {
         let mut batch = lock(&self.inner.recorder).batch();
         batch.rows.splice(0..0, left_behind.rows.iter().cloned());
         batch.lost.extend(left_behind.lost.iter().cloned());
+        let earlier = &left_behind.activity;
+        batch
+            .activity
+            .turns
+            .splice(0..0, earlier.turns.iter().cloned());
+        batch
+            .activity
+            .events
+            .splice(0..0, earlier.events.iter().cloned());
         for (session, reading) in &left_behind.costs {
             batch
                 .costs
@@ -612,6 +659,80 @@ impl Usage {
         .await
     }
 
+    /// How turns went in a time span: how they ended and why, how long they
+    /// took, what tools they called, and what happened to agents. While saving
+    /// fails, what waits is not in it, and [`Self::recording`] says so.
+    pub async fn activity(&self, query: ActivityQuery) -> Result<ActivityReport> {
+        self.read_activity(move |connection| activity::report::build(connection, &query))
+            .await
+    }
+
+    /// What each session did in a time span, by its id. One without a turn in
+    /// it is not there.
+    pub async fn session_activity(
+        &self,
+        query: ActivityQuery,
+    ) -> Result<HashMap<String, SessionActivity>> {
+        self.read_activity(move |connection| activity::report::sessions(connection, &query))
+            .await
+    }
+
+    /// The ids of sessions with a turn on record that only run a further chat
+    /// of another session, whose activity theirs is.
+    pub async fn further_sessions(&self) -> Result<HashSet<String>> {
+        self.read_activity(activity::store::further).await
+    }
+
+    /// The newest turns of one session of `owner`, or of anyone when that is
+    /// `None`, and what happened to its agent.
+    pub async fn activity_of(
+        &self,
+        owner: Option<OwnerId>,
+        session: &SessionId,
+    ) -> Result<SessionReport> {
+        let (machine, session) = (self.inner.machine.clone(), session.as_str().to_owned());
+        self.read_activity(move |connection| {
+            activity::report::session(connection, &machine, owner.as_ref(), &session)
+        })
+        .await
+    }
+
+    async fn read_activity<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        // While saving fails it has its own pauses.
+        if lock(&self.inner.health).failures == 0 {
+            self.save().await;
+        }
+        let database = self.inner.database.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || read(&store::open_to_read(&database)?)).await;
+        let outcome = outcome.unwrap_or_else(|error| {
+            Err(std::io::Error::other(format!("the reading task failed: {error}")).into())
+        });
+        outcome.map_err(|error| self.unread(error))
+    }
+
+    /// Say why a report could not be made.
+    fn unread(&self, error: AgentHostError) -> AgentHostError {
+        if matches!(error, AgentHostError::InvalidRequest(_)) {
+            return error;
+        }
+        let (why, advice) = explain(&error);
+        tracing::warn!(
+            surface = "agent_host",
+            kind = error.kind(),
+            %error,
+            "the record of sessions could not be read"
+        );
+        // Why saving fails says more, when that is it.
+        let known = lock(&self.inner.health).message.clone();
+        AgentHostError::Unavailable(known.unwrap_or_else(|| {
+            format!("The record of sessions could not be read: {why}. {advice}")
+        }))
+    }
+
     // ── Copies between linked Labbys ───────────────────────────────────
 
     /// What this machine recorded of `owner` since `cursor`, 0 for all of it.
@@ -630,6 +751,45 @@ impl Usage {
             })
             .await?;
         Ok(UsageBatch { rows, cursor })
+    }
+
+    /// The next rows of `owner` that the Labby `to` has not got yet, by what
+    /// [`Self::copied`] noted.
+    pub async fn not_copied(&self, to: &str, owner: &OwnerId, limit: usize) -> Result<UsageBatch> {
+        let key = (to.to_owned(), owner.clone());
+        let cursor = self
+            .with_store(move |connection| store::copied_until(connection, &key.0, &key.1))
+            .await?;
+        let mut batch = self.rows_since(owner, cursor, limit).await?;
+        // When the lookup failed as a turn was recorded, it is not known yet
+        // that its account is borrowed.
+        let mut homes: HashMap<AccountId, Option<String>> = HashMap::new();
+        for row in &mut batch.rows {
+            let (Some(accounts), Some(account), None) =
+                (&self.inner.accounts, &row.account, &row.account_home)
+            else {
+                continue;
+            };
+            let account = AccountId::new(account.clone());
+            if !homes.contains_key(&account) {
+                let home = home_of(accounts, &account).await.map_err(|why| {
+                    AgentHostError::Unavailable(format!(
+                        "it could not be read whose account a turn ran on: {why}"
+                    ))
+                })?;
+                homes.insert(account.clone(), home);
+            }
+            row.account_home = homes.get(&account).cloned().flatten();
+        }
+        Ok(batch)
+    }
+
+    /// Note that `to` has `owner`'s rows up to `cursor`. It lasts: what was
+    /// copied before a restart is not sent again, and what was not still is.
+    pub async fn copied(&self, to: &str, owner: &OwnerId, cursor: i64) -> Result<()> {
+        let (to, owner) = (to.to_owned(), owner.clone());
+        self.with_store(move |connection| store::set_copied(connection, &to, &owner, cursor))
+            .await
     }
 
     /// Keep rows that the linked Labby `from` recorded of `owner`, both as the
@@ -704,6 +864,17 @@ impl Usage {
     }
 }
 
+/// The Labby that lent `account` to this one, if one did.
+async fn home_of(
+    accounts: &Accounts,
+    account: &AccountId,
+) -> std::result::Result<Option<String>, String> {
+    tokio::time::timeout(POOL_TIMEOUT, accounts.home_of(account))
+        .await
+        .map_err(|_| "it took too long".to_owned())?
+        .map_err(|error| error.to_string())
+}
+
 /// The pause after `failures` failed saves: twice the last one, and a little
 /// more or less, so that Labbys that share a disk do not all try at once.
 fn pause_after(failures: u32, random: uuid::Uuid) -> Duration {
@@ -738,7 +909,27 @@ fn write(
         saver.begun = true;
         saver.left_behind = Batch::default();
     }
-    store::save(connection, batch)
+    store::save(connection, batch)?;
+    let now = now_ms();
+    if now >= saver.prune_at {
+        // More of them wait for the next save, so that this one is short.
+        // What is saved stays saved when this fails.
+        let more = activity::store::prune(connection, now - activity::store::KEEP_MS);
+        saver.prune_at = match more {
+            Ok(true) => now,
+            Ok(false) => now + activity::store::PRUNE_EVERY_MS,
+            Err(error) => {
+                tracing::warn!(
+                    surface = "agent_host",
+                    kind = error.kind(),
+                    %error,
+                    "old records of sessions could not be deleted; Labby tries again in an hour"
+                );
+                now + activity::store::PRUNE_EVERY_MS
+            }
+        };
+    }
+    Ok(())
 }
 
 fn build(database: &Path, query: &Query, waiting: Batch, recording: Recording) -> Result<Report> {

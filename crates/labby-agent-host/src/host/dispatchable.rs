@@ -17,6 +17,7 @@ use ahp_types::state::{
     SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
 };
 
+use super::state::plugins;
 use serde_json::Value;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
@@ -99,6 +100,8 @@ pub(super) enum Kind {
     Watch,
     Terminal,
     Changeset,
+    /// An artifact that a chat's agent shows, which only the host changes.
+    Canvas,
 }
 
 impl Kind {
@@ -114,6 +117,7 @@ impl Kind {
             Self::Watch => "resource watch",
             Self::Terminal => "terminal",
             Self::Changeset => "changeset",
+            Self::Canvas => "canvas",
         }
     }
 }
@@ -143,6 +147,8 @@ pub(super) fn kind_of(uri: &str) -> Option<Kind> {
         Some(Kind::Terminal)
     } else if uri.strip_prefix(CHANGESET_PREFIX).is_some_and(valid_id) {
         Some(Kind::Changeset)
+    } else if uri.strip_prefix("ahp-canvas:/").is_some_and(valid_id) {
+        Some(Kind::Canvas)
     } else {
         None
     }
@@ -284,6 +290,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
         Some(Kind::Terminal)
     } else if action_type.starts_with("changeset/") {
         Some(Kind::Changeset)
+    } else if action_type.starts_with("canvas/") {
+        Some(Kind::Canvas)
     } else {
         None
     }
@@ -305,6 +313,8 @@ pub(super) struct Env<'a> {
     pub(super) rewinding: bool,
     /// Why the session's agent cannot be stopped and started again now.
     pub(super) reopen_refusal: Option<&'static str>,
+    /// The session's agent takes no tools of a client, as its last start showed.
+    pub(super) no_client_tools: bool,
     /// The chat lacks history that its agent has.
     pub(super) partial: bool,
     pub(super) cuts: Option<&'a Cuts>,
@@ -373,6 +383,8 @@ pub(super) fn validate(kind: Kind, env: &Env<'_>, action: &StateAction) -> Optio
         Kind::Terminal => None,
         // Marking files as reviewed needs nothing, and unknown ones are ignored.
         Kind::Changeset => None,
+        // No client action has this scope.
+        Kind::Canvas => None,
     }
 }
 
@@ -384,12 +396,22 @@ fn validate_root(env: &Env<'_>, action: &StateAction) -> Option<String> {
         return Some("the host has no root configuration".to_owned());
     };
     let schema = serde_json::to_value(&config.schema).unwrap_or_default();
-    for key in change.config.keys() {
-        let Some(property) = schema.pointer(&format!("/properties/{key}")) else {
+    if change.replace == Some(true)
+        && let Some(dropped) = (config.values.keys()).find(|key| !change.config.contains_key(*key))
+    {
+        return Some(format!(
+            "replace leaves out root config property {dropped:?}, which cannot be unset"
+        ));
+    }
+    for (key, value) in &change.config {
+        let Some(property) = schema["properties"].get(key) else {
             return Some(format!("unknown root config property {key:?}"));
         };
         if property.get("readOnly").and_then(|v| v.as_bool()) == Some(true) {
             return Some(format!("root config property {key:?} is read-only"));
+        }
+        if property["type"] == "boolean" && !value.is_boolean() {
+            return Some(format!("root config property {key:?} is true or false"));
         }
     }
     None
@@ -405,7 +427,9 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
         StateAction::SessionActiveClientRemoved(removed) if removed.client_id != env.client_id => {
             Some("a client can only remove its own active-client entry".to_owned())
         }
-        StateAction::SessionActiveClientSet(set) => client_offer_refusal(&set.active_client),
+        StateAction::SessionActiveClientSet(set) => {
+            client_offer_refusal(Some(session), &set.active_client, env.no_client_tools)
+        }
         StateAction::SessionWorkingDirectorySet(set) => {
             folder_refusal(env, session, &set.directory)
         }
@@ -427,8 +451,14 @@ fn validate_session(env: &Env<'_>, session: &SessionState, action: &StateAction)
             server_refusal(env, session, &start.id)
         }
         StateAction::SessionMcpServerStopRequested(stop) => server_refusal(env, session, &stop.id),
-        StateAction::SessionMcpServerBackgroundRequested(_) => {
-            Some("no MCP server holds up this session's messages".to_owned())
+        // The host answers it with the server's state.
+        StateAction::SessionMcpServerBackgroundRequested(ask) => {
+            (!lists_server(session, &ask.id)).then(|| no_such_server(&ask.id))
+        }
+        StateAction::SessionCustomizationToggled(toggle)
+            if plugins::find(session, &toggle.id).is_some() =>
+        {
+            None
         }
         StateAction::SessionCustomizationToggled(toggle) => {
             Some(if lists_server(session, &toggle.id) {
@@ -478,6 +508,15 @@ fn folder_index(session: &SessionState, directory: &str) -> Option<usize> {
     folders.position(|folder| folder == directory)
 }
 
+/// Whether the agent takes more folders than the one it runs in.
+fn takes_folders(env: &Env<'_>, agent: &SessionState) -> bool {
+    let agents = env.root.agents.iter();
+    agents
+        .filter(|one| one.provider == agent.provider)
+        .filter_map(|one| one.capabilities.as_ref())
+        .any(|can| can.multiple_working_directories.is_some())
+}
+
 /// Why the session's agent cannot get this folder too.
 fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Option<String> {
     let path = uri_path(directory);
@@ -488,12 +527,7 @@ fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Opt
         // It has the folder already. Under another spelling it would be listed twice.
         return (same != directory).then(|| format!("the session lists this folder as {same}"));
     }
-    let agent = env.root.agents.iter();
-    let takes_more = agent
-        .filter(|agent| agent.provider == session.provider)
-        .filter_map(|agent| agent.capabilities.as_ref())
-        .any(|can| can.multiple_working_directories.is_some());
-    if !takes_more {
+    if !takes_folders(env, session) {
         return Some("the agent works in one folder only, as far as this host knows; start a session in the other folder instead".to_owned());
     }
     if session
@@ -507,6 +541,32 @@ fn folder_refusal(env: &Env<'_>, session: &SessionState, directory: &str) -> Opt
     }
     if path.is_none() {
         return Some("a working directory must be a local file: URI".to_owned());
+    }
+    env.reopen_refusal.map(str::to_owned)
+}
+
+/// The folder that the agent a chat runs on stays in.
+fn agent_folder<'a>(env: &Env<'a>) -> Option<&'a String> {
+    env.agent?.working_directories.iter().flatten().next()
+}
+
+/// Why a chat cannot work in this folder of its session.
+fn chat_folder_refusal(env: &Env<'_>, chat: &ChatState, directory: &str) -> Option<String> {
+    let session = env.session?;
+    if folder_index(session, directory).is_none() {
+        return Some(NO_SUCH_FOLDER.to_owned());
+    }
+    if !takes_folders(env, env.agent.unwrap_or(session)) {
+        return Some(
+            "the chat's agent works in one folder only, as far as this host knows".to_owned(),
+        );
+    }
+    let first = agent_folder(env)?;
+    // The first folder a chat chooses is its only one.
+    if chat.working_directories.is_none() && first != directory {
+        return Some(format!(
+            "the chat's agent runs in {first} and stays there; choose that folder first, then add this one"
+        ));
     }
     env.reopen_refusal.map(str::to_owned)
 }
@@ -530,19 +590,28 @@ pub(super) fn lists_server(session: &SessionState, id: &str) -> bool {
 
 fn server_refusal(env: &Env<'_>, session: &SessionState, id: &str) -> Option<String> {
     if !lists_server(session, id) {
-        return Some(format!("the session lists no MCP server {id:?}"));
+        return Some(no_such_server(id));
     }
     env.reopen_refusal.map(str::to_owned)
 }
 
-/// Why a client cannot bring what it offers to a session: nothing would hand
-/// it to the agent.
-pub(super) fn client_offer_refusal(client: &SessionActiveClient) -> Option<String> {
-    if !client.tools.is_empty() {
-        return Some("this host cannot give a client's tools to the agent; offer them as an MCP server in createSession's _meta.acp.mcpServers".to_owned());
+fn no_such_server(id: &str) -> String {
+    format!("the session lists no MCP server {id:?}")
+}
+
+/// Why an agent cannot call the tools of a client.
+pub(super) const NO_CLIENT_TOOLS: &str = "the session's agent cannot call a client's tools: it takes no MCP server over ACP (mcpCapabilities.acp); update its adapter, or offer the tools as an MCP server in createSession's _meta.acp.mcpServers";
+
+/// Why a client cannot bring what it offers to a session.
+pub(super) fn client_offer_refusal(
+    session: Option<&SessionState>,
+    client: &SessionActiveClient,
+    no_client_tools: bool,
+) -> Option<String> {
+    if no_client_tools && !client.tools.is_empty() {
+        return Some(NO_CLIENT_TOOLS.to_owned());
     }
-    (client.customizations.iter().flatten().next().is_some())
-        .then(|| "this host cannot give a client's customizations to the agent".to_owned())
+    plugins::refusal(session, client)
 }
 
 /// Why a message cannot go out as it says: the agent answers with the model it
@@ -704,12 +773,16 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatToolCallContentChanged(change) => {
             client_tool(chat, env.client_id, &change.turn_id, &change.tool_call_id)
         }
-        // Its agent would go on where it runs.
-        StateAction::ChatWorkingDirectorySet(_) | StateAction::ChatWorkingDirectoryRemoved(_) => {
-            Some(
-                "a chat keeps the folders it was opened with; change the session's instead"
-                    .to_owned(),
-            )
+        StateAction::ChatWorkingDirectorySet(set) => chat_folder_refusal(env, chat, &set.directory),
+        StateAction::ChatWorkingDirectoryRemoved(removed) => {
+            let own = chat.working_directories.as_deref().unwrap_or_default();
+            if !own.contains(&removed.directory) {
+                return None;
+            }
+            if agent_folder(env) == Some(&removed.directory) {
+                return Some("the chat's agent runs in this folder and stays there".to_owned());
+            }
+            env.reopen_refusal.map(str::to_owned)
         }
         StateAction::ChatPendingMessageSet(set) if set.id.is_empty() => {
             Some("pending message id is required".to_owned())
@@ -806,7 +879,7 @@ fn tool_call<'a>(
 }
 
 /// The id of any tool call state.
-pub(super) fn tool_call_id_of(state: &ToolCallState) -> Option<&str> {
+pub(crate) fn tool_call_id_of(state: &ToolCallState) -> Option<&str> {
     Some(match state {
         ToolCallState::Streaming(s) => &s.tool_call_id,
         ToolCallState::PendingConfirmation(s) => &s.tool_call_id,
@@ -1036,7 +1109,7 @@ mod tests {
         assert_eq!(kind_of("ahp-session:/"), None);
         assert_eq!(kind_of("ahp-session:/a b"), None);
         assert_eq!(kind_of("ahp-terminal:/x"), Some(Kind::Terminal));
-        assert_eq!(kind_of("ahp-canvas:/x"), None);
+        assert_eq!(kind_of("ahp-canvas:/x"), Some(Kind::Canvas));
         assert_eq!(session_id_of("ahp-session:/abc"), Some("abc"));
     }
 
@@ -1081,6 +1154,7 @@ mod tests {
             cancellable: false,
             rewinding: false,
             reopen_refusal: None,
+            no_client_tools: false,
             partial: false,
             cuts: None,
         };
@@ -1128,6 +1202,7 @@ mod tests {
             cancellable: false,
             rewinding: false,
             reopen_refusal: None,
+            no_client_tools: false,
             partial: false,
             cuts: None,
         };
@@ -1180,6 +1255,7 @@ mod tests {
             cancellable: false,
             rewinding: false,
             reopen_refusal: None,
+            no_client_tools: false,
             partial: false,
             cuts: None,
         };

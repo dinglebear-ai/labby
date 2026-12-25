@@ -7,7 +7,12 @@ const SESSION: &str = "ahp-session:/s1";
 struct Tokens;
 
 impl crate::mcp_token::McpTokens for Tokens {
-    fn issue(&self, _: &OwnerId, _: &SessionId) -> std::result::Result<crate::McpEndpoint, String> {
+    fn issue(
+        &self,
+        _: &OwnerId,
+        _: &SessionId,
+        _: bool,
+    ) -> std::result::Result<crate::McpEndpoint, String> {
         Ok(crate::McpEndpoint {
             name: "labby".into(),
             url: "https://labby.example/mcp".into(),

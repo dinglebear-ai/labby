@@ -17,29 +17,33 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, PoolChange, SecretSealer, SignInFor};
-use labby_agent_host::host::{Connector, Dispatcher, Host};
+use labby_agent_host::accounts::{Accounts, MadeBy, PoolChange, SecretSealer, SignInFor};
+use labby_agent_host::host::{Connector, Dispatcher, Host, Webhooks};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
 use labby_agent_host::usage::Usage;
-use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue};
+use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue, SessionId};
 use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
 use labby_primitives::action::{ActionSpec, ParamSpec};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::config::AgentHostPreferences;
+use crate::config::{AgentHostPreferences, ConfigScalarPatch, ConfigScalarValue};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{
     action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
 };
 
+pub mod activity;
 pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
 pub mod peers;
+pub mod relay;
 pub mod usage;
+
+use devices::sharing;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -84,6 +88,62 @@ const DEVICE_NAME: ParamSpec = ParamSpec {
     ty: "string",
     required: true,
     description: "Your name for the device: lower case letters, digits, - and _",
+};
+
+const SINCE: ParamSpec = ParamSpec {
+    name: "since",
+    ty: "string",
+    required: false,
+    description: "Turns that started at or after this time or day; 7 days before `until` when left out",
+};
+
+const UNTIL: ParamSpec = ParamSpec {
+    name: "until",
+    ty: "string",
+    required: false,
+    description: "Turns that started before this time or day; now when left out",
+};
+
+const TIME_ZONE: ParamSpec = ParamSpec {
+    name: "time_zone",
+    ty: "string",
+    required: false,
+    description: "Where days begin, such as `America/New_York`; UTC when left out",
+};
+
+const EVERYONE: ParamSpec = ParamSpec {
+    name: "everyone",
+    ty: "boolean",
+    required: false,
+    description: "Everyone's sessions and not only yours; needs an administrator",
+};
+
+const LINKED: ParamSpec = ParamSpec {
+    name: "linked",
+    ty: "boolean",
+    required: false,
+    description: "Also your sessions on the linked Labbys and devices you are signed in to, with those that did not answer in `labbys`; needs an administrator",
+};
+
+const LABBY: ParamSpec = ParamSpec {
+    name: "labby",
+    ty: "string",
+    required: false,
+    description: "Only the linked Labby or device of this name; needs an administrator",
+};
+
+const TOOL: ParamSpec = ParamSpec {
+    name: "tool",
+    ty: "string",
+    required: false,
+    description: "Only turns that called this tool",
+};
+
+const ACTIVITY_ONLY: ParamSpec = ParamSpec {
+    name: "only",
+    ty: "object",
+    required: false,
+    description: "Only turns with these values, such as {\"outcome\": \"failed\", \"agent\": \"codex\"}; the keys are `agent`, `account`, `model`, `person`, `session`, `outcome` and `reason`",
 };
 
 /// Action catalog for the agent host's accounts, linked Labbys and devices.
@@ -259,6 +319,29 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.webhooks.open",
+        description: "Give a webhook trigger of an automation its address and a new signing key, shown only now. A key it had before stops working; the address stays",
+        // A sender that uses the key before is cut off.
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "automation",
+                ty: "string",
+                required: true,
+                description: "The automation's ahp-automation: URI",
+            },
+            ParamSpec {
+                name: "trigger_id",
+                ty: "string",
+                required: true,
+                description: "Id of its webhook trigger",
+            },
+        ],
+        returns: "OpenedWebhook",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.pools.list",
         description: "List your account pools with their accounts and the active one",
         destructive: false,
@@ -331,6 +414,109 @@ pub const ACTIONS: &[ActionSpec] = &[
         requires_admin: true,
         params: &[POOL_ID],
         returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.status",
+        description: "Show the machines that joined this Labby with what they have on loan, and the Labby this machine joined with the state of its connection",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.invite",
+        description: "Make a one-time code, good for 10 minutes, with which another of your machines joins this Labby to borrow the accounts you share. It opens no chats here unless accounts_only is false",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            MACHINE,
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "false also lets the machine open agent hosts on this Labby and on your other machines. An agent host can run any command, and so reach every account this Labby holds, shared or not (default true)",
+            },
+        ],
+        returns: "RelayInvite",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.remove",
+        description: "Remove a machine that joined this Labby. Its key stops working at once; an agent that already runs there keeps its login until it stops",
+        destructive: true,
+        requires_admin: true,
+        params: &[MACHINE],
+        returns: "RelayMachine",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.share",
+        description: "Let your machines that joined this Labby use an account or pool, or stop that. Nothing is shared until you do",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "id",
+                ty: "string",
+                required: true,
+                description: "Account id from agent_host.accounts.list, or pool id from agent_host.pools.list. A pool's accounts are shared with it",
+            },
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false stops sharing it (default true)",
+            },
+        ],
+        returns: "Shared",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.join",
+        description: "Join this machine to your main Labby with a code from agent_host.relay.invite there. What you share there can then be used here",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "code",
+                ty: "string",
+                required: true,
+                description: "The join code",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The main Labby's address, when the code does not hold it",
+            },
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "false also lets the main Labby, and the machines it lets do so, open this machine's agent host, which can run any command here (default true)",
+            },
+        ],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.leave",
+        description: "Leave the main Labby. Accounts borrowed from it start no more chats here",
+        destructive: true,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayLeft",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.retry",
+        description: "Try the connection to the main Labby and every paused account again at once",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
         output_schema: None,
     },
     ActionSpec {
@@ -440,6 +626,133 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.devices.share",
+        description: "Let a device borrow the accounts and pools you share with your machines, or stop that. Whoever uses that machine as the SSH user, and the agents there, can then use them",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false ends it at once. Default true",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The https:// address the device reaches this Labby at, when that is not its public one",
+            },
+        ],
+        returns: "{ name, sharing }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.now",
+        description: "Show the sessions that run now, those that wait for a person or have gone quiet first, and the agents Labby does not start for a while because they kept failing",
+        destructive: false,
+        requires_admin: false,
+        params: &[EVERYONE, LINKED, LABBY],
+        returns: "{ sessions, agents_running, agents_limit, left_alone, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.report",
+        description: "Show how agent chats went: turns, how long they took and why they failed, retries, tool calls, and what happened to agents, in total, over time and split by agent, account, model or person",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            SINCE,
+            UNTIL,
+            ParamSpec {
+                name: "by",
+                ty: "string",
+                required: false,
+                description: "What to split it by: `agent` (when left out), `account`, `model` or `person`",
+            },
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "ActivityReport",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.sessions",
+        description: "List every session, imported ones included, with its turns, failures, times and tool calls. `recorded` is false for one with no turn on record, whose numbers are not known",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "search",
+                ty: "string",
+                required: false,
+                description: "Only sessions with this in their title, or whose id begins with it",
+            },
+            ParamSpec {
+                name: "sort",
+                ty: "string",
+                required: false,
+                description: "The most of this first: `recent` (when left out), `turns`, `failures`, `time`, `waited` or `tools`",
+            },
+            ParamSpec {
+                name: "since",
+                ty: "string",
+                required: false,
+                description: "Only what happened at or after this time or day; everything when left out",
+            },
+            UNTIL,
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            ParamSpec {
+                name: "recorded",
+                ty: "boolean",
+                required: false,
+                description: "Only sessions with turns on record in that time, not those that only changed in it",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "How many to list; 50 when left out, at most 2000",
+            },
+            ParamSpec {
+                name: "offset",
+                ty: "integer",
+                required: false,
+                description: "How many to skip",
+            },
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "{ items, total, recorded, offset, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.session",
+        description: "Show the newest turns of one session, each with its tools, tokens and why it failed, and what happened to its agent",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "Session id from agent_host.activity.sessions",
+            },
+            EVERYONE,
+            LABBY,
+        ],
+        returns: "SessionReport",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.devices.remove",
         description: "Close your connections to a device and remove the Labby installed there. Chats and accounts on it stay",
         destructive: true,
@@ -458,6 +771,13 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
 ];
 
+const MACHINE: ParamSpec = ParamSpec {
+    name: "machine",
+    ty: "string",
+    required: true,
+    description: "The machine's name: letters, digits, dots, dashes and underscores",
+};
+
 /// What a bound surface supplies: the verified owner, the account store and
 /// the linked Labbys the owner can reach, or why they cannot reach any.
 #[derive(Clone, Debug)]
@@ -466,6 +786,10 @@ pub struct AgentHostDispatchContext {
     pub owner: OwnerId,
     /// The installation's accounts.
     pub accounts: Arc<Accounts>,
+    /// The sign-in behind `owner`, unless it is the installation's own token.
+    pub made_by: Option<MadeBy>,
+    /// The installation's relay, once it started.
+    pub relay: Option<Arc<relay::Relay>>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
     /// What the caller may see of token use.
@@ -583,6 +907,22 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.webhooks.open" => {
+            let automation = require_str(&params, "automation")?;
+            let trigger = require_str(&params, "trigger_id")?;
+            let webhooks = installation_webhooks().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "the agent host is not running, so webhooks cannot be opened; Labby's log says why".into(),
+            })?;
+            let opened = webhooks
+                .open(owner, automation, trigger)
+                .await
+                .map_err(tool_error)?;
+            Ok(json!({
+                "path": format!("/webhooks/{}", opened.address),
+                "key": opened.key.expose(),
+            }))
+        }
         "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
         "agent_host.pools.create" => {
             let label = require_str(&params, "label")?;
@@ -617,6 +957,9 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        shared if shared.starts_with("agent_host.relay.") => {
+            relay::dispatch(context, shared, &params).await
+        }
         "agent_host.peers.sign_in" => {
             let name = require_str(&params, "upstream")?;
             context.links.clone()?.sign_in(name).await
@@ -626,19 +969,82 @@ pub async fn dispatch(
             context.links.clone()?.sign_out(name).await
         }
         usage::REPORT => usage::report(context, &params).await,
+        known if activity::is_open(known) => activity::dispatch(context, known, &params).await,
         device if device.starts_with("agent_host.devices.") => {
             let taken = async |name: &str| match &context.links {
                 Ok(links) => links.has(name).await,
                 Err(_) => false,
             };
-            context
-                .devices
-                .clone()?
-                .dispatch(owner, device, &params, taken)
-                .await
+            let devices = context.devices.clone()?;
+            if device == "agent_host.devices.share" {
+                return share_with_device(context, &devices, &params).await;
+            }
+            let labby = |name: &str| devices.labbys(owner).remove(name);
+            let before = params["name"].as_str().and_then(labby);
+            let mut answer = devices.dispatch(owner, device, &params, taken).await?;
+            let Some(relay) = &context.relay else {
+                return Ok(answer);
+            };
+            sharing::end_for_two(&devices, relay).await;
+            match device {
+                "agent_host.devices.list" => {
+                    // The devices are worth showing without it.
+                    let told = sharing::describe(&devices, relay, owner, &mut answer).await;
+                    if let Err(error) = told {
+                        tracing::warn!(
+                            service = SERVICE,
+                            kind = error.kind(),
+                            "cannot tell which devices borrow accounts"
+                        );
+                    }
+                }
+                "agent_host.devices.add" => {
+                    // Under another SSH name only its setup tells that it is a
+                    // machine somebody else here has.
+                    let (devices, relay) = (devices.clone(), Arc::clone(relay));
+                    let owner = owner.clone();
+                    let name = require_str(&params, "name")?.to_owned();
+                    drop(tokio::spawn(async move {
+                        devices.settled(&owner, &name).await;
+                        sharing::end_for_two(&devices, &relay).await;
+                    }));
+                }
+                "agent_host.devices.remove" => {
+                    let name = require_str(&params, "name")?;
+                    sharing::stop(relay, owner, name, before.as_deref(), "its owner removed the device")
+                        .await
+                        .map_err(|error| ToolError::Sdk {
+                            sdk_kind: error.kind().to_owned(),
+                            message: format!(
+                                "`{name}` is being removed, but it may still borrow accounts: remove it with agent_host.relay.remove as well ({})",
+                                error.user_message()
+                            ),
+                        })?;
+                }
+                _ => {}
+            }
+            Ok(answer)
         }
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+/// `agent_host.devices.share`: let a device borrow, or stop that.
+async fn share_with_device(
+    context: &AgentHostDispatchContext,
+    devices: &devices::Devices,
+    params: &Value,
+) -> Result<Value, ToolError> {
+    let (owner, name) = (&context.owner, require_str(params, "name")?);
+    let relay = relay::started(context)?;
+    if optional_bool(params, "shared")?.unwrap_or(true) {
+        let (made_by, url) = (context.made_by.clone(), optional_str(params, "url")?);
+        return sharing::start(devices, relay, owner, made_by, name, url).await;
+    }
+    let labby = devices.labbys(owner).remove(name);
+    let reason = "its owner stopped sharing accounts with this device";
+    let was = sharing::stop(relay, owner, name, labby.as_deref(), reason).await?;
+    Ok(json!({ "name": name, "sharing": null, "stopped": was }))
 }
 
 fn machine_login(params: &Value) -> Result<bool, ToolError> {
@@ -786,14 +1192,15 @@ const PROVIDER_EVENT_BUFFER: usize = 256;
 const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The installation's agent host, its agents' Labby MCP tokens, the runtime
-/// that owns its adapters, the scheduler of its automations, and the handle that
-/// closes its terminals.
+/// that owns its adapters, the scheduler of its automations, the handle that
+/// closes its terminals, and its webhooks.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
     Option<tokio::task::JoinHandle<()>>,
     Dispatcher,
+    Arc<dyn Webhooks>,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
@@ -853,6 +1260,12 @@ pub async fn installation_host(
             accounts,
             AcpMapper::new(events),
         );
+        for (provider, agent) in &preferences.agents {
+            if let Some(sign_in) = &agent.sign_in {
+                host.set_sign_in(*provider, sign_in.clone());
+            }
+        }
+        offer_settings(&host, &runtime, preferences.acp_v2);
         match usage {
             Ok(usage) => host.set_usage(usage),
             // Chats do not wait for it.
@@ -889,11 +1302,79 @@ pub async fn installation_host(
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime, scheduler, host.dispatcher()))
+        let (connector, dispatcher) = (host.connector(), host.dispatcher());
+        let webhooks: Arc<dyn Webhooks> = Arc::new(host);
+        Ok((connector, tokens, runtime, scheduler, dispatcher, webhooks))
     })
     .await
     .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
 }
+
+/// The webhooks of the installation's agent host, once that runs.
+pub fn installation_webhooks() -> Option<&'static Arc<dyn Webhooks>> {
+    HOST.get().map(|(.., webhooks)| webhooks)
+}
+
+/// What shows the artifacts that a Code Mode run saves beside the chat of the
+/// agent that runs it, by the id of the access token it called with. `None`
+/// when no hosted agent holds that token.
+pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::ArtifactSaved)> {
+    let (_, tokens, _, _, dispatcher, _) = HOST.get()?;
+    let tokens = Arc::clone(tokens.as_ref()?);
+    let session = tokens.session_of(token)?;
+    let (dispatcher, token) = (dispatcher.clone(), token.to_owned());
+    let saved = move |folder: &Path, path: &str, kind: &str| {
+        // The agent can have stopped, and its session's id can be another's now.
+        if let Some(session) = tokens.session_of(&token) {
+            dispatcher.show_saved(&session, folder, path, kind);
+        }
+    };
+    Some((session, Arc::new(saved)))
+}
+
+/// Let clients turn ACP v2 on and off, for the agents that start from then on,
+/// and keep it in `config.toml`. Every client has `lab:admin`, as that needs.
+fn offer_settings(
+    host: &Host<SqliteSessionStore, Arc<AcpProviderRuntime>, Arc<Accounts>, AcpMapper>,
+    runtime: &Arc<AcpProviderRuntime>,
+    acp_v2: bool,
+) {
+    let settings = serde_json::from_value(json!({
+        "schema": {"type": "object", "properties": {ACP_V2: {
+            "type": "boolean",
+            "title": "Offer ACP v2",
+            "description": "Speak version 2 of the Agent Client Protocol, a draft, with agents that take it. Counts for agents that start from now on.",
+            "default": false,
+        }}},
+        "values": {ACP_V2: acp_v2},
+    }));
+    let Ok(settings) = settings else {
+        return;
+    };
+    let runtime = Arc::clone(runtime);
+    host.set_settings(settings, move |change| {
+        let Some(offer) = change.get(ACP_V2).and_then(Value::as_bool) else {
+            return Ok(());
+        };
+        let path = crate::config::config_toml_path().map_err(|error| format!("{error:#}"))?;
+        let key = format!("agent_host.{ACP_V2}");
+        let patch = ConfigScalarPatch::new(key, ConfigScalarValue::Bool(offer));
+        let outcome = crate::config::patch_config_scalars(&path, &[patch])
+            .map_err(|error| format!("{error:#}"))?;
+        if let Some(warning) = outcome.maintenance_warning {
+            tracing::warn!(
+                service = SERVICE,
+                warning,
+                "config.toml was written, but its backups need a look"
+            );
+        }
+        runtime.offer_acp_v2(offer);
+        Ok(())
+    });
+}
+
+/// The host setting that offers agents ACP v2, as `config.toml` names it too.
+const ACP_V2: &str = "acp_v2";
 
 /// Start the installation's agent host if it was ever used, so its automations
 /// run without anyone connected.
@@ -915,7 +1396,7 @@ pub async fn resume_installation_host(
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime, scheduler, dispatcher)) = HOST.get() {
+    if let Some((_, _, runtime, scheduler, dispatcher, _)) = HOST.get() {
         // What is due now waits for the next start.
         if let Some(scheduler) = scheduler {
             scheduler.abort();
@@ -1129,6 +1610,8 @@ mod tests {
         AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
+            made_by: None,
+            relay: None,
             links: peers::Links::new(None, "user-test", None),
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
@@ -1367,6 +1850,8 @@ mod tests {
         let other = AgentHostDispatchContext {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
+            made_by: None,
+            relay: None,
             links: context.links.clone(),
             caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
@@ -1402,7 +1887,8 @@ mod tests {
         for spec in ACTIONS {
             assert_eq!(
                 spec.requires_admin,
-                !matches!(spec.name, "help" | "schema" | usage::REPORT),
+                !matches!(spec.name, "help" | "schema" | usage::REPORT)
+                    && !activity::is_open(spec.name),
                 "{}",
                 spec.name
             );
@@ -1496,6 +1982,8 @@ mod tests {
         let context = AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            made_by: None,
+            relay: None,
             links: peers::Links::new(None, "user-test", None),
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),

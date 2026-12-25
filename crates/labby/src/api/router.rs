@@ -1006,10 +1006,18 @@ pub(crate) fn build_router_with_external_auth(
             .merge(services::oauth_relay::public_routes(state.clone()));
     }
     #[cfg(feature = "gateway")]
+    if protected_route_auth_configured && !integrated_trusted_host {
+        route_group = route_group.nest(
+            crate::dispatch::agent_host::relay::PATH,
+            services::agent_host::relay::routes(state.clone()),
+        );
+    }
+    #[cfg(feature = "gateway")]
     if !integrated_trusted_host {
         let browser_oauth = crate::api::upstream_oauth::browser_routes(state.clone());
         let well_known_oauth = crate::api::upstream_oauth::well_known_routes(state.clone());
         route_group = route_group.merge(browser_oauth).merge(well_known_oauth);
+        route_group = route_group.merge(services::agent_host::webhooks::public_routes());
     }
     let labby_server_card_mounted = mcp_protected.is_some() && !integrated_trusted_host;
     if let Some(mcp) = mcp_protected.filter(|_| !integrated_trusted_host) {

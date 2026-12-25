@@ -13,12 +13,16 @@ use std::sync::Arc;
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::{Admission, OwnerGate};
 use labby_auth::state::AuthState;
+use labby_gateway::gateway::palette::{PaletteCaller, PaletteExecuteRequest};
+use tracing::instrument::WithSubscriber as _;
 
 use crate::access::AccessRuntime;
+use crate::dispatch::error::ToolError;
 
 /// The auth layer's subject for the static token.
 const STATIC_BEARER: &str = "static-bearer";
 
+#[derive(Clone)]
 pub struct AdministratorGate {
     access: Arc<AccessRuntime>,
     auth: Option<Arc<AuthState>>,
@@ -42,18 +46,19 @@ impl AdministratorGate {
         }
     }
 
+    /// Who the owner signs in as now, or why they may not have automations.
     /// `Err` when a lookup failed.
-    async fn check(&self, owner: &OwnerId) -> Result<Admission, &'static str> {
+    async fn subject(&self, owner: &OwnerId) -> Result<Result<String, String>, &'static str> {
         const REFUSED: &str = "automations run only for a configured Labby administrator, or for the static token while Labby accepts it. An administrator whose last sign-in has expired has to sign in again";
         if owner.as_str() == STATIC_BEARER {
             return Ok(if self.static_token {
-                Admission::Yes
+                Ok(STATIC_BEARER.to_owned())
             } else {
-                Admission::No(REFUSED.to_owned())
+                Err(REFUSED.to_owned())
             });
         }
         let Some(auth) = &self.auth else {
-            return Ok(Admission::No(REFUSED.to_owned()));
+            return Ok(Err(REFUSED.to_owned()));
         };
         let known = auth.store.known_inbound_identities().await;
         let known = known.map_err(|_| "Labby could not look up its sign-ins")?;
@@ -79,12 +84,12 @@ impl AdministratorGate {
             if auth.inbound_provider.kind().open_to_anyone() {
                 let refusal = self.access.sign_in_refusal(identity, person.email).await;
                 if let Some(refusal) = refusal.map_err(|_| unread)? {
-                    return Ok(Admission::No(refusal.to_string()));
+                    return Ok(Err(refusal.to_string()));
                 }
             }
-            return Ok(Admission::Yes);
+            return Ok(Ok(person.subject));
         }
-        Ok(Admission::No(REFUSED.to_owned()))
+        Ok(Err(REFUSED.to_owned()))
     }
 }
 
@@ -94,8 +99,49 @@ impl OwnerGate for AdministratorGate {
         owner: &'a OwnerId,
     ) -> Pin<Box<dyn Future<Output = Admission> + Send + 'a>> {
         Box::pin(async {
-            let answer = self.check(owner).await;
-            answer.unwrap_or_else(|why| Admission::Unknown(why.to_owned()))
+            match self.subject(owner).await {
+                Ok(Ok(_)) => Admission::Yes,
+                Ok(Err(why)) => Admission::No(why),
+                Err(why) => Admission::Unknown(why.to_owned()),
+            }
+        })
+    }
+
+    /// As the palette calls a tool for an administrator. The owner confirmed a
+    /// destructive one by naming it in the webhook.
+    fn call<'a>(
+        &'a self,
+        owner: &'a OwnerId,
+        tool: &'a str,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let subject = self.subject(owner).await.map_err(str::to_owned)??;
+            let manager = crate::dispatch::gateway::current_gateway_manager()
+                .ok_or("Labby's gateway is not running")?;
+            let caller = PaletteCaller::admin(Some(&subject), None);
+            let id = format!("mcp:{tool}");
+            // An error's own text can hold what was sent.
+            let failed = |error: ToolError| {
+                format!(
+                    "{}; check that Code Mode is on, that the tool is there and that its upstream is connected for you",
+                    error.kind()
+                )
+            };
+            let known = manager.palette_descriptor(&caller, &id).await;
+            let known = known.map_err(failed)?;
+            let request = PaletteExecuteRequest {
+                id,
+                params: serde_json::Value::Object(arguments),
+                expected_contract_hash: known.contract_hash,
+                confirm_destructive: known.destructive,
+            };
+            // The gateway logs what an upstream says of a failure, which can
+            // hold what was sent. The agent host logs the kind of it.
+            let done = manager
+                .palette_execute(&caller, request)
+                .with_subscriber(tracing::Dispatch::none());
+            done.await.map(drop).map_err(failed)
         })
     }
 }
@@ -173,6 +219,11 @@ mod tests {
         for owner in ["owner-subject", STATIC_BEARER] {
             let answer = gate.admits(&OwnerId::new(owner)).await;
             assert!(matches!(answer, Admission::No(_)), "{owner}: {answer:?}");
+            // Nor does Labby call a tool for them.
+            let owner = OwnerId::new(owner);
+            let call = gate.call(&owner, "a::b", serde_json::Map::new());
+            let refused = call.await.unwrap_err();
+            assert!(refused.contains("only for a configured"), "{refused}");
         }
     }
 }

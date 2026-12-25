@@ -520,20 +520,37 @@ impl State {
 
 /// The messages for one client, in the order to write them.
 #[derive(Debug)]
-pub struct Outbound {
-    queue: mpsc::Receiver<Out>,
-    windows: Arc<Windows>,
+pub struct Outbound(Source);
+
+#[derive(Debug)]
+enum Source {
+    /// This host's own messages.
+    Host {
+        queue: mpsc::Receiver<Out>,
+        windows: Arc<Windows>,
+    },
+    /// Another host's, which come in the order to write them.
+    Relayed(mpsc::Receiver<String>),
+}
+
+impl From<mpsc::Receiver<String>> for Outbound {
+    fn from(relayed: mpsc::Receiver<String>) -> Self {
+        Self(Source::Relayed(relayed))
+    }
 }
 
 impl Outbound {
     pub(super) const fn new(queue: mpsc::Receiver<Out>, windows: Arc<Windows>) -> Self {
-        Self { queue, windows }
+        Self(Source::Host { queue, windows })
     }
 
     /// The messages in the ordinary queue.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.queue.len()
+        match &self.0 {
+            Source::Host { queue, .. } => queue.len(),
+            Source::Relayed(relayed) => relayed.len(),
+        }
     }
 
     /// The next message for the client; `None` when the connection is over.
@@ -543,23 +560,27 @@ impl Outbound {
     /// reconnects names the last action it saw on any channel, and the host
     /// takes it that every earlier one without a window arrived.
     pub async fn recv(&mut self) -> Option<String> {
+        let (queue, windows) = match &mut self.0 {
+            Source::Host { queue, windows } => (queue, windows),
+            Source::Relayed(relayed) => return relayed.recv().await,
+        };
         loop {
-            let out = match self.queue.try_recv() {
+            let out = match queue.try_recv() {
                 Ok(out) => Some(out),
                 Err(mpsc::error::TryRecvError::Disconnected) => return None,
                 Err(mpsc::error::TryRecvError::Empty) => {
-                    if let Some(text) = self.windows.next() {
+                    if let Some(text) = windows.next() {
                         return Some(text);
                     }
                     tokio::select! {
-                        out = self.queue.recv() => Some(out?),
-                        () = self.windows.changed.notified() => None,
+                        out = queue.recv() => Some(out?),
+                        () = windows.changed.notified() => None,
                     }
                 }
             };
             match out {
                 Some(Out::Text(text)) => return Some(text),
-                Some(Out::Opened(opened)) => self.windows.opened(opened),
+                Some(Out::Opened(opened)) => windows.opened(opened),
                 None => {}
             }
         }

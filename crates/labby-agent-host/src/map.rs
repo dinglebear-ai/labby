@@ -25,6 +25,7 @@
 //! Magnuson, <https://github.com/smagnuso/hydra-ahp>): `src/bridge/mapping.ts`,
 //! `turns.ts`, `elicitation.ts`, `prompt.ts` and `replay.ts`.
 
+mod client_tools;
 pub(crate) mod config;
 mod cursors;
 mod elicitation;
@@ -43,15 +44,19 @@ use std::time::Duration;
 use ahp::reducers::apply_action_to_chat;
 use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
-use ahp_types::state::{ChatState, PendingMessageKind, ResponsePart};
+use ahp_types::state::{
+    ChatState, PendingMessageKind, ResponsePart, ToolCallConfirmationReason, ToolCallState,
+};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use crate::client_tools::called;
 use crate::host::{Dispatcher, MapContext, Mapper, Rewind, Unset};
 use crate::provider::{
     AGENT_STATE_METHOD, AUTH_STATUS_METHOD, HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, MARK,
-    OFFERS_METHOD, PROMPT_TAKEN_METHOD, QUOTA_STATUS_METHOD, REQUEST_SETTLED_METHOD,
+    MESSAGE_METHOD, OFFERS_METHOD, PROMPT_TAKEN_METHOD, QUOTA_STATUS_METHOD,
+    REQUEST_SETTLED_METHOD,
 };
 use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
@@ -213,6 +218,9 @@ struct Lane {
     parked: HashMap<String, Parked>,
     /// By elicitation id.
     forms: HashMap<String, Form>,
+    /// The agent's open calls of clients' tools: the id of each request, by tool
+    /// call id.
+    lent_calls: HashMap<String, Value>,
     history: Option<History>,
     /// When the agent last sent something for it.
     heard: Option<Instant>,
@@ -225,9 +233,9 @@ impl Lane {
         self.mapper.get_or_insert_with(|| ChatMapper::new(false))
     }
 
-    /// Whether a question waits for a client's answer.
+    /// Whether a question waits for a client's answer, or a tool for its result.
     fn asks(&self) -> bool {
-        !self.parked.is_empty() || !self.forms.is_empty()
+        !self.parked.is_empty() || !self.forms.is_empty() || !self.lent_calls.is_empty()
     }
 
     /// Forget the requests of a turn that ended.
@@ -323,6 +331,14 @@ impl Live {
             None => Some(&mut self.root),
             Some(id) => self.children.get_mut(id).map(|child| &mut child.lane),
         }
+    }
+
+    /// Every conversation, with the subagent's id for one that is not the
+    /// session's own.
+    fn lanes(&mut self) -> impl Iterator<Item = (Option<String>, &mut Lane)> {
+        let children = self.children.iter_mut();
+        let children = children.map(|child| (Some(child.id.clone()), &mut child.lane));
+        std::iter::once((None, &mut self.root)).chain(children)
     }
 
     /// The subagent an adapter message is for, `None` for the session's own.
@@ -566,6 +582,21 @@ impl AcpMapper {
         })
     }
 
+    /// The chat of the subagent `child` names, or the session's own.
+    fn chat_at(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+    ) -> Option<String> {
+        match child {
+            None => self.chat_of(dispatcher, session),
+            Some(id) => self.with(session, |live| {
+                live.children.get(id).map(|child| child.chat.clone())
+            }),
+        }
+    }
+
     /// Apply actions built as JSON: chat actions to the session's chat,
     /// session actions to the session.
     fn publish(&self, dispatcher: &Dispatcher, session: &SessionId, actions: Vec<Value>) {
@@ -586,12 +617,7 @@ impl AcpMapper {
         }
         let mut applied = true;
         let mut ended = false;
-        let chat = match child {
-            None => self.chat_of(dispatcher, session),
-            Some(id) => self.with(session, |live| {
-                live.children.get(id).map(|child| child.chat.clone())
-            }),
-        };
+        let chat = self.chat_at(dispatcher, session, child);
         let session_uri = dispatcher.session_uri(session);
         // The agent's turn and the client's that its output goes on in.
         let mut moved: Option<(Value, String)> = None;
@@ -1434,6 +1460,8 @@ impl AcpMapper {
         let spawn = self.with(session, |live| live.spawn_call(child, params));
         let update = field(spawn.as_ref().unwrap_or(params), "update");
         let now = now_ms();
+        let lent = called(update);
+        let lent = lent.and_then(|name| client_tools::lent(dispatcher, session, name));
         if child.is_none() && self.with(session, |live| live.mapper().opens_turn(update)) {
             self.open_waiting(dispatcher, session);
         }
@@ -1455,6 +1483,7 @@ impl AcpMapper {
                     (mapped, history.mapper.take_unmapped())
                 }
                 None => {
+                    lane.mapper().lent = lent;
                     let mapped = lane.mapper().map(update, now);
                     (mapped, lane.mapper().take_unmapped())
                 }
@@ -2270,6 +2299,10 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
+        if method == MESSAGE_METHOD {
+            self.call_client_tool(context, request_id, &params).await;
+            return;
+        }
         let (dispatcher, session) = (context.dispatcher, context.session);
         let child = self.with(session, |live| live.child_of(&params));
         let child = child.as_deref();
@@ -2343,6 +2376,20 @@ impl AcpMapper {
                         error = %error,
                         "the approval of an MCP tool call was not delivered"
                     ),
+                }
+            })
+            .await;
+            return;
+        }
+        if asks
+            && !cancelled
+            && let Some(answer) = self.refuse_again(dispatcher, session, child, &params)
+        {
+            let (provider, session) = (context.provider.clone(), session.clone());
+            // Every session's events wait behind this one.
+            run_apart(async move {
+                if let Err(error) = provider.respond(&session, request_id, Ok(answer)).await {
+                    undelivered(&session, "a permission's answer", &error);
                 }
             })
             .await;
@@ -2436,6 +2483,66 @@ impl AcpMapper {
         Some(json!({"outcome": {"outcome": "selected", "optionId": option}}))
     }
 
+    /// Whether the chat's running turn has the call, and it was refused or has
+    /// ended.
+    fn is_over(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        call_id: &str,
+    ) -> bool {
+        self.chat_at(dispatcher, session, child)
+            .and_then(|chat| dispatcher.look_at(&chat, |chat| client_tools::is_over(chat, call_id)))
+            .is_some()
+    }
+
+    /// The answer to a question about a client's tool that the person has
+    /// refused, which the agent has not called: that call stays refused, so an
+    /// approval now would run nothing.
+    fn refuse_again(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        params: &Value,
+    ) -> Option<Value> {
+        let call_id = text(field(params, "toolCall"), "toolCallId")?;
+        let is_lent = self.with(session, |live| {
+            Some(live.lane(child)?.mapper().is_uncalled_tool(call_id))
+        })?;
+        if !is_lent || !self.is_over(dispatcher, session, child, call_id) {
+            return None;
+        }
+        // One that the person approved and its client is done with gives the
+        // agent its result, for the input the person saw.
+        let approved = self.chat_at(dispatcher, session, child).and_then(|chat| {
+            dispatcher.look_at(&chat, |chat| {
+                let call = client_tools::call_in(chat, call_id)?;
+                let ToolCallState::Completed(done) = call else {
+                    return None;
+                };
+                (done.confirmed != ToolCallConfirmationReason::NotNeeded).then_some(())
+            })
+        });
+        let same_input = self.with(session, |live| {
+            let lane = live.lane(child)?;
+            Some(
+                lane.mapper()
+                    .asks_the_same(call_id, field(params, "toolCall")),
+            )
+        })?;
+        let approved = approved.is_some() && same_input;
+        tracing::info!(surface = "agent_host", %session, call = call_id, approved, same_input,
+            "an agent asked again about a client's tool that is over, so it got the answer from before");
+        let options = field(params, "options").as_array();
+        let option = options.and_then(|options| prompt::choose_option(options, approved, None));
+        Some(option.map_or_else(
+            || json!({"outcome": {"outcome": "cancelled"}}),
+            |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
+        ))
+    }
+
     fn permission(
         &self,
         dispatcher: &Dispatcher,
@@ -2445,6 +2552,20 @@ impl AcpMapper {
         params: &Value,
     ) -> bool {
         let tool_call = field(params, "toolCall");
+        let call_id = text(tool_call, "toolCallId").unwrap_or_default();
+        // A call that was refused or is over takes no question any more, and the
+        // agent can still ask about it: Codex asks about each part of a command
+        // under the command's id. A call of its own then shows the question.
+        let is_over = self.is_over(dispatcher, session, child, call_id);
+        let apart = is_over.then(|| {
+            let known = self.with(session, |live| {
+                Some(live.lane(child)?.mapper().described(call_id, tool_call))
+            });
+            let mut apart = known.unwrap_or_else(|| tool_call.clone());
+            apart["toolCallId"] = json!(format!("{call_id}-{}", uuid::Uuid::new_v4()));
+            apart
+        });
+        let tool_call = apart.as_ref().unwrap_or(tool_call);
         let call_id = text(tool_call, "toolCallId").unwrap_or_default();
         let options: Vec<Value> = field(params, "options")
             .as_array()
@@ -2457,7 +2578,10 @@ impl AcpMapper {
             title: of_v2("title"),
             description: of_v2("description"),
         };
-        let standalone = mark["standalone"] == true;
+        let standalone = mark["standalone"] == true || is_over;
+        // Its client would run the tool for a call that only shows a question.
+        let lent = called(tool_call).filter(|_| !is_over);
+        let lent = lent.and_then(|name| client_tools::lent(dispatcher, session, name));
         let actions = self.with(session, |live| {
             let lane = live.lane(child)?;
             text(tool_call, "toolCallId")?;
@@ -2484,6 +2608,7 @@ impl AcpMapper {
                     next: Vec::new(),
                 },
             );
+            lane.mapper().lent = lent;
             Some(Some(
                 lane.mapper().confirmation_ready(tool_call, shown, asked),
             ))
@@ -2581,12 +2706,7 @@ impl AcpMapper {
         let mut next = Vec::new();
         let flushed = self.with(session, |live| {
             live.held_requests.retain(|held| held.request_id != *id);
-            let children = live
-                .children
-                .iter_mut()
-                .map(|child| (Some(child.id.clone()), &mut child.lane));
-            std::iter::once((None, &mut live.root))
-                .chain(children)
+            live.lanes()
                 .map(|(child, lane)| {
                     lane.parked.retain(|_, parked| {
                         parked.next.retain(|held| held.request_id != *id);
@@ -2627,12 +2747,7 @@ impl AcpMapper {
     /// were asked closes with it.
     fn request_withdrawn(&self, dispatcher: &Dispatcher, session: &SessionId, id: &Value) {
         let closed = self.with(session, |live| {
-            let children = live
-                .children
-                .iter_mut()
-                .map(|child| (Some(child.id.clone()), &mut child.lane));
-            std::iter::once((None, &mut live.root))
-                .chain(children)
+            live.lanes()
                 .map(|(child, lane)| {
                     let mut actions = Vec::new();
                     let calls: Vec<(String, bool)> = lane
@@ -2750,13 +2865,28 @@ impl AcpMapper {
     ) {
         let child = self.child_at(context.session, chat);
         let child = child.as_deref();
+        // The chat has the answer already, so an open question is a newer one,
+        // which this does not answer.
+        let asks_again = context.dispatcher.look_at(chat, |chat| {
+            let call = client_tools::call_in(chat, tool_call_id)?;
+            matches!(call, ToolCallState::PendingConfirmation(_)).then_some(())
+        });
         let parked = self.with(context.session, |live| {
             let lane = live.lane(child)?;
+            if asks_again.is_some() {
+                lane.mapper().answered_too_late(tool_call_id);
+                return None;
+            }
             if lane
                 .parked
                 .get(tool_call_id)
                 .is_none_or(|parked| parked.turn_id != turn_id)
             {
+                // The agent took the question back, and its call gets this answer.
+                if lane.mapper().is_uncalled(turn_id, tool_call_id) {
+                    let flushed = lane.mapper().note_confirmed(tool_call_id);
+                    return Some((None, flushed));
+                }
                 return None;
             }
             lane.heard = Some(Instant::now());
@@ -2766,9 +2896,13 @@ impl AcpMapper {
                 flushed.extend(end_standalone(lane.mapper(), tool_call_id, approved));
             }
             flushed.extend(lane.mapper().note_confirmed(tool_call_id));
-            parked.map(|parked| (parked, flushed))
+            parked.map(|parked| (Some(parked), flushed))
         });
         let Some((parked, flushed)) = parked else {
+            return;
+        };
+        let Some(parked) = parked else {
+            self.publish_in(context.dispatcher, context.session, child, flushed);
             return;
         };
         let answer = prompt::choose_option(&parked.options, approved, selected).map_or_else(
@@ -3331,6 +3465,9 @@ where
                 self.answer_form(&context, channel, &completed.request_id, &response, answers)
                     .await;
             }
+            StateAction::ChatToolCallComplete(_) | StateAction::ChatToolCallResultConfirmed(_) => {
+                self.settle_client_tools(&context).await;
+            }
             StateAction::SessionConfigChanged(change) => {
                 self.change_config(&context, &change.config).await;
             }
@@ -3661,6 +3798,13 @@ impl AcpMapper {
                         self.sync_background(dispatcher, session);
                         return;
                     }
+                    let settled =
+                        text(&params, "method").filter(|_| method == REQUEST_SETTLED_METHOD);
+                    if settled == Some(MESSAGE_METHOD) {
+                        let id = field(&params, "requestId");
+                        self.client_tool_withdrawn(dispatcher, session, id);
+                        return;
+                    }
                     if params.get("withdrawn").is_some() && method == REQUEST_SETTLED_METHOD {
                         self.request_withdrawn(dispatcher, session, field(&params, "requestId"));
                     }
@@ -3691,6 +3835,8 @@ impl AcpMapper {
                 pass_through(dispatcher, session, json!({"exited": reason}));
             }
         }
+        // The turn that called one may have ended.
+        self.settle_client_tools(context).await;
         self.sync_background(dispatcher, session);
     }
 }

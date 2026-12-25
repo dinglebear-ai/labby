@@ -76,9 +76,6 @@ pub(in crate::host) fn is_telemetry(uri: &str) -> bool {
 /// Why there is no such channel, for a kind of which the host has none or
 /// other ones.
 pub(super) fn why_not(uri: &str) -> Option<&'static str> {
-    if uri.starts_with("ahp-canvas:") {
-        return Some("no agent this host can run offers canvases");
-    }
     (uri.starts_with("ahp-otlp:") && !is_telemetry(uri)).then_some(
         "the telemetry channels are ahp-otlp://logs, which takes ?level= with trace, debug, \
          info, warn, error or fatal, ahp-otlp://traces and ahp-otlp://metrics",
@@ -293,6 +290,7 @@ impl Core {
             "duration": super::elapsed_ms(&turn.started_at),
         }));
         apply_action_to_chat(&mut entry.state, &cancel);
+        self.record_step(chat, &cancel);
         self.observe(chat, Kind::Chat, &cancel);
     }
 
