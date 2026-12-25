@@ -1598,7 +1598,7 @@ if authenticated_action; then exit 93; fi
             restored = subprocess.run(["bash", str(helper), "restore", str(binary), str(state), str(recovery)],
                                       env=env, capture_output=True, text=True)
             self.assertEqual(0, restored.returncode, restored.stderr)
-            self.assertEqual([f"state export --output {recovery}/bundle", f"state restore --bundle {recovery}/bundle"],
+            self.assertEqual([f"state export --output {recovery}/bundle", f"state restore --bundle {recovery}/bundle --yes"],
                              (root / "calls").read_text().splitlines())
 
     def test_recovery_capture_repairs_inherited_write_bits(self) -> None:
