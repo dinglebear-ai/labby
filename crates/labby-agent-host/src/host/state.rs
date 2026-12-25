@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use ahp::reducers::{
     ReduceOutcome, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
+    apply_action_to_terminal,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
@@ -25,6 +26,11 @@ use ahp_types::state::{
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
+
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
+mod terminals;
+
+use terminals::TerminalEntry;
 
 use super::dispatchable::{
     self, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of, type_of,
@@ -42,6 +48,10 @@ mod windows;
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
 use windows::resume_offers;
+
+mod watches;
+#[cfg(unix)]
+pub(super) use watches::Grant;
 
 /// Bits of `status` that carry activity rather than flags.
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
@@ -234,6 +244,13 @@ pub(super) struct Core {
     root_subs: HashSet<ConnId>,
     pub(super) sessions: HashMap<String, SessionEntry>,
     chats: HashMap<String, ChatEntry>,
+    watches: HashMap<String, watches::Watch>,
+    terminals: HashMap<String, TerminalEntry>,
+    /// The serverSeq of the last change to each owner's list of terminals.
+    terminals_changed: HashMap<OwnerId, u64>,
+    /// Every shell's follower holds a clone of the sender until its shell has
+    /// stopped. `None` once the host opens no more terminals.
+    shells: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     ring: ReplayRing,
     clients: HashMap<ClientKey, ClientRecord>,
     conns: HashMap<ConnId, ConnEntry>,
@@ -291,6 +308,10 @@ impl Core {
             root_subs: HashSet::new(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
+            watches: HashMap::new(),
+            terminals: HashMap::new(),
+            terminals_changed: HashMap::new(),
+            shells: Some(mpsc::channel(1)),
             ring,
             clients: HashMap::new(),
             conns: HashMap::new(),
@@ -415,6 +436,7 @@ impl Core {
                 set.remove(&conn);
             }
         }
+        self.release_watches(Some(conn));
     }
 
     fn subscribers_mut(&mut self, uri: &str) -> Option<&mut HashSet<ConnId>> {
@@ -423,6 +445,8 @@ impl Core {
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
             Kind::Annotations => self.annotated_mut(uri).map(|s| &mut s.annotation_subs),
+            Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
+            Kind::Terminal => self.terminals.get_mut(uri).map(TerminalEntry::subs_mut),
         }
     }
 
@@ -443,6 +467,16 @@ impl Core {
                 .annotated(uri)
                 .map(|s| s.annotation_subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::Watch) => self
+                .watches
+                .get(uri)
+                .map(|w| w.subs.iter().copied().collect())
+                .unwrap_or_default(),
+            Some(Kind::Terminal) => self
+                .terminals
+                .get(uri)
+                .map(|t| t.subs.iter().copied().collect())
+                .unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -457,6 +491,8 @@ impl Core {
                 self.sessions.get(&chat.session).map(|s| &s.owner)
             }
             Kind::Annotations => self.annotated(uri).map(|s| &s.owner),
+            Kind::Watch => self.watches.get(uri).map(|w| &w.owner),
+            Kind::Terminal => self.terminals.get(uri).map(|t| &t.owner),
         }
     }
 
@@ -479,6 +515,13 @@ impl Core {
                 .annotated(uri)
                 .filter(|s| &s.owner == owner)
                 .map(|s| s.inc),
+            // Each watch has a URI of its own, so there is only one.
+            Kind::Watch => (self.channel_owner(uri) == Some(owner)).then_some(1),
+            Kind::Terminal => self
+                .terminals
+                .get(uri)
+                .filter(|t| &t.owner == owner)
+                .map(|t| t.inc),
         }
     }
 
@@ -629,7 +672,9 @@ impl Core {
             match old.get(uri) {
                 Some(info) if info.inc == inc => {
                     let floor = last.max(info.floor);
-                    replay &= !info.windowed && self.ring.covers(floor);
+                    replay &= !info.windowed
+                        && self.ring.covers(floor)
+                        && !self.missed_terminals(&key.0, uri, floor);
                     floors.insert(uri.clone(), floor);
                 }
                 _ => replay = false,
@@ -709,10 +754,20 @@ impl Core {
         let inc = self.visible_inc(conn, uri)?;
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
-            Kind::Root => to_value(&self.root),
+            Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
             Kind::Session => to_value(&self.sessions.get(uri)?.state),
             Kind::Chat => to_value(&self.chats.get(uri)?.state),
             Kind::Annotations => annotations::snapshot(self.annotated(uri)?),
+            Kind::Watch => {
+                // Its actions are not kept for replay, so the client's record
+                // leaves it out and a reconnect takes a snapshot.
+                let watch = self.watches.get_mut(uri)?;
+                watch.subscribed = true;
+                return Some(json!({
+                    "resource": uri, "state": watch.state, "fromSeq": self.seq,
+                }));
+            }
+            Kind::Terminal => to_value(&self.terminals.get(uri)?.state),
         };
         let floor = self.seq;
         if let Some(key) = self.client_key(conn)
@@ -755,6 +810,7 @@ impl Core {
         {
             record.subs.remove(uri);
         }
+        self.release_watches(None);
         if let Some(client_id) = client_id
             && self.sessions.contains_key(uri)
         {
@@ -1349,9 +1405,11 @@ impl Core {
                 }
             }
         }
+        self.release_watches(None);
     }
 
     fn drop_chat(&mut self, uri: &str) {
+        self.close_terminals_of(uri);
         if let Some(chat) = self.chats.remove(uri) {
             for conn in chat.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
@@ -1575,7 +1633,7 @@ impl Core {
         }
         let reason = {
             let (session, chat) = match kind {
-                Kind::Root | Kind::Annotations => (None, None),
+                Kind::Root | Kind::Annotations | Kind::Watch | Kind::Terminal => (None, None),
                 Kind::Session => (self.sessions.get(channel).map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -1596,16 +1654,18 @@ impl Core {
                     .and_then(|uri| self.sessions.get(&uri))
                     .is_some_and(|entry| entry.rewinding),
             };
-            dispatchable::validate(kind, &env, &parsed).or_else(|| {
-                let uri = self.session_of(channel)?;
-                let entry = self.sessions.get(&uri)?;
-                (kind == Kind::Annotations)
-                    .then(|| {
-                        let chat_of = |chat: &str| Some(self.chats.get(chat)?.session.as_str());
-                        annotations::refusal(&uri, entry, &parsed, chat_of)
-                    })
-                    .flatten()
-            })
+            dispatchable::validate(kind, &env, &parsed)
+                .or_else(|| {
+                    let uri = self.session_of(channel)?;
+                    let entry = self.sessions.get(&uri)?;
+                    (kind == Kind::Annotations)
+                        .then(|| {
+                            let chat_of = |chat: &str| Some(self.chats.get(chat)?.session.as_str());
+                            annotations::refusal(&uri, entry, &parsed, chat_of)
+                        })
+                        .flatten()
+                })
+                .or_else(|| self.terminal_refusal(&client_id, channel, &parsed))
         };
         if let Some(reason) = reason {
             self.reject(conn, channel, canon, &origin, &reason);
@@ -1629,7 +1689,7 @@ impl Core {
                 if let Some(key) = self.client_key(conn)
                     && let Some(record) = self.clients.get_mut(&key)
                 {
-                    record.dedupe.add(client_seq, dedupe_key, seq);
+                    record.dedupe.add(client_seq, &dedupe_key, seq);
                 }
                 if let Some(rewind) = rewind
                     && let Some(uri) = self.session_of(channel)
@@ -1787,6 +1847,16 @@ impl Core {
                 self.annotated_mut(channel).ok_or("unknown channel")?,
                 &action,
             ),
+            // `watch_changed` sends these.
+            Kind::Watch => ReduceOutcome::OutOfScope,
+            Kind::Terminal => apply_action_to_terminal(
+                &mut self
+                    .terminals
+                    .get_mut(channel)
+                    .ok_or("unknown channel")?
+                    .state,
+                &action,
+            ),
         };
         match outcome {
             ReduceOutcome::Applied => {}
@@ -1803,15 +1873,25 @@ impl Core {
             envelope["origin"] = origin;
         }
         let message = notification("action", envelope.clone());
-        self.ring.push(seq, channel, envelope.to_string());
-        let subscribers = self.subscribers(channel);
+        if kind != Kind::Terminal {
+            self.ring.push(seq, channel, envelope.to_string());
+        }
+        // What is typed can be a password, so only its sender hears of it.
+        let subscribers = match &action {
+            StateAction::TerminalInput(_) => Vec::new(),
+            _ => self.subscribers(channel),
+        };
         for conn in &subscribers {
             self.send_on(*conn, channel, message.clone(), Some(&envelope));
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
             self.send(from, message);
         }
-        self.after_commit(channel, kind, &action, source);
+        if kind == Kind::Terminal {
+            self.terminal_committed(channel, seq, &action);
+        } else {
+            self.after_commit(channel, kind, &action, source);
+        }
         Ok(seq)
     }
 
@@ -1837,7 +1917,7 @@ impl Core {
             );
         }
         match kind {
-            Kind::Root => {}
+            Kind::Root | Kind::Watch | Kind::Terminal => {}
             Kind::Annotations => {
                 if let Some(session) = self.session_of(channel) {
                     self.enqueue(&session, Job::PersistExtras);
@@ -1932,7 +2012,7 @@ impl Core {
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
         match kind_of(channel)? {
-            Kind::Root => None,
+            Kind::Root | Kind::Watch | Kind::Terminal => None,
             Kind::Session => self
                 .sessions
                 .contains_key(channel)
@@ -2871,6 +2951,8 @@ impl Core {
                 let entry = self.annotated_mut(channel).ok_or("no session")?;
                 entry.extras.annotations = from_fixture(state["annotations"].clone())?;
             }
+            Kind::Watch => return Err("watches have no fixtures".to_owned()),
+            Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
         }
         Ok(())
     }
@@ -2913,6 +2995,9 @@ fn not_found(uri: &str) -> RpcError {
             format!("session not found: {uri}"),
         ),
         Some(Kind::Chat) => rpc_error(ahp_codes::NOT_FOUND, format!("chat not found: {uri}")),
+        Some(Kind::Terminal) => {
+            rpc_error(ahp_codes::NOT_FOUND, format!("terminal not found: {uri}"))
+        }
         _ => rpc_error(ahp_codes::NOT_FOUND, format!("channel not found: {uri}")),
     }
 }
