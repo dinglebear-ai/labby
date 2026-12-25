@@ -1,5 +1,7 @@
 'use client'
 
+import { useState } from 'react'
+
 import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -33,6 +35,9 @@ export function SettingsScalarField({
   error?: string
   onChange: (key: string, value: unknown) => void
 }): React.ReactElement {
+  // A parsed list has no place for a line just started, so the typed text is
+  // kept beside the value it parsed to. Any other value (Reset, a reload) wins.
+  const [typedList, setTypedList] = useState<{ text: string; value: unknown } | null>(null)
   const id = `settings-${field.key.replaceAll('.', '-')}`
   const errorId = `${id}-error`
   const descriptionId = `${id}-description`
@@ -110,10 +115,15 @@ export function SettingsScalarField({
         return (
           <Textarea
             {...controlProps}
-            value={inputValue}
+            value={typedList && typedList.value === value ? typedList.text : inputValue}
             className="w-full font-mono"
             style={SETTINGS_MULTILINE_CONTROL_STYLE}
-            onChange={(event) => onChange(field.key, parseFieldInput(field, event.target.value))}
+            onChange={(event) => {
+              const text = event.target.value
+              const next = parseFieldInput(field, text)
+              setTypedList({ text, value: next })
+              onChange(field.key, next)
+            }}
           />
         )
       case 'read_only':
