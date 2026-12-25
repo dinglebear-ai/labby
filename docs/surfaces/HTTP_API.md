@@ -49,6 +49,13 @@ answers `404 Not Found`:
 Clients must decide on the status, not on the body. An export without `404.html`
 answers with an empty body in both cases.
 
+## Action requests
+
+Service action routes accept `{"action": "service.action", "params": {}}`.
+`params` is a JSON object and can be left out or `null`. Any other type returns
+HTTP 422 with `kind: "invalid_param"` and `param: "params"` before the action
+runs.
+
 ## Palette capability routes
 
 Authenticated callers browse compact entries through `GET /v1/palette/catalog` or explicit `GET /v1/palette/search?q=...&limit=...`. Search rows contain a `contractHash` but omit schemas.

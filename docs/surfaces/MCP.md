@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-19"
+updated: "2026-12-25"
 ---
 
 # MCP Surface
@@ -33,6 +33,14 @@ Each service tool accepts:
   "params": {}
 }
 ```
+
+`params` is a JSON object. It can be left out or `null` when an action needs
+none. Any other type, such as an object serialized to a string, returns
+`invalid_param` with `param: "params"` before the action runs, and a non-string
+`action` returns `invalid_param` with `param: "action"`. The same holds for
+`mcp_app`, `add_server`, `gateway_status`, and `settings`. Atomic tools and
+upstream tools have no such envelope, so arguments of theirs with these names
+follow their own schemas.
 
 Every service also supports shared `help` and `schema` discovery. Generated
 MCP help lives in [../generated/mcp-help.md](../generated/mcp-help.md).
