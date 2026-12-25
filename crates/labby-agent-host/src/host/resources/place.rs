@@ -77,6 +77,7 @@ impl Closed {
     }
 
     /// Whether the open directory `dir` is one of them.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     fn is(self, dir: &Dir, id: Id) -> io::Result<bool> {
         // `/proc` can be mounted a second time, as another device.
         #[cfg(target_os = "linux")]

@@ -89,6 +89,13 @@ STUB
     echo "$claude $codex" >"$device/adapters/.installed"
 }
 put_programs
+mv "$device/bin/labby" "$root/labby"
+tool "$device/bin/labby" <<'STUB'
+[ "$1" = --version ] && echo 'labby 1.2.3' && exit
+exit 2
+STUB
+expect 'a release without the agent host' 1 $'step checking\nstep labby\nerror unsupported Labby 1.2.3, as released, has no agent host*' install 1.2.3 dev
+mv "$root/labby" "$device/bin/labby"
 
 echo inst_1 >"$device/installation-id"
 ready="ready 1.2.3 8770 inst_1 $device"

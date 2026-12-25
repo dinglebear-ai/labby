@@ -267,6 +267,8 @@ for limit in \
   crates/labby-agent-host/src/host/tests.rs:only_a_codex_session_can_have_calls_approved \
   crates/labby-agent-host/src/map/tests/approvals.rs:a_client_that_did_not_ask_is_still_asked \
   crates/labby-agent-host/src/map/tests/approvals.rs:only_tool_calls_of_labbys_own_server_are_approved \
+  crates/labby-agent-host/src/map/tests/approvals.rs:another_server_named_labby_is_not_approved \
+  crates/labby-agent-host/src/map/tests/approvals.rs:a_question_that_no_open_call_waits_for_is_not_approved \
   crates/labby-agent-host/src/map/tests/approvals.rs:nothing_is_approved_while_the_session_only_reads_or_plans \
   crates/labby-agent-host/src/map/tests/approvals.rs:an_approval_is_in_the_log; do
   require_present "^async fn ${limit#*:}\(" "${limit%%:*}" \

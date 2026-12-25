@@ -180,8 +180,9 @@ pub(super) struct SessionEntry {
     pub(super) extras_unsaved: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
-    /// This run of the agent has Labby's own MCP server.
-    pub(super) labby_given: bool,
+    /// Labby's own MCP server under the name only it has, once this run of the
+    /// agent was given it. See [`SessionExtras::own_server`].
+    pub(super) own_server: Option<String>,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -1310,7 +1311,7 @@ impl Core {
                 extras_queued: false,
                 extras_unread: false,
                 extras_unsaved: false,
-                labby_given: false,
+                own_server: None,
                 renamed: None,
                 renaming: false,
                 agent_title: None,
