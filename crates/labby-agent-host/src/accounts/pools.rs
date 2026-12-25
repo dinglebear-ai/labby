@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 
-use super::{Accounts, store, valid_label};
+use super::{AccountUsage, Accounts, store, valid_label};
 use crate::{AccountId, AgentHostError, LimitReached, OwnerId, ProviderKind, Result};
 
 /// How long an account is left alone that refused a turn at a limit its usage
@@ -245,6 +245,9 @@ impl Accounts {
             let found = labels.iter().find(|account| &account.id == id);
             found.map_or_else(|| id.to_string(), |account| account.label.clone())
         };
+        let now = Timestamp::now();
+        let usage = self.usage(owner, account).await.ok();
+        // After the wait for that, in which it can be signed in to.
         if self.claude_reports.is_old_login(account, began) {
             // Its new login did not refuse anything.
             return Ok(Some(LimitReached {
@@ -254,12 +257,9 @@ impl Accounts {
                 first_free: None,
             }));
         }
-        let now = Timestamp::now();
         // A limit that its usage shows ends when the provider says.
-        let shown = match self.usage(owner, account).await {
-            Ok(usage) if usage.limit_reached => Some(usage.free_from()),
-            _ => None,
-        };
+        let resets = |usage: &AccountUsage| usage.free_from().filter(|at| now < *at);
+        let shown = usage.as_ref().and_then(resets);
         let refused = {
             let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
             refused.retain(|_, refused| now < refused.until + LONGEST_WAIT);
@@ -272,12 +272,19 @@ impl Accounts {
             }
             refused.clone()
         };
-        let waits = |id: &AccountId| {
+        // It can have refused for one model, whose limit goes on for longer.
+        let waits = |id: &AccountId, usage: Option<&AccountUsage>| {
             let until = refused.get(id).map(|refused| refused.until);
-            until.filter(|until| now < *until)
+            let until = until.filter(|until| now < *until)?;
+            let used_up = usage.iter().flat_map(|usage| &usage.windows);
+            let used_up = used_up.filter(|window| window.limit_reached);
+            used_up
+                .filter_map(|window| window.resets_at)
+                .chain([until])
+                .max()
         };
         let mut free = Vec::new();
-        if let Some(at) = shown.flatten().or_else(|| waits(account)) {
+        if let Some(at) = shown.or_else(|| waits(account, usage.as_ref())) {
             free.push((at, account));
         }
         let passed = |id: &AccountId, why: &str| {
@@ -326,13 +333,8 @@ impl Accounts {
         others.sort_by_key(|id| pool.active.as_ref() != Some(*id));
         let mut next = None;
         for id in others {
-            if let Some(until) = waits(id) {
-                passed(id, "it refused a turn not long ago");
-                free.push((until, id));
-                continue;
-            }
             if !self.check(owner, id).await.is_ok_and(|health| health.ready) {
-                passed(id, "it is not signed in");
+                passed(id, "its login cannot be used or checked");
                 continue;
             }
             let Ok(usage) = self.usage(owner, id).await else {
@@ -341,15 +343,23 @@ impl Accounts {
             };
             if usage.limit_reached {
                 passed(id, "it is at its limit");
-                free.extend(usage.free_from().map(|at| (at, id)));
+                let at = resets(&usage).or_else(|| waits(id, Some(&usage)));
+                free.extend(at.map(|at| (at, id)));
+                continue;
+            }
+            if let Some(at) = waits(id, Some(&usage)) {
+                passed(id, "it refused a turn not long ago");
+                free.push((at, id));
                 continue;
             }
             let used_up = usage.windows.iter().any(|window| window.limit_reached);
-            let known = !usage.windows.is_empty();
+            // A message says what is not known, or that it is from earlier.
+            let known = usage.message.is_none();
             if !used_up && (known || pool.active.as_ref() == Some(id)) {
                 next = Some(id);
                 break;
             }
+            passed(id, "it is only a last resort");
             // Its use is not known, or used up for one model, so only when no
             // other has some left for sure.
             next = next.or(Some(id));

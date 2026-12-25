@@ -605,14 +605,7 @@ impl AccountResolver for Accounts {
         }
         if let Some(requested) = requested {
             let picked = self.picked(owner, requested).await?;
-            let launch = self.launch(owner, provider, &picked).await?;
-            let why = if picked == *requested {
-                "asked for"
-            } else {
-                "active in its pool"
-            };
-            log_pick(provider, Some(requested), &launch, why);
-            return Ok(launch);
+            return self.launch(owner, provider, &picked).await;
         }
         let of = owner.clone();
         let default = self
@@ -625,10 +618,7 @@ impl AccountResolver for Accounts {
                 ))
             })?;
         let failed = match self.launch(owner, provider, &default).await {
-            Ok(launch) => {
-                log_pick(provider, None, &launch, "the default");
-                return Ok(launch);
-            }
+            Ok(launch) => return Ok(launch),
             Err(error) => error,
         };
         // Nobody asked for the borrowed one by name, so a new chat need not
@@ -683,22 +673,6 @@ impl Accounts {
         let home = codex::home(&self.codex_root, &record.account.id)?;
         Ok(codex_launch(record.account.id, &home))
     }
-}
-
-fn log_pick(
-    provider: ProviderKind,
-    requested: Option<&AccountId>,
-    launch: &AccountLaunch,
-    why: &str,
-) {
-    tracing::info!(
-        surface = "agent_host",
-        provider = provider.as_str(),
-        account = %launch.account_id,
-        requested = requested.map(AccountId::as_str),
-        why,
-        "picked an account"
-    );
 }
 
 fn claude_launch(account_id: AccountId, token: SecretValue) -> AccountLaunch {

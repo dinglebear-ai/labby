@@ -173,12 +173,12 @@ That is off until its owner turns it on for the pool, in Settings or with
 provider refuses a turn because the account's plan is used up:
 
 - the pool's next account that is signed in and has some left becomes the
-  active one, so new sessions use it too. One whose use is not known, or that is
+  active one, so new sessions use it too. One whose use is not known now, or that is
   used up for one model only, is taken when no other has some left for sure. An
   account at a limit is left alone until the time its provider gives. One that
   refused for a reason its usage does not show is left alone for 15 to 18
-  minutes, then for twice as long after each new refusal, up to 4 hours. Signing
-  in to it again ends that wait;
+  minutes, then for twice as long after each new refusal, up to almost 5 hours.
+  So is one that refused one model only. Signing in to it again ends that wait;
 - the chat goes on under that account with its history, and a notice in it says
   so. The refused message is not sent again, since part of its work may be done;
 - with no account left, or when the move fails, the chat stays where it is and
@@ -188,7 +188,8 @@ provider refuses a turn because the account's plan is used up:
   the background, such as a subagent, ends with the move.
 
 It moves every chat under an account of the pool, also one that was started
-under the account itself. Each move is a normal session under the other login:
+under the account itself. Each chat of a session with several has its own agent
+and moves by itself when its own turn is refused. Each move is a normal session under the other login:
 nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
 with the one it was forked from. The first account keeps its file, also when the
@@ -222,6 +223,10 @@ another person named an account, a pool or a chat.
 - **Each turn counts once,** also after a restart, when an agent reads a chat's
   history out again, and when rows are saved a second time. A chat that moves to
   another account in a turn gets a row for each.
+- **Old turns keep their numbers.** A chat opened after a restart shows again
+  what each turn used and cost. The chat waits at most half a second for that,
+  and opens without it when the record cannot be read. A
+  [fork](#starting-a-session)'s older turns show none: they ran in another chat.
 - **Other machines.** A machine that [joined this Labby](#share-accounts-with-your-other-machines)
   sends what its owner's chats used there, after each contact and at least every
   5 minutes while both run. It counts here for that machine and person, once, and
@@ -582,7 +587,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
-| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Usage reported between turns passes through |
+| `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Usage reported between turns passes through. An agent that reads its history out after a restart leaves out what each turn used, so those turns get it from the [record of token use](#token-use), with the turn's own cost as `_meta.turnCost` (`amount`, `currency`). A turn that the record does not have, or not all of, comes without |
 | `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes (of up to 1,024 that the host keeps), each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
 | `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
 | `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |

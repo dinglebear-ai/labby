@@ -1959,6 +1959,7 @@ impl AcpMapper {
             // A load that failed partway shows no half-replayed history.
             let first = self.with(session, |live| !live.shown_before);
             self.load_turns(dispatcher, session, None, chat.turns);
+            dispatcher.forget_use(&dispatcher.session_uri(session));
             if first {
                 dispatcher.shows_all(&dispatcher.session_uri(session));
             }
@@ -2004,6 +2005,15 @@ impl AcpMapper {
             turn.started_at = None;
             turn.duration = None;
         }
+        let said = self.with(session, |live| {
+            let lane = live.lane(child);
+            lane.map(|lane| lane.mapper().messages())
+        });
+        dispatcher.restore_use(
+            &dispatcher.session_uri(session),
+            &mut turns,
+            &said.unwrap_or_default(),
+        );
         if child.is_none() {
             dispatcher.restore_replies(&dispatcher.session_uri(session), &mut turns);
         }
