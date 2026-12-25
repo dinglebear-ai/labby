@@ -186,6 +186,12 @@ impl Recorder {
                 .get(&id)
                 .is_some_and(|one| one.row.is_counted());
             if counted {
+                // Codex counts each call without its model, and names it here.
+                if let Ok(models) = &read
+                    && let [(Some(model), _)] = models.as_slice()
+                {
+                    self.name_model(&id, model, now);
+                }
                 return;
             }
             let none = read.is_ok_and(|models| all_zero(&models));
@@ -220,6 +226,20 @@ impl Recorder {
                 self.missing(&id, problem, why, now);
             }
         }
+    }
+
+    /// What was counted in the row `id` without a model was `model`'s.
+    fn name_model(&mut self, id: &str, model: &str, now: i64) {
+        let unnamed = |segment: &Segment| segment.row.models.iter().any(|one| one.model.is_none());
+        if !self.segments.get(id).is_some_and(unnamed) {
+            return;
+        }
+        self.change(id, now, |segment| {
+            for one in std::mem::take(&mut segment.row.models) {
+                let name = one.model.as_deref().unwrap_or(model);
+                counts::add_model(&mut segment.row.models, Some(name), one.counts);
+            }
+        });
     }
 
     /// The last message the agent sent in a turn, by the agent's id. Only

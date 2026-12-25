@@ -297,8 +297,8 @@ another person named an account, a pool or a chat.
 - **What is not known is not zero.** A turn whose agent did not say what it used
   is counted as a turn, and its tokens are `null` in the API and `unknown`
   elsewhere. `turns_unknown`, `turns_partial`, `turns_without_cost` and
-  `turns_lost` say how much a total leaves out. Codex does not always name its
-  model; the chat's setting stands in where there is one.
+  `turns_lost` say how much a total leaves out. Codex names its model
+  only at a turn's end; the chat's setting stands in where it does not.
 - **Each turn counts once,** also after a restart, when an agent reads a chat's
   history out again, and when rows are saved a second time. A chat that moves to
   another account in a turn gets a row for each.
