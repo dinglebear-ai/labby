@@ -400,6 +400,15 @@ test('accounts of one agent are grouped, and one is picked', async () => {
   } finally { await page.unmount() }
 })
 
+test('a pool left with only the machine’s own login asks for a pick', async () => {
+  const machine = { ...claude, id: 'machine-1', label: 'this mac', is_default: false, machine_login: true }
+  pools = [{ id: 'p-1', provider: 'claude', label: 'main', accounts: ['machine-1'], active: null, switch_at_limit: false }]
+  const page = await open(() => Response.json([machine]))
+  try {
+    assert.equal(document.querySelector('[aria-label="Active account of Claude pool main"]')?.textContent, 'Pick one')
+  } finally { await page.unmount() }
+})
+
 test('a pool that could not be made says why and keeps what was filled in', async () => {
   const page = await open((call) => call.action === 'agent_host.accounts.list'
     ? Response.json([claude])
