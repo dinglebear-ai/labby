@@ -95,3 +95,93 @@ test('the workspace menu opens downward from the top chrome', async () => {
   assert.equal(menu.style.bottom, '')
   await view.unmount()
 })
+
+/** Open one top-bar menu under a stand-in for the shell's own Escape shortcut, which listens on window first. */
+async function openMenu(name: 'AccountMenu' | 'WorkspaceSwitcher') {
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', authority })
+  const [menus, { renderClient }, { resolveShortcut }] = await Promise.all([
+    import('./account-menu.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+    import('./orbit-shortcuts.ts'),
+  ])
+  const Menu = menus[name]
+  const shellActions: string[] = []
+  const shell = (event: KeyboardEvent) => {
+    const action = resolveShortcut(event, { spaces: [], editable: false, overlay: false, sheetOpen: true, mapAvailable: false, logsOpen: false, inspectorOpen: false, phoenixOpen: false })
+    if (action) shellActions.push(action.kind)
+  }
+  window.addEventListener('keydown', shell)
+  document.body.replaceChildren()
+  const view = await renderClient(
+    <AppRouterContext.Provider value={router as never}>
+      <PathnameContext.Provider value="/settings/surfaces">
+        <Menu />
+        <button type="button" id="elsewhere">Elsewhere</button>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>,
+  )
+  const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')
+  assert.ok(trigger)
+  const press = (key: string) => act(async () => {
+    document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  })
+  await act(async () => { trigger.focus(); trigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  return {
+    view, trigger, press, shellActions,
+    rows: () => [...view.container.querySelectorAll<HTMLElement>('[data-menurow="1"]')],
+    close: async () => { window.removeEventListener('keydown', shell); await view.unmount() },
+  }
+}
+
+for (const name of ['AccountMenu', 'WorkspaceSwitcher'] as const) {
+  test(`${name}: Escape closes only the menu and returns focus to its button`, async () => {
+    const menu = await openMenu(name)
+    await menu.press('Escape')
+    assert.equal(menu.trigger.getAttribute('aria-expanded'), 'false')
+    assert.deepEqual(menu.shellActions, [], 'the shell must not also act on that Escape')
+    assert.equal(document.activeElement === menu.trigger, true)
+
+    await act(async () => { menu.trigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+    await act(async () => { menu.rows()[1].focus() })
+    await menu.press('Escape')
+    assert.deepEqual(menu.shellActions, [])
+    assert.equal(document.activeElement === menu.trigger, true)
+
+    // With the menu closed, Escape is the shell's again.
+    await menu.press('Escape')
+    assert.deepEqual(menu.shellActions, ['backToMap'])
+    await menu.close()
+  })
+
+  test(`${name}: the button names its menu, which follows it and takes arrow keys`, async () => {
+    const menu = await openMenu(name)
+    assert.equal(menu.trigger.getAttribute('aria-haspopup'), 'menu')
+    const popup = document.getElementById(menu.trigger.getAttribute('aria-controls') ?? '')
+    assert.equal(popup?.getAttribute('role'), 'menu')
+    // Tab goes from the button into the menu, so the menu comes after it.
+    assert.ok(menu.trigger.compareDocumentPosition(popup as Node) & 4)
+    const enabled = menu.rows().filter((row) => !(row as HTMLButtonElement).disabled)
+    assert.ok(enabled.every((row) => row.getAttribute('role') === 'menuitem'))
+    const focused = () => enabled.findIndex((row) => row === document.activeElement)
+    await menu.press('ArrowDown')
+    assert.equal(focused(), 0)
+    await menu.press('ArrowDown')
+    assert.equal(focused(), 1)
+    await menu.press('End')
+    assert.equal(focused(), enabled.length - 1)
+    await menu.press('ArrowDown')
+    assert.equal(focused(), 0)
+    await menu.press('ArrowUp')
+    assert.equal(focused(), enabled.length - 1)
+    await menu.close()
+  })
+
+  test(`${name}: moving focus elsewhere closes the menu`, async () => {
+    const menu = await openMenu(name)
+    await act(async () => { document.getElementById('elsewhere')?.focus() })
+    assert.equal(menu.trigger.getAttribute('aria-expanded'), 'false')
+    assert.equal(document.activeElement?.id, 'elsewhere')
+    await menu.close()
+  })
+}
