@@ -93,12 +93,17 @@ export function paletteConfirmPhrase(
 
 type PaletteParam = { name: string; ty: string; required: boolean }
 
+/** The most characters one field sends. A longer value is reported, never cut. */
+const PALETTE_VALUE_LIMIT = 2000
+
 /** Coerce one non-blank form value to its declared type; anything the type does not explain goes through as typed. */
 function coercePaletteParam(raw: string, ty: string): { value: unknown } | { problem: string } {
   const type = ty.toLowerCase().replace(/\s*\|\s*null$/, '')
   if (type === 'integer' || type === 'number') {
     const parsed = Number(raw)
-    return { value: Number.isFinite(parsed) ? parsed : raw }
+    // An integer that a JavaScript number cannot hold would be sent as another one.
+    const exact = type === 'integer' ? Number.isSafeInteger(parsed) : Number.isFinite(parsed)
+    return { value: exact ? parsed : raw }
   }
   if (type === 'boolean') {
     const word = raw.trim().toLowerCase()
@@ -121,7 +126,7 @@ function coercePaletteParam(raw: string, ty: string): { value: unknown } | { pro
 /**
  * Turn an action form's text fields into request params. A blank optional
  * field is left out, so the action applies its own default; a blank required
- * field and malformed JSON are reported instead of being sent.
+ * field, malformed JSON and an overlong value are reported instead of being sent.
  */
 export function buildPaletteActionParams(
   declared: readonly PaletteParam[],
@@ -134,6 +139,10 @@ export function buildPaletteActionParams(
     const raw = entered.get(param.name) ?? ''
     if (raw.trim() === '') {
       if (param.required) problems.push(`${param.name}: required`)
+      continue
+    }
+    if (raw.length > PALETTE_VALUE_LIMIT) {
+      problems.push(`${param.name}: use at most ${PALETTE_VALUE_LIMIT} characters (${raw.length} entered)`)
       continue
     }
     const result = coercePaletteParam(raw, param.ty)
