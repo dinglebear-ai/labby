@@ -65,8 +65,9 @@ remain accepted and are preserved by supported gateway/settings mutations.
 problem.
 
 A `config_version` above the one this Labby reads fails with
-`config_version 2 was written by a newer Labby; this version reads 1`. Run that
-newer Labby, or restore a `config.toml` this version wrote.
+`config_version 2 was written by a newer Labby; this version reads 1`, ahead of
+any error about settings that newer version added. Run that newer Labby, or
+restore a `config.toml` this version wrote.
 
 A value of the wrong type, a missing required field or an unknown enum value
 fails with the dotted key, its line and column, and the expected type, for
