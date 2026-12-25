@@ -627,3 +627,200 @@ fn cursors_of_a_resumed_turn_go_by_their_place() {
     cursors.remove(None, "deep", &[]);
     assert!(cursors.place("middle").is_some());
 }
+
+/// An agent with one setting, `model`, that has the value `now`.
+fn with_model(now: &str, choices: &[&str]) -> Value {
+    json!({"configOptions": [select("model", now, choices)]})
+}
+
+const MODELS: &[&str] = &["big", "small", "tiny"];
+
+/// A session whose client set `model` to "big" with a message right behind it,
+/// on an agent that has "small" and holds its answers.
+async fn message_behind_a_model_change(choices: &[&str]) -> Fixture {
+    let mut f = Fixture::started_with(with_model("small", choices)).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "big"})))
+        .await;
+    asked(&f, 1).await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    f
+}
+
+/// Wait until the agent was asked for `count` settings.
+async fn asked(f: &Fixture, count: usize) {
+    f.eventually(|f| f.adapter.calls("session/set_config_option").len() == count)
+        .await;
+}
+
+fn answer_next(f: &Fixture, answer: Value) {
+    f.adapter.answer("session/set_config_option", answer);
+    f.adapter.release_config();
+}
+
+#[tokio::test]
+async fn a_message_behind_one_change_the_agent_does_not_keep_is_not_sent() {
+    let f = message_behind_a_model_change(MODELS).await;
+    answer_next(&f, with_model("small", MODELS));
+    asked(&f, 2).await;
+    // Until its second answer the change is still on its way.
+    assert_eq!(f.setting("model"), "big");
+    answer_next(&f, with_model("small", MODELS));
+    let why = "model (the agent set it to \\\"small\\\" instead)";
+    f.eventually(|f| ended_with(f, why)).await;
+    assert_eq!(f.setting("model"), "small");
+    assert_eq!(f.acp_meta()["configId"], "model");
+    assert_eq!(
+        f.acp_meta()["error"],
+        "the agent set it to \"small\" instead"
+    );
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+    assert_eq!(f.adapter.calls("session/set_config_option").len(), 2);
+}
+
+#[tokio::test]
+async fn a_message_behind_one_change_that_removes_its_setting_is_not_sent() {
+    let f = message_behind_a_model_change(MODELS).await;
+    let none = json!({"configOptions": [select("effort", "low", &["low"])]});
+    answer_next(&f, none.clone());
+    asked(&f, 2).await;
+    answer_next(&f, none);
+    f.eventually(|f| ended_with(f, "the agent has no such setting"))
+        .await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}
+
+#[tokio::test]
+async fn an_agent_that_reports_the_new_value_after_its_answer_took_the_change() {
+    let f = message_behind_a_model_change(MODELS).await;
+    answer_next(&f, with_model("small", MODELS));
+    asked(&f, 2).await;
+    let mut update = with_model("big", MODELS);
+    update["sessionUpdate"] = json!("config_option_update");
+    let update = ProviderEvent::Notification {
+        session_id: f.session.clone(),
+        method: "session/update".into(),
+        params: json!({"sessionId": "acp-s1", "update": update}),
+    };
+    f.mapper.events.send(update).await.unwrap();
+    answer_next(&f, with_model("big", MODELS));
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.setting("model"), "big");
+}
+
+#[tokio::test]
+async fn a_message_goes_behind_a_change_the_agent_took_by_its_answer() {
+    for (choices, answer, shown) in [
+        // It says nothing of its settings, or gives this one no value.
+        (MODELS, json!({}), "big"),
+        (
+            MODELS,
+            json!({"configOptions": [{"id": "model", "type": "select", "options": []}]}),
+            "big",
+        ),
+        // It settles on another one, or has its own name for the one asked for.
+        (MODELS, with_model("tiny", MODELS), "tiny"),
+        (&[], with_model("big-2026", &[]), "big-2026"),
+    ] {
+        let f = message_behind_a_model_change(choices).await;
+        answer_next(&f, answer);
+        f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+            .await;
+        assert_eq!(f.setting("model"), shown);
+        assert_eq!(f.adapter.calls("session/set_config_option").len(), 1);
+    }
+}
+
+/// The newer change is the one that counts, also while the older one is asked
+/// for again.
+#[tokio::test]
+async fn a_newer_change_replaces_one_the_agent_did_not_keep() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "big"})))
+        .await;
+    asked(&f, 1).await;
+    answer_next(&f, with_model("small", MODELS));
+    asked(&f, 2).await;
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "tiny"})))
+        .await;
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    answer_next(&f, with_model("small", MODELS));
+    asked(&f, 3).await;
+    answer_next(&f, with_model("tiny", MODELS));
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.setting("model"), "tiny");
+}
+
+/// A later change can reset an earlier one the agent took: that is the agent's
+/// to say, and the message goes.
+#[tokio::test]
+async fn a_change_that_resets_one_made_before_it_holds_no_message() {
+    let both = |effort: &str, model: &str| {
+        json!({"configOptions": [
+            select("effort", effort, &["low", "high"]), select("model", model, MODELS),
+        ]})
+    };
+    let mut f = Fixture::started_with(both("low", "small")).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    for change in [json!({"effort": "high"}), json!({"model": "big"})] {
+        f.dispatch_on("ahp-session:/s1", changed(change)).await;
+    }
+    f.dispatch(turn("t1")).await;
+    f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+        .await;
+    asked(&f, 1).await;
+    answer_next(&f, both("high", "small"));
+    asked(&f, 2).await;
+    answer_next(&f, both("low", "big"));
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.setting("effort"), "low");
+}
+
+/// An answer after the time limit says what the agent has, not that it took it.
+#[tokio::test]
+async fn a_late_answer_with_the_old_value_does_not_send_the_waiting_message() {
+    let f = {
+        let mut f = Fixture::started_with(agent_with_modes()).await;
+        f.adapter.hold_config(true);
+        for change in [json!({"model": "sonnet"}), json!({"mode": "plan"})] {
+            f.dispatch_on("ahp-session:/s1", changed(change)).await;
+        }
+        f.dispatch(turn("t1")).await;
+        f.eventually(|f| f.mapper.lock()[&f.session].deferred.is_some())
+            .await;
+        f
+    };
+    let changing = |f: &Fixture| {
+        f.mapper.with(&f.session, |live| {
+            live.changing.as_ref().unwrap().id.clone()
+        })
+    };
+    let model = changing(&f);
+    let method = "session/set_config_option";
+    for answer in [
+        json!({"id": model, "method": method, "timedOut": true, "error": "the agent did not answer in time"}),
+        json!({"id": model, "method": method, "late": true,
+            "result": {"configOptions": agent_with_modes()["configOptions"]}}),
+    ] {
+        f.notify(CONFIG_RESULT_METHOD, answer).await;
+    }
+    let mode = changing(&f);
+    f.notify(
+        CONFIG_RESULT_METHOD,
+        json!({"id": mode, "method": "session/set_mode", "result": {}}),
+    )
+    .await;
+    f.eventually(|f| ended_with(f, "was not sent")).await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+}

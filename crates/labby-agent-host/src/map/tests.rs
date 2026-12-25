@@ -1561,6 +1561,7 @@ async fn an_option_a_set_answer_adds_can_be_set_and_an_empty_list_clears_the_con
     };
     f.eventually(|f| config(f).schema.properties.contains_key("effort"))
         .await;
+    f.adapter.answer("session/set_config_option", json!({}));
     f.change(json!({"effort": "high"})).await;
     f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
         .await;
