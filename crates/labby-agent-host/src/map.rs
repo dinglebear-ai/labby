@@ -2909,7 +2909,7 @@ where
         });
     }
 
-    async fn caught_up(&self, session: &SessionId) {
+    async fn caught_up(&self, session: &SessionId) -> bool {
         let id = uuid::Uuid::new_v4().to_string();
         let (seen, on_seen) = oneshot::channel();
         let waiting = || self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2924,10 +2924,12 @@ where
                 drop(on_seen.await);
             }
         };
-        if tokio::time::timeout(CAUGHT_UP_TIMEOUT, wait).await.is_err() {
+        let caught_up = tokio::time::timeout(CAUGHT_UP_TIMEOUT, wait).await.is_ok();
+        if !caught_up {
             tracing::warn!(surface = "agent_host", "agent events are far behind");
         }
         waiting().remove(&id);
+        caught_up
     }
 
     fn session_attached(&self, session: &SessionId, mut result: Value) -> Value {

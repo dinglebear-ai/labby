@@ -31,3 +31,28 @@ pub use types::{
     ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue, SessionExtras,
     SessionId, SessionRecord, SessionStore, StartSession, StartedSession, StoredSession, Turnstile,
 };
+
+/// Delete the folder `path` and all in it, if it is there. An agent can write
+/// in such a folder and nest it as deep as it likes. The standard library
+/// recurses into it, and Labby would die of a full stack; `rm` does not.
+pub(crate) async fn remove_tree(path: &std::path::Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        return match tokio::fs::remove_dir_all(path).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    }
+    let removed = tokio::process::Command::new("rm")
+        .args(["-rf", "--"])
+        .arg(path)
+        .output()
+        .await?;
+    if removed.status.success() {
+        return Ok(());
+    }
+    // A line for each file it could not delete; the first says enough.
+    let said = String::from_utf8_lossy(&removed.stderr);
+    Err(std::io::Error::other(
+        said.lines().next().unwrap_or("rm failed").to_owned(),
+    ))
+}

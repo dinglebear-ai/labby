@@ -1,8 +1,8 @@
 //! AHP host core: connections, channels, per-session sequence numbers,
 //! subscriptions and replay after reconnect.
 //!
-//! The host serves AHP 1.1's root, session and chat channels to any number
-//! of connections and keeps their state with the `ahp` crate's reducers. It
+//! The host serves AHP 1.1's root, session, chat and terminal channels to any
+//! number of connections and keeps their state with the `ahp` crate's reducers. It
 //! is generic over the crate's seams: it starts, resumes and stops adapters
 //! through a [`ProviderRuntime`](crate::ProviderRuntime), picks their account
 //! through an [`AccountResolver`](crate::AccountResolver), keeps the session
@@ -21,8 +21,12 @@
 mod dispatchable;
 mod owners;
 mod replay;
+#[cfg(unix)]
+mod resources;
 mod server;
 mod state;
+#[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
+mod terminal;
 
 use std::future::Future;
 
@@ -72,6 +76,10 @@ enum Job {
     /// A turn was refused at a limit of this account, by an agent that began to
     /// start then: move the session to the next account of its pool.
     AtLimit(AccountId, std::time::Instant),
+    /// A client opened the chat of a session that has not run since the host
+    /// started: read its history from the agent. Only a few sessions are read
+    /// at a time, and this one may go ahead once it holds a permit.
+    ReadHistory(Option<tokio::sync::OwnedSemaphorePermit>),
     /// Write the session's title and working directories to the index.
     Persist,
     /// Write the session's extras beside the index.
@@ -207,9 +215,10 @@ pub trait Mapper<P>: Send + Sync + 'static {
     fn turn_failed(&self, _session: &SessionId, _turn_id: &str) {}
 
     /// Wait until this mapper has handled all the agent has sent so far. An
-    /// answer to a request can overtake what the agent sent before it.
-    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
+    /// answer to a request can overtake what the agent sent before it. Returns
+    /// `false` when that takes too long.
+    fn caught_up(&self, _session: &SessionId) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
     }
 
     /// The session's adapter (re)started with this session result, whose
