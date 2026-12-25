@@ -1,5 +1,3 @@
-#[cfg(target_os = "linux")]
-use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -11,8 +9,6 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::StreamExt;
-#[cfg(unix)]
-use nix::errno::Errno;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
@@ -21,12 +17,6 @@ use crate::gateway::projection::{
     operator_visible_upstream_error, redacted_gateway_target, redacted_stdio_command,
     upstream_summary_with_health,
 };
-#[cfg(all(unix, target_os = "linux"))]
-use crate::process::unix::terminate_process_group_sigkill;
-#[cfg(unix)]
-use crate::process::unix::{pid_is_alive, terminate_sigkill};
-#[cfg(target_os = "linux")]
-use crate::process::unix::{process_group_id, process_has_ancestor, read_cmdline};
 use crate::upstream::pool::{UpstreamPool, UpstreamRestart, connect_failure_kind};
 use crate::upstream::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
 use labby_runtime::error::ToolError;
@@ -35,7 +25,12 @@ use labby_runtime::redact::redact_secret_like_segments;
 
 static NEXT_POOL_PUBLICATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+mod owned_process;
 mod status_snapshot;
+use owned_process::{
+    OwnedProcess, persisted_runtime_process_still_matches, reap_owned_processes,
+    record_process_identity,
+};
 pub(super) use status_snapshot::RuntimeProcessSnapshotCache;
 
 fn next_pool_publication_generation() -> u64 {
@@ -189,6 +184,11 @@ pub(super) struct PersistedGatewayRuntimeEntry {
     process_start_ticks: Option<u64>,
     #[serde(default)]
     observed_at_epoch_secs: u64,
+    /// PID of the gateway process that started this runtime. Recorded, with
+    /// the start ticks, only while that gateway is the runtime's parent;
+    /// cleanup signals nothing without both.
+    #[serde(default)]
+    gateway_pid: Option<u32>,
     #[serde(default)]
     origin: Option<String>,
     #[serde(default)]
@@ -316,24 +316,7 @@ impl GatewayManager {
                 if let Some(runtime) = pool.upstream_runtime_metadata(&upstream.name).await
                     && let Some(pid) = runtime.pid
                 {
-                    live_entries.push(PersistedGatewayRuntimeEntry {
-                        upstream: upstream.name.clone(),
-                        pid,
-                        pgid: runtime.pgid,
-                        started_at_epoch_secs: runtime
-                            .started_at
-                            .and_then(system_time_to_epoch_secs),
-                        process_start_ticks: None,
-                        observed_at_epoch_secs: epoch_now_secs(),
-                        origin: runtime.origin.clone(),
-                        owner: runtime.owner.as_ref().map(runtime_owner_view),
-                        transport: Some(if upstream.command.is_some() {
-                            "stdio".to_string()
-                        } else {
-                            "http".to_string()
-                        }),
-                        target: redacted_gateway_target(upstream),
-                    });
+                    live_entries.push(live_runtime_entry(upstream, pid, &runtime));
                 }
             }
         }
@@ -346,7 +329,7 @@ impl GatewayManager {
                 state
                     .entries
                     .retain(|old| !(old.upstream == entry.upstream && old.pid == entry.pid));
-                entry.process_start_ticks = runtime_process_start_ticks(entry.pid);
+                record_process_identity(&mut entry);
                 state.entries.push(entry);
             }
             state
@@ -368,8 +351,9 @@ impl GatewayManager {
     ///
     /// The restart is one transaction on the upstream's connect gate: the owned
     /// connection is shut down, stale runtime processes from earlier gateway
-    /// generations are reaped (`aggressive` widens the process match exactly as
-    /// `gateway.mcp.cleanup` does), and the replacement connects. The response
+    /// generations are reaped (`aggressive` also reaps their detached
+    /// descendants, exactly as `gateway.mcp.cleanup` does), and the replacement
+    /// connects. The response
     /// is the `GatewayView` plus that cleanup result, as the action metadata
     /// promises on every surface.
     ///
@@ -573,29 +557,12 @@ impl GatewayManager {
                 .iter()
                 .filter(|entry| entry.upstream == upstream.name)
                 .collect();
-            let persisted_stale_count = persisted_rows
-                .iter()
-                .filter(|entry| Some(entry.pid) != live_pid)
-                .count();
-            let live_stale_groups = context.stale_groups(&upstream.name);
-            let stale_count = persisted_stale_count.max(live_stale_groups.len());
+            let stale_identities = context.stale_processes(&upstream.name);
+            let stale_count = stale_identities.len();
             let mut notification_incidents = match pool.as_deref() {
                 Some(pool) => pool.notification_incidents(&upstream.name).await,
                 None => Default::default(),
             };
-            let mut stale_identities = live_stale_groups;
-            for entry in &persisted_rows {
-                if Some(entry.pid) != live_pid {
-                    stale_identities.insert(format!(
-                        "journal:{}:{}",
-                        entry.pid,
-                        entry
-                            .process_start_ticks
-                            .or(entry.started_at_epoch_secs)
-                            .unwrap_or(0)
-                    ));
-                }
-            }
             if let Some(identity) = stale_incident_identity(&stale_identities) {
                 notification_incidents.insert("stale".to_owned(), identity);
             }
@@ -854,88 +821,80 @@ impl GatewayManager {
         Ok(view)
     }
 
-    /// The process-scan-and-kill half of `gateway.mcp.cleanup`, without the
-    /// pool reconciliation that follows it. `restart_mcp_upstream` runs this
-    /// between its own shutdown and reconnect phases, where the restart's
-    /// reconnect and runtime-state reconcile supersede a separate reconcile.
+    /// The process half of `gateway.mcp.cleanup`, without the pool
+    /// reconciliation that follows it. `restart_mcp_upstream` runs this between
+    /// its own shutdown and reconnect phases, where the restart's reconnect and
+    /// runtime-state reconcile supersede a separate reconcile.
+    ///
+    /// Candidates come only from this gateway's own records: the runtime
+    /// journal and the live connection. Command lines are never matched, so a
+    /// program the gateway did not start is out of reach however it is named.
+    /// The `local_*` lane of the view is retained for clients and is always
+    /// empty.
     pub(crate) async fn kill_upstream_processes(
         &self,
         name: &str,
         aggressive: bool,
         dry_run: bool,
     ) -> Result<super::types::GatewayCleanupView, ToolError> {
-        let config = self.config.read().await.clone();
-        let upstream = config
-            .upstream
-            .iter()
-            .find(|existing| existing.name == name)
-            .cloned()
+        let upstream = self
+            .upstream_config(name)
+            .await
             .ok_or_else(|| ToolError::Sdk {
                 sdk_kind: "not_found".to_string(),
                 message: format!("gateway `{name}` not found"),
             })?;
 
-        // Retain the pool handle across the process scan, then snapshot
-        // ownership *after* scanning and immediately before filtering/killing.
-        // A process spawned after the scan cannot be in the match set; a process
-        // that became registered during the scan is therefore protected.
-        let pool = self.runtime.current_pool().await;
-
-        let gateway_patterns = upstream_cleanup_patterns(&upstream, false);
-        let local_patterns = local_cleanup_patterns();
-        let aggressive_patterns = if aggressive {
-            upstream_cleanup_patterns(&upstream, true)
-        } else {
-            Vec::new()
-        };
-
-        // I-M2: matching_processes does a synchronous /proc scan; offload to
-        // a blocking thread so we don't stall the async executor.
-        let (gateway_matches, local_matches, aggressive_matches) = {
-            let gp = gateway_patterns.clone();
-            let lp = local_patterns.clone();
-            let ap = aggressive_patterns.clone();
-            let do_aggressive = aggressive;
-            tokio::task::spawn_blocking(move || {
-                let g = matching_processes(&gp);
-                let l = matching_processes(&lp);
-                let a = if do_aggressive {
-                    matching_processes(&ap)
-                } else {
-                    Vec::new()
-                };
-                (g, l, a)
-            })
-            .await
-            .map_err(|error| {
-                ToolError::internal_message(format!("process scan task panicked: {error}"))
-            })?
-        };
-
-        // A cleanup for one upstream must never signal another upstream's
-        // currently registered runtime, even when their argv share SSH keys,
-        // known_hosts files, hostnames, wrapper prefixes, or other fragments.
-        let protected_runtime_snapshot = match pool.as_deref() {
+        // Read the journal before the live registrations, so a process that is
+        // registered to another upstream in between is seen as protected.
+        let journal = self.load_runtime_state().await?;
+        let registered = match self.runtime.current_pool().await.as_deref() {
             Some(pool) => pool.upstream_runtime_metadata_snapshot().await,
             None => Default::default(),
         };
-        let protected_live_runtimes = registered_runtime_identities(
-            protected_runtime_snapshot
-                .iter()
-                .filter(|(candidate, _)| candidate.as_str() != name)
-                .map(|(_, runtime)| runtime),
-        );
+        let mut candidates: Vec<_> = journal
+            .entries
+            .into_iter()
+            .filter(|entry| entry.upstream == name)
+            .collect();
+        let live = registered
+            .get(name)
+            .and_then(|runtime| Some(live_runtime_entry(&upstream, runtime.pid?, runtime)));
+        let protected_pids: HashSet<u32> = registered
+            .iter()
+            .filter(|(candidate, _)| candidate.as_str() != name)
+            .filter_map(|(_, runtime)| runtime.pid)
+            .collect();
+        let protected_runtime_count = protected_pids.len();
 
-        let (gateway_matches, mut protected_pids) =
-            exclude_registered_runtime_processes(gateway_matches, &protected_live_runtimes);
-        let (local_matches, local_protected_pids) =
-            exclude_registered_runtime_processes(local_matches, &protected_live_runtimes);
-        let (aggressive_matches, aggressive_protected_pids) =
-            exclude_registered_runtime_processes(aggressive_matches, &protected_live_runtimes);
-        protected_pids.extend(local_protected_pids);
-        protected_pids.extend(aggressive_protected_pids);
+        // Process inspection and signalling are synchronous; keep them off the
+        // async executor.
+        let (matched, detached, matched_killed, detached_killed) =
+            run_runtime_inspection(move || {
+                if let Some(mut live) = live {
+                    candidates.retain(|entry| entry.pid != live.pid);
+                    record_process_identity(&mut live);
+                    candidates.push(live);
+                }
+                let matched: Vec<_> = candidates
+                    .iter()
+                    .filter(|entry| !protected_pids.contains(&entry.pid))
+                    .filter_map(OwnedProcess::reapable)
+                    .collect();
+                let detached = if aggressive {
+                    OwnedProcess::detached_descendants(&matched)
+                } else {
+                    Vec::new()
+                };
+                let (matched_killed, detached_killed) = if dry_run {
+                    (matched.len(), detached.len())
+                } else {
+                    reap_owned_processes(&matched, &detached)
+                };
+                (matched, detached, matched_killed, detached_killed)
+            })
+            .await?;
 
-        let (command, _) = redacted_stdio_command(&upstream);
         tracing::info!(
             surface = "dispatch",
             service = "gateway",
@@ -943,61 +902,45 @@ impl GatewayManager {
             upstream = %upstream.name,
             aggressive,
             dry_run,
-            command = ?command,
-            arg_count = upstream.args.len(),
-            gateway_matched = count_matched_processes(&gateway_matches),
-            local_matched = count_matched_processes(&local_matches),
-            aggressive_matched = count_matched_processes(&aggressive_matches),
-            protected_runtime_count = protected_live_runtimes.len(),
+            gateway_matched = matched.len(),
+            aggressive_matched = detached.len(),
+            gateway_killed = matched_killed,
+            aggressive_killed = detached_killed,
+            protected_runtime_count,
             "gateway cleanup evaluated process ownership"
         );
-        if !protected_pids.is_empty() {
-            tracing::warn!(
-                surface = "dispatch",
-                service = "gateway",
-                action = "gateway.cleanup.ownership_refused",
-                upstream = %upstream.name,
-                protected_pids = ?protected_pids,
-                "cleanup refused processes owned by other live upstream runtimes"
-            );
-        }
 
-        let view = super::types::GatewayCleanupView {
-            upstream: upstream.name,
+        let (command, args) = redacted_stdio_command(&upstream);
+        let label = command.map_or_else(
+            || upstream.name.clone(),
+            |command| {
+                std::iter::once(command)
+                    .chain(args)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            },
+        );
+        let matches = |processes: &[OwnedProcess]| {
+            if processes.is_empty() {
+                return Vec::new();
+            }
+            vec![super::types::GatewayCleanupMatchView {
+                pattern: label.clone(),
+                pids: processes.iter().map(OwnedProcess::pid).collect(),
+            }]
+        };
+        Ok(super::types::GatewayCleanupView {
+            upstream: upstream.name.clone(),
             aggressive,
             dry_run,
-            gateway_matched: count_matched_processes(&gateway_matches),
-            local_matched: count_matched_processes(&local_matches),
-            aggressive_matched: if aggressive {
-                count_matched_processes(&aggressive_matches)
-            } else {
-                0
-            },
-            gateway_killed: if dry_run {
-                count_matched_processes(&gateway_matches)
-            } else {
-                kill_matched_processes(&gateway_matches)
-            },
-            local_killed: if dry_run {
-                count_matched_processes(&local_matches)
-            } else {
-                kill_matched_processes(&local_matches)
-            },
-            aggressive_killed: if aggressive {
-                if dry_run {
-                    count_matched_processes(&aggressive_matches)
-                } else {
-                    kill_matched_processes(&aggressive_matches)
-                }
-            } else {
-                0
-            },
-            gateway_matches: gateway_matches.iter().map(cleanup_match_view).collect(),
-            local_matches: local_matches.iter().map(cleanup_match_view).collect(),
-            aggressive_matches: aggressive_matches.iter().map(cleanup_match_view).collect(),
-        };
-
-        Ok(view)
+            gateway_matched: matched.len(),
+            aggressive_matched: detached.len(),
+            gateway_killed: matched_killed,
+            aggressive_killed: detached_killed,
+            gateway_matches: matches(&matched),
+            aggressive_matches: matches(&detached),
+            ..Default::default()
+        })
     }
 }
 
@@ -1052,83 +995,33 @@ pub(super) fn mcp_runtime_warm_timeout(cfg: &GatewayConfig) -> Duration {
         .unwrap_or(Duration::from_secs(5))
 }
 
-fn local_cleanup_patterns() -> Vec<String> {
-    vec![
-        "labby mcp".to_string(),
-        "target/debug/labby mcp".to_string(),
-    ]
-}
-
-fn registered_runtime_identities<'a>(
-    runtimes: impl Iterator<Item = &'a UpstreamRuntimeMetadata>,
-) -> Vec<(u32, u32)> {
-    runtimes
-        .filter_map(|runtime| runtime.pid.map(|pid| (pid, runtime.pgid.unwrap_or(pid))))
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
-fn likely_stale_process_groups(
+/// Journal entry for the runtime currently registered for UPSTREAM. The caller
+/// adds the process identity with [`record_process_identity`].
+fn live_runtime_entry(
     upstream: &UpstreamConfig,
-    live_runtime: Option<(u32, u32)>,
-    registered_live_runtimes: &[(u32, u32)],
-    matches: &[GatewayCleanupMatch],
-) -> BTreeSet<String> {
-    let patterns = upstream_cleanup_patterns(upstream, false);
-    let mut groups = BTreeSet::new();
-    for matched in matches
-        .iter()
-        .filter(|matched| patterns.contains(&matched.pattern))
-    {
-        for &pid in &matched.pids {
-            let group = process_group_id(pid).unwrap_or(pid);
-            if live_runtime.is_some_and(|(live_pid, live_pgid)| {
-                group == live_pgid || process_has_ancestor(pid, live_pid)
-            }) || registered_live_runtimes
-                .iter()
-                .any(|&(registered_pid, registered_pgid)| {
-                    group == registered_pgid || process_has_ancestor(pid, registered_pid)
-                })
-            {
-                continue;
+    pid: u32,
+    runtime: &UpstreamRuntimeMetadata,
+) -> PersistedGatewayRuntimeEntry {
+    PersistedGatewayRuntimeEntry {
+        upstream: upstream.name.clone(),
+        pid,
+        pgid: runtime.pgid,
+        started_at_epoch_secs: runtime.started_at.and_then(system_time_to_epoch_secs),
+        process_start_ticks: None,
+        observed_at_epoch_secs: epoch_now_secs(),
+        gateway_pid: None,
+        origin: runtime.origin.clone(),
+        owner: runtime.owner.as_ref().map(runtime_owner_view),
+        transport: Some(
+            if upstream.command.is_some() {
+                "stdio"
+            } else {
+                "http"
             }
-            groups.insert(group);
-        }
+            .to_string(),
+        ),
+        target: redacted_gateway_target(upstream),
     }
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-    groups
-        .into_iter()
-        .map(|group| {
-            let start = std::fs::read_to_string(format!("/proc/{group}/stat"))
-                .ok()
-                .and_then(|stat| process_start_ticks(&stat))
-                .unwrap_or(0);
-            format!("process:{}:{group}:{start}", boot.trim())
-        })
-        .collect()
-}
-
-// Linux comm may contain spaces and parentheses; fields after the final ')' begin at field 3.
-#[cfg(any(target_os = "linux", test))]
-fn process_start_ticks(stat: &str) -> Option<u64> {
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
-}
-
-#[cfg(target_os = "linux")]
-fn runtime_process_start_ticks(pid: u32) -> Option<u64> {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| process_start_ticks(&stat))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn runtime_process_start_ticks(_pid: u32) -> Option<u64> {
-    None
 }
 
 fn stale_incident_identity(identities: &BTreeSet<String>) -> Option<String> {
@@ -1141,66 +1034,6 @@ fn stale_incident_identity(identities: &BTreeSet<String>) -> Option<String> {
         digest.update([0]);
     }
     Some(hex::encode(digest.finalize()))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn likely_stale_process_groups(
-    _upstream: &UpstreamConfig,
-    _live_runtime: Option<(u32, u32)>,
-    _registered_live_runtimes: &[(u32, u32)],
-    _matches: &[GatewayCleanupMatch],
-) -> BTreeSet<String> {
-    BTreeSet::new()
-}
-
-pub(super) fn upstream_cleanup_patterns(
-    upstream: &UpstreamConfig,
-    aggressive: bool,
-) -> Vec<String> {
-    let mut patterns = Vec::new();
-    let command = upstream.command.as_deref().unwrap_or("");
-    let joined_args = upstream.args.join(" ");
-    let joined = if command.is_empty() {
-        joined_args.clone()
-    } else if joined_args.is_empty() {
-        command.to_string()
-    } else {
-        format!("{command} {joined_args}")
-    };
-    if let Some(command) = upstream.command.as_deref() {
-        let mut joined = command.to_string();
-        for arg in &upstream.args {
-            joined.push(' ');
-            joined.push_str(arg);
-        }
-        // The full argv-derived command is the generic ownership signature.
-        // Never promote a single argument merely because it contains the
-        // upstream name: SSH keys, known_hosts paths, hostnames, and wrapper
-        // paths are routinely shared by independent upstreams and substring
-        // matching them creates cross-upstream false positives. Known wrapper
-        // families that require looser matching are added explicitly below.
-        patterns.push(joined);
-    }
-    if joined.contains("chrome-devtools-mcp") || upstream.name.contains("chrome-devtools") {
-        patterns.push("chrome-devtools-mcp".to_string());
-        patterns.push("chrome-devtools".to_string());
-        patterns.push("chrome-devtools-mcp/build/src/telemetry/watchdog/main.js".to_string());
-        patterns.push("npm exec chrome-devtools-mcp@latest".to_string());
-    }
-    if joined.contains("github-chat-mcp") || upstream.name.contains("github-chat") {
-        patterns.push("github-chat-mcp".to_string());
-        patterns.push("uvx github-chat-mcp".to_string());
-        patterns.push("uv tool uvx github-chat-mcp".to_string());
-        patterns.push("uv run github-chat-mcp".to_string());
-        patterns.push("github-chat".to_string());
-        patterns.push("/github-chat-mcp".to_string());
-    }
-    if aggressive {
-        patterns.push(upstream.name.clone());
-    }
-    patterns.sort();
-    patterns.dedup();
-    patterns
 }
 
 fn epoch_now_secs() -> u64 {
@@ -1248,227 +1081,6 @@ fn runtime_owner_view(
         client_name: owner.client_name.clone(),
         raw: owner.raw.clone(),
     }
-}
-
-#[cfg(unix)]
-fn process_is_alive(pid: u32) -> bool {
-    pid_is_alive(pid)
-}
-
-#[cfg(not(unix))]
-fn process_is_alive(_pid: u32) -> bool {
-    false
-}
-
-#[cfg(target_os = "linux")]
-fn persisted_runtime_process_still_matches(entry: &PersistedGatewayRuntimeEntry) -> bool {
-    if !process_is_alive(entry.pid) {
-        return false;
-    }
-    if let Some(stored_start_ticks) = entry.process_start_ticks {
-        if runtime_process_start_ticks(entry.pid) != Some(stored_start_ticks) {
-            return false;
-        }
-    }
-    entry
-        .pgid
-        .is_none_or(|stored_pgid| process_group_id(entry.pid) == Some(stored_pgid))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn persisted_runtime_process_still_matches(entry: &PersistedGatewayRuntimeEntry) -> bool {
-    process_is_alive(entry.pid)
-}
-
-#[derive(Debug, Clone, Default)]
-struct GatewayCleanupMatch {
-    pattern: String,
-    pids: Vec<u32>,
-}
-
-#[cfg(target_os = "linux")]
-fn exclude_registered_runtime_processes(
-    matches: Vec<GatewayCleanupMatch>,
-    registered_live_runtimes: &[(u32, u32)],
-) -> (Vec<GatewayCleanupMatch>, BTreeSet<u32>) {
-    let mut protected_pids = BTreeSet::new();
-    let mut filtered = Vec::with_capacity(matches.len());
-
-    for mut matched in matches {
-        matched.pids.retain(|&pid| {
-            let group = process_group_id(pid).unwrap_or(pid);
-            let protected =
-                registered_live_runtimes
-                    .iter()
-                    .any(|&(registered_pid, registered_pgid)| {
-                        group == registered_pgid || process_has_ancestor(pid, registered_pid)
-                    });
-            if protected {
-                protected_pids.insert(pid);
-            }
-            !protected
-        });
-        if !matched.pids.is_empty() {
-            filtered.push(matched);
-        }
-    }
-
-    (filtered, protected_pids)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn exclude_registered_runtime_processes(
-    matches: Vec<GatewayCleanupMatch>,
-    _registered_live_runtimes: &[(u32, u32)],
-) -> (Vec<GatewayCleanupMatch>, BTreeSet<u32>) {
-    (matches, BTreeSet::new())
-}
-
-fn cleanup_match_view(matched: &GatewayCleanupMatch) -> super::types::GatewayCleanupMatchView {
-    super::types::GatewayCleanupMatchView {
-        pattern: matched.pattern.clone(),
-        pids: matched.pids.clone(),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn current_and_parent_pids() -> HashSet<u32> {
-    let mut pids = HashSet::from([std::process::id()]);
-    let parent = nix::unistd::getppid();
-    if parent.as_raw() > 0 {
-        pids.insert(parent.as_raw() as u32);
-    }
-    pids
-}
-
-#[cfg(target_os = "linux")]
-fn matching_processes(patterns: &[String]) -> Vec<GatewayCleanupMatch> {
-    let excluded_pids = current_and_parent_pids();
-    let mut matched: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
-    for entry in std::fs::read_dir("/proc")
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let pid_str = entry.file_name();
-        let Ok(pid) = pid_str.to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if excluded_pids.contains(&pid) {
-            continue;
-        }
-        let Some(cmdline) = read_cmdline(pid) else {
-            continue;
-        };
-        for pattern in patterns.iter().filter(|pattern| !pattern.trim().is_empty()) {
-            if cmdline.contains(pattern) {
-                matched.entry(pattern.clone()).or_default().insert(pid);
-            }
-        }
-    }
-    matched
-        .into_iter()
-        .map(|(pattern, pids)| GatewayCleanupMatch {
-            pattern,
-            pids: pids.into_iter().collect(),
-        })
-        .collect()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn matching_processes(_patterns: &[String]) -> Vec<GatewayCleanupMatch> {
-    Vec::new()
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(super) fn process_matches_patterns(cmdline: &str, patterns: &[String]) -> bool {
-    patterns
-        .iter()
-        .filter(|pattern| !pattern.trim().is_empty())
-        .any(|pattern| cmdline.contains(pattern))
-}
-
-fn count_matched_processes(matches: &[GatewayCleanupMatch]) -> usize {
-    let mut unique = BTreeSet::new();
-    for matched in matches {
-        unique.extend(matched.pids.iter().copied());
-    }
-    unique.len()
-}
-
-fn kill_matched_processes(matches: &[GatewayCleanupMatch]) -> usize {
-    let mut unique_pids = BTreeSet::new();
-    let mut unique_groups = BTreeSet::new();
-    for matched in matches {
-        for pid in matched.pids.iter().copied() {
-            let target = process_kill_target(pid);
-            match target {
-                ProcessKillTarget::Pid(pid) => {
-                    unique_pids.insert(pid);
-                }
-                ProcessKillTarget::Group(pgid) => {
-                    unique_groups.insert(pgid);
-                }
-            }
-        }
-    }
-    for pgid in &unique_groups {
-        let _ = terminate_process_group(*pgid);
-    }
-    for pid in &unique_pids {
-        let _ = terminate_process(*pid);
-    }
-    unique_groups.len() + unique_pids.len()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ProcessKillTarget {
-    Pid(u32),
-    // constructed only on Linux; match arm retained for exhaustiveness on all platforms
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    Group(u32),
-}
-
-#[cfg(target_os = "linux")]
-fn process_kill_target(pid: u32) -> ProcessKillTarget {
-    let pgid = process_group_id(pid).unwrap_or(pid);
-    let current_pgid = process_group_id(std::process::id());
-    if Some(pgid) == current_pgid {
-        ProcessKillTarget::Pid(pid)
-    } else {
-        ProcessKillTarget::Group(pgid)
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn process_kill_target(pid: u32) -> ProcessKillTarget {
-    ProcessKillTarget::Pid(pid)
-}
-
-#[cfg(all(unix, target_os = "linux"))]
-fn terminate_process_group(pgid: u32) -> Result<(), Errno> {
-    terminate_process_group_sigkill(pgid)
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn terminate_process_group(pgid: u32) -> Result<(), Errno> {
-    terminate_process(pgid)
-}
-
-#[cfg(unix)]
-fn terminate_process(pid: u32) -> Result<(), Errno> {
-    terminate_sigkill(pid)
-}
-
-#[cfg(not(unix))]
-fn terminate_process(_pid: u32) -> Result<(), ()> {
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn terminate_process_group(_pid: u32) -> Result<(), ()> {
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1519,108 +1131,6 @@ mod tests {
         assert_eq!(first, reordered);
         assert_ne!(first, reused_pid);
         assert_eq!(stale_incident_identity(&Default::default()), None);
-    }
-
-    #[test]
-    fn process_start_ticks_handles_parentheses_in_command() {
-        assert_eq!(
-            process_start_ticks(
-                "12 (worker (old)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 12345 20"
-            ),
-            Some(12345)
-        );
-        assert_eq!(process_start_ticks("incomplete"), None);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn registered_live_runtime_is_never_classified_or_returned_as_stale() {
-        let pid = std::process::id();
-        let pgid = process_group_id(pid).expect("test process group");
-        let registered = vec![(pid, pgid)];
-        let matches = vec![GatewayCleanupMatch {
-            pattern: "/usr/bin/example --shared".to_string(),
-            pids: vec![pid],
-        }];
-
-        let (filtered, protected) =
-            exclude_registered_runtime_processes(matches.clone(), &registered);
-        assert!(filtered.is_empty());
-        assert_eq!(protected, BTreeSet::from([pid]));
-
-        let upstream = UpstreamConfig {
-            secret_env: Default::default(),
-            name: "target".to_string(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
-            priority: 1.0,
-            url: None,
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: Some("/usr/bin/example".to_string()),
-            args: vec!["--shared".to_string()],
-            env: Default::default(),
-            proxy_resources: false,
-            proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
-            proxy_apps: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-        };
-        assert!(
-            likely_stale_process_groups(&upstream, None, &registered, &matches).is_empty(),
-            "a runtime registered to another upstream is owned, not stale"
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn persisted_runtime_rejects_pid_reuse_by_process_start_identity() {
-        let pid = std::process::id();
-        let pgid = process_group_id(pid).expect("test process group");
-        let start_ticks = runtime_process_start_ticks(pid).expect("test process start ticks");
-        let base = PersistedGatewayRuntimeEntry {
-            upstream: "fixture".to_string(),
-            pid,
-            pgid: Some(pgid),
-            started_at_epoch_secs: None,
-            process_start_ticks: Some(start_ticks),
-            observed_at_epoch_secs: 0,
-            origin: None,
-            owner: None,
-            transport: Some("stdio".to_string()),
-            target: None,
-        };
-
-        assert!(persisted_runtime_process_still_matches(&base));
-
-        let reused = PersistedGatewayRuntimeEntry {
-            process_start_ticks: Some(start_ticks.saturating_add(1)),
-            ..base.clone()
-        };
-        assert!(
-            !persisted_runtime_process_still_matches(&reused),
-            "a recycled PID must not inherit an older runtime's ownership"
-        );
-
-        let legacy = PersistedGatewayRuntimeEntry {
-            process_start_ticks: None,
-            ..base
-        };
-        assert!(
-            persisted_runtime_process_still_matches(&legacy),
-            "legacy runtime journals remain backward compatible until rewritten"
-        );
     }
 
     use super::*;
