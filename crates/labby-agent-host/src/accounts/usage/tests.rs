@@ -406,11 +406,13 @@ async fn codex_that_says_too_much_or_nothing_is_given_up() {
     // The clock goes on by itself while nothing else happens.
     let (_dir, accounts, id, _home) = answering("read -r line").await;
     tokio::time::pause();
+    let asked = tokio::time::Instant::now();
     let usage = accounts.usage(&owner("user-jake"), &id).await.unwrap();
     assert_eq!(
         usage.message.as_deref(),
         Some("Codex did not answer in time")
     );
+    assert!(asked.elapsed() < Duration::from_secs(30));
 }
 
 #[cfg(unix)]

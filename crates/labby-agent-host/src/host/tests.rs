@@ -2444,7 +2444,10 @@ mod manage;
 
 /// [`Accounts`] that keeps what each account's sessions reported.
 #[derive(Clone, Default)]
-struct Noting(Arc<Mutex<Vec<(String, Value)>>>);
+struct Noting(
+    Arc<Mutex<Vec<(String, Value)>>>,
+    Arc<Mutex<Option<Instant>>>,
+);
 
 impl AccountResolver for Noting {
     async fn resolve(
@@ -2456,7 +2459,8 @@ impl AccountResolver for Noting {
         Accounts.resolve(owner, provider, requested).await
     }
 
-    fn note_update(&self, account: &AccountId, _began: Instant, params: &Value) {
+    fn note_update(&self, account: &AccountId, began: Instant, params: &Value) {
+        *self.1.lock().unwrap() = Some(began);
         let noted = (account.as_str().to_owned(), params.clone());
         self.0.lock().unwrap().push(noted);
     }
@@ -2512,5 +2516,70 @@ async fn an_agents_updates_reach_the_account_it_runs_under() {
             ("work".to_owned(), json!({"from": "s2"})),
             ("personal".to_owned(), json!({"from": "s1"})),
         ]
+    );
+}
+
+/// A chat that starts again after a new sign-in runs under the new login.
+#[tokio::test]
+async fn an_agent_that_starts_again_reports_with_its_new_start() {
+    let (noted, provider) = (Noting::default(), Provider::default());
+    let host = Host::new(
+        Limits::default(),
+        Store::default(),
+        provider.clone(),
+        noted.clone(),
+        Recorder::default(),
+    );
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let mut alice = Client {
+        conn: host.connect(OwnerId::new("alice")),
+        next_id: 0,
+        seen: Vec::new(),
+    };
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes3").await;
+    let id = SessionId::new("modes3");
+    events
+        .send(ProviderEvent::Exited {
+            session_id: id.clone(),
+            reason: "killed".into(),
+        })
+        .await
+        .unwrap();
+    let dispatcher = host.dispatcher();
+    for _ in 0..200 {
+        if dispatcher.lock().sessions["ahp-session:/modes3"].exits == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let signed_in_again = Instant::now();
+    alice
+        .dispatch(
+            "ahp-session:/modes3",
+            1,
+            json!({"type": "session/configChanged", "config": {"mode": "code"}}),
+        )
+        .await;
+    let since_restart = || {
+        let began = *noted.1.lock().unwrap();
+        began.is_some_and(|began| began >= signed_in_again)
+    };
+    for _ in 0..200 {
+        let update = ProviderEvent::Notification {
+            session_id: id.clone(),
+            method: "session/update".into(),
+            params: json!({}),
+        };
+        events.send(update).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if since_restart() {
+            break;
+        }
+    }
+    assert!(
+        since_restart(),
+        "its reports still count as the first agent's"
     );
 }
