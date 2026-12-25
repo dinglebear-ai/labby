@@ -46,7 +46,7 @@ Help and completion work without a running gateway, a valid configuration file, 
 | `config` | Redacted host snapshot inspection and validation, setup state, draft discard, and direct-proxy defaults. |
 | `state` | Offline access migration and durable-state export, verification, and restore. |
 | `serve`, `mcp`, `proxy` | HTTP runtime, stdio MCP runtime, and explicitly selected ephemeral upstream proxy. |
-| `cli` | Standalone stdio MCP server for the [approved local CLI tools](../guides/CLI_MCP.md) in a manifest. |
+| `cli` | Linux only: standalone stdio MCP server for the [approved local CLI tools](../guides/CLI_MCP.md) in a manifest. |
 | `help`, `completions` | Offline command discovery, shell completion scripts, and the resource-name completion cache. |
 
 Feature-gated groups reflect the compiled binary.
