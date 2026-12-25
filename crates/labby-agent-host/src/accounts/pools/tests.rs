@@ -713,7 +713,13 @@ async fn the_machines_login_runs_for_a_pool_only_when_its_owner_picks_it() {
     // Not at a limit, although nothing else is left.
     used(&accounts, &own, "rejected");
     let limit = accounts.after_limit(&jake, &own, Instant::now()).await;
-    assert_eq!(limit.unwrap().unwrap().next, None);
+    let limit = limit.unwrap().unwrap();
+    assert_eq!(limit.next, None);
+    // Also at its own limit, it is not named as the one to go to.
+    used(&accounts, &machine, "rejected");
+    let limit = accounts.after_limit(&jake, &own, Instant::now()).await;
+    let first = limit.unwrap().unwrap().first_free;
+    assert!(first.is_none_or(|(name, _)| name == "own"));
     // Nor when the picked one is gone.
     accounts.remove(&jake, &own).await.unwrap();
     assert_eq!(accounts.pools(&jake).await.unwrap()[0].active, None);
@@ -732,6 +738,32 @@ async fn the_machines_login_runs_for_a_pool_only_when_its_owner_picks_it() {
         delisted.await,
         Err(AgentHostError::InvalidRequest(why)) if why.contains("machine_login_owners")
     ));
+}
+
+#[tokio::test]
+async fn a_chat_that_leaves_the_machines_codex_login_changes_nothing_there() {
+    let (dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    let machine = accounts
+        .add_machine_login(&jake, ProviderKind::Codex, "machine")
+        .await
+        .unwrap()
+        .id;
+    let (own, login) = accounts.add_codex(&jake, "own").await.unwrap();
+    let id = uuid::Uuid::from_u128(1).to_string();
+    let name = format!("sessions/rollout-x-{id}.jsonl");
+    let home = dir.path().join("home/.codex");
+    std::fs::create_dir(home.join("sessions")).unwrap();
+    std::fs::write(home.join(&name), "{}").unwrap();
+    let from = accounts
+        .resolve(&jake, ProviderKind::Codex, Some(&machine))
+        .await
+        .unwrap();
+    accounts.copy_session(&from, &own.id, &id).await.unwrap();
+    assert_eq!(std::fs::read(login.codex_home.join(&name)).unwrap(), b"{}");
+    assert!(!login.codex_home.join("auth.json").exists());
+    assert_eq!(std::fs::read(home.join(&name)).unwrap(), b"{}");
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 2);
 }
 
 #[tokio::test]

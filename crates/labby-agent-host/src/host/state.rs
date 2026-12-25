@@ -45,9 +45,11 @@ use super::dispatchable::{
 use super::replay::{DedupeWindow, ReplayRing};
 use super::window::{Incoming, Out, Windows};
 use super::{GoBack, Job, Limits, Reopen, Rewind, Unset};
+use crate::usage::{Ending, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 mod annotations;
+mod past_use;
 mod replies;
 mod tcp;
 mod telemetry;
@@ -101,6 +103,8 @@ pub(super) enum Source {
 
 struct ConnEntry {
     owner: OwnerId,
+    /// The person as the log names them: Labby's `actor_key`, never `owner`.
+    actor: Option<Arc<str>>,
     client_id: Option<String>,
     subs: HashSet<String>,
     /// `None` once the host stopped sending to it; the connection's task
@@ -186,8 +190,12 @@ pub(super) struct SessionEntry {
     pub(super) rewinding: bool,
     /// The agent's session has history from before that the chat does not show.
     partial: bool,
+    /// What its turns used before this run of its agent.
+    past_use: Vec<UsageRow>,
     /// Its agent is deleting it for a client, so no chat comes or goes.
     deleting: bool,
+    /// It may be moving to another account, whose copy a delete would miss.
+    moving: bool,
     /// How many times its agent is still to open it again, for a change of its
     /// folders or MCP servers.
     pub(super) reopening: usize,
@@ -350,6 +358,8 @@ pub(super) struct Core {
     next_conn: ConnId,
     /// Sessions disposed whose index row is not deleted yet; restore skips them.
     disposing: HashSet<String>,
+    /// Where turns' token use is recorded, if it is.
+    pub(super) usage: Option<Usage>,
     /// Agent sessions resumed here, with the session and owner that resumed
     /// each. `resume_is_free` reads the index outside this lock, and a
     /// disposed session's adapter runs until its dispose job ends, so each
@@ -428,6 +438,7 @@ impl Core {
             conns: HashMap::new(),
             next_conn: 1,
             disposing: HashSet::new(),
+            usage: None,
             resumed: HashMap::new(),
             ending: false,
             stopping: 0,
@@ -453,6 +464,7 @@ impl Core {
             id,
             ConnEntry {
                 owner,
+                actor: None,
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
@@ -464,6 +476,12 @@ impl Core {
             },
         );
         id
+    }
+
+    pub(super) fn name_actor(&mut self, conn: ConnId, actor: Option<Arc<str>>) {
+        if let Some(entry) = self.conns.get_mut(&conn) {
+            entry.actor = actor;
+        }
     }
 
     pub(super) fn is_open(&self, conn: ConnId) -> bool {
@@ -1296,7 +1314,9 @@ impl Core {
                 agent_title: None,
                 rewinding: false,
                 partial: false,
+                past_use: Vec::new(),
                 deleting: false,
+                moving: false,
                 reopening: 0,
                 cuts: Cuts::default(),
                 lost: BTreeMap::new(),
@@ -1401,6 +1421,12 @@ impl Core {
             chat_uri,
             &created_at,
         );
+        // `session/configChanged` changes only a config that is there, and no
+        // action brings a schema. So a client that follows the start has the one
+        // `resolveSessionConfig` shows for the agent, and gets the values with it.
+        let mut config = crate::map::config::empty();
+        config.schema.properties = self.offered_settings(&owner, provider);
+        state.config = Some(config);
         state.origin = session_origin(&extras);
         let modified_at = created_at.clone();
         let receiver = self.insert_session(
@@ -1733,6 +1759,12 @@ impl Core {
                 "the agent is still going back in the session to delete",
             ));
         }
+        if entries.iter().any(|uri| self.sessions[uri].moving) {
+            return Err(rpc_error(
+                ahp_codes::CONFLICT,
+                "the session to delete is moving to another account; try again in a moment",
+            ));
+        }
         if entries.iter().any(|uri| self.sessions[uri].reopening > 0) {
             return Err(rpc_error(
                 ahp_codes::CONFLICT,
@@ -1748,6 +1780,22 @@ impl Core {
                 (uri, inc, record)
             })
             .collect())
+    }
+
+    /// Have no client delete the session at `uri` while it moves from `account`.
+    /// `None` when it cannot move, or not from there.
+    pub(super) fn begin_move(&mut self, uri: &str, account: &AccountId) -> Option<SessionRecord> {
+        let entry = self.sessions.get_mut(uri)?;
+        let record = entry.record.clone()?;
+        let can = entry.reopens && !entry.rewinding && !entry.deleting;
+        entry.moving = can && record.account.as_ref() == Some(account);
+        entry.moving.then_some(record)
+    }
+
+    pub(super) fn end_move(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.moving = false;
+        }
     }
 
     /// A client's delete goes to the agents, or came back. A cut meanwhile would
@@ -2759,6 +2807,9 @@ impl Core {
     }
 
     fn after_commit(&mut self, channel: &str, kind: Kind, action: &StateAction, source: Source) {
+        if kind == Kind::Chat {
+            self.record_turn(channel, action);
+        }
         let notify_mapper = source == Source::Client
             || (source == Source::Host
                 && matches!(
@@ -2900,6 +2951,8 @@ impl Core {
                 {
                     chat.held = held;
                 }
+                // A mapper ends a turn early when steering splits it while the
+                // agent's prompt still runs; that completion marks itself.
                 let consume = matches!(action, StateAction::ChatTurnComplete(done) if !is_steered(done.meta.as_ref()))
                     // A steering message starts its own turn when idle.
                     || (source == Source::Client
@@ -2940,6 +2993,80 @@ impl Core {
                 self.sync_chat(channel);
             }
         }
+    }
+
+    /// Tell the usage record that a turn of `chat` started or ended.
+    fn record_turn(&self, chat: &str, action: &StateAction) {
+        let (turn, ending) = match action {
+            StateAction::ChatTurnStarted(start) => (&start.turn_id, None),
+            StateAction::ChatTurnResume(resume) => (&resume.turn_id, None),
+            StateAction::ChatTurnComplete(done) => {
+                let how = if is_steered(done.meta.as_ref()) {
+                    Ending::Steered
+                } else {
+                    Ending::Complete
+                };
+                (&done.turn_id, Some(how))
+            }
+            StateAction::ChatTurnCancelled(stop) => (&stop.turn_id, Some(Ending::Cancelled)),
+            StateAction::ChatError(failed) => {
+                let turns = self.chats.get(chat).map(|chat| &chat.state.turns);
+                let ran = turns.into_iter().flatten().rev().find_map(|turn| {
+                    let shown = |part: &ResponsePart| !matches!(part, ResponsePart::Error(_));
+                    (turn.id == failed.turn_id).then(|| turn.response_parts.iter().any(shown))
+                });
+                let how = if ran == Some(false) {
+                    Ending::NeverRan
+                } else {
+                    Ending::Failed
+                };
+                (&failed.turn_id, Some(how))
+            }
+            _ => return,
+        };
+        if turn.starts_with(crate::map::NOTICE_TURN) {
+            // It only shows a message.
+            return;
+        }
+        self.record_usage(chat, Some(turn), |usage, place| match ending {
+            None => usage.started(place),
+            Some(how) => usage.ended(place, how),
+        });
+    }
+
+    /// Let `record` note use in the chat `chat`, if use is recorded.
+    pub(super) fn record_usage(
+        &self,
+        chat: &str,
+        turn: Option<&str>,
+        record: impl FnOnce(&Usage, &Place<'_>),
+    ) {
+        let Some(usage) = &self.usage else {
+            return;
+        };
+        let Some(uri) = self.session_of(chat) else {
+            return;
+        };
+        let Some(entry) = self.sessions.get(&uri) else {
+            return;
+        };
+        let config = entry.state.config.as_ref();
+        let place = Place {
+            owner: &entry.owner,
+            provider: entry.provider,
+            account: entry
+                .record
+                .as_ref()
+                .and_then(|record| record.account.as_ref()),
+            session: entry.id.as_str(),
+            chat,
+            subagent: entry.state.default_chat.as_deref() != Some(chat),
+            turn,
+            model: config
+                .and_then(|config| config.values.get("model"))
+                .and_then(Value::as_str),
+        };
+        record(usage, &place);
     }
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
@@ -3424,9 +3551,10 @@ impl Core {
     }
 
     /// The account the session at `uri` runs under, once it is stored, and when
-    /// the start of its agent began.
+    /// the start of its agent began. `None` while none runs: what one that was
+    /// stopped said last must not count for the next account.
     pub(super) fn account_of(&self, uri: &str) -> Option<(AccountId, Instant)> {
-        let entry = self.sessions.get(uri)?;
+        let entry = self.sessions.get(uri).filter(|entry| entry.attached)?;
         Some((entry.record.as_ref()?.account.clone()?, entry.began))
     }
 
@@ -3796,7 +3924,10 @@ impl Core {
                     None => config.values.remove(key),
                 };
             }
-            if entry.extras.config.as_ref() != Some(&config) {
+            // An agent without settings leaves nothing to keep.
+            let kept = entry.extras.config.as_ref();
+            let same = kept.map_or(config.schema.properties.is_empty(), |kept| *kept == config);
+            if !same {
                 entry.extras.config = Some(config);
                 self.enqueue(uri, Job::PersistExtras(None));
             }
@@ -3834,6 +3965,8 @@ impl Core {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
+            // One whose agent has not started only shows another's.
+            .filter(|entry| entry.state.lifecycle == SessionLifecycle::Ready)
             .filter(|entry| {
                 let config = entry.state.config.as_ref();
                 config.is_some_and(|config| !config.schema.properties.is_empty())

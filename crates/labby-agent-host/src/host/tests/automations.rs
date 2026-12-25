@@ -524,6 +524,10 @@ async fn what_the_host_will_not_do_is_refused() {
     let mut remote = definition("go");
     remote["session"]["workingDirectories"] = json!(["https://example.com/x"]);
     create_refused(&mut alice, 3, A, remote, "file: URIs").await;
+    rig.host
+        .dispatcher()
+        .lock()
+        .takes_directories(ProviderKind::Codex, false);
     let mut two = definition("go");
     two["session"]["provider"] = json!("codex");
     two["session"]["workingDirectories"] = json!(["file:///a", "file:///b"]);
@@ -972,6 +976,6 @@ async fn the_agent_of_a_run_stops_soon_unless_that_ends_its_session() {
     let mut core = dispatcher.lock();
     assert!(core.idle_timeout_of(made) < usual);
     assert_eq!(core.idle_timeout_of("ahp-session:/s1"), usual);
-    core.set_attached(made, None, false, std::time::Instant::now());
+    core.set_attached(made, None, false, Instant::now());
     assert_eq!(core.idle_timeout_of(made), usual);
 }

@@ -152,6 +152,10 @@ async fn a_failed_claude_sign_in_says_why_without_the_token() {
         error.contains("OAuth error: Invalid code [hidden]"),
         "{error}"
     );
+    assert!(
+        error.ends_with("start it again and paste the new code"),
+        "{error}"
+    );
     assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
     let over = accounts
         .finish_sign_in(&jake, &started.sign_in_id, code("good#state"))
@@ -283,6 +287,7 @@ async fn a_cancelled_or_refused_codex_sign_in_leaves_nothing() {
         error.contains("device code request failed with status 403"),
         "{error}"
     );
+    assert!(error.contains("ChatGPT's security settings"), "{error}");
     assert_eq!(homes(&dir), 0);
 }
 

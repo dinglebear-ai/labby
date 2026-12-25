@@ -579,6 +579,11 @@ pub trait ProviderRuntime: Send + Sync {
         std::future::ready(false)
     }
 
+    /// The provider refused the login that the session's adapter runs on. One
+    /// that reads its login only once takes no more starts, so that the next one
+    /// reads the login of then. Its open sessions stay in it until they close.
+    fn retire_login(&self, _session_id: &SessionId) {}
+
     /// Stop a session; the adapter exits when it has no sessions left. An
     /// error says that the session may still run in it.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
@@ -692,6 +697,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 
     fn is_held_elsewhere(&self, session_id: &SessionId) -> impl Future<Output = bool> + Send {
         (**self).is_held_elsewhere(session_id)
+    }
+
+    fn retire_login(&self, session_id: &SessionId) {
+        (**self).retire_login(session_id);
     }
 
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
@@ -848,6 +857,31 @@ pub trait AccountResolver: Send + Sync {
         async { Ok(None) }
     }
 
+    /// The provider did not take the login of `account`; `why` is the agent's
+    /// reason, if it gave one. Answers with what to tell `owner`; `None` keeps
+    /// the agent's own words.
+    fn login_refused(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+        _why: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
+    /// The owner's other accounts that hold a copy of `session`, the agent's
+    /// own id, that nothing there needs any more. An error when a fork needs
+    /// the one with `account`, where it is now.
+    fn copies(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _account: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        async { Ok(Vec::new()) }
+    }
+
     /// Let the agent find `session`, its own id for a stopped session, when it
     /// starts under `to` instead of `from`.
     fn copy_session(
@@ -889,6 +923,25 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
         (**self).after_limit(owner, account, began)
+    }
+
+    fn login_refused(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        why: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        (**self).login_refused(owner, account, why)
+    }
+
+    fn copies(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        (**self).copies(owner, provider, account, session)
     }
 
     fn copy_session(

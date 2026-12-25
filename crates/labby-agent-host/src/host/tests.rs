@@ -169,6 +169,9 @@ struct StartControl {
 }
 
 impl ProviderRuntime for Provider {
+    fn retire_login(&self, id: &SessionId) {
+        self.0.lock().unwrap().push(format!("retire {id}"));
+    }
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.0.lock().unwrap().push(format!(
             "start {} {} {:?} {}",
@@ -929,6 +932,68 @@ async fn work_the_agent_starts_while_it_stops_ends_with_it() {
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
     let shown = dispatcher.chat_state(&chat).unwrap();
     assert!(shown.background_work.iter().flatten().next().is_none());
+}
+
+/// A client that joins while the agent still starts follows its settings with
+/// the actions AHP has, as one that joins later is told them.
+#[tokio::test]
+async fn a_client_that_joins_a_starting_session_learns_its_settings() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let gate = provider.hold_starts();
+    let uri = "ahp-session:/modes2";
+    let create =
+        json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    alice.call("createSession", create).await;
+    let joined = alice.call("subscribe", json!({"channel": uri})).await;
+    let snapshot = joined["result"]["snapshot"].clone();
+    assert_eq!(snapshot["state"]["lifecycle"], "creating");
+    assert_eq!(snapshot["state"]["config"]["values"], json!({}));
+    let at = alice.seen.len();
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(uri, 1, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
+    // Nor through its first chat, whose settings are the session's.
+    let chat = snapshot["state"]["defaultChat"].as_str().unwrap();
+    let mode = json!({"type": "chat/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(chat, 2, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["channel"] == chat && m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
+    gate.add_permits(5);
+    alice
+        .wait(|m| action_of(m, "session/ready") && m["params"]["channel"] == uri)
+        .await;
+    let config = &followed(&alice, at, uri, &snapshot)["config"];
+    assert_eq!(config["values"]["mode"], "ask");
+    assert!(config["schema"]["properties"]["mode"]["enum"].is_array());
+    in_step(&mut alice, at, uri, &snapshot).await;
+
+    // One that never started has no agent to change.
+    provider.fail_next_start();
+    let uri = "ahp-session:/modes3";
+    let create =
+        json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    alice.call("createSession", create).await;
+    alice.call("subscribe", json!({"channel": uri})).await;
+    let dispatcher = host.dispatcher();
+    while dispatcher.session_state(uri).unwrap().lifecycle
+        != ahp_types::state::SessionLifecycle::Failed
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(uri, 3, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["channel"] == uri && m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
 }
 
 /// What an agent says of its settings and subagents while its history is read

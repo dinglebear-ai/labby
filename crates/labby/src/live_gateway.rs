@@ -759,7 +759,8 @@ fn probe_transport_error(stage: ProbeStage, error: reqwest::Error) -> ProbeFailu
         message: if error.is_timeout() {
             "request timed out".to_string()
         } else {
-            "request failed".to_string()
+            // Down to the cause, such as "Connection refused".
+            format!("{:#}", anyhow::Error::new(error.without_url()))
         },
     }
 }
@@ -835,13 +836,23 @@ fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool, source: &
             how_to_get_in(base_url, source, failure.kind == "auth_failed"),
         );
     }
-    ToolError::Sdk {
-        sdk_kind: failure.kind.to_string(),
-        message: format!(
-            "configured Labby server {} failed during {:?}: {}{suppression}",
-            server, failure.stage, failure.message
-        ),
-    }
+    let (action, message, next) = if failure.kind == "forbidden" {
+        (
+            labby_runtime::agent_error::AgentRecoveryAction::InspectAndEscalate,
+            format!("{server} does not allow this sign-in or token to manage it{suppression}."),
+            "Ask an administrator of that Labby for access, or sign in as somebody who has it.",
+        )
+    } else {
+        (
+            labby_runtime::agent_error::AgentRecoveryAction::RetryLater,
+            format!(
+                "Could not use the Labby at {server}: {}{suppression}.",
+                failure.message
+            ),
+            "Check the address, and that Labby runs there and can be reached from this computer. Then run this again.",
+        )
+    };
+    crate::oauth::cli_session::failure::with_next(failure.kind, action, message, next.to_owned())
 }
 
 fn sanitized_origin(url: &Url) -> String {
@@ -2378,6 +2389,24 @@ pub(crate) mod tests {
         assert_eq!(error.kind(), "auth_required");
         assert!(error.to_string().contains("local fallback suppressed"));
         assert_eq!(sanitized_origin(&base_url), "https://example.com");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_is_named_with_the_cause() {
+        ensure_tls_provider();
+        // Free again once dropped, so nothing listens there.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let base_url = normalize_base_url(&url).unwrap();
+        let client = reqwest::Client::new();
+        let failure = probe_target(&client, &base_url, None, true).await.err();
+        let error = probe_error(&base_url, &failure.unwrap(), true, "--server").to_string();
+        assert!(
+            error.contains(&url) && error.to_lowercase().contains("refused"),
+            "{error}"
+        );
+        assert!(!error.contains("Health"), "{error}");
     }
 
     #[tokio::test]

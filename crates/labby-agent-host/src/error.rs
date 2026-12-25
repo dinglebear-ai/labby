@@ -31,6 +31,9 @@ pub enum AgentHostError {
     /// The adapter process exited.
     #[error("agent provider process exited: {0}")]
     ProviderExited(String),
+    /// Something the host needs does not work now. The text says what to do.
+    #[error("{0}")]
+    Unavailable(String),
     /// Spawning or talking to a process or file failed.
     #[error("agent host I/O failed: {0}")]
     Io(#[from] std::io::Error),
@@ -74,6 +77,7 @@ impl AgentHostError {
             Self::Conflict(_) | Self::HeldElsewhere => "conflict",
             Self::Provider(_) => "upstream_error",
             Self::ProviderExited(_) => "not_connected",
+            Self::Unavailable(_) => "service_unavailable",
             Self::Io(_) | Self::Store(_) => "internal_error",
         }
     }
@@ -106,6 +110,8 @@ impl AgentHostError {
         const ACCESS: &str = "check that Labby may write in its data folder";
         const DISK: &str = "check the disk that holds Labby's data";
         let advice = match self {
+            // Whole sentences for the person already.
+            Self::InvalidRequest(why) | Self::Conflict(why) => return why.clone(),
             Self::Provider(error) => {
                 let said = said(error);
                 return match self.details() {
@@ -204,6 +210,6 @@ mod tests {
             assert!(said.starts_with(&error.to_string()), "{said}");
         }
         let other = AgentHostError::Conflict("busy".into());
-        assert_eq!(other.with_advice(), other.to_string());
+        assert_eq!(other.with_advice(), "busy");
     }
 }

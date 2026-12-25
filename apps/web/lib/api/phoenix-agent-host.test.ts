@@ -293,9 +293,9 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
       far.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
     }
   })()
-  const action = (channel: string, value: Record<string, unknown>) => {
+  const action = (channel: string, value: Record<string, unknown>, rejectionReason?: string) => {
     seq += 1
-    far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: seq, action: value } }))
+    far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: seq, action: value, ...(rejectionReason ? { rejectionReason } : {}) } }))
   }
   const open = async () => {
     const client = new AhpClient(near)
@@ -364,6 +364,28 @@ test('a new chat is offered what its agent lists, and starts with the picks', as
   assert.equal(phoenix.settings(started.session_id)?.error, 'Mode was not changed: not for this account')
   assert.equal(host.created[0].provider, 'claude')
   assert.deepEqual(host.created[0].config, { mode: 'code' })
+  host.close()
+})
+
+test('an answer the agent host refuses says why and leaves the question open', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  await phoenix.read(host.session)
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/inputRequested', request: { id: 'q1', questions: [{ id: 'c', message: 'Which color?', kind: 'text' }] } })
+  await settle()
+  const answer = { type: 'chat/inputCompleted', requestId: 'q1', response: 'accept' }
+  const refused = assert.rejects(phoenix.answerInput(host.session, 'q1', 'accept'), { message: 'The question c needs an answer.' })
+  await settle()
+  assert.deepEqual(host.dispatched, [answer])
+  host.action(host.chat, answer, 'The question c needs an answer.')
+  await refused
+  assert.deepEqual((await phoenix.read(host.session)).inputs?.map((request) => request.requestId), ['q1'])
+  const taken = phoenix.answerInput(host.session, 'q1', 'accept')
+  await settle()
+  host.action(host.chat, answer)
+  await taken
+  assert.deepEqual((await phoenix.read(host.session)).inputs, [])
   host.close()
 })
 

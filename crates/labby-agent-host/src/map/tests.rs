@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{
-    AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, QUIET_METHOD, STEER_RESULT_METHOD,
+    AcpMapper, CONFIG_RESULT_METHOD, LOGIN_REFUSED, PROMPT_RESULT_METHOD, QUIET_METHOD,
+    STEER_RESULT_METHOD,
 };
 use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
@@ -777,6 +778,43 @@ async fn a_form_question_is_asked_again_until_its_answers_fit() {
     assert_eq!(
         f.adapter.calls("respond")[0],
         json!({"id": 9, "outcome": {"action": "accept", "content": {"color": "blue", "count": 3}}})
+    );
+}
+
+/// The web client sends typed text without a choice as a skipped answer.
+#[tokio::test]
+async fn typed_text_answers_a_choice_that_only_requires_text() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        9,
+        "elicitation/create",
+        json!({
+            "sessionId": "acp-s1", "mode": "form", "message": "Pick a color",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "color": {"type": "string", "enum": ["red", "blue"]},
+                    "color_custom": {"type": "string"},
+                },
+                "required": ["color_custom"],
+            },
+        }),
+    )
+    .await;
+    let turn = json!(f.chat_state().active_turn.unwrap().response_parts);
+    let request = &turn[0]["request"];
+    assert_eq!(request["questions"][0]["required"], true, "{turn}");
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": request["id"], "response": "accept",
+        "answers": {"color": {"state": "skipped", "freeformValues": ["Purple"]}},
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0]["outcome"],
+        json!({"action": "accept", "content": {"color_custom": "Purple"}})
     );
 }
 
@@ -3841,6 +3879,31 @@ async fn a_user_message_that_starts_with_a_picture_is_the_users_after_an_agents(
     assert_eq!(from(chat), "user");
 }
 
+/// The text for people leaves the code out, so the answer carries what it says.
+#[tokio::test]
+async fn a_prompt_refused_for_its_login_is_marked() {
+    for (error, marked) in [
+        (
+            r#"{"code":-32603,"message":"Internal error","data":{"codex_error_info":"unauthorized","message":"no"}}"#,
+            true,
+        ),
+        (
+            r#"{"code":-32000,"message":"Authentication required"}"#,
+            true,
+        ),
+        (r#"{"code":-32000,"message":"not now"}"#, false),
+    ] {
+        let mut f = Fixture::new().await;
+        f.adapter.answer("session/prompt", json!({"refuse": error}));
+        f.start_turn("t1").await;
+        assert!(Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t0"));
+        let answer = f.feed_answer(PROMPT_RESULT_METHOD).await;
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
+        assert_eq!(answer.get(LOGIN_REFUSED).is_some(), marked, "{answer}");
+    }
+}
+
 #[tokio::test]
 async fn a_subagent_that_outlives_the_turn_is_background_work() {
     let mut f = Fixture::new().await;
@@ -4135,6 +4198,7 @@ mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
 mod reports;
+mod usage;
 
 fn exited(f: &Fixture) -> ProviderEvent {
     ProviderEvent::Exited {

@@ -1022,6 +1022,42 @@ async fn a_custom_agent_runs_from_its_own_launch_and_reports_health() {
     );
 }
 
+/// Codex reads its login once, for every chat of the account.
+#[cfg(unix)]
+#[tokio::test]
+async fn after_a_refused_login_the_next_start_gets_a_codex_of_its_own() {
+    let h = harness();
+    let rt = &h.runtime;
+    let start = |id: &str| rt.start(start_request(id, ProviderKind::Codex, launch("x", &[])));
+    start("a1").await.unwrap();
+    start("a2").await.unwrap();
+    let old = u32::try_from(pid_of(rt, "a1")).unwrap();
+    rt.retire_login(&SessionId::new("a1"));
+    rt.close(&SessionId::new("a1")).await.unwrap();
+    start("a1").await.unwrap();
+    assert_ne!(pid_of(rt, "a1"), u64::from(old));
+    // The other chat goes on, and its process does not outlive Labby.
+    assert_eq!(pid_of(rt, "a2"), u64::from(old));
+    assert!(pid_alive(old).await);
+    rt.shutdown().await;
+    for _ in 0..100 {
+        if !pid_alive(old).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!pid_alive(old).await);
+
+    let h = harness();
+    let rt = &h.runtime;
+    let start = |id: &str| rt.start(start_request(id, ProviderKind::Claude, launch("x", &[])));
+    start("c1").await.unwrap();
+    rt.retire_login(&SessionId::new("c1"));
+    start("c2").await.unwrap();
+    assert_eq!(pid_of(rt, "c1"), pid_of(rt, "c2"));
+    rt.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn closing_the_last_session_stops_its_process() {

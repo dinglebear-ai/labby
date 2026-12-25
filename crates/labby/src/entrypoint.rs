@@ -51,6 +51,8 @@ fn human_console_target_enabled(target: &str) -> bool {
         || target.starts_with("labby_auth::")
         || target == "labby_gateway"
         || target.starts_with("labby_gateway::")
+        || target == "labby_agent_host"
+        || target.starts_with("labby_agent_host::")
 }
 
 fn human_console_event_enabled(diagnostics: bool, level: tracing::Level, target: &str) -> bool {
@@ -766,6 +768,7 @@ mod tests {
     #[test]
     fn human_console_includes_extracted_gateway_observability() {
         assert!(human_console_target_enabled("labby_gateway"));
+        assert!(human_console_target_enabled("labby_agent_host::usage"));
         assert!(human_console_target_enabled(
             "labby_gateway::upstream::pool::logging"
         ));

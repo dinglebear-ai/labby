@@ -83,7 +83,7 @@ async fn a_list_too_long_for_the_schema_is_searched_whole() {
     // The client is told that there is more to search for.
     assert_eq!(property.enum_dynamic, Some(true));
 
-    let (host, ..) = host(Limits::default());
+    let (host, _, provider, _) = host(Limits::default());
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;
     ready_session(&mut alice, "ahp-session:/s1").await;
@@ -95,6 +95,10 @@ async fn a_list_too_long_for_the_schema_is_searched_whole() {
             meta.insert("acpSession".to_owned(), result);
         })
         .unwrap();
+    // A newer session whose agent still starts does not have the whole list.
+    let _gate = provider.hold_starts();
+    let create = json!({"channel": "ahp-session:/s2", "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    alice.call("createSession", create).await;
     let found = search(
         &mut alice,
         json!({"property": "model", "query": "model 599"}),

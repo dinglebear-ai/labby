@@ -513,17 +513,21 @@ impl AcpProviderRuntime {
     /// their adapter when they finish, and later starts fail.
     pub async fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
-        lock(&self.sessions).clear();
-        let slots: Vec<ProcessSlot> = lock(&self.processes)
+        let mut running: Vec<Arc<AdapterProcess>> = lock(&self.processes)
             .drain()
-            .map(|(_, slot)| slot)
+            .filter_map(|(_, slot)| slot.get().cloned())
             .collect();
+        // One that was taken out runs on for the sessions it has.
+        for (_, entry) in lock(&self.sessions).drain() {
+            if !running.iter().any(|one| Arc::ptr_eq(one, &entry.process)) {
+                running.push(entry.process);
+            }
+        }
         // Each stop runs in its own task, so cancelling this call still stops
         // every adapter it drained.
         let grace = self.config.shutdown_grace;
-        let stops: Vec<_> = slots
+        let stops: Vec<_> = running
             .into_iter()
-            .filter_map(|slot| slot.get().cloned())
             .map(|process| tokio::spawn(async move { process.shutdown(grace).await }))
             .collect();
         for stop in stops {
@@ -827,13 +831,15 @@ impl AcpProviderRuntime {
             if in_use || !process.is_idle() {
                 return;
             }
-            processes.retain(|_, slot| {
-                !slot
-                    .get()
-                    .is_some_and(|running| Arc::ptr_eq(running, process))
-            });
+            without(&mut processes, process);
         }
         process.shutdown(self.config.shutdown_grace).await;
+    }
+
+    /// Have later starts use another process than this one, which still ends
+    /// with its last session.
+    fn take_out(&self, process: &Arc<AdapterProcess>) {
+        without(&mut lock(&self.processes), process);
     }
 
     /// [`Self::open_session`], unless the agent takes too long over it.
@@ -1347,6 +1353,16 @@ impl ProviderRuntime for AcpProviderRuntime {
         }
     }
 
+    fn retire_login(&self, session_id: &SessionId) {
+        let Ok((process, _)) = self.entry(session_id) else {
+            return;
+        };
+        // Claude gets its login with each session.
+        if process.provider() == ProviderKind::Codex {
+            self.take_out(&process);
+        }
+    }
+
     async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
         match self.entry(session_id) {
             Ok((process, id)) => process.is_held_elsewhere(&id).await,
@@ -1577,6 +1593,15 @@ impl AcpProviderRuntime {
             _ => Ok(kept),
         }
     }
+}
+
+/// Take `process` out of the ones that starts can use.
+fn without(processes: &mut HashMap<ProcessKey, ProcessSlot>, process: &Arc<AdapterProcess>) {
+    processes.retain(|_, slot| {
+        !slot
+            .get()
+            .is_some_and(|running| Arc::ptr_eq(running, process))
+    });
 }
 
 /// Open a session the agent names in its answer: `session/new` or

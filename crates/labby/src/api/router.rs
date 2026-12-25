@@ -5,7 +5,7 @@
 mod domain_viewer;
 
 #[path = "platform_admin_elevation.rs"]
-mod platform_admin_elevation;
+pub(in crate::api) mod platform_admin_elevation;
 
 #[path = "server_card.rs"]
 mod server_card;
@@ -928,6 +928,13 @@ pub(crate) fn build_router_with_external_auth(
         }
         layer
     };
+    // What the agent host's sockets ask again while they are open.
+    let mut open_socket_auth = make_auth_layer(true);
+    if let Some(adapter) = state.access_credential_adapter.clone() {
+        open_socket_auth = open_socket_auth.with_project_session_revalidator(Arc::new(
+            crate::access::PeriodicRevalidator(adapter),
+        ));
+    }
     let v1_protected = if credential_auth_configured {
         v1_group.map_router(|router| {
             // route_layer order is inside-out: AuthLayer runs first, then
@@ -942,6 +949,7 @@ pub(crate) fn build_router_with_external_auth(
                     platform_admin_elevation::elevate,
                 ))
                 .route_layer(make_auth_layer(true))
+                .route_layer(axum::Extension(open_socket_auth))
         })
     } else {
         v1_group
@@ -5311,6 +5319,7 @@ mod tests {
                 azp: "legacy-client".into(),
                 identity_issuer: None,
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
         let app = build_router(
@@ -6089,6 +6098,7 @@ mod tests {
                 azp: "client".to_string(),
                 identity_issuer: Some("https://accounts.google.com".to_string()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap()
     }

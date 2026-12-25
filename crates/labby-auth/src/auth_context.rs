@@ -108,18 +108,19 @@ mod tests {
 /// already verified by the HTTP authentication layer.
 #[derive(Clone)]
 pub struct VerifiedOAuthGrant {
-    store: crate::sqlite::SqliteStore,
+    state: Arc<crate::state::AuthState>,
     client: String,
     subject: String,
     resource: String,
     scope: String,
     provider: crate::types::ProviderBinding,
     family: Arc<tokio::sync::OnceCell<Option<String>>>,
+    named: bool,
 }
 
 impl VerifiedOAuthGrant {
     pub(crate) fn from_claims(
-        state: &crate::state::AuthState,
+        state: &Arc<crate::state::AuthState>,
         claims: &crate::jwt::AccessClaims,
     ) -> Option<Self> {
         let provider = state.inbound_provider_binding();
@@ -127,13 +128,18 @@ impl VerifiedOAuthGrant {
             return None;
         }
         Some(Self {
-            store: state.store.clone(),
+            state: Arc::clone(state),
             client: claims.azp.clone(),
             subject: claims.sub.clone(),
             resource: claims.aud.clone(),
             scope: claims.scope.clone(),
             provider,
-            family: Arc::default(),
+            // A client can have several grants for the same person, one for
+            // each machine. An older token does not say which is its own.
+            family: Arc::new(tokio::sync::OnceCell::new_with(
+                claims.grant_family.clone().map(Some),
+            )),
+            named: claims.grant_family.is_some(),
         })
     }
 
@@ -141,7 +147,7 @@ impl VerifiedOAuthGrant {
     /// revocation, on the same authority tuple that enrolled the subscription.
     pub async fn is_current(&self) -> Result<bool, crate::error::AuthError> {
         let lookup = |family| {
-            self.store.current_oauth_grant_family(
+            self.state.store.current_oauth_grant_family(
                 self.client.clone(),
                 self.subject.clone(),
                 self.resource.clone(),
@@ -163,5 +169,41 @@ impl VerifiedOAuthGrant {
             .get_or_try_init(|| lookup(None))
             .await?
             .is_some())
+    }
+
+    /// Whether the token says which grant is its own. An older token does not,
+    /// and neither does one that came without a grant to renew.
+    #[must_use]
+    pub fn is_named(&self) -> bool {
+        self.named
+    }
+
+    /// The person's address if Labby would still renew the grant on what it
+    /// knows now, without asking the provider. The product's own sign-in gate
+    /// is not asked.
+    pub async fn renewable_email(&self) -> Result<Option<String>, crate::error::AuthError> {
+        let state = &self.state;
+        let kind = state.inbound_provider.kind();
+        if !kind.keeps_verified_identity() {
+            let credential = state.store.find_google_provider_credential(&self.subject);
+            let Some(email) = credential.await?.and_then(|row| row.email) else {
+                return Ok(None);
+            };
+            let allowed = state.is_email_explicitly_allowed(&email).await?;
+            return Ok(allowed.then_some(email));
+        }
+        let identity = state
+            .store
+            .current_verified_inbound_identity(&self.provider.identity_issuer, &self.subject)
+            .await?;
+        let Some((email, verified_at)) = identity else {
+            return Ok(None);
+        };
+        let lasts = state.config.inbound_identity_ttl(kind).as_secs();
+        let until = verified_at.saturating_add(i64::try_from(lasts).unwrap_or(i64::MAX));
+        let allowed = until > crate::util::now_unix()
+            && state.config.scope_allowed(kind, &email, &self.scope)
+            && state.is_email_authorized(&email).await?;
+        Ok(allowed.then_some(email))
     }
 }

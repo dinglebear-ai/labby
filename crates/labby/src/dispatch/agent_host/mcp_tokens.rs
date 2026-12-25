@@ -151,6 +151,7 @@ impl AgentMcpTokens {
                 azp: AGENT_CLIENT_ID.to_owned(),
                 identity_issuer: None,
                 identity_credential_id: None,
+                grant_family: None,
             })
             .map_err(|_| "Labby could not sign an agent token".to_owned())?;
         Ok((jti, token, audience))
