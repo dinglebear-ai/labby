@@ -163,11 +163,12 @@ test('Escape closes a dialog, alert dialog, sheet, drawer and popover, not while
 test('the exposure policy takes a pattern on Enter, not on a composing Enter', async () => {
   const { ExposurePolicyEditor } = await import('./gateway/exposure-policy-editor.tsx')
   const originalFetch = globalThis.fetch
-  globalThis.fetch = (async () => Response.json({}, { status: 404 })) as typeof fetch
+  globalThis.fetch = (async () => Response.json({ config: {} })) as typeof fetch
   const view = await render(<ExposurePolicyEditor gateway={{ id: 'one', name: 'one' } as never}/>)
-  const field = () => document.querySelector<HTMLInputElement>('input[placeholder^="Enter tool name"]')
+  const field = () => labelled('Allowlist pattern')
   try {
-    if (!field()) await act(async () => document.querySelector<HTMLElement>('[role="switch"]')!.click())
+    for (let left = 100; left && !document.querySelector('[role="switch"]'); left--) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    await act(async () => document.querySelector<HTMLElement>('[role="switch"]')!.click())
     await type(field()!, 'にほん_*')
     for (const init of COMPOSING) await press(field()!, 'Enter', init)
     assert.equal(field()!.value, 'にほん_*')

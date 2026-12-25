@@ -38,7 +38,7 @@ interface ExposurePolicyEditorProps {
 }
 
 export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
-  const { data: policy, isLoading: policyLoading } = useExposurePolicy(gateway.id)
+  const { data: policy, error: policyError, isLoading: policyLoading } = useExposurePolicy(gateway.id)
   const { setExposurePolicy, previewExposurePolicy } = useGatewayMutations()
 
   const [mode, setMode] = useState<'expose_all' | 'allowlist'>('expose_all')
@@ -50,6 +50,8 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
   const previewRequestId = useRef(0)
+  const draft = useRef({ mode, patterns })
+  draft.current = { mode, patterns }
   const previousGatewayId = useRef<string | null>(null)
 
   // Initialize from policy. Preserve local edits for the same gateway, but always
@@ -152,7 +154,8 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
     try {
       await setExposurePolicy(gateway.id, { mode, patterns })
       toast.success('Exposure policy updated')
-      setHasChanges(false)
+      // An edit made while the save ran is still unsaved.
+      if (draft.current.mode === mode && draft.current.patterns === patterns) setHasChanges(false)
     } catch (error) {
       toast.error('Failed to update exposure policy', {
         description: error instanceof Error ? error.message : 'The gateway rejected the policy update.',
@@ -169,6 +172,14 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
           <div className="h-6 w-48 bg-aurora-control-surface rounded" />
           <div className="h-24 bg-aurora-control-surface rounded" />
         </div>
+      </div>
+    )
+  }
+
+  if (!policy) {
+    return (
+      <div role="alert" className="rounded-lg border border-destructive/35 bg-destructive/8 p-6 text-sm">
+        The exposure policy could not be loaded. {policyError instanceof Error ? policyError.message : ''}
       </div>
     )
   }
@@ -251,6 +262,7 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
             {/* Pattern input */}
             <div className="flex gap-2">
               <Input
+                aria-label="Allowlist pattern"
                 placeholder="Enter tool name or pattern (e.g., read_*, search_messages)"
                 value={newPattern}
                 onChange={(e) => setNewPattern(e.target.value)}
@@ -292,7 +304,8 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-7 opacity-0 group-hover:opacity-100 transition-opacity"
+                      aria-label={`Remove ${pattern}`}
+                      className="size-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                       onClick={() => removePattern(index)}
                     >
                       <X className="size-4" />
