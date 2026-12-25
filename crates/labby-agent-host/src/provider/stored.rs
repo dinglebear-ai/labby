@@ -154,7 +154,7 @@ impl AcpProviderRuntime {
             session_id: id,
             armed: true,
         };
-        self.history_marker(id, HISTORY_STARTED_METHOD, json!({}))
+        self.history_marker(id, HISTORY_STARTED_METHOD, json!({"unopened": true}))
             .await;
         let params = Map::from_iter([("sessionId".to_owned(), json!(provider_session_id))]);
         let reading = self.load(process, "_session/read", id, provider_session_id, params);

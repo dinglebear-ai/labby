@@ -3551,6 +3551,14 @@ impl Core {
         }
     }
 
+    /// Whether the session's first chat shows no messages.
+    pub(super) fn is_blank(&self, uri: &str) -> bool {
+        let state = self.session_state(uri);
+        let chat = state.and_then(|state| state.default_chat);
+        chat.and_then(|chat| self.chat_state(&chat))
+            .is_some_and(|chat| chat.turns.is_empty())
+    }
+
     /// The agent has opened the session, so looking at it may as well.
     pub(super) fn opened(&mut self, uri: &str) {
         if let Some(entry) = self.sessions.get_mut(uri)

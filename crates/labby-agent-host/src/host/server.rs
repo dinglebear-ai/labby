@@ -2328,11 +2328,14 @@ async fn read_history<S, P, A, M>(
             match read {
                 Ok(()) => {
                     let core = inner.dispatcher.lock();
-                    let state = core.session_state(uri);
-                    let chat = state.and_then(|state| state.default_chat);
-                    chat.and_then(|chat| core.chat_state(&chat))
-                        .is_some_and(|chat| chat.turns.is_empty())
-                        .then(|| "the agent gave no earlier messages".to_owned())
+                    let unread = core.sessions.get(uri).is_some_and(|entry| entry.unread);
+                    let next = if unread {
+                        "; a new message in this chat opens it, which can bring them back"
+                    } else {
+                        ""
+                    };
+                    core.is_blank(uri)
+                        .then(|| format!("the agent gave no earlier messages{next}"))
                 }
                 Err(message) => Some(message),
             }
@@ -2362,7 +2365,7 @@ async fn read_history<S, P, A, M>(
 }
 
 /// Show the history of a session without its agent opening it. `false` when the
-/// adapter cannot do that.
+/// adapter cannot do that. One that tells of no messages has not been read.
 async fn replay<S, P, A, M>(
     inner: &Inner<S, P, A, M>,
     uri: &str,
@@ -2401,13 +2404,15 @@ where
     match &told {
         Ok(true) => {
             while !inner.mapper.caught_up(session).await {}
+            let empty = inner.dispatcher.lock().is_blank(uri);
             if let Some(entry) = inner.dispatcher.lock().sessions.get_mut(uri) {
-                entry.unread = false;
+                entry.unread = empty;
             }
             tracing::info!(
                 surface = "agent_host",
                 %session,
                 provider = record.provider.as_str(),
+                empty,
                 "read the history of a chat without opening it"
             );
         }

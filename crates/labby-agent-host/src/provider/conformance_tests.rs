@@ -1307,7 +1307,7 @@ async fn opening_a_chat_the_agent_does_not_open_shows_its_messages() {
             said("agent_message_chunk", "the sky"),
         ]},
     }});
-    let (spec, _) = mock_agent(dir.path(), &profile);
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
     let custom = BTreeMap::from([("helper".to_owned(), spec)]);
     let mut agent = connect_over(dir.path(), store, custom, "helper").await;
     open_chat(&mut agent).await;
@@ -1319,6 +1319,64 @@ async fn opening_a_chat_the_agent_does_not_open_shows_its_messages() {
         shown.contains("what is up") && shown.contains("the sky"),
         "{shown}"
     );
+    // Once: what was read stays.
+    agent.call("subscribe", json!({"channel": chat})).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let lines = recorded(&transcript);
+    let reads = lines.iter().filter(|line| line.contains("_session/read\""));
+    assert_eq!(reads.count(), 1);
+    agent.runtime.shutdown().await;
+}
+
+/// Codex can answer that a chat it has not opened yet has no messages. That is
+/// not taken for its history, and the first message brings what there is.
+#[tokio::test]
+async fn a_chat_that_reads_as_empty_is_not_taken_for_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let initialize = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+        "_meta": {"sessionRead": {"supported": true}}});
+    let said = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let profile = json!({"initialize": initialize, "on": {
+        "_session/read": {"result": {}},
+        "session/load": {"result": {}, "updates": [
+            said("user_message_chunk", "what is up"),
+            said("agent_message_chunk", "the sky"),
+        ]},
+    }});
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    agent.runtime.shutdown().await;
+    let id = rows(&store).await[0].id.clone();
+    let extras = crate::SessionExtras {
+        unopened: true,
+        ..crate::SessionExtras::default()
+    };
+    let store = store.with_sealer(Arc::new(FlakySealer(Arc::default())));
+    store.put_extras(&id, &extras).await.unwrap();
+
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let dispatcher = agent.dispatcher.clone();
+    let why = || {
+        let state = dispatcher.session_state(CustomAgent::SESSION).unwrap();
+        serde_json::to_string(&state.meta).unwrap()
+    };
+    eventually(|| why().contains("no earlier messages")).await;
+    assert!(is_unread(&agent.dispatcher), "{}", why());
+    let loads = || {
+        recorded(&transcript)
+            .iter()
+            .filter(|l| l.contains("\"session/load\""))
+            .count()
+    };
+    assert_eq!(loads(), 0);
+
+    let shown = one_turn(&mut agent).await;
+    assert!(shown.contains("what is up"), "{shown}");
+    assert!(!is_unread(&agent.dispatcher));
     agent.runtime.shutdown().await;
 }
 

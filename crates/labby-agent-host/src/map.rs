@@ -173,6 +173,9 @@ struct History {
     mapper: ChatMapper,
     chat: ChatState,
     title: Option<String>,
+    /// The agent only reads the chat. Without having opened it, it may not know
+    /// its messages and tell of none.
+    unopened: bool,
 }
 
 impl History {
@@ -181,6 +184,7 @@ impl History {
             mapper,
             chat: scratch_chat(),
             title: None,
+            unopened: false,
         }
     }
 
@@ -2000,6 +2004,7 @@ impl AcpMapper {
             mapper,
             chat,
             title,
+            unopened,
         } = history;
         self.with(session, |live| {
             let replaced = std::mem::take(&mut live.replaced_cursors);
@@ -2019,9 +2024,10 @@ impl AcpMapper {
         if !failed {
             // A load that failed partway shows no half-replayed history.
             let first = self.with(session, |live| !live.shown_before);
+            let untold = unopened && chat.turns.is_empty();
             self.load_turns(dispatcher, session, None, chat.turns);
             dispatcher.forget_use(&dispatcher.session_uri(session));
-            if first {
+            if first && !untold {
                 dispatcher.shows_all(&dispatcher.session_uri(session));
             }
             if let Some(title) = title {
@@ -3562,7 +3568,8 @@ impl AcpMapper {
         match event {
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
-                    let begun = History::new(ChatMapper::new(true));
+                    let mut begun = History::new(ChatMapper::new(true));
+                    begun.unopened = field(&params, "unopened") == &json!(true);
                     let cursors = std::mem::take(&mut live.cursors);
                     if live.root.history.replace(begun).is_none() {
                         live.replaced_cursors = cursors;

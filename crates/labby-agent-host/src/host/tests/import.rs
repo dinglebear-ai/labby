@@ -309,13 +309,10 @@ async fn an_archived_chat_is_read_where_it_is_and_a_message_takes_it_out() {
         calls.retain(|call| !call.starts_with("extras"));
         calls
     };
-    // Once: what was read stays.
-    for _ in 0..2 {
-        alice.call("subscribe", json!({"channel": chat})).await;
-        provider_saw(&provider, "read filed").await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(calls(), [start, "read filed"]);
-    }
+    alice.call("subscribe", json!({"channel": chat})).await;
+    provider_saw(&provider, "read filed").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(calls(), [start, "read filed"]);
     alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
     assert_eq!(
