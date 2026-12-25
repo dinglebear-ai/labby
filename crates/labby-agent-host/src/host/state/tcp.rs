@@ -121,6 +121,13 @@ fn open_failed(why: &str) -> RpcError {
     rpc_error(ahp_codes::TCP_CONNECTION_OPEN_FAILED, why)
 }
 
+/// The addresses of this machine among those a name resolved to.
+fn own_addresses(found: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    found
+        .filter(|address| address.ip().to_canonical().is_loopback())
+        .collect()
+}
+
 /// Connect to `host`, which must resolve to this machine.
 async fn open(host: &str, port: u16) -> Result<Destination, RpcError> {
     let failed = |error: &io::Error| {
@@ -133,13 +140,11 @@ async fn open(host: &str, port: u16) -> Result<Destination, RpcError> {
         );
         open_failed("the host could not open the connection")
     };
-    let found: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let found = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|error| failed(&error))?
-        .collect();
-    let own = |address: &SocketAddr| address.ip().to_canonical().is_loopback();
+        .map_err(|error| failed(&error))?;
     // `connect` gets the addresses that were checked, never the name.
-    let own: Vec<SocketAddr> = found.into_iter().filter(own).collect();
+    let own = own_addresses(found);
     if own.is_empty() {
         tracing::warn!(
             surface = "agent_host",
@@ -642,5 +647,69 @@ impl Core {
             _ => task.abort(),
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::Limits;
+    use crate::host::window::Incoming;
+
+    const URI: &str = "ahp-tcp:/t1";
+
+    #[test]
+    fn a_name_that_also_points_elsewhere_reaches_only_this_machine() {
+        let found = ["10.0.0.1:80", "127.0.0.1:80", "[::1]:80", "[fd00::1]:80"];
+        let own = own_addresses(found.iter().map(|address| address.parse().unwrap()));
+        assert_eq!(
+            own,
+            ["127.0.0.1:80", "[::1]:80"].map(|a| a.parse().unwrap())
+        );
+    }
+
+    /// A channel whose task takes nothing, and the messages waiting for it.
+    fn stuck(core: &mut Core) -> (ConnId, mpsc::UnboundedReceiver<Upload>) {
+        let (tx, _) = mpsc::channel(64);
+        let conn = core.add_conn(OwnerId::new("alice"), tx, Arc::default());
+        let (uploads, waiting) = mpsc::unbounded_channel();
+        let phase = Phase::Running(Running {
+            uploads,
+            unwritten: 0,
+            withheld: 0,
+            client_ended: false,
+            host_ended: false,
+        });
+        let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
+        let entry = core.conns.get_mut(&conn).unwrap();
+        let tunnel = Tunnel { id: 7, phase, task };
+        entry.tunnels.insert(URI.to_owned(), tunnel);
+        entry.incoming.insert(URI.to_owned(), Incoming::default());
+        (conn, waiting)
+    }
+
+    #[tokio::test]
+    async fn frames_are_released_only_while_the_destination_keeps_up() {
+        let mut core = Core::new(Limits::default(), Vec::new());
+        let (conn, _waiting) = stuck(&mut core);
+        let released = |core: &Core| core.conns[&conn].incoming[URI].released();
+        let send = |core: &mut Core, method: &str, params: Value| {
+            let text = notification(method, params.clone());
+            core.notified(conn, method, &params, &text);
+            size(&text)
+        };
+        let part = json!({"channel": URI, "data": "{"});
+        let first = send(&mut core, "channel/frame", part.clone());
+        assert_eq!(released(&core), first);
+        let rest = json!({"channel": URI, "final": true, "data": &data_message(URI, "SGk=")[1..]});
+        let last = send(&mut core, "channel/frame", rest);
+        assert_eq!(released(&core), first, "not written yet");
+        let more = send(&mut core, "channel/frame", part);
+        assert_eq!(released(&core), first, "the destination is behind");
+        // A task of an earlier channel with this URI says nothing of this one.
+        core.tcp_written(conn, URI, 6, last);
+        assert_eq!(released(&core), first);
+        core.tcp_written(conn, URI, 7, last);
+        assert_eq!(released(&core), first + last + more);
     }
 }

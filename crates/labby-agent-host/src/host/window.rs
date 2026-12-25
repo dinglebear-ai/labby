@@ -652,6 +652,11 @@ impl Incoming {
         Ok(Received::Joined(message))
     }
 
+    #[cfg(test)]
+    pub(super) const fn released(&self) -> u64 {
+        self.released
+    }
+
     /// The host is done with this much. Returns the total to tell the client,
     /// once that is a good part of the window.
     pub(super) fn release(&mut self, bytes: u64) -> Option<u64> {

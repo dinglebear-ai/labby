@@ -424,7 +424,7 @@ async fn stall(client: &mut Client, uri: &str) -> usize {
 }
 
 /// Like [`forwarded`], to a destination with small socket buffers.
-async fn narrow(client: &mut Client) -> TcpStream {
+async fn narrow(client: &mut Client, limits: (u64, u64)) -> TcpStream {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.set_recv_buffer_size(4096).unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -432,7 +432,7 @@ async fn narrow(client: &mut Client) -> TcpStream {
     let port = listener.local_addr().unwrap().port();
     create(client, T1, "127.0.0.1", port).await;
     let (stream, _) = listener.accept().await.unwrap();
-    subscribe(client, T1, ROOM).await;
+    subscribe(client, T1, limits).await;
     stream
 }
 
@@ -440,7 +440,7 @@ async fn narrow(client: &mut Client) -> TcpStream {
 async fn closing_after_both_ends_still_writes_what_was_accepted() {
     let (host, ..) = host(Limits::default());
     let mut alice = alice(&host).await;
-    let mut destination = narrow(&mut alice).await;
+    let mut destination = narrow(&mut alice, ROOM).await;
     destination.shutdown().await.unwrap();
     alice.wait(|m| m["method"] == "tcp/eof").await;
     let sent = stall(&mut alice, T1).await;
@@ -448,6 +448,35 @@ async fn closing_after_both_ends_still_writes_what_was_accepted() {
     notify(&alice, "unsubscribe", json!({"channel": T1})).await;
     alice.call("ping", json!({"channel": "ahp-root://"})).await;
     assert_eq!(rest(&mut destination).await.unwrap().len(), sent);
+}
+
+#[tokio::test]
+async fn closing_before_both_ends_are_known_drops_what_was_accepted() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = alice(&host).await;
+    let eof = json!({"channel": T1});
+    // Only the client's direction ended.
+    let mut destination = narrow(&mut alice, ROOM).await;
+    let snapshot = size(&raw(&mut alice).await.unwrap());
+    stall(&mut alice, T1).await;
+    notify(&alice, "tcp/eof", eof.clone()).await;
+    notify(&alice, "unsubscribe", eof.clone()).await;
+    assert!(rest(&mut destination).await.is_err(), "reset");
+    // Only the destination's did.
+    let mut destination = narrow(&mut alice, ROOM).await;
+    destination.shutdown().await.unwrap();
+    alice.wait(|m| m["method"] == "tcp/eof").await;
+    stall(&mut alice, T1).await;
+    notify(&alice, "unsubscribe", eof.clone()).await;
+    assert!(rest(&mut destination).await.is_err(), "reset");
+    // Both did, but the snapshot fills the client's window, so the
+    // destination's end is still waiting.
+    let mut destination = narrow(&mut alice, (snapshot, snapshot)).await;
+    destination.shutdown().await.unwrap();
+    stall(&mut alice, T1).await;
+    notify(&alice, "tcp/eof", eof.clone()).await;
+    notify(&alice, "unsubscribe", eof).await;
+    assert!(rest(&mut destination).await.is_err(), "reset");
 }
 
 #[tokio::test]
@@ -461,7 +490,7 @@ async fn a_destination_that_does_not_take_the_rest_in_time_is_aborted() {
         },
     );
     let mut alice = alice(&host).await;
-    let mut destination = narrow(&mut alice).await;
+    let mut destination = narrow(&mut alice, ROOM).await;
     destination.shutdown().await.unwrap();
     alice.wait(|m| m["method"] == "tcp/eof").await;
     stall(&mut alice, T1).await;
@@ -617,4 +646,23 @@ async fn an_owner_has_a_share_of_connections() {
     let answer = create(&mut alice, T1, "127.0.0.1", port).await;
     assert_eq!(answer["result"], json!({}), "{answer}");
     accept.abort();
+}
+
+#[tokio::test]
+async fn channels_that_were_reset_count_until_the_client_closes_them() {
+    let (host, ..) = host(Limits::default());
+    let most = crate::host::state::MOST_FORWARDS;
+    let mut alice = alice(&host).await;
+    let (_listener, port) = listener().await;
+    for at in 0..most {
+        let uri = format!("ahp-tcp:/{at}");
+        let answer = create(&mut alice, &uri, "127.0.0.1", port).await;
+        assert_eq!(answer["result"], json!({}), "{at}: {answer}");
+        notify(&alice, "tcp/reset", json!({"channel": uri})).await;
+    }
+    let answer = create(&mut alice, T1, "127.0.0.1", port).await;
+    assert_eq!(code(&answer), -32012, "{answer}");
+    notify(&alice, "unsubscribe", json!({"channel": "ahp-tcp:/0"})).await;
+    let answer = create(&mut alice, T1, "127.0.0.1", port).await;
+    assert_eq!(answer["result"], json!({}), "{answer}");
 }
