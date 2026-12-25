@@ -251,6 +251,13 @@ enabled servers that are on screen; a disabled server has no connection to
 restart. The note that capability totals are incomplete counts enabled servers
 only. `/` moves to the filter field.
 
+A server's page turns its last error into advice: check the credentials, the
+account permissions, the server's availability or, for any other failure, the
+connection settings. Only the cause counts. Addresses, file paths and the
+server's own name, command and arguments are left out, so a missing command
+named `srv-403` is not reported as denied access. **Technical diagnostics** shows
+the full message.
+
 ### Stdio Gateways
 
 Stdio upstreams run a configured command on the local host running `labby` when

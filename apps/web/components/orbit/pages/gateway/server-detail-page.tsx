@@ -646,7 +646,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     { label: 'protocolVersion', value: gateway.status.protocol_version ?? DETAIL_NO_DATA },
     {
       label: 'Health',
-      value: <div className="space-y-2"><span>{operationalStatus.label} · {gatewayRecoverySummary(operationalStatus)}</span>{operationalStatus.needsAttention ? <><Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>Review connection settings</Button><details className="text-left"><summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Technical diagnostics</summary><p className="mt-2 whitespace-pre-wrap break-words text-xs text-aurora-text-muted">{operationalStatus.reason}</p></details></> : null}</div>,
+      value: <div className="space-y-2"><span>{operationalStatus.label} · {gatewayRecoverySummary(operationalStatus, gateway)}</span>{operationalStatus.needsAttention ? <><Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>Review connection settings</Button><details className="text-left"><summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Technical diagnostics</summary><p className="mt-2 whitespace-pre-wrap break-words text-xs text-aurora-text-muted">{operationalStatus.reason}</p></details></> : null}</div>,
     },
     { label: 'origin', value: gateway.status.origin ?? 'server-managed' },
     {
@@ -754,7 +754,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           <OrbitBanner title="Server disabled.">This server is excluded from the active catalog. Clients should no longer see its tools, resources, or prompts until you re-enable it.</OrbitBanner>
         ) : null}
         {operationalStatus.kind === 'degraded' ? (
-          <OrbitBanner title={`${operationalStatus.label}.`} action={<OrbitButton onClick={() => setEditOpen(true)}>Review connection settings</OrbitButton>}>{gatewayRecoverySummary(operationalStatus)}</OrbitBanner>
+          <OrbitBanner title={`${operationalStatus.label}.`} action={<OrbitButton onClick={() => setEditOpen(true)}>Review connection settings</OrbitButton>}>{gatewayRecoverySummary(operationalStatus, gateway)}</OrbitBanner>
         ) : null}
         {gateway.warnings.length > 0 ? (
           <OrbitBanner title={`${gateway.warnings.length} warning${gateway.warnings.length === 1 ? '' : 's'}.`} action={<OrbitButton onClick={() => setActiveTab('warnings')}>Open warnings</OrbitButton>}>{gateway.warnings[0].message}</OrbitBanner>

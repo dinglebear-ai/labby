@@ -187,3 +187,35 @@ test('recovery summary goes by the cause, not by words or numbers in the address
   assert.match(summary('HTTP status client error (401 Unauthorized) for url (http://nas:403/mcp)'), /authentication failed/)
   assert.match(summary('a.'.repeat(50_000)), /^The server needs attention/)
 })
+
+test('recovery summary goes by the cause, not by the name, command or paths of the server', async () => {
+  const { gatewayRecoverySummary } = await import('./gateway-operational-state')
+  const summary = (last_error: string, server: { name?: string; config?: { command?: string; args?: string[] } } = {}) =>
+    gatewayRecoverySummary(describeGatewayOperationalState({ status: { connected: false, healthy: false, last_error } }), server)
+  const attention = /^The server needs attention/
+
+  for (const word of ['401', '403', 'timeout', 'forbidden', 'unauthorized']) {
+    const command = `/opt/srv-${word}/bin/${word}`
+    assert.match(summary(`resolve sandboxed stdio executable ${command}: No such file or directory (os error 2)`), attention)
+    assert.match(summary(`resolve sandboxed stdio executable /opt/my ${word} tools/run: No such file or directory (os error 2)`, { config: { command: `/opt/my ${word} tools/run` } }), attention)
+    for (const name of [word, `srv-${word}`, `${word}_srv`]) {
+      const server = { name, config: { command: name, args: ['-y', `@scope/${name}`] } }
+      assert.match(summary(`upstream ${name} stdio transport has no command`, server), attention)
+      assert.match(summary(`sandboxed stdio executable ${name} was not found on PATH`, server), attention)
+      assert.match(summary(`lazy upstream connect failed: npm error 404 '@scope/${name}' is not in this registry`, server), attention)
+      assert.match(summary(`upstream \`${name}\` connection is cooling down after failures`, server), attention)
+      // The cause still counts when the server is named after it.
+      assert.match(summary(`upstream ${name} replied HTTP 401 Unauthorized`, server), /authentication failed/)
+      assert.match(summary(`upstream \`${name}\` replied HTTP 403 Forbidden`, server), /access was denied/)
+      assert.match(summary(`upstream \`${name}\` relay connection timed out`, server), /did not respond in time/)
+      assert.match(summary('connection timeout', server), /did not respond in time/)
+    }
+  }
+  assert.match(summary('C:\\srv-403\\run.exe: The system cannot find the file specified'), attention)
+  assert.match(summary('httpx.ConnectTimeout'), /did not respond in time/)
+  assert.match(summary('POST /mcp: 403/Forbidden'), /access was denied/)
+  assert.match(summary('<title>Error</title><h1>Forbidden</h1>'), /access was denied/)
+  assert.match(summary('GET /mcp 401'), /authentication failed/)
+  assert.match(summary('odd', { name: ' ', config: { command: '403 (.*[', args: ['', '403 (.*['] } }), attention)
+  assert.match(summary('/'.repeat(100_000), { config: { args: ['403'.repeat(1_000)] } }), attention)
+})
