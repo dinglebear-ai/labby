@@ -1301,7 +1301,9 @@ impl Core {
             movable: None,
             interactivity: None,
             provider: None,
-            working_directories: None,
+            // Those it chose, if it chose some of its session's.
+            working_directories: Some(extras.chat_directories.clone())
+                .filter(|own| !own.is_empty()),
             changesets: None,
             background_work: None,
             canvases: None,

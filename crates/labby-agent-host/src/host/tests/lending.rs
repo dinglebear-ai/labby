@@ -549,3 +549,37 @@ async fn a_moved_chat_gets_what_the_clients_of_its_new_session_lend() {
     };
     eventually(fresh).await;
 }
+
+/// A hook or a command of a plugin is often a script that is run as
+/// a program.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_plugins_scripts_can_be_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let (host, ..) = host(Limits::default());
+    host.set_session_workspaces(root.path().to_path_buf());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, S1).await;
+    let files: Files = vec![
+        (
+            "virtual://c1/p",
+            json!({"entries": [{"name": "check.sh", "type": "file"}]}),
+        ),
+        (
+            "virtual://c1/p/check.sh",
+            json!({"data": "#!/bin/sh\nexit 0\n", "encoding": "utf-8"}),
+        ),
+    ];
+    alice.dispatch(S1, 1, brings("virtual://c1/p")).await;
+    let loaded = serve(&mut alice, &files).await;
+    assert_eq!(loaded["load"]["kind"], "loaded", "{loaded}");
+    let copies = std::fs::read_dir(root.path().join(".plugins")).unwrap();
+    let copy = copies.map(|copy| copy.unwrap().path()).next().unwrap();
+    let mode = std::fs::metadata(copy.join("check.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o100, 0o100, "{mode:o}");
+}

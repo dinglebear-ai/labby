@@ -102,8 +102,13 @@ def call_tools(session_id, text):
     while listing:
         handle(read())
     words = text.replace(",", " ").split()
-    for number, name in enumerate(word for word in words if word in tools.get(session_id, [])):
-        call = f"tool-{name}-{number}"
+    # The host puts whose tool it is behind the name.
+    def named(word):
+        return [tool for tool in tools.get(session_id, []) if word in (tool, tool.rpartition("-")[0])]
+
+    for number, word in enumerate(word for word in words if named(word)):
+        name = named(word)[0]
+        call = f"tool-{word}-{number}"
 
         def tell(update):
             send({"jsonrpc": "2.0", "method": "session/update",
@@ -111,9 +116,21 @@ def call_tools(session_id, text):
 
         tell({"sessionUpdate": "tool_call", "toolCallId": call, "title": name, "status": "pending",
               "_meta": {"claudeCode": {"toolName": f"mcp__client-tools__{name}"}}})
+        if profile.get("asks_first"):
+            # `impatient` calls without waiting for the answer.
+            send({"jsonrpc": "2.0", "id": f"ask-{call}", "method": "session/request_permission",
+                  "params": {"sessionId": session_id, "toolCall": {"toolCallId": call},
+                             "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                                         {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+            while not profile.get("impatient"):
+                message = read()
+                if message.get("id") == f"ask-{call}":
+                    break
+                handle(message)
+        about = {} if profile.get("unnamed_calls") else {"toolCallId": call}
         waits = ask_server(session_id, "tools/call", {
-            "name": name, "arguments": profile.get("tool_arguments", {}).get(name, {"n": number})},
-                           sessionId=session_id, toolCallId=call)
+            "name": name, "arguments": profile.get("tool_arguments", {}).get(word, {"n": number})},
+                           sessionId=session_id, **about)
         while True:
             message = read()
             if message.get("id") == waits and "method" not in message:

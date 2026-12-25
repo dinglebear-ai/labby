@@ -1016,26 +1016,48 @@ impl ChatMapper {
         actions
     }
 
-    /// The agent called a client's tool, in the tool call it reported as `id`, if
-    /// that is known and runs that client's tool. Returns the call's id and the
-    /// actions that have the client run it.
+    /// The agent called a client's tool, in the tool call it reported as `id`. A
+    /// call without an id is the one it reported for that tool and has not made
+    /// yet, if any: that one can run already, as approved. Returns the call's id
+    /// and the actions that have the client run it, or why it may not run.
     pub(super) fn client_call(
         &mut self,
         id: Option<&str>,
         lent: Lent,
         input: Option<String>,
         at: i64,
-    ) -> Option<(String, Vec<Value>)> {
-        let turn = self.turn.as_mut()?;
+    ) -> Result<(String, Vec<Value>), &'static str> {
+        let turn = self
+            .turn
+            .as_mut()
+            .ok_or("the turn was stopped before the tool could run")?;
         let turn_id = turn.id.clone();
-        let reported = id.and_then(|id| turn.calls.get(id));
-        let own = reported
-            .is_none_or(|call| call.client.as_ref() == Some(&lent.client_id) && !call.called);
-        let id = match id.filter(|_| own) {
-            Some(id) => id.to_owned(),
-            // A contributor cannot be added to a call that shows already.
-            None => format!("client-tool-{}", uuid::Uuid::new_v4()),
+        let is_for =
+            |call: &Call| call.client.as_ref() == Some(&lent.client_id) && call.name == lent.name;
+        let waits = |call: &Call| call.asked && !call.readied;
+        let reported = match id {
+            Some(id) => turn.calls.get(id),
+            None => {
+                let calls = turn.calls.values();
+                let open = calls.filter(|call| is_for(call) && !call.called && !call.finished);
+                // The one with this input, if the agent reported more.
+                open.min_by_key(|call| (waits(call), call.input != input, call.started_at))
+            }
         };
+        if reported.is_some_and(|call| call.client.is_some() && !is_for(call)) {
+            return Err("this tool call was reported for another tool, so it does not run");
+        }
+        if reported.is_some_and(waits) {
+            return Err("the person has not answered yet whether this tool may run");
+        }
+        let own = reported.is_none_or(|call| call.client.is_some() && !call.called);
+        let id = reported
+            .map(|call| call.id.clone())
+            .or(id.map(str::to_owned));
+        // A contributor cannot be added to a call that shows already.
+        let id = id
+            .filter(|_| own)
+            .unwrap_or_else(|| format!("client-tool-{}", uuid::Uuid::new_v4()));
         let mut actions = Vec::new();
         let known = turn.calls.contains_key(&id);
         let call = call_of(turn, &json!({"toolCallId": id}));
@@ -1053,7 +1075,7 @@ impl ChatMapper {
         if !call.readied && !call.finished {
             actions.push(tool_ready(&turn_id, call));
         }
-        Some((id, actions))
+        Ok((id, actions))
     }
 
     /// The chat has the final result of a client's tool.

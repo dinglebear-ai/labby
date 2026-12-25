@@ -780,3 +780,142 @@ async fn a_chat_shows_a_limited_number_of_artifacts() {
         .await;
     assert!(last.to_string().contains("19.txt"), "{last}");
 }
+
+/// The calls in the chat's last turn: id, status and the client that runs it.
+fn calls(agent: &CustomAgent) -> Vec<(String, String, String)> {
+    let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+    let parts = match (&state.active_turn, state.turns.last()) {
+        (Some(turn), _) => json!(turn.response_parts),
+        (None, Some(turn)) => json!(turn.response_parts),
+        (None, None) => json!([]),
+    };
+    let calls = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| &part["toolCall"]);
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    calls
+        .filter(|call| call.is_object())
+        .map(|call| {
+            (
+                text(&call["toolCallId"]),
+                text(&call["status"]),
+                text(&call["contributor"]["clientId"]),
+            )
+        })
+        .collect()
+}
+
+fn asks_first() -> Value {
+    let mut profile = uses_tools();
+    profile["asks_first"] = json!(true);
+    profile
+}
+
+fn approves(call: &str) -> Value {
+    json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": call,
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"})
+}
+
+/// The person approves a tool of the laptop, which leaves. The phone lends one
+/// of the same name.
+#[tokio::test]
+async fn an_approved_call_never_goes_to_another_clients_tool() {
+    let mut agent = start(asks_first(), json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    let phone = json!({"type": "session/activeClientSet", "activeClient": {"clientId": "phone",
+        "tools": [{"name": "look", "inputSchema": {"type": "object"}}]}});
+    let phone = serde_json::from_value(phone).unwrap();
+    agent.dispatcher.dispatch(SESSION, phone).unwrap();
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    eventually(|| shown(&agent).contains("pending-confirmation")).await;
+    let asked = calls(&agent);
+    assert_eq!(asked[0].2, "c1", "{asked:?}");
+    let left = json!({"type": "session/activeClientRemoved", "clientId": "c1"});
+    assert_eq!(agent.dispatch(SESSION, left).await, None);
+    assert_eq!(agent.dispatch(&chat, approves(&asked[0].0)).await, None);
+    eventually(|| {
+        let called = agent.sent("mcp/message").len();
+        called > 0 || calls(&agent).len() > 1 || calls(&agent)[0].1 == "completed"
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let now = calls(&agent);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0].2, "c1", "{now:?}");
+    // The agent hears that nobody has the tool, and the call ends.
+    ended_turns(&agent, 1).await;
+    assert_eq!(calls(&agent)[0].1, "completed");
+}
+
+/// ACP's `toolCallId` is optional in `mcp/message`. A client runs
+/// its tool as soon as the approved call runs, so there must not be a second.
+#[tokio::test]
+async fn an_approved_call_runs_once_when_the_agent_does_not_name_it() {
+    let mut profile = asks_first();
+    profile["unnamed_calls"] = json!(true);
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    eventually(|| shown(&agent).contains("pending-confirmation")).await;
+    let asked = calls(&agent);
+    assert_eq!(agent.dispatch(&chat, approves(&asked[0].0)).await, None);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let running = calls(&agent);
+    let running: Vec<_> = running.iter().filter(|call| call.1 == "running").collect();
+    assert_eq!(running.len(), 1, "{running:?}");
+}
+
+/// The question is open, and the agent calls the tool all the same.
+#[tokio::test]
+async fn a_call_waits_for_the_answer_to_its_question() {
+    let mut profile = asks_first();
+    profile["impatient"] = json!(true);
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(agent.dispatch(SESSION, looks()).await, None);
+    assert_eq!(agent.dispatch(&chat, says("t1", "look")).await, None);
+    eventually(|| !calls(&agent).is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let now = calls(&agent);
+    assert!(now.iter().all(|call| call.1 != "running"), "{now:?}");
+}
+
+/// The chat was taken out of a folder; its copy is not back in it.
+#[tokio::test]
+async fn a_forked_session_keeps_out_of_the_folders_its_chat_left() {
+    let mut profile = reopens();
+    profile["initialize"]["agentCapabilities"]["sessionCapabilities"]["fork"] = json!({});
+    profile["on"] = json!({"session/fork": {"result": {"sessionId": "s-9"}}});
+    let mut agent = start(profile, json!({})).await;
+    let chat = agent.chat.clone();
+    assert_eq!(
+        agent.dispatch(SESSION, folder("Set", "file:///var")).await,
+        None
+    );
+    eventually(|| agent.sent("session/load").len() == 1).await;
+    let own = json!({"type": "chat/workingDirectorySet", "directory": "file:///tmp"});
+    assert_eq!(agent.dispatch(&chat, own).await, None);
+    eventually(|| agent.sent("session/load").len() == 2).await;
+    assert_eq!(agent.dispatch(&chat, turn("t1", json!({}))).await, None);
+    ended_turns(&agent, 1).await;
+    let made = agent
+        .call(
+            "createSession",
+            json!({"channel": "ahp-session:/copy", "provider": "helper",
+                "_meta": {"acp": {"fork": {"session": SESSION}}}}),
+        )
+        .await;
+    assert!(made.get("error").is_none(), "{made}");
+    eventually(|| agent.sent("session/fork").len() == 1).await;
+    let fork = &agent.sent("session/fork")[0];
+    assert!(
+        fork["additionalDirectories"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{fork}"
+    );
+}

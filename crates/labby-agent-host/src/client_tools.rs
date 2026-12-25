@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use ahp_types::state::{SessionState, ToolCallState, ToolDefinition, ToolResultContent};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 /// The MCP server's name, which agents show and build a tool's name with.
 pub(crate) const SERVER: &str = "client-tools";
@@ -18,36 +19,40 @@ pub(crate) struct LentTool<'a> {
     pub(crate) tool: &'a ToolDefinition,
 }
 
-/// The tools of a session's active clients. A name that a client before had
-/// too gets a number: an MCP server has each once.
+/// The tools of a session's active clients. A name says whose tool it is, and
+/// stays so whoever comes and goes: agents keep what a person approved by name.
 pub(crate) fn lent(session: &SessionState) -> Vec<LentTool<'_>> {
     let mut taken = HashSet::new();
     let clients = session.active_clients.iter();
     clients
         .flat_map(|client| client.tools.iter().map(move |tool| (client, tool)))
-        .map(|(client, tool)| {
-            let plain = agent_name(&tool.name);
-            let mut name = plain.clone();
-            let mut number = 2;
-            while !taken.insert(name.clone()) {
-                name = format!("{plain}-{number}");
-                number += 1;
-            }
-            LentTool {
-                name,
-                client_id: &client.client_id,
-                tool,
-            }
+        .map(|(client, tool)| LentTool {
+            name: agent_name(&client.client_id, &tool.name),
+            client_id: &client.client_id,
+            tool,
         })
+        // An MCP server has each once, also when a client brings one twice.
+        .filter(|lent| taken.insert(lent.name.clone()))
         .collect()
 }
 
-/// A tool's name with only the characters that model APIs take.
-fn agent_name(name: &str) -> String {
+/// Longest start of a tool's own name in the agent's. With the hash and what
+/// agents put in front (`mcp__client-tools__`) it has the 64 characters that
+/// every model API takes.
+const MAX_PLAIN: usize = 36;
+
+/// The agent's name for a client's tool: its own, in the characters that model
+/// APIs take, and a hash that is this client's tool's alone.
+pub(crate) fn agent_name(client: &str, tool: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-    name.chars()
+    let named: String = tool
+        .chars()
+        .take(MAX_PLAIN)
         .map(|c| if plain(c) { c } else { '_' })
-        .collect()
+        .collect();
+    let whose = Sha256::digest(json!([client, tool]).to_string());
+    let whose: String = whose.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("{named}-{whose}")
 }
 
 /// The MCP tool of each, for `tools/list`.
@@ -164,15 +169,16 @@ mod tests {
             .iter()
             .map(|tool| (tool.client_id.to_owned(), tool.name.clone()))
             .collect();
-        let name = |client: &str, name: &str| (client.to_owned(), name.to_owned());
-        assert_eq!(
-            names,
-            [
-                name("a", "open_file"),
-                name("a", "open_file-2"),
-                name("b", "open_file-3")
-            ]
-        );
+        let name = |client: &str, tool: &str| (client.to_owned(), agent_name(client, tool));
+        let all = [
+            name("a", "open.file"),
+            name("a", "open_file"),
+            name("b", "open.file"),
+        ];
+        assert_eq!(names, all);
+        let distinct: HashSet<_> = all.iter().map(|(_, name)| name).collect();
+        assert_eq!(distinct.len(), 3);
+        assert!(distinct.iter().all(|name| name.starts_with("open_file-")));
         let described = descriptors(&state);
         assert_eq!(described[0]["inputSchema"], json!({"type": "object"}));
         assert_eq!(described[2]["inputSchema"]["properties"], json!({}));
@@ -219,5 +225,21 @@ mod tests {
         assert_eq!(failed["content"][0]["text"], "Tried");
         let denied = json!({"status": "cancelled", "reason": "result-denied"});
         assert_eq!(result(&state(denied)).unwrap()["isError"], true);
+    }
+
+    /// Claude's API takes names of up to 128 characters, OpenAI's of up to 64,
+    /// and one that is too long fails every turn of the session.
+    #[test]
+    fn no_name_is_longer_than_model_apis_take() {
+        let long = "x".repeat(200);
+        let other = format!("{long}y");
+        let state = session(json!([{"clientId": "a",
+            "tools": [{"name": long}, {"name": other}, {"name": "é".repeat(200)}, {"name": ""}]}]));
+        let names = lent(&state);
+        assert_eq!(names.len(), 4);
+        for lent in names {
+            let name = format!("mcp__{SERVER}__{}", lent.name);
+            assert!(name.len() <= 64, "{} characters", name.len());
+        }
     }
 }

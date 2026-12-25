@@ -1700,3 +1700,32 @@ async fn saved_files_do_not_crowd_out_what_an_agent_shows() {
     let last: Vec<String> = (42..50).map(|number| format!("{number}.md")).collect();
     assert_eq!(titles(&mut desk).await, last);
 }
+
+/// What an agent works on goes on showing while it saves other pages.
+#[tokio::test]
+async fn the_page_that_was_not_saved_for_longest_goes_first() {
+    let mut desk = Desk::new().await;
+    for name in 0..8 {
+        save(&desk, "run1", &format!("{name}.md"), "text/plain", "x");
+    }
+    save(&desk, "run2", "0.md", "text/plain", "y");
+    save(&desk, "run2", "8.md", "text/plain", "x");
+    let titles = shown(&mut desk).await.into_iter().map(|(title, _)| title);
+    let titles: Vec<String> = titles.collect();
+    assert_eq!(titles.len(), 8);
+    assert!(titles.contains(&"0.md".to_owned()), "{titles:?}");
+    assert!(!titles.contains(&"1.md".to_owned()), "{titles:?}");
+}
+
+#[tokio::test]
+async fn a_page_saved_over_with_something_else_is_over() {
+    let mut desk = Desk::new().await;
+    save(&desk, "run1", "report", "text/html", "one");
+    let page = shown(&mut desk).await[0].1.clone().unwrap();
+    save(&desk, "run2", "report", "application/json", "{}");
+    assert_eq!(
+        desk.code("resourceRead", json!({"uri": page})).await,
+        ahp::NOT_FOUND
+    );
+    assert_eq!(shown(&mut desk).await, [("report".to_owned(), None)]);
+}

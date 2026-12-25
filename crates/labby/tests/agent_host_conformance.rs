@@ -368,8 +368,7 @@ async fn a_browser_that_signs_out_loses_its_connection() {
     assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
 }
 
-/// What a hosted agent saves with Labby's Code Mode shows beside its own chat,
-/// whoever else runs the same code.
+/// What a hosted agent saves with Labby's Code Mode shows beside its own chat.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_an_agent_saves_shows_beside_its_chat() {
     const PUBLIC: &str = "http://127.0.0.1:7777";
@@ -460,7 +459,8 @@ async fn a_page_an_agent_saves_shows_beside_its_chat() {
         run(&agents[0], first).await?;
         let page = "async () => { await writeArtifact('b.md', '# two'); await writeArtifact('b.json', '{}'); for (const end = Date.now() + 1000; Date.now() < end;); return 1; }";
         let both = tokio::join!(run(&agents[0], page), run(&agents[1], page));
-        (both.0?, both.1?);
+        both.0?;
+        both.1?;
         let is = |title: &str, data: &str| (title.into(), data.into());
         let shown = titles(&one.chat).await?;
         let want = vec![is("a.html", "<p>one</p>"), is("b.md", "# two")];

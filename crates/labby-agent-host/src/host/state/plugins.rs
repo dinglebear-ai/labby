@@ -507,6 +507,16 @@ async fn make_folder(folder: &Path) -> Result<(), String> {
     builder.create(folder).await.map_err(unwritten)
 }
 
+/// AHP does not say which files are programs, and a plugin's hooks run some, so
+/// every copy can be run. Nobody else reaches them.
 async fn write_file(file: &Path, bytes: Vec<u8>) -> Result<(), String> {
-    tokio::fs::write(file, bytes).await.map_err(unwritten)
+    use tokio::io::AsyncWriteExt as _;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o700);
+    let mut file = options.open(file).await.map_err(unwritten)?;
+    file.write_all(&bytes).await.map_err(unwritten)?;
+    // A write to a tokio file can still be under way.
+    file.flush().await.map_err(unwritten)
 }

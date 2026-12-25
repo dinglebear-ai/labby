@@ -73,19 +73,26 @@ impl AcpMapper {
         let input = asked.get("arguments").map(Value::to_string);
         let id = text(params, "toolCallId");
         let started = self.with(session, |live| {
-            let lane = live.lane(child).filter(|_| !stopped)?;
-            let id = id.filter(|id| !lane.lent_calls.contains_key(*id));
+            let lane = live.lane(child).filter(|_| !stopped);
+            let lane = lane.ok_or("the turn was stopped before the tool could run")?;
+            // One that still runs keeps its id.
+            let new = id.filter(|id| lane.lent_calls.contains_key(*id));
+            let new = new.map(|_| format!("client-tool-{}", uuid::Uuid::new_v4()));
+            let id = new.as_deref().or(id);
             let (id, actions) = lane.mapper().client_call(id, lent, input, now_ms())?;
             lane.lent_calls.insert(id, request_id.clone());
-            Some(actions)
+            Ok::<_, &str>(actions)
         });
-        let Some(actions) = started else {
-            let why = "the turn was stopped before the tool could run";
-            let result = json!({"resultType": "complete", "isError": true,
+        let actions = match started {
+            Ok(actions) => actions,
+            Err(why) => {
+                tracing::info!(surface = "agent_host", %session, why, "an agent's call of a client's tool did not run");
+                let result = json!({"resultType": "complete", "isError": true,
                 "content": [{"type": "text", "text": why}]});
-            self.answer_tool(context, request_id, json!({"result": result}))
-                .await;
-            return;
+                self.answer_tool(context, request_id, json!({"result": result}))
+                    .await;
+                return;
+            }
         };
         tracing::info!(surface = "agent_host", %session, client, tool, "an agent called a client's tool");
         self.publish_in(dispatcher, session, child, actions);

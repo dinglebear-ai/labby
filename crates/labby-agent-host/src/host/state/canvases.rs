@@ -33,6 +33,8 @@ const MAX_TEXT: usize = 200;
 
 pub(super) struct CanvasEntry {
     pub(super) inc: u64,
+    /// When its latest version was shown; the lowest goes first.
+    version: u64,
     pub(super) owner: OwnerId,
     chat: String,
     file: ShownFile,
@@ -179,7 +181,13 @@ impl Dispatcher {
     /// Show an artifact in the chat of the agent that saved it with Code Mode,
     /// at `path` in the `folder` of its run, if it is one that a page can show.
     pub fn show_saved(&self, session: &SessionId, folder: &Path, path: &str, declared: &str) {
+        // Clients read an artifact with file requests, which need Unix.
+        if !cfg!(unix) {
+            return;
+        }
+        let uri = session_uri(session.as_str());
         let Some(content_type) = page_type(path, declared) else {
+            self.lock().saved_no_page(&uri, path);
             return;
         };
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -195,9 +203,7 @@ impl Dispatcher {
                 }),
             },
         };
-        let shown = self
-            .lock()
-            .show_canvas(&session_uri(session.as_str()), shown);
+        let shown = self.lock().show_canvas(&uri, shown);
         tracing::info!(
             surface = "agent_host",
             %session,
@@ -231,7 +237,9 @@ impl Core {
             state.title = Some(shown.title);
             state.status = shown.status;
             state.uri = Some(new_address());
+            let version = self.next_inc();
             if let Some(canvas) = self.canvases.get_mut(&uri) {
+                canvas.version = version;
                 canvas.file = shown.file;
             }
             self.change_canvas(&uri, &state);
@@ -240,21 +248,22 @@ impl Core {
         // What it only saved makes room first, and never for more of its kind
         // than its share.
         let mut listed = self.canvases_of(&chat);
-        let is_saved = |uri: &String| {
-            let canvas = self.canvases.get(uri);
+        let is_saved = |uri: &&String| {
+            let canvas = self.canvases.get(*uri);
             canvas.is_some_and(|canvas| canvas.file.saved.is_some())
         };
-        let saved = listed.iter().filter(|uri| is_saved(uri)).count();
+        let age = |uri: &&String| self.canvases.get(*uri).map(|canvas| canvas.version);
+        let saved = listed.iter().filter(is_saved).count();
         let old = if (shown.file.saved.is_some() && saved >= MAX_SAVED)
             || (listed.len() >= MAX_SHOWN && saved > 0)
         {
-            listed.iter().position(is_saved)
+            listed.iter().filter(is_saved).min_by_key(age).cloned()
         } else if listed.len() < MAX_SHOWN {
             None
         } else if shown.file.saved.is_some() {
             return Err("the chat shows as many as it can".to_owned());
         } else {
-            Some(0)
+            listed.iter().min_by_key(age).cloned()
         };
         let id = uuid::Uuid::new_v4().to_string();
         let uri = format!("{PREFIX}{id}");
@@ -263,6 +272,7 @@ impl Core {
             "uri": new_address()});
         let canvas = CanvasEntry {
             inc: self.next_inc(),
+            version: self.next_inc(),
             owner,
             chat: chat.clone(),
             file: shown.file,
@@ -272,12 +282,29 @@ impl Core {
         self.canvases.insert(uri.clone(), canvas);
         listed.push(uri);
         if let Some(old) = old {
-            self.drop_canvas(&listed.remove(old));
+            listed.retain(|uri| *uri != old);
+            self.drop_canvas(&old);
         }
         let listed: Vec<Value> = listed.iter().map(|uri| json!({"resource": uri})).collect();
         let news = json!({"type": "chat/canvasesChanged", "canvases": listed});
         self.commit_internal(&chat, action(news));
         Ok(())
+    }
+
+    /// An agent saved something at `path` that no page can show. The page that it
+    /// saved there before is over.
+    fn saved_no_page(&mut self, session: &str, path: &str) {
+        let entry = self.sessions.get(session);
+        let Some(chat) = entry.and_then(|entry| entry.state.default_chat.clone()) else {
+            return;
+        };
+        let before = self.canvases.values().find(|canvas| {
+            let saved = canvas.file.saved.as_ref();
+            canvas.chat == chat && saved.is_some_and(|saved| saved.path == path)
+        });
+        if let Some(address) = before.and_then(|canvas| canvas.state.uri.clone()) {
+            self.artifact_gone(&address);
+        }
     }
 
     fn change_canvas(&mut self, uri: &str, state: &CanvasState) {
@@ -342,6 +369,7 @@ impl Core {
     pub(super) fn seed_canvas_for_test(&mut self, uri: &str, owner: OwnerId, state: CanvasState) {
         let canvas = CanvasEntry {
             inc: self.next_inc(),
+            version: 0,
             owner,
             chat: String::new(),
             file: ShownFile {

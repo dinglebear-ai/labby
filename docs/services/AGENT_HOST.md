@@ -1064,15 +1064,19 @@ are refused. When the agent calls a tool, the chat shows a running call with the
 client as its `contributor`. That client answers with
 `chat/toolCallContentChanged` and `chat/toolCallComplete`, and the agent gets the
 result once nobody has to confirm it any more. A call of a client that leaves
-fails, and the turn goes on. Two clients' tools of the same name both stay: the
-later one gets a number in the name the agent sees. An agent that does not listen
+fails, and the turn goes on. The agent sees each tool's name cut to 36 characters,
+with a hash behind it that is this client's tool's alone, such as `look-1a2b3c4d`.
+So what a person approved for one client's tool never runs another's, and clients
+have to keep their `clientId`. A call the agent makes before the person answered
+its question is refused. An agent that does not listen
 for changes opens its session again before the next message.
 
 **Plugins.** `customizations` list a client's
 [Open Plugins](https://open-plugins.com/). The host reads each one from its client
 with `resourceList` and `resourceRead`, up to 512 files and folders and 16 MiB
 each, and keeps a private copy in `agent-host/workspaces/.plugins/` while an agent
-may use it. A client can bring 64, and has 20 seconds to hand over what it brings;
+may use it. Every file of the copy can be run, as AHP does not say which are
+programs. A client can bring 64, and has 20 seconds to hand over what it brings;
 the session's next message waits for that. A plugin's
 `load` says how that went, and `children` what is in it. An agent gets a change
 before its next message, by opening its session again.
@@ -1104,8 +1108,9 @@ with an origin of its own.
 What an agent saves with `writeArtifact` in Labby's Code Mode shows by itself, also
 when the run fails later, if it is something a page can show: HTML, Markdown, SVG,
 PNG, JPEG, GIF or WebP, by the file's name or else by its declared type. Saving to
-the same path again, in any run, shows the new version. A chat lists the newest 8 of these,
-and they make room for what the agent shows on purpose. Labby knows the
+the same path in a later run shows the new version; within one run Code Mode refuses
+it. A chat lists the 8 of these that were saved last, and they make room for what
+the agent shows on purpose. Labby knows the
 session by the token its agent called with, so nobody else's run shows there. The
 file stays in Labby's artifact store and goes when that prunes it. Files in the
 file stash, files that a tool returned, and those of a snippet that runs outside
@@ -1123,7 +1128,9 @@ names. An empty token takes it back. Without a sign-in that is `required`,
 `createSession` and `createChat` fail with `AuthRequired`, and a session that has
 to start sends its owner's clients `auth/required`. So does an agent that refuses
 the token it has, and that token is not used again. A new token reaches a running
-agent before its next message, by starting it again.
+agent before its next message, by starting it again. Labby takes the token out of
+what the agent says, its output and errors, unless it is shorter than 8 characters
+or the agent spreads it over several messages.
 
 Claude and Codex never ask this way. Neither provider lets another app get a
 token for its agent, so they use the [accounts](#accounts) in Labby.

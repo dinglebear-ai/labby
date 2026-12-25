@@ -22,7 +22,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::client_tools::{ClientTools, MESSAGE_METHOD, Taken};
-use super::redact::{redact_line, redact_value};
+use super::redact::{hide, redact_line, redact_value};
 use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
 use super::writers;
@@ -228,7 +228,8 @@ pub(super) struct AdapterProcess {
     client_tools: Arc<ClientTools>,
     /// No other process has it.
     pub(super) number: u64,
-    /// The sign-in it was given, which nothing it says to clients may show.
+    /// The sign-in it was given. It is taken out of what the agent says, where a
+    /// message has it whole; an agent can still spread it over several.
     secrets: Vec<String>,
 }
 
@@ -1271,6 +1272,7 @@ async fn read_stdout(
                 } else {
                     None
                 };
+                hide(&mut params, &process.secrets);
                 let target = {
                     let pending = lock(&process.pending);
                     let mut routing = lock(&process.routing);
@@ -1321,7 +1323,8 @@ async fn read_stdout(
                     }
                 }
             }
-            Incoming::Notification { method, params } => {
+            Incoming::Notification { method, mut params } => {
+                hide(&mut params, &process.secrets);
                 if method == v2::CANCEL_REQUEST_METHOD {
                     let id = params.get("requestId").unwrap_or(&Value::Null);
                     process.withdraw(id, &events).await;

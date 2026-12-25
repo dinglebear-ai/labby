@@ -33,6 +33,29 @@ fn without(text: &str, secrets: &[String]) -> String {
     })
 }
 
+/// Shortest secret that is taken out of what an agent shows; a shorter one
+/// would take out words.
+const MIN_SHOWN_SECRET: usize = 8;
+
+/// Take `secrets` out of what an agent shows, and change nothing else. `ids`
+/// stay, as messages go by them.
+pub(super) fn hide(value: &mut Value, secrets: &[String]) {
+    let mut long = secrets
+        .iter()
+        .filter(|secret| secret.len() >= MIN_SHOWN_SECRET);
+    match value {
+        Value::String(text) if long.any(|secret| text.contains(secret.as_str())) => {
+            *text = without(text, secrets);
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| hide(item, secrets)),
+        Value::Object(object) => object
+            .iter_mut()
+            .filter(|(key, _)| !key.ends_with("Id"))
+            .for_each(|(_, field)| hide(field, secrets)),
+        _ => {}
+    }
+}
+
 /// Redact one stderr line and cap its length. The flag says whether it was cut.
 pub(super) fn redact_line(line: &str, secrets: &[String]) -> (String, bool) {
     // A JSON diagnostic line is redacted field by field, by its key names.
@@ -187,6 +210,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn hides_a_sign_in_and_nothing_else() {
+        let secrets = ["made-up-token-1".to_owned(), "abc".to_owned()];
+        let mut said = serde_json::json!({"sessionId": "made-up-token-1", "update": {
+            "content": [{"text": "env: made-up-token-1, abc", "key": "kept"}]}});
+        hide(&mut said, &secrets);
+        assert_eq!(said["sessionId"], "made-up-token-1");
+        assert_eq!(said["update"]["content"][0]["key"], "kept");
+        assert_eq!(
+            said["update"]["content"][0]["text"],
+            "env: [redacted], [redacted]"
+        );
+        let mut word = serde_json::json!("abc");
+        hide(&mut word, &secrets);
+        assert_eq!(word, "abc");
+    }
 
     #[test]
     fn masks_secrets_endpoints_and_home_paths() {

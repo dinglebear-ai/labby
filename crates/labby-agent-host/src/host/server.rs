@@ -644,7 +644,7 @@ where
                         continue;
                     }
                 }
-                if let Some((request, asked)) = shows_artifact(&inner, &session, &event) {
+                if let Some((request, asked)) = shows_artifact(&event) {
                     // It looks at files, which must not hold up other agents.
                     tokio::spawn(async move {
                         let workspaces = inner.workspaces.get().map(PathBuf::as_path);
@@ -1227,6 +1227,7 @@ where
         }
         account = source.account;
         directories = source.directories;
+        extras.chat_directories = source.extras.chat_directories;
         if extras.approve_mcp_servers.is_none() {
             extras.approve_mcp_servers = source.extras.approve_mcp_servers;
             // An older Labby also kept names of the client's own servers.
@@ -2281,12 +2282,8 @@ fn outdated<S, P: ProviderRuntime, A, M>(
 }
 
 /// An agent's call of the host's own tool, which shows an artifact: the request
-/// and what it asks. A client's tool of the same name comes first.
-fn shows_artifact<S, P, A, M>(
-    inner: &Inner<S, P, A, M>,
-    session: &SessionId,
-    event: &ProviderEvent,
-) -> Option<(Value, Value)> {
+/// and what it asks. No client's tool has that name.
+fn shows_artifact(event: &ProviderEvent) -> Option<(Value, Value)> {
     let ProviderEvent::Request {
         request_id,
         method,
@@ -2300,9 +2297,7 @@ fn shows_artifact<S, P, A, M>(
     if method != crate::provider::MESSAGE_METHOD || asked["name"] != canvases::TOOL {
         return None;
     }
-    let state = inner.dispatcher.shown_session(session)?;
-    let mut lent = crate::client_tools::lent(&state).into_iter();
-    (!lent.any(|tool| tool.name == canvases::TOOL)).then(|| (request_id.clone(), asked.clone()))
+    Some((request_id.clone(), asked.clone()))
 }
 
 /// Copy the plugins that clients brought to the session, for its next agent.
@@ -2333,7 +2328,7 @@ where
     let mut tools = crate::client_tools::descriptors(&state);
     let count = tools.len();
     // Clients read an artifact with file requests, which need Unix.
-    if cfg!(unix) && tools.iter().all(|tool| tool["name"] != canvases::TOOL) {
+    if cfg!(unix) {
         tools.push(canvases::descriptor());
     }
     match inner.provider.set_client_tools(session, tools).await {
