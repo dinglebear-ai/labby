@@ -68,12 +68,14 @@ fn prune(tx: &Transaction<'_>, owner: &str, automation: &str) -> Result<()> {
 }
 
 /// What `read` makes of a row, or nothing when it cannot: one damaged row
-/// does not stop the other automations.
+/// does not stop the other automations. The row begins with its resource, and
+/// `next` says what its owner can do.
 fn readable<R, T>(
-    row: rusqlite::Result<R>,
+    row: rusqlite::Result<(String, R)>,
+    next: &str,
     read: impl FnOnce(R) -> serde_json::Result<T>,
 ) -> Option<Result<T>> {
-    let row = match row {
+    let (resource, row) = match row {
         Ok(row) => row,
         Err(error) => return Some(Err(error.into())),
     };
@@ -82,12 +84,59 @@ fn readable<R, T>(
             tracing::error!(
                 surface = "agent_host",
                 action = "automation.load",
+                %resource,
                 category = ?error.classify(),
-                "left out an automation or run that cannot be read"
+                next,
+                "left out an automation or run whose row in sessions.sqlite3 is damaged"
             );
         })
         .ok()
         .map(Ok)
+}
+
+pub(super) fn load(db: &Connection) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>)> {
+    let mut query = db.prepare("SELECT resource, record FROM agent_automations ORDER BY id")?;
+    let records = query
+        .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
+        .filter_map(|row| {
+            let next = "it does not run; create it again if it is still needed";
+            readable(row, next, |record| serde_json::from_str(&record))
+        })
+        .collect::<Result<_>>()?;
+    let mut query = db.prepare(
+        "SELECT resource, owner, request_id, state, event FROM agent_automation_runs
+         WHERE state IS NOT NULL ORDER BY id",
+    )?;
+    let runs = query
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                (
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get(4)?,
+                ),
+            ))
+        })?
+        .filter_map(|row| {
+            readable(
+                row,
+                "it does not start or go on; run its automation again if that is needed",
+                |(owner, request_id, state, event): (String, _, _, Option<String>)| {
+                    let event = event.map(|event| serde_json::from_str(&event));
+                    Ok(RunRecord {
+                        owner: OwnerId::new(owner),
+                        request_id,
+                        state: serde_json::from_str(&state)?,
+                        event: event.transpose()?,
+                        answered: None,
+                    })
+                },
+            )
+        })
+        .collect::<Result<_>>()?;
+    Ok((records, runs))
 }
 
 impl SqliteSessionStore {
@@ -108,44 +157,7 @@ impl SqliteSessionStore {
     /// Every automation, oldest first, and the runs kept for them, oldest
     /// first.
     pub(crate) async fn load_automations(&self) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>)> {
-        self.run(|db| {
-            let mut query = db.prepare("SELECT record FROM agent_automations ORDER BY id")?;
-            let records = query
-                .query_map([], |row| row.get::<_, String>(0))?
-                .filter_map(|record| readable(record, |record| serde_json::from_str(&record)))
-                .collect::<Result<_>>()?;
-            let mut query = db.prepare(
-                "SELECT owner, request_id, state, event FROM agent_automation_runs
-                 WHERE state IS NOT NULL ORDER BY id",
-            )?;
-            let runs = query
-                .query_map([], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get(3)?,
-                    ))
-                })?
-                .filter_map(|row| {
-                    readable(
-                        row,
-                        |(owner, request_id, state, event): (String, _, _, Option<String>)| {
-                            let event = event.map(|event| serde_json::from_str(&event));
-                            Ok(RunRecord {
-                                owner: OwnerId::new(owner),
-                                request_id,
-                                state: serde_json::from_str(&state)?,
-                                event: event.transpose()?,
-                                answered: None,
-                            })
-                        },
-                    )
-                })
-                .collect::<Result<_>>()?;
-            Ok((records, runs))
-        })
-        .await
+        self.run(load).await
     }
 
     pub(crate) async fn put_automation(&self, record: &AutomationRecord) -> Result<()> {

@@ -9,7 +9,7 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 
 use super::*;
 use crate::host::automations::{AutomationRecord, RunRecord};
-use crate::host::state::Core;
+use crate::host::state::{Conversation, Core};
 use crate::host::{OpenedWebhook, Receipt, SignedWebhook, Webhooks as _};
 use crate::store::TagSealer;
 
@@ -954,6 +954,163 @@ async fn a_conversation_whose_agent_cannot_come_back_starts_anew() {
     later.deliver(&to, &event("3", "x")).await;
     let entry = later.entry("alice", runs(3, "completed")).await;
     assert_ne!(entry["runs"][0]["primarySession"], first);
+}
+
+/// Its session can be there though Labby cannot read that now.
+#[tokio::test]
+async fn an_event_waits_while_the_sessions_cannot_be_read() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+
+    let unreadable = |on| {
+        rig.sessions
+            .3
+            .store(on, std::sync::atomic::Ordering::SeqCst)
+    };
+    unreadable(true);
+    let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
+    later.deliver(&to, &event("2", "x")).await;
+    later.host.tick_automations(Timestamp::now()).await;
+    later.entry("alice", runs(2, "pending")).await;
+    assert_eq!(later.starts(), 0);
+    unreadable(false);
+    later.host.tick_automations(Timestamp::now()).await;
+    let entry = later.entry("alice", runs(2, "completed")).await;
+    assert_eq!(entry["runs"][0]["primarySession"], session);
+}
+
+/// An event was judged by what no longer holds, so its sender tries again.
+#[tokio::test]
+async fn an_event_that_crosses_a_change_of_its_webhook_is_asked_for_again() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let old = rig.open("alice").await.unwrap();
+    // The change has its turn, and waits in the look-up of its owner.
+    let hold = || {
+        let lookups = Arc::new(tokio::sync::Semaphore::new(0));
+        *rig.gate.2.lock().unwrap() = Some(lookups.clone());
+        lookups
+    };
+    let release = async |lookups: Arc<tokio::sync::Semaphore>| {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        lookups.add_permits(100);
+    };
+
+    let lookups = hold();
+    let first = event("1", "x");
+    let (new, sent, ()) = tokio::join!(
+        rig.open("alice"),
+        rig.deliver(&old, &first),
+        release(lookups)
+    );
+    assert_eq!(sent, Receipt::Unavailable);
+    let new = new.unwrap();
+
+    let lookups = hold();
+    let mut triggers = hooked("go")["triggers"].clone();
+    triggers[0]["config"]["only"] = json!({"/from": ["you"]});
+    let change = json!({"type": "automation/updateRequested", "resource": A,
+        "changes": {"triggers": triggers}});
+    alice.dispatch(CATALOGUE, 2, change).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (sent, ()) = tokio::join!(rig.deliver(&new, &first), release(lookups));
+    assert_eq!(sent, Receipt::Unavailable);
+    assert_eq!(rig.deliver(&new, &first).await, Receipt::Ignored);
+    assert_eq!(rig.entries("alice").await[0]["runs"], json!([]));
+}
+
+/// A sender that is told its address is unknown may never try again.
+#[tokio::test]
+async fn a_key_that_cannot_be_read_does_not_make_its_webhook_unknown() {
+    // This store has nothing to open keys with.
+    let rig = rig().await;
+    assert_eq!(rig.host.knows("any").await, Err(Receipt::Unavailable));
+}
+
+/// A run can end while its message still waits behind a person's turn, which
+/// goes on.
+#[tokio::test]
+async fn a_run_that_ends_before_its_turn_leaves_the_turn_of_a_person() {
+    for taken_back in [false, true] {
+        let rig = hooks().await;
+        let mut alice = rig.client("alice").await;
+        create(&mut alice, 1, A, hooked("go")).await;
+        let to = rig.open("alice").await.unwrap();
+        rig.deliver(&to, &event("1", "x")).await;
+        let entry = rig.entry("alice", runs(1, "completed")).await;
+        let session = entry["runs"][0]["primarySession"].as_str().unwrap();
+        let state = alice.call("subscribe", json!({"channel": session})).await;
+        let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+        let chat = chat.as_str().unwrap().to_owned();
+        alice.call("subscribe", json!({"channel": chat})).await;
+        let turn = json!({"type": "chat/turnStarted", "turnId": "mine", "startedAt": "2026-01-01T00:00:00Z",
+            "message": {"text": "hold", "origin": {"kind": "user"}}});
+        alice.dispatch(&chat, 2, turn).await;
+        alice.wait(|m| action_of(m, "chat/turnStarted")).await;
+
+        let now = Timestamp::now();
+        let mut run = ended_run("w", now);
+        run.state.sessions = vec![session.to_owned()];
+        run.state.lifecycle = serde_json::from_value(
+            json!({"status": "running", "createdAt": now, "startedAt": now}),
+        )
+        .unwrap();
+        let message = json!({"text": "the event", "origin": {"kind": "automation"}});
+        let message = serde_json::from_value(message).unwrap();
+        {
+            let dispatcher = rig.host.dispatcher();
+            let mut core = dispatcher.lock();
+            core.add_run(run.clone(), None);
+            core.continue_run_session(&run, session, &message);
+        }
+        let state = alice.call("subscribe", json!({"channel": chat})).await;
+        let queued = &state["result"]["snapshot"]["state"]["queuedMessages"][0]["id"];
+        assert!(queued.is_string(), "{state}");
+        if taken_back {
+            let gone = json!({"type": "chat/pendingMessageRemoved", "kind": "queued",
+                "id": queued});
+            alice.dispatch(&chat, 3, gone).await;
+        } else {
+            let made = &run.state.resource;
+            alice.call("subscribe", json!({"channel": made})).await;
+            let cancel = json!({"type": "automationRun/cancelRequested"});
+            alice.dispatch(made, 3, cancel).await;
+        }
+        rig.entry("alice", runs(2, "cancelled")).await;
+        let state = alice.call("subscribe", json!({"channel": chat})).await;
+        let state = &state["result"]["snapshot"]["state"];
+        assert_eq!(state["activeTurn"]["id"], "mine", "{state}");
+        assert!(state["queuedMessages"][0].is_null(), "{state}");
+    }
+}
+
+/// Also when the one before it waits for something else, as for room.
+#[test]
+fn an_event_does_not_overtake_the_one_before_it() {
+    let (owner, now) = (OwnerId::new("alice"), Timestamp::now());
+    let definition = serde_json::from_value(hooked("go")).unwrap();
+    let record = AutomationRecord::create(owner, A.to_owned(), definition, now).unwrap();
+    let mut core = Core::new(Limits::default(), Vec::new());
+    core.start_automations(vec![record], Vec::new(), mpsc::unbounded_channel().0);
+    let [first, second, other] = ["x", "x", "y"].map(|conversation| {
+        let mut run = ended_run("w", now);
+        run.state.lifecycle =
+            serde_json::from_value(json!({"status": "pending", "createdAt": now})).unwrap();
+        let event = json!({"id": "1", "conversation": conversation, "read_only": true,
+            "body": {}});
+        run.event = Some(Arc::new(serde_json::from_value(event).unwrap()));
+        core.add_run(run.clone(), None);
+        run
+    });
+    assert_eq!(core.conversation_of(&first, "x"), Conversation::New);
+    assert_eq!(core.conversation_of(&second, "x"), Conversation::Busy);
+    assert_eq!(core.conversation_of(&other, "y"), Conversation::New);
 }
 
 fn ended_run(trigger: &str, at: Timestamp) -> RunRecord {

@@ -353,3 +353,13 @@ fn an_event_too_deep_to_store_is_refused() {
     assert!(matches!(nested(125), Verdict::Run(_)));
     assert!(matches!(nested(126), Verdict::Unreadable(_)));
 }
+
+/// Two triggers can be sent the same event, and each has its run.
+#[test]
+fn a_repeated_event_is_one_of_the_same_trigger() {
+    let Verdict::Run(event) = sent(&mentions(), &mention()) else {
+        unreachable!("it is asked for");
+    };
+    assert_eq!(event.request_id("w"), event.request_id("w"));
+    assert_ne!(event.request_id("w"), event.request_id("v"));
+}
