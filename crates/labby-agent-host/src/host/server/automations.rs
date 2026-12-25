@@ -9,15 +9,17 @@ use ahp_types::commands::{
 };
 use ahp_types::state::{
     AutomationCancelledRunLifecycle, AutomationCompletedRunLifecycle, AutomationDefinition,
-    AutomationFailedRunLifecycle, AutomationManualRunOrigin, AutomationPendingRunLifecycle,
-    AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState, AutomationRunningRunLifecycle,
-    AutomationTriggeredRunOrigin, ErrorInfo,
+    AutomationEventTrigger, AutomationFailedRunLifecycle, AutomationManualRunOrigin,
+    AutomationPendingRunLifecycle, AutomationRunLifecycle, AutomationRunOrigin, AutomationRunState,
+    AutomationRunningRunLifecycle, AutomationTriggeredRunOrigin, ErrorInfo,
 };
 use jiff::Timestamp;
 
 use super::*;
-use crate::host::automations::webhook::{self, WEBHOOK};
-use crate::host::automations::{Admission, AutomationRecord, OwnerGate, RunRecord, webhooks_of};
+use crate::host::automations::webhook::{self, Verdict, WEBHOOK};
+use crate::host::automations::{
+    Admission, Answered, AutomationRecord, OwnerGate, RunRecord, webhooks_of,
+};
 use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
 use crate::host::state::{Conversation, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
@@ -394,22 +396,31 @@ async fn claim<S, P, A, M>(
     Ok(())
 }
 
-/// Why the event of a run that waits is not to be answered any more: what the
-/// owner changed since holds for it too.
-fn withdrawn<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, run: &RunRecord) -> Option<&'static str> {
+/// What the owner asks now of an event that waited, or why it is not to be
+/// answered any more. `None` for a run that no event made.
+fn asked_now<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    run: &RunRecord,
+) -> Option<Result<(AutomationEventTrigger, webhook::Event), String>> {
     let event = run.event.as_ref()?;
     let id = &run.trigger()?.trigger_id;
-    let core = inner.dispatcher.lock();
-    let record = core.automation(&run.owner, &run.state.automation)?;
+    let record = inner
+        .dispatcher
+        .lock()
+        .automation(&run.owner, &run.state.automation)?;
+    let gone = |why: &str| Some(Err(format!("{why} after its event came")));
     if record.is_switched_off(Timestamp::now()) {
-        return Some("the automation was turned off after its event came");
+        return gone("the automation was turned off");
     }
-    match record.webhooks().find(|trigger| trigger.id == *id) {
-        None => Some("its webhook was removed after its event came"),
-        Some(trigger) if webhook::only_reads(trigger) && !event.read_only => {
-            Some("its webhook was limited to reading after its event came")
+    let Some(trigger) = record.webhooks().find(|trigger| trigger.id == *id) else {
+        return gone("its webhook was removed");
+    };
+    match webhook::read(trigger, event.id.clone(), event.body.clone()) {
+        Verdict::Run(event) => Some(Ok((trigger.clone(), *event))),
+        Verdict::Skip(why) | Verdict::Unreadable(why) => {
+            gone(&format!("its webhook was changed ({why})"))
         }
-        Some(_) => None,
+        Verdict::Forged => None,
     }
 }
 
@@ -426,11 +437,19 @@ async fn start<S, P, A, M>(
     M: Mapper<P>,
 {
     let triggered = run.trigger().is_some();
-    if let Some(why) = withdrawn(inner, &run) {
-        let end = RunEnd::Failed(error_info("webhookChanged", why));
-        drop(settle(inner, automations, &run.state.resource, end).await);
-        return;
-    }
+    let answered = match asked_now(inner, &run) {
+        None => None,
+        Some(Ok((trigger, mut event))) => {
+            let call = event.answered.take();
+            run.event = Some(Arc::new(event));
+            call.map(|call| Answered { trigger, call })
+        }
+        Some(Err(why)) => {
+            let end = RunEnd::Failed(error_info("webhookChanged", why));
+            drop(settle(inner, automations, &run.state.resource, end).await);
+            return;
+        }
+    };
     let has_room = |running: bool| {
         let starting = inner.starting.load(Ordering::SeqCst);
         running || inner.dispatcher.lock().has_room(starting, triggered)
@@ -536,7 +555,7 @@ async fn start<S, P, A, M>(
         |(session, _)| session,
     );
     let event = run.event.take();
-    run.answered = event.as_ref().and_then(|event| event.answered.clone());
+    run.answered = answered;
     if let AutomationRunLifecycle::Pending(pending) = &run.state.lifecycle {
         run.state.lifecycle = AutomationRunLifecycle::Running(AutomationRunningRunLifecycle {
             created_at: pending.created_at.clone(),
@@ -619,8 +638,8 @@ async fn settle<S, P, A, M>(
         return Ok(());
     };
     let answer = match &end {
-        RunEnd::Completed(_, answer) => answer.clone(),
-        _ => String::new(),
+        RunEnd::Completed(_, answer) => Some(answer.clone()),
+        _ => None,
     };
     let Some(run) = ended(&before, end) else {
         return Ok(());
@@ -642,8 +661,23 @@ async fn settle<S, P, A, M>(
     automations.waits_no_more(uri);
     log_ended(&run);
     inner.dispatcher.lock().set_run(&run);
-    if let Some(call) = before.answered.filter(|_| !answer.is_empty()) {
-        webhooks::call(automations, &run, "answered", call.with_answer(&answer));
+    if let Some((answered, answer)) = before.answered.zip(answer) {
+        let record = {
+            let core = inner.dispatcher.lock();
+            core.automation(&run.owner, &run.state.automation)
+        };
+        let holds = record.is_some_and(|record| {
+            !record.is_switched_off(Timestamp::now())
+                && record.webhooks().any(|now| *now == answered.trigger)
+        });
+        match answer {
+            Ok(answer) if holds => {
+                let call = answered.call.with_answer(&answer);
+                webhooks::call(automations, &run, "answered", call);
+            }
+            Ok(_) => webhooks::withheld(&run, "its webhook was changed while the agent worked"),
+            Err(why) => webhooks::withheld(&run, why),
+        }
     }
     Ok(())
 }

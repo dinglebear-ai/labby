@@ -2307,7 +2307,19 @@ impl Core {
                     || (source == Source::Client
                         && matches!(action, StateAction::ChatPendingMessageSet(set)
                             if set.kind != ahp_types::state::PendingMessageKind::Steering));
-                if consume {
+                // A person who stopped a turn of theirs did not stop the run
+                // whose message waits behind it.
+                let run_waits = matches!(
+                    action,
+                    StateAction::ChatTurnCancelled(_) | StateAction::ChatError(_)
+                ) && self.session_of(channel).is_some_and(|session| {
+                    self.default_chat(&session).as_deref() == Some(channel)
+                        && self.is_queued(&session)
+                });
+                if run_waits && let Some(chat) = self.chats.get_mut(channel) {
+                    chat.held = false;
+                }
+                if consume || run_waits {
                     self.consume_queued(channel);
                 }
                 self.sync_chat(channel);

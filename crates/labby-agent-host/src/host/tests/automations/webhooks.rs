@@ -424,6 +424,34 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     assert_eq!(rig.entries("alice").await.len(), 2);
 }
 
+/// The calls made once there are `count`, and none came right after.
+async fn made(rig: &Rig, count: usize) -> Vec<(String, String, Value)> {
+    for _ in 0..200 {
+        if rig.gate.1.lock().unwrap().len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    rig.gate.1.lock().unwrap().clone()
+}
+
+/// The first chat of a session, which `client` then follows, and its open turn.
+async fn turn_of(client: &mut Client, session: &Value) -> (String, Value) {
+    let state = client.call("subscribe", json!({"channel": session})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let chat = chat.as_str().unwrap().to_owned();
+    for _ in 0..200 {
+        let state = client.call("subscribe", json!({"channel": chat})).await;
+        let turn = &state["result"]["snapshot"]["state"]["activeTurn"]["id"];
+        if turn.is_string() {
+            return (chat, turn.clone());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    unreachable!("no turn began");
+}
+
 /// Neither an event nor an answer can choose the tool or whom it reaches.
 #[tokio::test]
 async fn labby_makes_the_calls_the_owner_wrote_once_for_each_event() {
@@ -448,19 +476,9 @@ async fn labby_makes_the_calls_the_owner_wrote_once_for_each_event() {
     rig.entry("alice", runs(1, "completed")).await;
     // It failed, and is made once all the same, also when the event is sent again.
     assert_eq!(rig.deliver(&to, &evil).await, Receipt::Accepted);
-    let made = async |count: usize| {
-        for _ in 0..200 {
-            if rig.gate.1.lock().unwrap().len() >= count {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        rig.gate.1.lock().unwrap().clone()
-    };
     let (alice_, post) = ("alice".to_owned(), "roam::chat_post".to_owned());
     assert_eq!(
-        made(2).await,
+        made(&rig, 2).await,
         [
             (
                 alice_.clone(),
@@ -486,25 +504,28 @@ async fn labby_makes_the_calls_the_owner_wrote_once_for_each_event() {
         let receipt = rig.deliver(&to, &event).await;
         assert!(matches!(receipt, Receipt::Unreadable(_)), "{receipt:?}");
     }
-    assert_eq!(made(2).await.len(), 2);
+    assert_eq!(made(&rig, 2).await.len(), 2);
 }
 
 /// What the owner changes holds for events that came before and still wait.
 #[tokio::test]
 async fn events_that_wait_follow_what_the_owner_changes() {
-    let mut writes = hooked("go");
-    writes["triggers"][0]["config"]["readOnly"] = json!(false);
-    let schedule = definition("go")["triggers"].clone();
-    for (changes, runs_on) in [
-        (json!({"enabled": false}), false),
-        (json!({"triggers": schedule}), false),
-        (json!({"triggers": hooked("go")["triggers"]}), false),
-        (json!({"title": "Renamed"}), true),
+    let with = |at: &str, value: Value| {
+        let mut triggers = hooked("say it")["triggers"].clone();
+        triggers[0]["config"][at] = value;
+        json!({"triggers": triggers})
+    };
+    let calls = json!({"answered": {"tool": "roam::chat_post",
+        "arguments": {"to": "new", "text": {"$answer": true}}}});
+    let limit = json!([{"kind": "afterRuns", "max": 1}]);
+    for (changes, why) in [
+        (json!({"enabled": false}), "turned off"),
+        (json!({"triggers": definition("go")["triggers"]}), "removed"),
+        (with("only", json!({"/from": ["you"]})), "`only`"),
+        (with("calls", calls), ""),
+        (with("readOnly", json!(true)), ""),
         // Its own limit is met by this very run.
-        (
-            json!({"disableConditions": [{"kind": "afterRuns", "max": 1}]}),
-            true,
-        ),
+        (json!({"disableConditions": limit}), ""),
     ] {
         let full = Limits {
             max_running_sessions: 0,
@@ -512,10 +533,11 @@ async fn events_that_wait_follow_what_the_owner_changes() {
         };
         let rig = rig_on(store(), full).await;
         let mut alice = rig.client("alice").await;
+        let mut definition = hooked("say it");
+        definition["triggers"] = with("readOnly", json!(false))["triggers"].clone();
         let limited = changes.get("disableConditions").is_some();
-        let mut definition = writes.clone();
         if limited {
-            definition["disableConditions"] = changes["disableConditions"].clone();
+            definition["disableConditions"] = limit.clone();
         }
         create(&mut alice, 1, A, definition).await;
         let to = rig.open("alice").await.unwrap();
@@ -525,14 +547,135 @@ async fn events_that_wait_follow_what_the_owner_changes() {
             update(&mut alice, 2, changes.clone()).await;
         }
         let later = rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default()).await;
-        let status = if runs_on { "completed" } else { "failed" };
+        let status = if why.is_empty() {
+            "completed"
+        } else {
+            "failed"
+        };
         let entry = later.entry("alice", runs(1, status)).await;
-        assert_eq!(later.starts(), usize::from(runs_on), "{changes}: {entry}");
-        if !runs_on {
-            let error = &entry["runs"][0]["lifecycle"]["error"];
+        assert_eq!(later.starts(), usize::from(why.is_empty()), "{entry}");
+        let error = &entry["runs"][0]["lifecycle"]["error"];
+        if !why.is_empty() {
             assert_eq!(error["errorType"], "webhookChanged", "{entry}");
+            let said = error["message"].as_str().unwrap();
+            assert!(said.contains(why), "{said}");
+        }
+        let reads: Vec<bool> = {
+            let sessions = later.sessions.0.lock().unwrap();
+            sessions.values().map(|session| session.read_only).collect()
+        };
+        let limited_to_reading = changes["triggers"][0]["config"]["readOnly"] == true;
+        // Without the setting it only reads too.
+        let asked = changes["triggers"][0]["config"]["calls"].is_object();
+        let expected = why.is_empty().then_some(limited_to_reading || asked);
+        assert_eq!(reads, Vec::from_iter(expected), "{changes}");
+        if asked {
+            let call = json!({"to": "new", "text": "it"});
+            let post = ("alice".to_owned(), "roam::chat_post".to_owned(), call);
+            assert_eq!(made(&later, 1).await, [post]);
         }
     }
+}
+
+/// An answer goes out only when nobody else wrote to the agent, and the webhook
+/// still says so.
+#[tokio::test]
+async fn an_answer_that_may_not_be_for_the_sender_is_not_sent() {
+    let steer = json!({"type": "chat/pendingMessageSet", "kind": "steering", "id": "s",
+        "message": {"text": "is it secret?", "origin": {"kind": "user"}}});
+    for (what, sent) in [
+        ("nothing", 1),
+        ("steer", 0),
+        ("off", 0),
+        ("calls", 0),
+        ("rename", 1),
+    ] {
+        let rig = hooks().await;
+        let mut alice = rig.client("alice").await;
+        let mut definition = hooked("hold");
+        let calls = json!({"answered": {"tool": "roam::chat_post",
+            "arguments": {"text": {"$answer": true}}}});
+        definition["triggers"][0]["config"]["calls"] = calls;
+        create(&mut alice, 1, A, definition).await;
+        let to = rig.open("alice").await.unwrap();
+        rig.deliver(&to, &event("1", "x")).await;
+        let entry = rig.entry("alice", runs(1, "running")).await;
+        let session = entry["runs"][0]["primarySession"].clone();
+        let (chat, turn) = turn_of(&mut alice, &session).await;
+        match what {
+            "steer" => {
+                alice.dispatch(&chat, 2, steer.clone()).await;
+                alice.wait(|m| action_of(m, "chat/pendingMessageSet")).await;
+            }
+            "off" => update(&mut alice, 2, json!({"enabled": false})).await,
+            "calls" => {
+                let triggers = hooked("hold")["triggers"].clone();
+                update(&mut alice, 2, json!({"triggers": triggers})).await;
+            }
+            "rename" => update(&mut alice, 2, json!({"title": "Renamed"})).await,
+            _ => {}
+        }
+        for action in [
+            json!({"type": "chat/responsePart", "turnId": turn,
+                "part": {"kind": "markdown", "id": "p", "content": "yes"}}),
+            json!({"type": "chat/turnComplete", "turnId": turn, "duration": 1}),
+        ] {
+            let action = serde_json::from_value(action).unwrap();
+            rig.host.dispatcher().dispatch(&chat, action).unwrap();
+        }
+        rig.entry("alice", runs(1, "completed")).await;
+        assert_eq!(made(&rig, sent).await.len(), sent, "{what}");
+    }
+}
+
+/// The run's message can come to wait behind a turn that a person just began.
+#[tokio::test]
+async fn a_turn_that_a_person_stops_lets_the_run_behind_it_go_on() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = alice.call("subscribe", json!({"channel": session})).await;
+    let chat = state["result"]["snapshot"]["state"]["defaultChat"].clone();
+    let chat = chat.as_str().unwrap().to_owned();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let turn = json!({"type": "chat/turnStarted", "turnId": "mine", "startedAt": "2026-01-01T00:00:00Z",
+        "message": {"text": "hold", "origin": {"kind": "user"}}});
+    alice.dispatch(&chat, 2, turn).await;
+    alice.wait(|m| action_of(m, "chat/turnStarted")).await;
+    let message = json!({"text": "the event", "origin": {"kind": "automation"}});
+    let message = serde_json::from_value(message).unwrap();
+    let run = ended_run("w", Timestamp::now());
+    let goes_on = rig
+        .host
+        .dispatcher()
+        .lock()
+        .continue_run_session(&run, &session, &message);
+    assert!(goes_on);
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "mine", "duration": 1});
+    alice.dispatch(&chat, 3, stop).await;
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let said = said(&mut alice, &json!(session)).await;
+    assert_eq!(said[1..], ["hold", "the event"]);
+}
+
+/// A sender that hangs up at any moment leaves no event without its run.
+#[tokio::test]
+async fn a_sender_that_hangs_up_loses_nothing() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    let event = event("1", "x");
+    let gone = tokio::time::timeout(Duration::ZERO, rig.deliver(&to, &event)).await;
+    assert!(gone.is_err());
+    rig.entry("alice", runs(1, "completed")).await;
 }
 
 #[tokio::test]

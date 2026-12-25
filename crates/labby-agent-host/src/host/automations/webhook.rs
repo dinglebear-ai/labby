@@ -143,7 +143,7 @@ fn marked<'a>(value: &'a Value, mark: &str) -> Option<&'a Value> {
 }
 
 /// `value` with what `put` gives for each part that it knows.
-fn filled(value: &Value, put: &impl Fn(&Value) -> Option<Value>) -> Value {
+fn filled(value: &Value, put: &mut impl FnMut(&Value) -> Option<Value>) -> Value {
     if let Some(new) = put(value) {
         return new;
     }
@@ -159,9 +159,9 @@ fn filled(value: &Value, put: &impl Fn(&Value) -> Option<Value>) -> Value {
 }
 
 impl Call {
-    fn fill(&self, put: &impl Fn(&Value) -> Option<Value>) -> Self {
+    fn fill(&self, mut put: impl FnMut(&Value) -> Option<Value>) -> Self {
         let arguments = self.arguments.iter();
-        let arguments = arguments.map(|(name, value)| (name.clone(), filled(value, put)));
+        let arguments = arguments.map(|(name, value)| (name.clone(), filled(value, &mut put)));
         Self {
             tool: self.tool.clone(),
             arguments: arguments.collect(),
@@ -171,23 +171,23 @@ impl Call {
     /// The call for `event`, or `None` when that lacks a field or has a long
     /// one there.
     fn about(&self, event: &Value) -> Option<Self> {
-        let missing = std::cell::Cell::new(false);
-        let call = self.fill(&|value| {
+        let mut missing = false;
+        let call = self.fill(|value| {
             let at = marked(value, EVENT_MARK)?.as_str()?;
             let field = event.pointer(at).filter(|field| match field {
                 Value::String(text) => text.len() <= MAX_ID,
                 Value::Number(_) => true,
                 _ => false,
             });
-            missing.set(missing.get() || field.is_none());
+            missing |= field.is_none();
             Some(field.cloned().unwrap_or_default())
         });
-        (!missing.get()).then_some(call)
+        (!missing).then_some(call)
     }
 
     /// The call with the agent's answer in it.
     pub(crate) fn with_answer(&self, answer: &str) -> Self {
-        self.fill(&|value| marked(value, ANSWER_MARK).map(|_| answer.into()))
+        self.fill(|value| marked(value, ANSWER_MARK).map(|_| answer.into()))
     }
 
     /// Refuse one that could never be made, and note the fields it names.
@@ -204,29 +204,27 @@ impl Call {
         if self.arguments.keys().any(|name| name.starts_with('$')) {
             return Err(UNKNOWN_MARK.to_owned());
         }
-        let wrong = std::cell::Cell::new(None);
-        let found = std::cell::RefCell::new(Vec::new());
-        self.fill(&|value| {
+        let mut wrong = None;
+        self.fill(|value| {
             if let Some(at) = marked(value, EVENT_MARK) {
                 match at.as_str() {
-                    Some(at) => found.borrow_mut().push(at.to_owned()),
-                    None => wrong.set(Some("`$event` takes a JSON pointer")),
+                    Some(at) => pointers.push(at.to_owned()),
+                    None => wrong = Some("`$event` takes a JSON pointer"),
                 }
             } else if let Some(on) = marked(value, ANSWER_MARK) {
                 if !answered {
-                    wrong.set(Some("`$answer` is only there for `answered`"));
+                    wrong = Some("`$answer` is only there for `answered`");
                 } else if *on != Value::Bool(true) {
-                    wrong.set(Some("`$answer` takes only true"));
+                    wrong = Some("`$answer` takes only true");
                 }
             } else if let Some(object) = value.as_object()
                 && object.keys().any(|key| key.starts_with('$'))
             {
-                wrong.set(Some(UNKNOWN_MARK));
+                wrong = Some(UNKNOWN_MARK);
             }
             None
         });
-        pointers.append(&mut found.into_inner());
-        wrong.get().map_or(Ok(()), |wrong| Err(wrong.to_owned()))
+        wrong.map_or(Ok(()), |wrong| Err(wrong.to_owned()))
     }
 }
 
@@ -240,9 +238,7 @@ const fn per_hour() -> usize {
 
 /// Whether a trigger's sessions only read.
 pub(crate) fn only_reads(trigger: &AutomationEventTrigger) -> bool {
-    let config = trigger.config.as_ref();
-    let read_only = config.and_then(|config| config.get("readOnly"));
-    trigger.r#type == WEBHOOK && read_only != Some(&Value::Bool(false))
+    Config::parse(trigger.config.as_ref()).is_ok_and(|config| config.read_only)
 }
 
 /// Refuse a trigger that could never run.
@@ -455,7 +451,9 @@ pub(crate) struct Event {
     /// What to call now, which is not stored: it is not made up for later.
     #[serde(skip)]
     pub(crate) received: Option<Call>,
-    /// What to call with the answer.
+    /// What to call with the answer. Not stored: [`read`] says it anew when the
+    /// run starts.
+    #[serde(skip)]
     pub(crate) answered: Option<Call>,
     pub(crate) body: Value,
 }
@@ -490,11 +488,16 @@ pub(crate) fn judge(
     let Some(id) = genuine else {
         return Verdict::Forged;
     };
-    let Ok(config) = Config::parse(config) else {
-        return Verdict::Unreadable("the trigger's config is not one this Labby can use");
-    };
-    let Ok(event) = serde_json::from_slice::<Value>(body) else {
+    let Ok(event) = serde_json::from_slice(body) else {
         return Verdict::Unreadable("the body is not JSON");
+    };
+    read(trigger, id, event)
+}
+
+/// What a trigger makes of a genuine event.
+pub(crate) fn read(trigger: &AutomationEventTrigger, id: String, event: Value) -> Verdict {
+    let Ok(config) = Config::parse(trigger.config.as_ref()) else {
+        return Verdict::Unreadable("the trigger's config is not one this Labby can use");
     };
     let has = |(at, values): (&String, &Vec<Value>)| {
         event

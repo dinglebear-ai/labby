@@ -122,7 +122,7 @@ impl OwnerGate for AdministratorGate {
             // An error's own text can hold what was sent.
             let failed = |error: ToolError| {
                 format!(
-                    "{}; check that the tool is there and that its upstream is connected for you",
+                    "{}; check that Code Mode is on, that the tool is there and that its upstream is connected for you",
                     error.kind()
                 )
             };
@@ -213,6 +213,10 @@ mod tests {
         for owner in ["owner-subject", STATIC_BEARER] {
             let answer = gate.admits(&OwnerId::new(owner)).await;
             assert!(matches!(answer, Admission::No(_)), "{owner}: {answer:?}");
+            // Nor does Labby call a tool for them.
+            let call = gate.call(&OwnerId::new(owner), "a::b", serde_json::Map::new());
+            let refused = call.await.unwrap_err();
+            assert!(refused.contains("only for a configured"), "{refused}");
         }
     }
 }

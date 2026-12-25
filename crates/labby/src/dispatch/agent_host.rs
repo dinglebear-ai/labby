@@ -490,7 +490,9 @@ pub async fn installation_host(
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime, scheduler, host.dispatcher(), Arc::new(host)))
+        let (connector, dispatcher) = (host.connector(), host.dispatcher());
+        let webhooks: Arc<dyn Webhooks> = Arc::new(host);
+        Ok((connector, tokens, runtime, scheduler, dispatcher, webhooks))
     })
     .await
     .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))

@@ -46,7 +46,7 @@ const V2_TO_V3_ROWS: &str = "
 
 /// Automations and their runs. A run whose `state` is gone is past the history
 /// limit; its row still answers for the client request that made it.
-const V4: &str = "
+pub(super) const V4: &str = "
     CREATE TABLE agent_automations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         owner TEXT NOT NULL,

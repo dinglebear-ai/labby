@@ -97,7 +97,14 @@ pub(crate) struct RunRecord {
     pub(crate) event: Option<Arc<webhook::Event>>,
     /// What to call with its answer. Not stored: a run that a restart cuts off
     /// has none.
-    pub(crate) answered: Option<webhook::Call>,
+    pub(crate) answered: Option<Answered>,
+}
+
+/// What a webhook's run calls with its answer, and the trigger that says so.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Answered {
+    pub(crate) trigger: AutomationEventTrigger,
+    pub(crate) call: webhook::Call,
 }
 
 impl RunRecord {

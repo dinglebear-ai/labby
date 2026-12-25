@@ -351,7 +351,7 @@ fn old_index(path: &Path, version: i64) {
         "CREATE TABLE agent_sessions (
             id TEXT PRIMARY KEY NOT NULL,
             owner TEXT NOT NULL,
-            provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
+            provider TEXT NOT NULL {check},
             account TEXT,
             provider_session_id TEXT,
             working_directories TEXT NOT NULL,
@@ -364,18 +364,29 @@ fn old_index(path: &Path, version: i64) {
          {extras}
          PRAGMA application_id = 1279346771;
          PRAGMA user_version = {version};",
-        extras = if version >= 2 {
-            "CREATE TABLE agent_session_extras (id TEXT PRIMARY KEY NOT NULL, sealed BLOB NOT NULL);"
+        check = if version < 3 {
+            "CHECK(provider IN ('claude','codex'))"
         } else {
             ""
         },
+        extras = [
+            "CREATE TABLE agent_session_extras (id TEXT PRIMARY KEY NOT NULL, sealed BLOB NOT NULL);",
+            schema::V4,
+            "INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
+                VALUES ('x', 'o', 'r', 1, NULL);",
+        ][..match version {
+            1 => 0,
+            2 => 1,
+            _ => 3,
+        }]
+            .concat(),
     ))
     .unwrap();
 }
 
 #[tokio::test]
 async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
-    for version in [1, 2] {
+    for version in [1, 2, 4] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.sqlite3");
         old_index(&path, version);
@@ -387,6 +398,7 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
             .unwrap();
         assert_eq!(old.provider, ProviderKind::Codex, "version {version}");
         assert_eq!(old.title.as_deref(), Some("Old"));
+        assert!(!old.read_only);
         let mut session = record("new", "owner-a", 0);
         session.provider = ProviderKind::from_name("happier").unwrap();
         store.put_session(&session).await.unwrap();

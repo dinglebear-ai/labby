@@ -136,7 +136,7 @@ code:
 | Idle stop | 30 minutes, checked every 5, or as often as a shorter idle stop | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
 | Automations | 100 for each owner, 50 triggers and 32 KiB each | the change is refused with the reason |
 | Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions. All owners share this half, so runs that wait for an answer can hold up others |
-| A webhook's request | 256 KiB, 10 seconds to arrive, 16 at once for all webhooks | 413, 408, or 429 with `Retry-After` |
+| A webhook's request | 256 KiB, 10 seconds to arrive, 16 at once for all webhooks and 4 for one | 413, 408, or 429 with `Retry-After` |
 | Runs of a webhook | `mostPerHour`, 30 unless set, at most 100; and 100 waiting or running for one automation | 429 with `Retry-After` |
 | Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
@@ -861,9 +861,11 @@ both. A sender that fixes the key itself cannot be used.
   deleted, archived, or failed and its agent is gone. Its agent stops after 5
   minutes with nothing to do, and the next event reattaches it. A session keeps
   the agent, folder and account it began with when the automation changes.
-- **Changes hold for events that wait.** Those of an automation that is turned
-  off, of a webhook that is removed, or of one that is limited to reading only
-  after they came, fail as `webhookChanged`. An event is stored as it came,
+- **Changes hold for events that wait.** Each is read again with the webhook's
+  `config` when its run starts. One that it no longer takes, or whose webhook was
+  removed or turned off, fails as `webhookChanged`. A new key does not drop events
+  that came before: if a key leaked, turn the automation off, open the webhook
+  again, and turn it on once the waiting runs have failed. An event is stored as it came,
   unsealed, until its run starts, and then stands in the session's history.
 - **Sessions only read.** Others can write what an event says, so a webhook's
   sessions, their forks and their chats get web search and Labby's
@@ -882,8 +884,11 @@ both. A sender that fixes the key itself cannot be used.
   arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
   number of the event, and `{"$answer": true}` for the answer. Neither can choose
   the tool or add an argument. A call is made once and never again, since a
-  repeat could post twice. One that fails, takes over 30 seconds or is cut off by
-  a restart is lost, and the log says which (`webhook.call`).
+  repeat could post twice, so one that fails, takes over 30 seconds or is cut off
+  by a restart is lost. No answer is sent when somebody wrote to the agent while
+  it worked, since it may be for them, when the webhook changed meanwhile, or when
+  the agent said nothing after its last tool call. The log says which
+  (`webhook.call`), but for a restart. Calls need Code Mode on.
 
 ## Contract
 

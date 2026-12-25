@@ -6,9 +6,11 @@
 
 use std::pin::Pin;
 
+use tracing::Instrument as _;
+
 use super::*;
 use crate::SecretValue;
-use crate::host::automations::webhook::{Call, Signed, Verdict, judge, new_key};
+use crate::host::automations::webhook::{Call, Signed, judge, new_key};
 use crate::store::Webhook;
 
 /// Most runs of one automation that are not over. More would only wait.
@@ -93,7 +95,24 @@ where
         signed: Signed<'a>,
         body: &'a [u8],
     ) -> Answer<'a, Receipt> {
-        Box::pin(receive(&self.inner, address, signed, body))
+        let inner = Arc::clone(&self.inner);
+        let (address, body) = (address.to_owned(), body.to_vec());
+        let [id, timestamp, signature] =
+            [signed.id, signed.timestamp, signed.signature].map(|part| part.map(str::to_owned));
+        // On its own: a sender that hangs up while its event is being stored
+        // would leave one that no run is made of.
+        let taking = tokio::spawn(
+            async move {
+                let signed = Signed {
+                    id: id.as_deref(),
+                    timestamp: timestamp.as_deref(),
+                    signature: signature.as_deref(),
+                };
+                receive(&inner, &address, signed, &body).await
+            }
+            .in_current_span(),
+        );
+        Box::pin(async { taking.await.unwrap_or(Receipt::Unavailable) })
     }
 
     fn open<'a>(
@@ -336,10 +355,24 @@ pub(super) fn call(automations: &Automations, run: &RunRecord, when: &'static st
                 when,
                 tool,
                 why,
-                "a webhook's tool failed and is not called again; the answer is in the run's session"
+                "a webhook's tool failed and is not called again; an answer it was to send is in the run's session"
             ),
         }
     });
+}
+
+/// Say why a run's answer is not sent.
+pub(super) fn withheld(run: &RunRecord, why: &str) {
+    tracing::warn!(
+        surface = "agent_host",
+        action = "webhook.call",
+        automation = last_part(&run.state.automation),
+        run = last_part(&run.state.resource),
+        session = run.state.primary_session.as_deref().map(last_part),
+        when = "answered",
+        why,
+        "a webhook's answer is not sent; it is in the run's session"
+    );
 }
 
 fn unavailable(automation: &str, error: &crate::AgentHostError) -> Receipt {

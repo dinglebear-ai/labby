@@ -275,12 +275,12 @@ mod tests {
             .await;
             sent.status().as_u16()
         };
+        let others: Vec<String> = (0..MOST).map(|n| n.to_string()).collect();
         let mut held: Vec<_> = (0..MOST_TO_ONE).filter_map(|_| places.take("a")).collect();
         assert_eq!((held.len(), ask("a").await), (MOST_TO_ONE, 429));
         assert_eq!(ask("b").await, 404, "another address has its own places");
         held.pop();
         assert_eq!(ask("a").await, 202);
-        let others: Vec<String> = (0..MOST).map(|n| n.to_string()).collect();
         held.extend(others.iter().map_while(|other| places.take(other)));
         assert_eq!((held.len(), ask("b").await), (MOST, 429));
         drop(held);

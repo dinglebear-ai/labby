@@ -25,8 +25,8 @@ use crate::host::dispatchable::AUTOMATIONS_URI;
 /// How a run's session ended its work.
 #[derive(Debug)]
 pub(in crate::host) enum RunEnd {
-    /// With what the agent said last.
-    Completed(Option<UsageInfo>, String),
+    /// With what the agent said last, or why that cannot be sent to anyone.
+    Completed(Option<UsageInfo>, Result<String, &'static str>),
     Failed(Box<ErrorInfo>),
     Cancelled,
 }
@@ -70,6 +70,9 @@ struct Waiting {
     run: String,
     /// The queued message that its turn starts with.
     message: String,
+    /// Somebody wrote to the agent while it worked, so what it says last may
+    /// be meant for them.
+    joined: bool,
 }
 
 #[derive(Default)]
@@ -676,6 +679,7 @@ impl Core {
         let waits = Waiting {
             run: run.state.resource.clone(),
             message: id.clone(),
+            joined: false,
         };
         self.automations.waiting.insert(uri.to_owned(), waits);
         if let Some(chat) = self.default_chat(uri) {
@@ -727,7 +731,7 @@ impl Core {
     }
 
     /// Whether the message of the run a session waits for has had no turn yet.
-    fn is_queued(&self, session: &str) -> bool {
+    pub(super) fn is_queued(&self, session: &str) -> bool {
         let waits = self.automations.waiting.get(session);
         let chat = self.default_chat(session);
         let chat = chat.and_then(|chat| self.chats.get(&chat));
@@ -764,13 +768,29 @@ impl Core {
             _ if self.default_chat(&session).as_deref() != Some(channel) => return,
             // The turn of a person who was faster.
             _ if self.is_queued(&session) => return,
+            StateAction::ChatPendingMessageSet(set)
+                if set.kind == ahp_types::state::PendingMessageKind::Steering =>
+            {
+                if let Some(waits) = self.automations.waiting.get_mut(&session) {
+                    waits.joined = true;
+                }
+                return;
+            }
             // Its prompt goes on in the next turn.
             StateAction::ChatTurnComplete(done) if is_steered(done.meta.as_ref()) => return,
             StateAction::ChatTurnComplete(_) => {
                 let turns = self.chats.get(channel).map(|chat| &chat.state.turns);
                 let turn = turns.and_then(|turns| turns.last());
                 let usage = turn.and_then(|turn| turn.usage.clone());
-                RunEnd::Completed(usage, turn.map(answer_of).unwrap_or_default())
+                let waits = self.automations.waiting.get(&session);
+                let answer = match turn.map(answer_of) {
+                    _ if waits.is_some_and(|waits| waits.joined) => Err(
+                        "somebody wrote to the agent while it worked, so its answer may be for them",
+                    ),
+                    Some(answer) if !answer.is_empty() => Ok(answer),
+                    _ => Err("the agent said nothing after its last tool call"),
+                };
+                RunEnd::Completed(usage, answer)
             }
             StateAction::ChatTurnCancelled(_) => RunEnd::Cancelled,
             StateAction::ChatError(failed) => RunEnd::Failed(Box::new(failed.part.error.clone())),
