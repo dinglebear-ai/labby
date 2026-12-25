@@ -9,6 +9,8 @@ export interface AgentAccount {
   provider: AgentProvider
   label: string
   is_default: boolean
+  /** It is the login the server's machine already has, not one of its own. */
+  machine_login?: boolean
   created_at: string
   /** The Labby it belongs to, when it is borrowed. */
   borrowed?: { labby: string; name: string; withdrawn: boolean }
@@ -70,6 +72,7 @@ export interface AgentAccountUsage {
 export type NewAgentAccount =
   | { provider: 'claude'; label: string; token: string }
   | { provider: 'codex'; label: string }
+  | { provider: AgentProvider; label: string; machine_login: true }
 
 export class AgentAccountsApiError extends Error implements ServiceActionError {
   status: number

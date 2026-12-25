@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::pools::Elsewhere;
-use super::{Accounts, Pool, UsageWindow, codex, pools, store};
+use super::{Accounts, Pool, UsageWindow, codex, machine, pools, store};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
 /// How long a join code can be used.
@@ -249,6 +249,11 @@ impl Accounts {
         let (owner, id) = (owner.clone(), id.clone());
         self.blocking(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if shared && machine::is(&id) {
+                return Err(AgentHostError::InvalidRequest(
+                    "this is the machine's own login, which stays on it; to share an account, add one with a login of its own".into(),
+                ));
+            }
             let (label, borrowed) = match pools::owned(&tx, &owner, &id) {
                 Ok(pool) => (pool.label, pool.borrowed_from),
                 Err(AgentHostError::NotFound(_)) => {
@@ -728,7 +733,12 @@ impl Accounts {
 }
 
 impl From<Pool> for SharedPool {
-    fn from(pool: Pool) -> Self {
+    fn from(mut pool: Pool) -> Self {
+        // A login of this machine stays here, in a shared pool too.
+        pool.accounts.retain(|id| !machine::is(id));
+        if pool.active.as_ref().is_some_and(machine::is) {
+            pool.active = pool.accounts.first().cloned();
+        }
         Self {
             id: pool.id,
             provider: pool.provider,

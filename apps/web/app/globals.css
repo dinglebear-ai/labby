@@ -120,6 +120,12 @@
   --aurora-protocol: #ff9645;
   --aurora-protocol-strong: #ffb066;
 
+  /* Kinds of token in the usage chart, told apart by a color-blind reader on
+     panel-medium in this order. */
+  --usage-input: #c96a1c;
+  --usage-cached: #1f93c8;
+  --usage-output: #c46b88;
+
   /* Tertiary accent — orange for async / heavy jobs (Axon operation tone). */
   --axon-orange: #ff9645;
   --axon-orange-strong: #ffb474;
@@ -334,6 +340,9 @@
   --aurora-accent-pink-deep: #9c3560;
   --aurora-protocol: #a8540e;
   --aurora-protocol-strong: #934908;
+  --usage-input: #c25f10;
+  --usage-cached: #0288d1;
+  --usage-output: #b84372;
   --axon-orange: #e0731a;
   --axon-orange-strong: #c25f10;
   --axon-orange-deep: #a8540e;

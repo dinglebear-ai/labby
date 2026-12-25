@@ -1531,10 +1531,11 @@ Commands:
   list     List your accounts, defaults first. Tokens are never shown
   add      Add a Claude or Codex account by signing in to it in your browser
   login    Sign in again to an account you have, such as after its login expired
-  remove   Remove an account with its stored token or Codex login
+  remove   Remove an account with its stored token or Codex login. The machine's own login stays signed in
   default  Use an account for its provider's sessions that name none
   check    Check whether a session can start under an account
   usage    Show how much of its plan an account has used and when each limit resets
+  tokens   Show who used how many tokens in agent chats, by model, account, chat and more
   pool     Group accounts of one provider, and pick the one new sessions run under
   relay    Use the accounts of one Labby on your other machines
 
@@ -1616,6 +1617,8 @@ Add a Claude or Codex account by signing in to it in your browser.
 
 Prints a link to open on any device. Claude's page ends with a code to paste here; Codex shows a one-time code to type on its page. The server runs the agent program's own login (`claude setup-token`, `codex login`), so that program must be installed there.
 
+With `--machine-login` there is no sign-in: the account is the login the server's machine already has.
+
 Accounts belong to whoever is signed in, so use the same sign-in here (`labby auth login`) as in the client that starts the sessions.
 
 Usage: labby auth account add [OPTIONS] <PROVIDER> <LABEL>
@@ -1641,6 +1644,9 @@ Options:
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --machine-login
+          Use the login the server's machine already has (`~/.claude`, `~/.codex`) instead of a new one. Its config.toml must name you under `[agent_host]` `machine_login_owners`
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -1715,7 +1721,7 @@ Options:
 ## `labby auth account remove`
 
 ```text
-Remove an account with its stored token or Codex login
+Remove an account with its stored token or Codex login. The machine's own login stays signed in
 
 Usage: labby auth account remove [OPTIONS] <ACCOUNT>
 
@@ -1864,7 +1870,7 @@ Options:
 ```text
 Show how much of its plan an account has used and when each limit resets.
 
-Codex is asked now. Claude reports its limits only while a chat runs, so for Claude these are the last ones reported.
+Codex is asked now, but not on the machine's own login. Claude reports its limits only while a chat runs, so for Claude these are the last ones reported.
 
 Usage: labby auth account usage [OPTIONS] <ACCOUNT>
 
@@ -1898,6 +1904,70 @@ Options:
 
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account tokens`
+
+```text
+Show who used how many tokens in agent chats, by model, account, chat and more.
+
+Counts are what the agents report. A turn whose agent did not say is listed as unknown and not as zero.
+
+Usage: labby auth account tokens [OPTIONS]
+
+Options:
+      --by <BY>
+          What to split the tokens by
+
+          [default: model]
+          [possible values: person, machine, account, pool, agent, model, chat]
+
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --since <TIME>
+          Count turns that started since this time or day, such as 2026-12-25; the last 7 days when left out
+
+      --until <TIME>
+          Count turns that started before this time or day; now when left out
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --everyone
+          Show everyone's use, not only yours. Needs an administrator
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --only <WHAT=VALUE>
+          Count only turns with this value, such as agent=codex or account=work; "none" is a turn without one. Repeat for more
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --limit <LIMIT>
+          How many lines to list, the largest first
+
+          [default: 50]
 
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination

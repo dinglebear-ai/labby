@@ -21,18 +21,23 @@ pub(super) async fn elevate(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
+    elevate_request(&state, &mut request).await;
+    next.run(request).await
+}
+
+/// Add `lab:admin` to the caller of REQUEST if they hold it durably.
+pub(in crate::api) async fn elevate_request(state: &AppState, request: &mut Request<Body>) {
     let needs_check = request
         .extensions()
         .get::<AuthContext>()
         .is_some_and(|auth| auth.via_session && !auth.scopes.iter().any(|s| s == ADMIN_SCOPE));
     if needs_check
         && let Some(identity) = request.extensions().get::<VerifiedIdentity>().cloned()
-        && holds_platform_manage(&state, identity).await
+        && holds_platform_manage(state, identity).await
         && let Some(auth) = request.extensions_mut().get_mut::<AuthContext>()
     {
         auth.scopes.push(ADMIN_SCOPE.to_owned());
     }
-    next.run(request).await
 }
 
 async fn holds_platform_manage(state: &AppState, identity: VerifiedIdentity) -> bool {

@@ -8,6 +8,7 @@ use tokio::net::{TcpListener, TcpStream};
 use super::*;
 use crate::host::state::Waits;
 use crate::host::window::size;
+use crate::test_log::TestLog;
 
 const T1: &str = "ahp-tcp:/t1";
 const ROOM: (u64, u64) = (256 << 10, 16 << 10);
@@ -244,6 +245,58 @@ async fn only_this_machine_can_be_reached() {
         assert_eq!(answer["result"], json!({}), "{host}: {answer}");
         listener.accept().await.unwrap();
         notify(&alice, "unsubscribe", json!({"channel": T1})).await;
+    }
+}
+
+/// Who looks after Labby can see who reached which port, and nothing of what
+/// went through or of the sign-in behind the person's key.
+#[tokio::test]
+async fn the_log_names_the_person_and_port_of_each_forward() {
+    let log = TestLog::start();
+    let (host, ..) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice@example.com");
+    alice.conn = host.connector()(OwnerId::new("alice@example.com"), Some("key-7".into()));
+    alice.initialize("c1").await;
+    let mut destination = forwarded(&mut alice, T1, ROOM).await;
+    let port = destination.local_addr().unwrap().port();
+    let who = "actor_key=\"key-7\"";
+    log.line(&[
+        "INFO",
+        "tcp.open",
+        who,
+        "connection=",
+        &format!("port={port}"),
+    ]);
+    data(&alice, T1, b"secret").await;
+    destination.read_exact(&mut [0; 6]).await.unwrap();
+
+    let (gone, port) = listener().await;
+    drop(gone);
+    let of_port = format!("port={port} ");
+    create(&mut alice, "ahp-tcp:/t2", "127.0.0.1", port).await;
+    log.line(&["WARN", "tcp.open", who, &of_port, "nothing listens on port"]);
+    create(&mut alice, "ahp-tcp:/t2", "10.0.0.1", port).await;
+    log.line(&[
+        "WARN",
+        "tcp.open",
+        who,
+        &of_port,
+        "only ports of its own machine",
+    ]);
+    create(&mut alice, T1, "127.0.0.1", port).await;
+    log.line(&["WARN", "tcp.open", who, &of_port, "already in use"]);
+    create(&mut alice, "ahp-tcp:/t2", "no.such.host.invalid", port).await;
+    log.line(&[
+        "WARN",
+        "tcp.open",
+        who,
+        &of_port,
+        "could not be looked up: ",
+    ]);
+
+    let text = log.text();
+    for private in ["secret", &STANDARD.encode("secret"), "alice@example.com"] {
+        assert!(!text.contains(private), "{private} is in the log:\n{text}");
     }
 }
 

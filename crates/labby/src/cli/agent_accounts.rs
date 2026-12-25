@@ -24,6 +24,7 @@ use crate::output::OutputFormat;
 
 mod pools;
 mod relay;
+mod tokens;
 
 /// Largest token read from standard input, above the largest the daemon takes.
 const MAX_TOKEN_INPUT_BYTES: u64 = 16 * 1024;
@@ -53,12 +54,16 @@ pub enum AccountCommand {
     /// runs the agent program's own login (`claude setup-token`, `codex
     /// login`), so that program must be installed there.
     ///
+    /// With `--machine-login` there is no sign-in: the account is the login the
+    /// server's machine already has.
+    ///
     /// Accounts belong to whoever is signed in, so use the same sign-in here
     /// (`labby auth login`) as in the client that starts the sessions.
     Add(AddArgs),
     /// Sign in again to an account you have, such as after its login expired.
     Login(AccountRef),
-    /// Remove an account with its stored token or Codex login.
+    /// Remove an account with its stored token or Codex login. The machine's own
+    /// login stays signed in.
     Remove(RemoveArgs),
     /// Use an account for its provider's sessions that name none.
     Default(AccountRef),
@@ -66,9 +71,14 @@ pub enum AccountCommand {
     Check(AccountRef),
     /// Show how much of its plan an account has used and when each limit resets.
     ///
-    /// Codex is asked now. Claude reports its limits only while a chat runs,
+    /// Codex is asked now, but not on the machine's own login. Claude reports its limits only while a chat runs,
     /// so for Claude these are the last ones reported.
     Usage(AccountRef),
+    /// Show who used how many tokens in agent chats, by model, account, chat and more.
+    ///
+    /// Counts are what the agents report. A turn whose agent did not say is
+    /// listed as unknown and not as zero.
+    Tokens(tokens::TokensArgs),
     /// Group accounts of one provider, and pick the one new sessions run under.
     Pool(pools::PoolArgs),
     /// Use the accounts of one Labby on your other machines.
@@ -102,6 +112,11 @@ pub struct AddArgs {
     /// piped to standard input. Codex: prints the command to run on the server.
     #[arg(long)]
     pub no_browser: bool,
+    /// Use the login the server's machine already has (`~/.claude`,
+    /// `~/.codex`) instead of a new one. Its config.toml must name you under
+    /// `[agent_host]` `machine_login_owners`.
+    #[arg(long, conflicts_with = "no_browser")]
+    pub machine_login: bool,
 }
 
 #[derive(Debug, Args)]
@@ -130,6 +145,9 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         .await?
         .ok_or_else(daemon_unavailable)?
         .with_dispatch_timeout(CALL_LIMIT);
+    if let AccountCommand::Tokens(args) = args.command {
+        return tokens::run(args, live, format).await;
+    }
     // Asked before any prompt, so nobody types a token for a server that
     // would refuse it.
     let accounts = list_accounts(&live).await?;
@@ -139,13 +157,14 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             let action = "agent_host.accounts.list".to_owned();
             return run_action_command(SERVICE, action, json!({}), format, listed).await;
         }
+        AccountCommand::Tokens(_) => unreachable!("handled above"),
         AccountCommand::Pool(args) => {
             return pools::run(args.command, live, &accounts, format).await;
         }
         AccountCommand::Relay(args) => {
             return relay::run(args.command, live, &accounts, format).await;
         }
-        AccountCommand::Add(args) if !args.no_browser => {
+        AccountCommand::Add(args) if !args.no_browser && !args.machine_login => {
             let params = json!({ "provider": args.provider.as_str(), "label": args.label });
             return sign_in(live, args.provider.as_str(), params, format).await;
         }
@@ -157,7 +176,9 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         }
         AccountCommand::Add(args) => {
             let mut params = json!({ "provider": args.provider.as_str(), "label": args.label });
-            if args.provider == AccountProvider::Claude {
+            if args.machine_login {
+                params["machine_login"] = Value::Bool(true);
+            } else if args.provider == AccountProvider::Claude {
                 params["token"] = Value::String(read_token(live.server_url())?);
             }
             ("add", params, false)
@@ -166,10 +187,15 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             let account = find_account(&accounts, &args.account)?;
             if !args.yes && interactive_allowed() {
                 eprintln!(
-                    "Remove the {} account `{}` from {}, with its stored login.",
+                    "Remove the {} account `{}` from {}{}.",
                     account["provider"].as_str().unwrap_or_default(),
                     account["label"].as_str().unwrap_or_default(),
                     live.server_url(),
+                    if account["machine_login"] == true {
+                        ". That machine stays signed in"
+                    } else {
+                        ", with its stored login"
+                    },
                 );
             }
             ("remove", json!({ "account_id": account["id"] }), args.yes)
@@ -682,5 +708,22 @@ mod tests {
     fn a_token_is_refused_as_an_account_name() {
         assert!(refuse_token_as_name(" sk-ant-made-up").is_err());
         assert!(refuse_token_as_name("work").is_ok());
+    }
+
+    #[test]
+    fn the_machines_login_is_asked_for_by_flag() {
+        let add = ["labby", "auth", "account", "add", "codex", "here"];
+        let cli = Cli::parse_from(add.into_iter().chain(["--machine-login"]));
+        assert!(matches!(
+            cli.command.into_operation(),
+            Command::AgentAccounts(AccountArgs {
+                command: AccountCommand::Add(AddArgs {
+                    machine_login: true,
+                    ..
+                })
+            })
+        ));
+        let both = add.into_iter().chain(["--machine-login", "--no-browser"]);
+        assert!(Cli::try_parse_from(both).is_err());
     }
 }

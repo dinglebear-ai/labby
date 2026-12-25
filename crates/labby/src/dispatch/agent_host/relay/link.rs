@@ -19,6 +19,7 @@ use labby_runtime::backoff::jitter_delay;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest as _, http};
 use tokio_util::sync::CancellationToken;
 
@@ -1290,9 +1291,10 @@ async fn carry(socket: Socket, connection: Connection) {
     let Connection {
         inbound,
         mut outbound,
+        dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
-    let writer = async move {
+    let writer = async {
         let mut ping = tokio::time::interval(PING_EVERY);
         loop {
             let message = tokio::select! {
@@ -1306,9 +1308,16 @@ async fn carry(socket: Socket, connection: Connection) {
                 break;
             }
         }
+        if let Some(why) = dropped.get() {
+            let frame = CloseFrame {
+                code: CloseCode::Again,
+                reason: why.as_str().into(),
+            };
+            drop(sink.send(tungstenite::Message::Close(Some(frame))).await);
+        }
         drop(sink.close().await);
     };
-    let reader = async move {
+    let reader = async {
         while let Ok(Some(Ok(message))) = tokio::time::timeout(SILENT_FOR, source.next()).await {
             match message {
                 tungstenite::Message::Text(text) => {
@@ -1316,7 +1325,13 @@ async fn carry(socket: Socket, connection: Connection) {
                         break;
                     }
                 }
-                tungstenite::Message::Close(_) => break,
+                tungstenite::Message::Close(said) => {
+                    // Before `inbound` closes, where whoever reads it looks.
+                    if let Some(said) = said.filter(|said| !said.reason.is_empty()) {
+                        drop(dropped.set(said.reason.to_string()));
+                    }
+                    break;
+                }
                 _ => {}
             }
         }

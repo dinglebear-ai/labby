@@ -19,7 +19,8 @@ being sent when it drops fails.
 
 The operator answers an agent's question there: picks from its choices, or types an
 answer where the agent allows one, or declines. When an answer misses something the
-agent requires, the host asks again and says what, with the answers kept. A link that the agent asks
+agent requires, the host asks again and says what, with the answers kept. When the host
+refuses an answer, the question stays open with what was typed and says why. A link that the agent asks
 to have opened shows its whole address and site, and the operator opens it and
 says so, or declines. Phoenix does not open one that is no web address or that
 has a name or password in it.

@@ -224,10 +224,12 @@ async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
         .until("ana", |list| list[0]["state"] == "failed")
         .await;
     assert_eq!(list[0]["error"]["kind"], "device_missing_tool");
+    assert_eq!(list[0]["step"], "node", "where it stopped");
     let message = list[0]["error"]["message"].as_str().unwrap();
     assert!(message.starts_with("curl is missing 0"), "{message}");
     assert_eq!(message.len(), MAX_MESSAGE);
-    fixture.add("ana").await.unwrap();
+    let again = fixture.add("ana").await.unwrap();
+    assert_eq!(again["step"], Value::Null);
 }
 
 #[tokio::test]
@@ -446,7 +448,7 @@ async fn a_device_that_is_away_says_why_and_is_left_alone_for_longer() {
         waits.push(seen().again.saturating_duration_since(Instant::now()));
     }
     assert!(
-        waits.is_sorted() && waits[2] > ONLINE_FOR * 9 / 10,
+        waits.is_sorted() && waits[2] > LONGEST_WAIT * 9 / 10,
         "{waits:?}"
     );
     let list = fixture.listed("ana").await;
@@ -473,6 +475,67 @@ async fn a_device_that_is_away_says_why_and_is_left_alone_for_longer() {
     });
     let list = fixture.until("ana", |list| list[0]["online"] == true).await;
     assert_eq!(list[0].get("error"), None);
+
+    // It answered, so the next failure is the first again.
+    fixture.put("down", "");
+    assert!(fixture.devices.open_socket(&ana, "dev").await.is_err());
+    assert_eq!(seen().away.unwrap().1, 1);
+    let view = fixture
+        .act("ana", "remove", json!({"name": "dev", "forget": true}))
+        .await
+        .unwrap();
+    assert_eq!((view.get("online"), view.get("error")), (None, None));
+}
+
+#[tokio::test]
+async fn only_what_is_newer_and_about_this_machine_counts() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    fixture.until("ana", |list| list[0]["online"] == true).await;
+    let ana = OwnerId::new("ana");
+    let devices = &fixture.devices;
+    let failures = || {
+        let seen = devices.find(&ana, "dev").unwrap().live.seen;
+        seen.and_then(|seen| seen.away).map_or(0, |(_, n)| n)
+    };
+    let away = failed("device_unreachable", "away");
+    let device = devices.find(&ana, "dev").unwrap();
+
+    // Tries that overlap count once, and an old answer changes nothing.
+    let started = Instant::now();
+    for _ in 0..3 {
+        devices.saw(&device, started, Err(&away));
+    }
+    assert_eq!(failures(), 1);
+    devices.saw(&device, started, Ok(()));
+    assert_eq!(failures(), 1);
+
+    // A Labby that refuses is there.
+    let refusal: Result<(), _> = Err(refused("dev", axum::http::StatusCode::FORBIDDEN));
+    devices.asked(&device, Instant::now(), &refusal);
+    assert_eq!(failures(), 1);
+
+    // Once the wait is over, one request tries it and the others wait.
+    devices.saw(&device, Instant::now(), Err(&away));
+    devices.saw(&device, Instant::now(), Err(&away));
+    assert!(devices.ready(&ana, "dev").is_err());
+    devices.change(&ana, "dev", |device| {
+        device.live.seen.as_mut().unwrap().again = Instant::now();
+    });
+    assert!(devices.ready(&ana, "dev").is_ok());
+    assert!(devices.ready(&ana, "dev").is_err());
+
+    // What was asked of a removed device is not said of the next one.
+    fixture
+        .act("ana", "remove", json!({"name": "dev", "forget": true}))
+        .await
+        .unwrap();
+    fixture.add("ana").await.unwrap();
+    fixture
+        .until("ana", |list| list[0]["state"] == "ready")
+        .await;
+    devices.saw(&device, Instant::now(), Err(&away));
+    assert_eq!(failures(), 0);
 }
 
 #[tokio::test]

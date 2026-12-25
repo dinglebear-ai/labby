@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::borrowed::Mirrored;
-use super::{Account, BorrowedFrom};
+use super::{Account, BorrowedFrom, machine};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -72,7 +72,7 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
 }
 
 /// Insert an account. The first account for an owner and provider becomes
-/// the default.
+/// the default, unless it is the machine's own login: that has to be picked.
 pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let account = insert_in(&tx, row)?;
@@ -87,6 +87,8 @@ pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
         params![row.owner.as_str(), row.provider.as_str()],
         |r| r.get(0),
     )?;
+    let machine_login = machine::is(&row.id);
+    let is_default = !has_default && !machine_login;
     let created_at = jiff::Timestamp::now();
     let inserted = tx.execute(
         "INSERT INTO accounts (id, owner, provider, label, sealed, is_default, created_at)
@@ -97,7 +99,7 @@ pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
             row.provider.as_str(),
             row.label,
             row.sealed,
-            !has_default,
+            is_default,
             created_at.to_string(),
         ],
     );
@@ -107,7 +109,7 @@ pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
             if error.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
             return Err(AgentHostError::Conflict(format!(
-                "a {} account named `{}` already exists",
+                "a {} account named `{}` already exists; pick another name, or sign in to that one again",
                 row.provider.as_str(),
                 row.label
             )));
@@ -119,7 +121,8 @@ pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
         owner: row.owner.clone(),
         provider: row.provider,
         label: row.label.clone(),
-        is_default: !has_default,
+        is_default,
+        machine_login,
         created_at,
         borrowed: None,
         shared: false,
@@ -154,8 +157,17 @@ pub(super) fn list(
     rows.map(|row| Ok(row??.account)).collect()
 }
 
-/// The owner's default for `provider`, or the only account when there is
-/// just one. One that its owner stopped sharing here is no choice.
+/// The one of an owner's `accounts` that runs when none is named: the default,
+/// or the only one when there is just one. The machine's own login runs only as
+/// the default, which somebody made it, and does not count otherwise.
+pub(super) fn unnamed(accounts: &[Account]) -> Option<&Account> {
+    let mut own = accounts.iter().filter(|account| !account.machine_login);
+    let only = own.next().filter(|_| own.next().is_none());
+    accounts.iter().find(|account| account.is_default).or(only)
+}
+
+/// The owner's account for sessions of `provider` that name none. One that is
+/// not shared here any more is no choice.
 pub(super) fn default_for(
     connection: &mut Connection,
     owner: &OwnerId,
@@ -163,11 +175,7 @@ pub(super) fn default_for(
 ) -> Result<Option<AccountId>> {
     let mut accounts = list(connection, owner, Some(provider))?;
     accounts.retain(|account| !account.is_withdrawn());
-    Ok(accounts
-        .iter()
-        .find(|account| account.is_default)
-        .or_else(|| (accounts.len() == 1).then(|| &accounts[0]))
-        .map(|account| account.id.clone()))
+    Ok(unnamed(&accounts).map(|account| account.id.clone()))
 }
 
 pub(super) fn set_default(
@@ -233,6 +241,12 @@ pub(super) fn remove(
     Ok(account)
 }
 
+pub(super) fn no_account(id: &AccountId) -> AgentHostError {
+    AgentHostError::NotFound(format!(
+        "account {id}; it may have been removed, and `labby auth account list` shows the ones you have"
+    ))
+}
+
 pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
     let record = connection
         .query_row(
@@ -242,7 +256,7 @@ pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) ->
         )
         .optional()?
         .transpose()?
-        .ok_or_else(|| AgentHostError::NotFound(format!("account {id}")))?;
+        .ok_or_else(|| no_account(id))?;
     if &record.account.owner != owner {
         return Err(AgentHostError::Forbidden);
     }
@@ -285,9 +299,12 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
             message: row.get(13)?,
         }),
     };
-    let shared: bool = row.get(14)?;
+    let machine_login = machine::is(&AccountId::new(id.as_str()));
+    // The machine's own login stays there, also when its pool is shared.
+    let shared = row.get::<_, bool>(14)? && !machine_login;
     Ok(parsed.map(|(provider, created_at)| StoredAccount {
         account: Account {
+            machine_login,
             id: AccountId::new(id),
             owner: OwnerId::new(owner),
             provider,

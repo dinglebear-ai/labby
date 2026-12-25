@@ -14,7 +14,7 @@ use crate::{OwnerId, SessionId, SessionStore as _};
 
 /// Its account is at its limit while `full` is in its home.
 const AGENT: &str = r#"
-import json, os, pathlib, sys, uuid
+import json, os, pathlib, sys, time, uuid
 home = pathlib.Path(os.environ["CODEX_HOME"])
 def send(**message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
@@ -25,7 +25,7 @@ for line in sys.stdin:
         continue
     session = params.get("sessionId")
     if method == "initialize":
-        send(id=id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True}})
+        send(id=id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"delete": {}, "close": {}}}})
     elif method == "session/new":
         session = str(uuid.uuid4())
         day = home / "sessions/2026/12/25"
@@ -34,11 +34,18 @@ for line in sys.stdin:
         send(id=id, result={"sessionId": session})
     elif method in ("session/load", "session/resume") and not list(home.glob(f"sessions/*/*/*/*-{session}.jsonl")):
         send(id=id, error={"code": -32600, "message": "no rollout found"})
+    elif method == "session/delete":
+        for file in home.glob(f"sessions/*/*/*/*-{session}.jsonl"):
+            file.unlink()
+        send(id=id, result={})
     elif method != "session/prompt":
         send(id=id, result={})
     elif (home / "full").exists():
+        with open(home.parent.parent / "prompts", "a") as log: log.write(f"{home.name} {json.dumps(params['prompt'])}\n")
+        time.sleep(1 if (home / "slow").exists() else 0)
         send(id=id, error={"code": -32003, "message": "You've hit your usage limit"})
     else:
+        with open(home.parent.parent / "prompts", "a") as log: log.write(f"{home.name} {json.dumps(params['prompt'])}\n")
         send(method="session/update", params={"sessionId": session, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"from {home.name}"}}})
         send(id=id, result={"stopReason": "end_turn"})
@@ -161,5 +168,60 @@ async fn a_codex_chat_stays_where_the_pool_does_not_switch() {
     ask(&mut agent, "t2").await;
     let again = turns(&agent, 2).await;
     assert_eq!((again.len(), &again[1]["state"]), (2, &json!("error")));
+    agent.runtime.shutdown().await;
+}
+
+/// A message that waits while the turn before it is refused is sent once, to
+/// the next account.
+#[tokio::test]
+async fn a_waiting_message_goes_to_the_next_account_once() {
+    let (dir, mut agent, _, [one, two]) = at_limit(true, true).await;
+    turns(&agent, 2).await;
+    std::fs::remove_file(dir.path().join("codex").join(&two).join("full")).unwrap();
+    std::fs::write(dir.path().join("codex").join(&one).join("slow"), "").unwrap();
+    std::fs::remove_file(dir.path().join("prompts")).unwrap();
+    ask(&mut agent, "t2").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let chat = agent.chat.clone();
+    let waits = json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q1",
+        "message": {"text": "next", "origin": {"kind": "user"}}});
+    assert_eq!(agent.dispatch(&chat, waits).await, None);
+    let sent = || std::fs::read_to_string(dir.path().join("prompts")).unwrap();
+    eventually(|| sent().contains(&two)).await;
+    // Time for one too many.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let seen = sent();
+    let state = agent.dispatcher.chat_state(&agent.chat).unwrap();
+    let shown = serde_json::to_string_pretty(&state).unwrap();
+    let to_two = seen.lines().filter(|line| line.starts_with(&two)).count();
+    assert_eq!((seen.lines().count(), to_two), (2, 1), "{seen}\n{shown}");
+    agent.runtime.shutdown().await;
+}
+
+/// Deleting a chat deletes what it left with the account it moved from.
+#[tokio::test]
+async fn a_deleted_chat_leaves_nothing_with_its_old_account() {
+    let (dir, mut agent, _, [one, two]) = at_limit(true, false).await;
+    turns(&agent, 2).await;
+    let left = |account: &str| {
+        let mut folders = vec![dir.path().join("codex").join(account).join("sessions")];
+        let mut files = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    files.push(entry.path());
+                }
+            }
+        }
+        files
+    };
+    assert_eq!((left(&one).len(), left(&two).len()), (1, 1));
+    let params = json!({"channel": CustomAgent::SESSION, "_meta": {"acp": {"delete": true}}});
+    let answer = agent.call("disposeSession", params).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(left(&two), Vec::<PathBuf>::new());
+    assert_eq!(left(&one), Vec::<PathBuf>::new());
     agent.runtime.shutdown().await;
 }

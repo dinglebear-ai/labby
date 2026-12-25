@@ -2,8 +2,8 @@
 //! commit path.
 //!
 //! Every AHP SDK runs `types/test-cases/reducers/*.json` against its own
-//! reducers. This runs those of the channels the host serves against `Core`
-//! instead: each fixture's initial state is put on a channel, its actions go
+//! reducers. This runs them against `Core` instead, all but those of
+//! [`UNSERVED`]: each fixture's initial state is put on a channel, its actions go
 //! in as the mapper's (`dispatch_server`), and the host must accept each one
 //! (or find it has no effect, or refuse an action type it does not know) and
 //! end in the fixture's expected state, with no action of its own on the
@@ -23,6 +23,14 @@ use super::state::{Core, NO_EFFECT};
 /// uses. Bump it with them.
 const AHP_RELEASE: &str = "a501ea480fde1adc2675243039cb6195085f4b96";
 const AHP_REPO: &str = "https://github.com/microsoft/agent-host-protocol.git";
+
+/// The reducers of channels the host does not serve yet, and of watches, whose
+/// changes have no state to change; how many fixtures each has, and what the
+/// host says to them. Whoever adds a channel takes its line out.
+const UNSERVED: &[(&str, usize, &str)] = &[
+    ("canvas", 3, "unknown channel"),
+    ("resourceWatch", 2, "watches have no fixtures"),
+];
 
 fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
     let status = Command::new("git")
@@ -114,10 +122,14 @@ fn run(fixture: &Value) -> Result<(), String> {
         "root" => ahp_types::common::ROOT_RESOURCE_URI,
         "session" => "ahp-session:/fixture",
         "chat" => "ahp-chat:/fixture",
+        "automation" => return run_catalogue(fixture),
+        "automationRun" => "ahp-automation-run:/fixture",
         "annotations" => "ahp-annotations:/fixture",
-        "terminal" => "ahp-terminal:/fixture",
+        "canvas" => "ahp-canvas:/fixture",
         "changeset" => "ahp-changeset:/fixture",
-        other => return Err(format!("{other} channels are not served")),
+        "resourceWatch" => "ahp-resource-watch:/fixture",
+        "terminal" => "ahp-terminal:/fixture",
+        other => return Err(format!("no channel is known for {other}")),
     };
     let mut core = Core::new(Limits::default(), Vec::new());
     core.seed_for_test(channel, fixture["initial"].clone())?;
@@ -149,14 +161,34 @@ fn run(fixture: &Value) -> Result<(), String> {
     let actual = match reducer {
         "root" => serde_json::to_value(core.root_state()),
         "session" => serde_json::to_value(core.session_state(channel)),
+        "chat" => serde_json::to_value(core.chat_state(channel)),
+        "automationRun" => serde_json::to_value(core.run(channel).map(|run| run.state)),
         "annotations" => {
             Ok(serde_json::json!({"annotations": core.annotations("ahp-session:/fixture")}))
         }
         "terminal" => Ok(core.terminal_state(channel).unwrap_or_default()),
         "changeset" => Ok(core.changeset_state(channel).unwrap_or_default()),
-        _ => serde_json::to_value(core.chat_state(channel)),
+        other => return Err(format!("{other} state is not compared yet")),
     }
     .map_err(|e| e.to_string())?;
+    compare(actual, fixture)
+}
+
+/// The catalogue is an owner's, so its actions go in by owner.
+fn run_catalogue(fixture: &Value) -> Result<(), String> {
+    let mut core = Core::new(Limits::default(), Vec::new());
+    let owner = crate::OwnerId::new("fixture");
+    core.seed_for_test("ahp-automations://", fixture["initial"].clone())?;
+    for raw in fixture["actions"].as_array().into_iter().flatten() {
+        let action: StateAction =
+            serde_json::from_value(raw.clone()).map_err(|e| format!("action decodes: {e}"))?;
+        core.commit_catalogue(&owner, &action, None);
+    }
+    let actual = serde_json::to_value(core.catalogue_for_test("fixture"));
+    compare(actual.map_err(|e| e.to_string())?, fixture)
+}
+
+fn compare(actual: Value, fixture: &Value) -> Result<(), String> {
     let expected = fixture["expected"].clone();
     let (actual, expected) = (strip_nulls(actual), strip_nulls(expected));
     if actual == expected {
@@ -181,19 +213,19 @@ fn shared_reducer_fixtures_hold_on_the_host() {
                 serde_json::from_str::<Value>(&text).expect("fixture parses"),
             )
         })
-        // The channel kinds the host serves.
-        .filter(|(_, fixture)| {
-            matches!(
-                fixture["reducer"].as_str(),
-                Some("root" | "session" | "chat" | "annotations" | "terminal" | "changeset")
-            )
-        })
         .collect();
     fixtures.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(fixtures.len() > 200, "fixtures missing: {}", fixtures.len());
+    assert_eq!(fixtures.len(), 351, "the fixtures of the release");
     let mut failures = Vec::new();
+    let mut gaps = std::collections::BTreeMap::<&str, usize>::new();
     for (path, fixture) in &fixtures {
         if let Err(why) = run(fixture) {
+            let reducer = fixture["reducer"].as_str().unwrap_or_default();
+            let gap = UNSERVED.iter().find(|gap| gap.0 == reducer);
+            if gap.is_some_and(|(_, _, says)| why == *says) {
+                *gaps.entry(reducer).or_insert(0) += 1;
+                continue;
+            }
             failures.push(format!(
                 "{} ({}): {why}",
                 path.file_name().unwrap_or_default().to_string_lossy(),
@@ -204,8 +236,14 @@ fn shared_reducer_fixtures_hold_on_the_host() {
     eprintln!(
         "{} AHP reducer fixtures: {} pass, {} fail",
         fixtures.len(),
-        fixtures.len() - failures.len(),
+        fixtures.len() - failures.len() - gaps.values().sum::<usize>(),
         failures.len()
     );
+    eprintln!("Known gaps: {gaps:?}");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    assert_eq!(
+        gaps,
+        UNSERVED.iter().map(|gap| (gap.0, gap.1)).collect(),
+        "the known gaps changed: update UNSERVED"
+    );
 }

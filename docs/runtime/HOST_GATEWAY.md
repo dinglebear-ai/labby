@@ -101,8 +101,11 @@ owner must alert on that tag. The main unit's five-crash start limit prevents an
 unbounded restart loop.
 
 The stock unit limits the service to 4 GiB of memory and 1,000 tasks. Five
-starts within 60 seconds can exhaust its restart allowance. After a memory
-failure, inspect the effective limits, restart count and journal before recovery.
+starts within 60 seconds can exhaust its restart allowance. When the memory runs
+out, the kernel stops one process: an agent or a client's terminal before Labby.
+`OOMPolicy=continue` keeps the service and the other sessions running. The log
+then has an `agent exited` line with `signal: 9` for each session that ended.
+After a memory failure, inspect the effective limits, restart count and journal before recovery.
 
 ```bash
 systemctl show labby.service -p MemoryMax -p MemoryHigh -p TasksMax -p Result -p NRestarts

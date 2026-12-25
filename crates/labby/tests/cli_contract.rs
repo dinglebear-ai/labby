@@ -704,6 +704,7 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "auth account default"
         | "auth account check"
         | "auth account usage"
+        | "auth account tokens"
         | "auth account pool list"
         | "auth account pool create"
         | "auth account pool set"

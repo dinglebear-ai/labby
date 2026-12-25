@@ -426,9 +426,19 @@ impl AcpMapper {
             let child = live.children.get_mut(id)?;
             let mapper = child.lane.mapper();
             let turn = mapper.active_turn_id()?.to_owned();
-            Some((child.chat.clone(), turn, mapper.is_counted()))
+            let message = mapper.last_message(&turn).map(str::to_owned);
+            Some((child.chat.clone(), turn, mapper.is_counted(), message))
         });
-        let used = ended.and_then(|(chat, turn, counted)| {
+        let used = ended.and_then(|(chat, turn, counted, message)| {
+            if field(state, "usage").is_object() {
+                let stopped = text(state, "stopReason") != Some("end_turn");
+                dispatcher.record_usage(&chat, Some(&turn), |record, at| {
+                    record.answered(at, state, stopped);
+                    if let Some(message) = &message {
+                        record.said(at, message);
+                    }
+                });
+            }
             let usage = prompt_usage(dispatcher, Some(&chat), &turn, state, counted)?;
             Some((turn, usage))
         });
@@ -577,11 +587,7 @@ impl AcpMapper {
             .notify(context.session, "session/cancel", json!({"sessionId": id}))
             .await
         {
-            tracing::debug!(
-                surface = "agent_host",
-                kind = error.kind(),
-                "subagent cancel not delivered"
-            );
+            super::undelivered(context.session, "a stop for a subagent", &error);
         }
     }
 }

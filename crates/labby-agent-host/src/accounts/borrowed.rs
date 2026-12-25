@@ -388,7 +388,7 @@ impl Accounts {
     ) -> Result<Option<String>> {
         let home = codex::home(&self.codex_root, &account.id)?;
         let (signed_in, here) =
-            tokio::task::spawn_blocking(move || (codex::signed_in(&home), codex::identity(&home)))
+            tokio::task::spawn_blocking(move || (codex::has_login(&home), codex::identity(&home)))
                 .await
                 .map_err(super::join_error)?;
         let (label, from) = (&account.label, &mirrored.from.name);

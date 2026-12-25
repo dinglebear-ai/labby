@@ -504,7 +504,7 @@ async fn codex_that_is_not_there_or_not_signed_in_is_said() {
     let jake = owner("user-jake");
     let (account, login) = accounts.add_codex(&jake, "work").await.unwrap();
     let usage = accounts.usage(&jake, &account.id).await.unwrap();
-    assert_eq!(usage.message.as_deref(), Some("not signed in"));
+    assert!(usage.message.unwrap().starts_with("not signed in; "));
     std::fs::write(login.codex_home.join("auth.json"), "{}").unwrap();
     let usage = accounts.usage(&jake, &account.id).await.unwrap();
     assert!(usage.message.unwrap().contains("not installed"));

@@ -294,6 +294,72 @@ async fn missing_codex_program_is_reported_not_raised() {
 }
 
 #[tokio::test]
+async fn a_token_that_cannot_be_opened_names_the_account_and_the_next_step() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let added = accounts
+        .add_claude(&jake, "my work", token("tok"))
+        .await
+        .unwrap();
+    let id = added.id.clone();
+    accounts
+        .blocking(move |connection| store::reseal(connection, &added.owner, &id, b"other key"))
+        .await
+        .unwrap();
+    let refused = accounts
+        .resolve(&jake, ProviderKind::Claude, Some(&added.id))
+        .await
+        .unwrap_err()
+        .to_string();
+    let health = accounts.check(&jake, &added.id).await.unwrap();
+    assert!(!health.ready);
+    for said in [refused, health.message] {
+        assert!(
+            said.contains("Claude account `my work`")
+                && said.contains("labby auth account login --provider claude 'my work'"),
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_login_is_explained_to_its_owner_only() {
+    let (_dir, accounts) = fixture();
+    let (jake, ada) = (owner("user-jake"), owner("user-ada"));
+    let (account, _) = accounts.add_codex(&jake, "work").await.unwrap();
+    let told = accounts
+        .login_refused(&jake, &account.id, "Your plan has ended.")
+        .await
+        .unwrap();
+    assert!(
+        told.contains(
+            "Codex did not accept the login of the account `work`: Your plan has ended. "
+        ) && told.contains("labby auth account login --provider codex work"),
+        "{told}"
+    );
+    assert_eq!(accounts.login_refused(&ada, &account.id, "").await, None);
+
+    let of_the_machine = Account {
+        machine_login: true,
+        ..account.clone()
+    };
+    let told = login::refused(&of_the_machine, "");
+    assert!(
+        told.contains("run `codex login` on the machine") && !told.contains("labby auth"),
+        "{told}"
+    );
+
+    // Else it would be read as an option.
+    let dashed = Account {
+        label: "-x".into(),
+        ..account
+    };
+    assert!(login::sign_in_again(&dashed).contains(" --provider codex -- -x`"));
+    let secret = accounts.add_codex(&jake, "sk-ant-oat01-made-up").await;
+    assert!(!secret.unwrap_err().to_string().contains("made-up"));
+}
+
+#[tokio::test]
 async fn claude_check_opens_the_sealed_token_only() {
     let (_dir, accounts) = fixture();
     let jake = owner("user-jake");
@@ -487,6 +553,285 @@ fn provider_names_round_trip_and_refuse_bad_names() {
     }
 }
 
+/// Accounts on a made-up machine whose own logins only `user-jake` may use.
+pub(super) fn on_a_machine() -> (tempfile::TempDir, Accounts) {
+    let (dir, mut accounts) = fixture();
+    let codex_home = dir.path().join("home/.codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(codex_home.join("auth.json"), "the machine's login").unwrap();
+    accounts.machine = machine::Machine {
+        owners: vec![owner("user-jake")],
+        home: Some(dir.path().join("home")),
+        claude_config: None,
+        codex_home: Some(codex_home),
+    };
+    (dir, accounts)
+}
+
+#[tokio::test]
+async fn the_machines_login_is_only_for_owners_the_configuration_names() {
+    let (_dir, mut accounts) = on_a_machine();
+    let (jake, link) = (owner("user-jake"), owner("static-bearer"));
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let refused = accounts.add_machine_login(&link, provider, "machine").await;
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.kind(), "invalid_param");
+        assert!(
+            refused.to_string().contains("\"static-bearer\"")
+                && refused.to_string().contains("everyone"),
+            "{refused}"
+        );
+        let added = accounts
+            .add_machine_login(&jake, provider, "machine")
+            .await
+            .unwrap();
+        assert!(added.machine_login);
+        // Knowing its id does not help another owner.
+        assert!(matches!(
+            accounts.resolve(&link, provider, Some(&added.id)).await,
+            Err(AgentHostError::Forbidden)
+        ));
+        accounts.set_default(&jake, &added.id).await.unwrap();
+    }
+
+    // Taken off the list, it can no longer be used. A pick of it stays one, so
+    // that it is refused and not swapped for another account.
+    accounts.machine.owners.clear();
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let id = accounts.list(&jake, Some(provider)).await.unwrap()[0]
+            .id
+            .clone();
+        for wanted in [Some(&id), None] {
+            assert!(matches!(
+                accounts.resolve(&jake, provider, wanted).await,
+                Err(AgentHostError::InvalidRequest(_))
+            ));
+        }
+        let health = accounts.check(&jake, &id).await.unwrap();
+        assert!(!health.ready && health.message.contains("machine_login_owners"));
+        let offered = accounts.session_config_property(&jake, provider).await;
+        let choices = offered.unwrap().unwrap().r#enum.unwrap();
+        assert_eq!(choices, [serde_json::json!(id.as_str())]);
+    }
+}
+
+#[tokio::test]
+async fn nobody_may_use_the_machines_login_unless_told() {
+    let (_dir, accounts) = fixture();
+    let refused = accounts
+        .add_machine_login(&owner("user-jake"), ProviderKind::Claude, "machine")
+        .await;
+    assert!(matches!(refused, Err(AgentHostError::InvalidRequest(_))));
+}
+
+#[tokio::test]
+async fn the_machines_login_runs_only_when_picked() {
+    let (dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let machine = accounts
+            .add_machine_login(&jake, provider, "machine")
+            .await
+            .unwrap();
+        assert!(!machine.is_default);
+        assert!(matches!(
+            accounts.resolve(&jake, provider, None).await,
+            Err(AgentHostError::NotFound(_))
+        ));
+        let offered = accounts.session_config_property(&jake, provider).await;
+        assert!(offered.unwrap().unwrap().default.is_none());
+
+        let twice = accounts.add_machine_login(&jake, provider, "again").await;
+        assert!(matches!(twice, Err(AgentHostError::Conflict(_))));
+
+        let launch = accounts
+            .resolve(&jake, provider, Some(&machine.id))
+            .await
+            .unwrap();
+        assert_eq!(launch.account_id, machine.id);
+        if provider == ProviderKind::Codex {
+            let home = dir.path().join("home/.codex");
+            assert_eq!(launch.env[CODEX_HOME_ENV].expose(), home.to_str().unwrap());
+        } else {
+            assert!(launch.env.is_empty());
+        }
+
+        accounts.set_default(&jake, &machine.id).await.unwrap();
+        let launch = accounts.resolve(&jake, provider, None).await.unwrap();
+        assert_eq!(launch.account_id, machine.id);
+    }
+
+    // A login of one's own goes on being the default of the first added.
+    let (_dir, accounts) = on_a_machine();
+    accounts
+        .add_machine_login(&jake, ProviderKind::Claude, "machine")
+        .await
+        .unwrap();
+    let own = accounts
+        .add_claude(&jake, "own", token("tok"))
+        .await
+        .unwrap();
+    assert!(own.is_default);
+
+    // The only one of one's own runs unnamed, with the machine's beside it.
+    let second = accounts
+        .add_claude(&jake, "second", token("tok-2"))
+        .await
+        .unwrap();
+    accounts.remove(&jake, &own.id).await.unwrap();
+    let launch = accounts.resolve(&jake, ProviderKind::Claude, None).await;
+    assert_eq!(launch.unwrap().account_id, second.id);
+}
+
+#[test]
+fn the_machines_folders_are_the_ones_its_programs_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Some(dir.path().to_path_buf());
+    let usual = machine::Machine::found(vec![], home.clone(), |_| Some("".into()));
+    assert_eq!(usual.codex_home, Some(dir.path().join(".codex")));
+    assert_eq!(usual.claude_config, None);
+    assert!(usual.env(ProviderKind::Claude).unwrap().is_empty());
+
+    let elsewhere = dir.path().join("elsewhere");
+    let set = machine::Machine::found(vec![], home, |_| Some(elsewhere.clone().into()));
+    assert_eq!(set.codex_home, Some(elsewhere.clone()));
+    let env = set.env(ProviderKind::Claude).unwrap();
+    assert_eq!(
+        env["CLAUDE_CONFIG_DIR"].expose(),
+        elsewhere.to_str().unwrap()
+    );
+
+    for home in [None, Some("".into()), Some("relative".into())] {
+        let none = machine::Machine::found(vec![], home, |_| None);
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            assert!(matches!(
+                none.env(provider),
+                Err(AgentHostError::InvalidRequest(_))
+            ));
+        }
+    }
+}
+
+/// Labby writes nothing in the machine's own Codex folder and never removes it.
+#[cfg(unix)]
+#[tokio::test]
+async fn labby_leaves_the_machines_login_as_it_is() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, accounts) = on_a_machine();
+    let (fake, ran) = (dir.path().join("fake"), dir.path().join("ran"));
+    std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let accounts = accounts
+        .with_codex_program(&fake)
+        .with_claude_program(&fake);
+    let jake = owner("user-jake");
+    let mut added = Vec::new();
+    for provider in [ProviderKind::Codex, ProviderKind::Claude] {
+        let account = accounts
+            .add_machine_login(&jake, provider, "machine")
+            .await
+            .unwrap();
+        let login = accounts.codex_login(&jake, &account.id).await;
+        let again = SignInFor::Existing(account.id.clone());
+        let sign_in = accounts.sign_in(&jake, again).await;
+        for refused in [
+            login.unwrap_err().to_string(),
+            sign_in.unwrap_err().to_string(),
+        ] {
+            assert!(refused.contains("this machine's own login"), "{refused}");
+        }
+        added.push(account);
+    }
+    let [codex, claude] = added.try_into().unwrap();
+    accounts.remove(&jake, &claude.id).await.unwrap();
+    let usage = accounts.usage(&jake, &codex.id).await.unwrap();
+    assert!(usage.windows.is_empty() && usage.message.is_some());
+    assert!(!ran.exists(), "a program was started on the login");
+    accounts.remove(&jake, &codex.id).await.unwrap();
+    assert_eq!(accounts.list(&jake, None).await.unwrap(), Vec::new());
+
+    let home = dir.path().join("home/.codex");
+    let left: Vec<_> = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["auth.json"]);
+    let login = std::fs::read_to_string(home.join("auth.json")).unwrap();
+    assert_eq!(login, "the machine's login");
+}
+
+#[tokio::test]
+async fn a_machine_without_a_codex_folder_says_so() {
+    let (dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    let codex = accounts
+        .add_machine_login(&jake, ProviderKind::Codex, "machine")
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(dir.path().join("home/.codex")).unwrap();
+    let refused = accounts
+        .resolve(&jake, ProviderKind::Codex, Some(&codex.id))
+        .await;
+    assert!(matches!(refused, Err(AgentHostError::InvalidRequest(_))));
+    let health = accounts.check(&jake, &codex.id).await.unwrap();
+    assert!(!health.ready && health.message.contains("codex login"));
+}
+
+/// The programs are asked with the same folders an agent gets, and nothing
+/// else of Labby's.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_machines_login_is_checked_where_an_agent_would_use_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, mut accounts) = on_a_machine();
+    accounts.machine.claude_config = Some(dir.path().join("claude-config"));
+    let fake = dir.path().join("fake");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n[ -z \"$CARGO_MANIFEST_DIR\" ] || exit 1\ncase \"$1 $2\" in\n'login status') [ -f \"$CODEX_HOME/auth.json\" ];;\n'auth status') [ -f \"$CLAUDE_CONFIG_DIR/signed-in\" ];;\n*) exit 1;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let accounts = accounts
+        .with_codex_program(&fake)
+        .with_claude_program(&fake);
+    let jake = owner("user-jake");
+    let mut added = Vec::new();
+    for provider in [ProviderKind::Codex, ProviderKind::Claude] {
+        added.push(
+            accounts
+                .add_machine_login(&jake, provider, "machine")
+                .await
+                .unwrap(),
+        );
+    }
+    assert!(accounts.check(&jake, &added[0].id).await.unwrap().ready);
+    let claude = accounts.check(&jake, &added[1].id).await.unwrap();
+    assert!(!claude.ready && claude.message.contains("claude auth login"));
+    std::fs::create_dir(dir.path().join("claude-config")).unwrap();
+    std::fs::write(dir.path().join("claude-config/signed-in"), "").unwrap();
+    assert!(accounts.check(&jake, &added[1].id).await.unwrap().ready);
+}
+
+/// What every path that writes to or deletes a Codex home goes through, and
+/// all that an older Labby knows of such an account, has no folder for it.
+#[tokio::test]
+async fn the_machines_login_never_leads_to_a_folder_or_token_of_labbys() {
+    let (dir, accounts) = on_a_machine();
+    let jake = owner("user-jake");
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let added = accounts
+            .add_machine_login(&jake, provider, "machine")
+            .await
+            .unwrap();
+        assert!(codex::home(&dir.path().join("codex"), &added.id).is_err());
+        let record = accounts.owned(&jake, &added.id).await.unwrap();
+        assert!(accounts.claude_token(&record).is_err());
+    }
+}
+
 #[test]
 fn a_codex_session_is_copied_and_only_its_newest_copy_counts() {
     let dir = tempfile::tempdir().unwrap();
@@ -514,6 +859,96 @@ fn a_codex_session_is_copied_and_only_its_newest_copy_counts() {
     let missing = codex::copy_session(&a, &b, &unknown);
     assert!(matches!(missing, Err(AgentHostError::NotFound(_))));
     assert!(codex::copy_session(&a, &b, "../x").is_err());
+}
+
+/// A delete takes no original from a fork that lives in the same home.
+#[test]
+fn a_copy_stays_while_a_fork_needs_it_or_may() {
+    let dir = tempfile::tempdir().unwrap();
+    let [first, fork] = [
+        "01a2ac1b-8af8-72f0-8b43-000000000001",
+        "01a2ac1b-8dda-7570-8118-000000000002",
+    ]
+    .map(str::to_owned);
+    let day = dir.path().join("sessions/2026/12/25");
+    let copy = |id: &str| codex::copy_in(dir.path(), id).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Missing);
+    std::fs::create_dir_all(&day).unwrap();
+    let file = |id: &str| day.join(format!("rollout-x-{id}.jsonl"));
+    std::fs::write(file(&first), "{\"payload\":{}}\n").unwrap();
+    assert_eq!(copy(&first), codex::Kept::Free);
+    let meta = serde_json::json!({"payload": {"history_base": {"thread_id": first}}});
+    std::fs::write(file(&fork), format!("{meta}\n")).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Needed);
+    assert_eq!(copy(&fork), codex::Kept::Free);
+
+    // Compressed, it cannot be read, and may be a fork of an earlier one only.
+    std::fs::rename(file(&fork), day.join(format!("rollout-x-{fork}.jsonl.zst"))).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Unclear);
+    assert_eq!(copy(&fork), codex::Kept::Free);
+    let last = "01a2ac1b-8dda-7570-8118-000000000003";
+    std::fs::write(file(last), "{\"payload\":{}}\n").unwrap();
+    assert_eq!(copy(last), codex::Kept::Free);
+}
+
+/// A fork that moved took its original's file along. Deleting the original
+/// leaves that file while the fork is there.
+#[tokio::test]
+async fn deleting_a_chat_leaves_its_moved_fork_whole() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("jake");
+    let mut homes = Vec::new();
+    let mut ids = Vec::new();
+    for label in ["one", "two", "three"] {
+        let (account, login) = accounts.add_codex(&jake, label).await.unwrap();
+        homes.push(login.codex_home);
+        ids.push(account.id);
+    }
+    let [first, fork] = [1, 2].map(|n| uuid::Uuid::from_u128(n).to_string());
+    let day = homes[0].join("sessions/2026/12/25");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = serde_json::json!({"payload": {"history_base": {"thread_id": first}}});
+    std::fs::write(day.join(format!("rollout-x-{first}.jsonl")), "{}\n").unwrap();
+    std::fs::write(
+        day.join(format!("rollout-x-{fork}.jsonl")),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+    codex::copy_session(&homes[0], &homes[1], &fork).unwrap();
+    codex::copy_session(&homes[0], &homes[2], &first).unwrap();
+
+    let copies = async |at: &AccountId, session: &str| {
+        let copies = accounts
+            .copies(&jake, ProviderKind::Codex, at, session)
+            .await?;
+        Ok::<_, AgentHostError>(
+            copies
+                .into_iter()
+                .map(|copy| copy.account_id)
+                .collect::<Vec<_>>(),
+        )
+    };
+    // The chat is with the third now. The first two still have the fork.
+    assert_eq!(
+        copies(&ids[2], &first).await.unwrap(),
+        Vec::<AccountId>::new()
+    );
+    let refused = copies(&ids[1], &first).await;
+    assert!(
+        matches!(refused, Err(AgentHostError::Conflict(_))),
+        "{refused:?}"
+    );
+    // With the fork gone, nothing needs the chat any more.
+    assert_eq!(copies(&ids[1], &fork).await.unwrap(), [ids[0].clone()]);
+    for home in &homes[..2] {
+        let day = home.join("sessions/2026/12/25");
+        std::fs::remove_file(day.join(format!("rollout-x-{fork}.jsonl"))).unwrap();
+    }
+    let mut left = copies(&ids[2], &first).await.unwrap();
+    left.sort_by_key(ToString::to_string);
+    let mut both = ids[..2].to_vec();
+    both.sort_by_key(ToString::to_string);
+    assert_eq!(left, both);
 }
 
 /// Codex 0.180 does not open a fork without the file of its original.

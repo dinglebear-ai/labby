@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{
-    AcpMapper, CONFIG_RESULT_METHOD, PROMPT_RESULT_METHOD, QUIET_METHOD, STEER_RESULT_METHOD,
+    AcpMapper, CONFIG_RESULT_METHOD, LOGIN_REFUSED, PROMPT_RESULT_METHOD, QUIET_METHOD,
+    STEER_RESULT_METHOD,
 };
 use crate::host::{Connection, Host, Limits, MapContext, Mapper, Unset};
 use crate::provider::{HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD};
@@ -96,6 +97,11 @@ struct Adapter {
     down: Arc<std::sync::atomic::AtomicBool>,
     /// What the agent still sends while it is closed, or fails to start.
     last_words: Arc<Mutex<Option<(crate::ProviderEventSink, ProviderEvent)>>>,
+    /// Holds a close until released, as an agent that hangs does.
+    held_close: Arc<tokio::sync::Notify>,
+    holding_close: Arc<std::sync::atomic::AtomicBool>,
+    /// Never takes a `session/cancel`.
+    holding_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Never lets go of an answer to the agent.
     holding_answers: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -244,6 +250,13 @@ impl ProviderRuntime for Adapter {
     }
     async fn notify(&self, _: &SessionId, method: &str, params: Value) -> Result<()> {
         self.record(method, params);
+        if method == "session/cancel"
+            && self
+                .holding_cancel
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
     async fn respond(
@@ -262,12 +275,21 @@ impl ProviderRuntime for Adapter {
         {
             std::future::pending::<()>().await;
         }
-        Ok(())
+        match self.answers.lock().unwrap().get("respond") {
+            Some(refused) => Err(crate::AgentHostError::Provider(refused.to_string())),
+            None => Ok(()),
+        }
     }
     async fn close(&self, _: &SessionId) -> Result<()> {
         self.record("close", Value::Null);
         self.say_last_words().await;
-        Ok(())
+        if self.holding_close.load(std::sync::atomic::Ordering::SeqCst) {
+            self.held_close.notified().await;
+        }
+        match self.answers.lock().unwrap().get("close") {
+            Some(why) => Err(crate::AgentHostError::Provider(why.to_string())),
+            None => Ok(()),
+        }
     }
 }
 
@@ -310,7 +332,12 @@ impl Fixture {
 
     /// [`Self::new`], with the adapter's session result.
     async fn started_with(result: Value) -> Self {
-        let mut fixture = Self::build(Store::default()).await;
+        Self::build(Store::default()).await.start(result).await
+    }
+
+    /// Give the host its session, with the adapter's session result.
+    async fn start(self, result: Value) -> Self {
+        let mut fixture = self;
         fixture.adapter.answer("start", result);
         let created = fixture
             .call(
@@ -380,9 +407,13 @@ impl Fixture {
     }
 
     async fn build(store: Store) -> Self {
+        Self::build_with(store, super::CANCEL_TIMEOUT).await
+    }
+
+    async fn build_with(store: Store, cancel_timeout: Duration) -> Self {
         let (tx, events) = mpsc::channel(64);
         let adapter = Adapter::default();
-        let mapper = AcpMapper::new(tx);
+        let mapper = AcpMapper::new(tx).with_cancel_timeout(cancel_timeout);
         let host = Host::new(
             Limits::default(),
             store.clone(),
@@ -746,6 +777,43 @@ async fn a_form_question_is_asked_again_until_its_answers_fit() {
     assert_eq!(
         f.adapter.calls("respond")[0],
         json!({"id": 9, "outcome": {"action": "accept", "content": {"color": "blue", "count": 3}}})
+    );
+}
+
+/// The web client sends typed text without a choice as a skipped answer.
+#[tokio::test]
+async fn typed_text_answers_a_choice_that_only_requires_text() {
+    let mut f = Fixture::new().await;
+    f.start_turn("t1").await;
+    f.ask(
+        9,
+        "elicitation/create",
+        json!({
+            "sessionId": "acp-s1", "mode": "form", "message": "Pick a color",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "color": {"type": "string", "enum": ["red", "blue"]},
+                    "color_custom": {"type": "string"},
+                },
+                "required": ["color_custom"],
+            },
+        }),
+    )
+    .await;
+    let turn = json!(f.chat_state().active_turn.unwrap().response_parts);
+    let request = &turn[0]["request"];
+    assert_eq!(request["questions"][0]["required"], true, "{turn}");
+    f.dispatch(json!({
+        "type": "chat/inputCompleted", "requestId": request["id"], "response": "accept",
+        "answers": {"color": {"state": "skipped", "freeformValues": ["Purple"]}},
+    }))
+    .await;
+    f.eventually(|f| !f.adapter.calls("respond").is_empty())
+        .await;
+    assert_eq!(
+        f.adapter.calls("respond")[0]["outcome"],
+        json!({"action": "accept", "content": {"color_custom": "Purple"}})
     );
 }
 
@@ -3810,6 +3878,31 @@ async fn a_user_message_that_starts_with_a_picture_is_the_users_after_an_agents(
     assert_eq!(from(chat), "user");
 }
 
+/// The text for people leaves the code out, so the answer carries what it says.
+#[tokio::test]
+async fn a_prompt_refused_for_its_login_is_marked() {
+    for (error, marked) in [
+        (
+            r#"{"code":-32603,"message":"Internal error","data":{"codex_error_info":"unauthorized","message":"no"}}"#,
+            true,
+        ),
+        (
+            r#"{"code":-32000,"message":"Authentication required"}"#,
+            true,
+        ),
+        (r#"{"code":-32000,"message":"not now"}"#, false),
+    ] {
+        let mut f = Fixture::new().await;
+        f.adapter.answer("session/prompt", json!({"refuse": error}));
+        f.start_turn("t1").await;
+        assert!(Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t0"));
+        let answer = f.feed_answer(PROMPT_RESULT_METHOD).await;
+        assert!(!Mapper::<Adapter>::is_on_turn(&f.mapper, &f.session, "t1"));
+        assert_eq!(answer.get(LOGIN_REFUSED).is_some(), marked, "{answer}");
+    }
+}
+
 #[tokio::test]
 async fn a_subagent_that_outlives_the_turn_is_background_work() {
     let mut f = Fixture::new().await;
@@ -4104,6 +4197,7 @@ mod approvals;
 /// Orderings that once left a question unseen or a turn open.
 mod edges;
 mod reports;
+mod usage;
 
 fn exited(f: &Fixture) -> ProviderEvent {
     ProviderEvent::Exited {

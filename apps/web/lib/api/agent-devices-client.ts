@@ -9,6 +9,7 @@ export interface AgentDevice {
   name: string
   ssh: string
   state: 'installing' | 'ready' | 'removing' | 'failed'
+  /** Where the setup is, or stopped when it failed. */
   step?: string
   error?: { kind: string; message: string }
   /** Only when it is ready and was tried once. */
