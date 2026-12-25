@@ -141,6 +141,11 @@ code:
 | Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
 | Unwatched terminal | 30 minutes, checked as often as the idle stop | a terminal that a client holds and nobody is subscribed to is closed |
+| Changed files in a changeset | 3,000, or 8 MiB of what `git` prints | the changeset shows the error; add generated files to `.gitignore` |
+| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command | the changeset shows the error and is tried again |
+| Folders looked at at once | 8 | the others wait their turn |
+| Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
+| File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
@@ -316,6 +321,54 @@ the host 64, and each watched folder takes one of the inotify watches the
 system gives Labby's OS user, so watch a project, not a disk. One client's file
 requests run one after another, beside its other messages.
 
+### Changesets
+
+Each working directory of a session has a changeset: the files that differ from
+the last commit, staged or not, and new ones that are not ignored. The session
+lists them in `changesets`, and a client that subscribes to one gets the files
+and, while it stays, what changes. Labby asks the `git` on its machine, so that
+must be installed. A folder without a repository has the status `error` and the
+reason. A session without a working directory has no changeset. Neither has
+Labby on Windows.
+
+- **What a file shows.** Its URIs before and after, and how many lines differ. A
+  moved file is one deleted and one new file. The content after is the
+  file itself; the one before is a `labby-changeset-blob:` URI that
+  `resourceRead` serves while the changeset lists it. Submodules, other
+  repositories inside the folder and Labby's own state are left out.
+- **Discarding a change.** The one operation, `revert`, makes a file as it is in
+  the last commit, in the index too, and deletes a new one. It takes one
+  file (`resource`), not a range and not the whole changeset. It cannot be undone,
+  so it carries a `confirmation` for the client to show.
+  A link, a file with other hard links and a read-only file are replaced rather
+  than written to, so what they share is not changed.
+- **Newer edits are safe.** Labby looks again before it changes anything. A
+  file whose content, staged copy or committed copy is not as the changeset last
+  showed is refused with `Conflict`, also when the client sent no `nonce`.
+  The nonce is built on the weak `etag` above, and has its limits: an
+  edit of the same size in the same tick of the clock, or one by a program in the
+  very moment of the write, is not seen.
+- **What is refused.** A file with merge conflicts, a link, a name that is not
+  text, a file whose folder has become a link, and one with a content filter, such as
+  Git LFS. The answer says why and the file stays as
+  it was.
+- **Reviewed marks** (`changeset/filesReviewChanged`) are shared by the owner's
+  clients. A mark goes when its file changes, and all go when Labby restarts.
+- **Nothing that a repository or `git` configuration names runs.** Labby's
+  `git` runs outside the agent's sandbox, so it does not use the
+  repository's configuration, nor the OS user's: no hooks, file monitors, diff
+  programs or content filters. It takes only plain settings from them, such as
+  those for line endings, and works on a copy of the index. So a file under
+  Git LFS that was written again shows as changed even when it is not. This
+  needs `git` 2.32 or later.
+- **Where it reads and writes.** The objects and the index of a linked worktree,
+  or of a repository around the session's folder, are outside that folder.
+  Labby reads them there, and discarding a staged change writes that index. A
+  repository that keeps or borrows its objects in Labby's own state is refused.
+
+A client that reconnects and missed a change gets a snapshot. There are no
+changesets for one chat, one turn or a whole branch.
+
 On a [linked Labby](#linked-labbys), the peer applies these rules to the link
 token's one identity: everyone who comes through one link reaches the files of
 all sessions started through it.
@@ -339,8 +392,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
 | `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Usage reported between turns passes through |
-| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes, each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat. With ACP v2 only |
-| `chat/truncated` from a client | `session/rewind`, with ACP v2 only: see [Going back](#going-back) |
+| `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes (of up to 1,024 that the host keeps), each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
+| `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
 | `chat/truncated` from the host | `session_rewound`, when the agent goes back by itself, as after its own undo command |
 | `chat/truncated` without `turnId`, then `chat/turnsLoaded`, from the host | the turns a client cut come back, because the agent did not go back: see [Going back](#going-back) |
 | `session/metaChanged` `_meta.acp` with `method` `session/status` | the answer to `session/status`, asked before a session is loaded or resumed when the agent advertises `sessionCapabilities.status`: `open` when the agent has it in memory, for anyone, else `saved`. A session the agent no longer has fails to start with that reason |
@@ -364,19 +417,56 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
+| `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
 | `session/metaChanged` `_meta.acp` | everything else, including any other agent request, which stays open for a client |
+
+### Old turns in pages
+
+A client that subscribes to a chat with `view.turns` gets that many of its newest
+turns, and `turnsNextCursor` when there are older ones. `fetchTurns` with that
+cursor, or without one, sends the next as many (50 when it first asked for none)
+as `chat/turnsLoaded` before it answers. Any other cursor is refused with invalid
+params. Without `view.turns` a client gets every turn.
+
+- Each subscriber has its own pages: what one loads does not reach the others.
+- A history that is read only after the client subscribed also comes with its
+  newest turns first, as does one that is put back after a refused cut.
+- Before an action that names a turn the client does not have yet, such as a cut,
+  the host sends it that turn and those after it.
+- A client with pages that reconnects gets new snapshots of all its channels
+  instead of the actions it missed, and of that chat only the newest turns. After
+  a Labby restart the host no longer knows of the pages and sends every turn.
 
 ### Going back
 
 A client can take a session back to before an earlier message, to edit it or
-undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
+undo it. How the agent goes back depends on what it offers there:
+
+| The point | The agent |
+| --- | --- |
+| a cursor whose `capabilities` have `rewind` (claude-agent-acp, ACP v2 agents) | `session/rewind`: it cuts its own session |
+| a cursor that only has `fork` (codex-acp in ACP v1; Claude before a compaction) | `session/fork`: the session goes on in a copy that ends there |
+| before the first message, without a cursor | `session/new`, with the next message: the session goes on in an empty one |
 
 - An `acpCursors` entry has `truncate` when a cut there is possible: `{}` for the
   whole chat, or `{"turnId"}` for the last turn that stays. That is so right
   before a client's message, and after all of a turn. Send a
-  `chat/truncated` with exactly that. Any other is refused, as is one while a
-  turn runs or while the agent is still going back. Until then the session
-  cannot be forked either.
+  `chat/truncated` with exactly that, or without `turnId` for the whole chat,
+  which needs no entry. A cut at an older cursor than those listed also works, up
+  to the 1,024 the host keeps. Any other is refused, as is one while a turn runs,
+  while the agent is still going back or while it deletes the session. Until it
+  has gone back, the session can be neither forked nor deleted with its agent.
+- A copy or a new session keeps the account, folders, MCP servers, system prompt,
+  agent options and settings, under the same AHP session. The host's index names
+  a copy only once it has started, so a Labby that stops before that goes on with
+  the whole history. The agent's session from before the cut stays in the agent's own
+  history, with all its messages; `disposeSession` with `_meta.acp.delete` removes
+  only the one in use. Its subagents and background work end.
+- The whole chat can only be cut that way when it shows all that its agent has.
+  It does not after a restart whose history could not be read, such as while
+  Claude has the session open in a terminal, or with an agent that cannot tell
+  its history again. The host does not notice messages that another program added
+  after the chat was shown: a cut of the whole chat leaves those behind too.
 - The chat is cut at once, and a stopped agent is started for it. A message sent
   right after waits until the agent has gone back.
 - If the agent refuses, exits or takes over a minute, the turns come back, the
@@ -396,15 +486,12 @@ undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
   Labby restart the host no longer knows which one that was, so they go out again
   after any cut, and with a fork at a cursor. They also do when the agent goes
   back by itself to a point that the host cannot place.
-- Files stay as they are, and so do the title and the settings. A subagent's chat
-  is not cut.
+- Files stay as they are, and so do the title and the settings. The agent hears
+  the title again for a copy or a new session, but one that takes no titles can
+  still give its own. A subagent's chat is not cut.
 
 ### Left out
 
-- **Going back with the official Claude and Codex adapters.** They speak ACP v1,
-  which has no method for it. Both have a private `_session/rewind`, which the
-  host does not use: it only answers the client that asked, and tells nobody when
-  the agent goes back by itself.
 - **A cut in the middle of a turn.** An agent that offers only such points can
   still be forked there.
 - **Controls in Phoenix.** Labby's own chat has none yet to go back, or to fork,
@@ -419,8 +506,8 @@ undo it, where the agent offers that. Only [ACP v2](#acp-v2) agents can.
 ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
 `[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)).
 Off, the host sends what it sent before v2. On, it offers version 2 first. An
-agent that answers with an error or with version 1, as the official Claude and
-Codex adapters do, is stopped and started again with a version 1 `initialize`.
+agent that answers with an error or with version 1 is stopped and started again
+with a version 1 `initialize`.
 It is not offered v2 again until Labby restarts, its `agentInfo` changes or it no
 longer starts with version 1. An agent that exits on the offer, or does not
 answer it in 60 seconds, also gets version 1, with a warning in Labby's log, and
@@ -441,7 +528,6 @@ above, so both versions share one mapper. What differs:
 | config options | as in v1, by `configId`. v2 has no modes: a mode is an option. An option that is neither a select nor a boolean is left out |
 
 A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
-v2 is also the only version with [`session/rewind`](#going-back).
 
 ## Starting a session
 
@@ -633,9 +719,9 @@ agents' own history.
   Labby redacts known secret shapes in adapter output before forwarding or
   logging it.
 - **Protocol pins.** AHP is pinned to 1.1.0 and serves its root, session, chat,
-  terminal and resource-watch channels and its [file requests](#session-files);
-  changeset, canvas, annotation and
-  automation channels are not served. ACP is on protocol v1, and on the v2
+  terminal, resource-watch and changeset channels and its
+  [file requests](#session-files); canvas, annotation and automation channels
+  are not served. ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
   any other version.
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
@@ -683,7 +769,7 @@ the release commit of the `ahp` crates the host uses (`AHP_RELEASE` in
 tests fail if the download fails. Two tests run them on the host rather than
 on the SDK:
 
-- `host::ahp_fixtures` puts each root, session, chat and terminal reducer fixture's
+- `host::ahp_fixtures` puts each root, session, chat, terminal and changeset reducer fixture's
   initial state on a channel, applies its actions through the host's commit
   path, and checks that the host accepts each one (an unknown action type is
   refused, which leaves the state alone), adds no action of its own, and ends
@@ -694,7 +780,7 @@ on the SDK:
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures for the channel
-kinds the host does not serve (changesets, canvases, annotations,
+kinds the host does not serve (canvases, annotations,
 automations) are left out.
 
 Pools of lent logins and sharing with linked Labbys are later phases and are not
