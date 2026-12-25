@@ -132,3 +132,35 @@ test('a narrow screen shows that Code Mode settings are unavailable, with the sw
   assert.equal(control.disabled, true)
   assert.ok(container.querySelector('[aria-label="Code Mode settings unavailable"]'))
 })
+
+test('the switch group does not call Code Mode disabled before its settings arrive', async () => {
+  let answer: (value: CodeModeConfig) => void = () => {}
+  gatewayApi.getCodeModeConfig = () => new Promise((resolve) => { answer = resolve })
+  const { container, control } = await mountPage()
+  const group = control.closest('[role="group"]')
+  assert.ok(group)
+  assert.equal(group.getAttribute('aria-label'), 'Code Mode settings loading')
+  assert.equal(control.disabled, true)
+  await act(async () => {
+    answer({ ...config, enabled: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal(group.getAttribute('aria-label'), 'Code Mode enabled')
+  assert.equal(control.disabled, false)
+  assert.doesNotMatch(container.textContent ?? '', /Code Mode is disabled/)
+})
+
+test('a change the server refuses leaves the switch at the state the server reports', async () => {
+  let reads = 0
+  gatewayApi.getCodeModeConfig = async () => { reads += 1; return config }
+  gatewayApi.setCodeModeConfig = async () => { throw new Error('refused') }
+  const { control } = await mountPage()
+  const before = reads
+  await act(async () => {
+    control.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal(reads, before + 1)
+  assert.equal(control.getAttribute('aria-checked'), 'false')
+  assert.equal(control.disabled, false)
+})
