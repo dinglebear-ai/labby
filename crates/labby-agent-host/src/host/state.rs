@@ -2911,16 +2911,7 @@ impl Core {
     /// The agent was stopped: end what it was doing by itself, which it can say
     /// no more of. A client's turn waits for the next start.
     pub(super) fn end_own_work(&mut self, uri: &str) {
-        let Some(entry) = self.sessions.get(uri) else {
-            return;
-        };
-        let chats: Vec<String> = entry
-            .state
-            .chats
-            .iter()
-            .map(|c| c.resource.clone())
-            .collect();
-        for chat_uri in chats {
+        for chat_uri in self.own_chats(uri) {
             let Some(chat) = self.chats.get(&chat_uri).map(|chat| &chat.state) else {
                 continue;
             };

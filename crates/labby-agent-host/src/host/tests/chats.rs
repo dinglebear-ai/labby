@@ -905,6 +905,27 @@ async fn a_closed_first_chat_stops_its_agent_and_stays_closed() {
     assert!(state(&mut alice, S1).await.get("defaultChat").is_none());
 }
 
+/// An agent that stops ends its own work, not that of a session's other agents.
+#[tokio::test]
+async fn work_of_one_chat_goes_on_when_another_ones_agent_stops() {
+    let mut rig = rig(Limits::default()).await;
+    let first = rig.first.clone();
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let work = json!({"type": "chat/backgroundWorkSet", "work": {
+        "id": "sub-1", "kind": "subagent", "title": "Look", "startedAt": "2026-07-30T00:00:00Z"}});
+    rig.host
+        .dispatcher()
+        .dispatch("ahp-chat:/two", serde_json::from_value(work).unwrap())
+        .unwrap();
+    rig.alice
+        .call("disposeChat", json!({"channel": first}))
+        .await;
+    provider_saw(&rig.provider, "close s1").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let two = state(&mut rig.alice, "ahp-chat:/two").await;
+    assert_eq!(two["backgroundWork"][0]["id"], "sub-1", "{two}");
+}
+
 #[tokio::test]
 async fn a_chat_keeps_the_folders_it_was_opened_with() {
     let mut rig = rig(Limits::default()).await;
@@ -946,14 +967,11 @@ async fn a_folder_the_session_gets_reaches_its_chats_agents() {
     let more = json!({"type": "session/workingDirectorySet", "directory": "file:///tmp/more"});
     alice.dispatch(S1, 1, more).await;
     alice.call("ping", json!({"channel": "ahp-root://"})).await;
-    let dispatcher = rig.host.dispatcher();
-    let core = dispatcher.lock();
     for (agent, folders) in [(agent, 2), (own, 1)] {
-        let run = &core.sessions[&format!("ahp-session:/{agent}")];
-        let has = run.state.working_directories.as_ref().unwrap().len();
-        assert_eq!(has, folders, "{agent}");
+        let agent = format!("ahp-session:/{agent}");
+        let run = rig.host.dispatcher().session_state(&agent).unwrap();
+        assert_eq!(run.working_directories.unwrap().len(), folders, "{agent}");
     }
-    drop(core);
 
     // It may go again: no chat was opened for it.
     let gone = json!({"type": "session/workingDirectoryRemoved", "directory": "file:///tmp/more"});
