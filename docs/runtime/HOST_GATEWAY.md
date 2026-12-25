@@ -102,7 +102,10 @@ completes the change, and `labby host service rollback -y` returns to the retain
 release.
 
 Set `LABBY_HOST_WATCHDOG=1` during installation to opt into an external bounded
-readiness owner. Its three-second active probe runs every 30 seconds and pauses
+readiness owner. It probes the same listen address as the host-service commands:
+the unit reads `.env` on every run, and `labby host service install` and `restart`
+copy a changed `[mcp]` host or port from `config.toml` into an installed watchdog.
+Its three-second active probe runs every 30 seconds and pauses
 while `/run/labby-maintenance` exists. A failed probe waits five seconds,
 synchronously requests a restart, and probes completion with bounded 1, 2, 4,
 and 8 second backoff. Restart rejection, start-limit exhaustion, or continued

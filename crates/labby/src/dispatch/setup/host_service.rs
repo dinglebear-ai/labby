@@ -1199,24 +1199,20 @@ async fn install_commit(
     stdout.push_str(&enable.stdout);
     stderr.push_str(&enable.stderr);
     host_checkpoint("enable")?;
-    if std::env::var_os("LABBY_HOST_WATCHDOG").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        atomic_write(
-            &unit_dir().join(WATCHDOG_SERVICE_NAME),
-            watchdog_service_text().as_bytes(),
-        )?;
-        atomic_write(
-            &unit_dir().join(WATCHDOG_TIMER_NAME),
-            watchdog_timer_text().as_bytes(),
-        )?;
-        atomic_write(
-            &unit_dir().join(WATCHDOG_ESCALATION_NAME),
-            watchdog_escalation_text().as_bytes(),
-        )?;
+    let watchdog_requested =
+        std::env::var_os("LABBY_HOST_WATCHDOG").as_deref() == Some(std::ffi::OsStr::new("1"));
+    if write_watchdog_units(
+        &unit_dir(),
+        Path::new(SERVICE_INSTALLATION_ROOT),
+        watchdog_requested,
+    )? {
         host_checkpoint("watchdog-units")?;
         let reload = run_systemctl(&["daemon-reload"]).await?;
         stdout.push_str(&reload.stdout);
         stderr.push_str(&reload.stderr);
         host_checkpoint("watchdog-reload")?;
+    }
+    if watchdog_requested {
         let watchdog = run_systemctl(&["enable", "--now", WATCHDOG_TIMER_NAME]).await?;
         stdout.push_str(&watchdog.stdout);
         stderr.push_str(&watchdog.stderr);
@@ -1840,6 +1836,10 @@ pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     let kept_unfinished = prepare_host_service_mutation().await?;
     let address = preflight_port_available("restart").await?;
     let path = unit_path();
+    // A changed listen address in config.toml takes effect with this restart.
+    if write_watchdog_units(&unit_dir(), Path::new(SERVICE_INSTALLATION_ROOT), false)? {
+        run_systemctl(&["daemon-reload"]).await?;
+    }
     provision_oauth_encryption_key_before_restart().await?;
     microsandbox_image::prepare_before_restart().await?;
     let restart = run_systemctl(&["restart", SERVICE_NAME]).await?;
@@ -1975,10 +1975,64 @@ WantedBy=multi-user.target
 "
 }
 
-fn watchdog_service_text() -> &'static str {
-    // `${...}` below is systemd/shell syntax, not a missing Rust formatting argument.
-    #[allow(clippy::literal_string_with_formatting_args)]
-    r#"[Unit]
+/// Write the watchdog units that are missing or out of date, and report whether
+/// any changed. Without `requested`, only a watchdog that is installed already
+/// is brought up to date.
+fn write_watchdog_units(
+    unit_dir: &Path,
+    service_root: &Path,
+    requested: bool,
+) -> Result<bool, ToolError> {
+    let watchdog = unit_dir.join(WATCHDOG_SERVICE_NAME);
+    if !requested && !watchdog.exists() {
+        return Ok(false);
+    }
+    let mcp = service_config_at(service_root)?.mcp;
+    let service = watchdog_service_text(
+        mcp.host.as_deref().unwrap_or("127.0.0.1"),
+        configured_local_port_from(None, mcp.port).map_err(|message| ToolError::InvalidParam {
+            message,
+            param: "mcp.port".into(),
+        })?,
+    )?;
+    let mut changed = false;
+    for (path, text) in [
+        (watchdog, service.as_str()),
+        (unit_dir.join(WATCHDOG_TIMER_NAME), watchdog_timer_text()),
+        (
+            unit_dir.join(WATCHDOG_ESCALATION_NAME),
+            watchdog_escalation_text(),
+        ),
+    ] {
+        if read_optional(&path)?.as_deref() != Some(text.as_bytes()) {
+            atomic_write(&path, text.as_bytes())?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// `host` and `port` come from config.toml. The unit reads the service `.env`
+/// on every run, so the variables there take precedence as in `labby serve`.
+fn watchdog_service_text(host: &str, port: u16) -> Result<String, ToolError> {
+    // The host becomes part of a root shell command and of a systemd unit.
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".:-_[]".contains(&byte))
+    {
+        return Err(ToolError::InvalidParam {
+            message: format!("the watchdog cannot probe the listen address {host:?}"),
+            param: "mcp.host".into(),
+        });
+    }
+    Ok(WATCHDOG_SERVICE_TEMPLATE
+        .replace("@HOST@", host)
+        .replace("@PORT@", &port.to_string()))
+}
+
+// `$${...}` is systemd and shell syntax. The host mapping matches `probe_host`.
+const WATCHDOG_SERVICE_TEMPLATE: &str = r#"[Unit]
 Description=Labby bounded readiness watchdog
 After=labby.service
 ConditionPathExists=!/run/labby-maintenance
@@ -1988,9 +2042,8 @@ OnFailure=labby-watchdog-escalation.service
 Type=oneshot
 TimeoutStartSec=60
 EnvironmentFile=-/home/labby/.labby/.env
-ExecStart=/bin/sh -c 'url="http://127.0.0.1:$${LABBY_MCP_HTTP_PORT:-8765}/ready"; /usr/bin/curl -fsS --max-time 3 "$url" && exit 0; sleep 5; systemctl restart labby.service || exit 1; for delay in 1 2 4 8; do sleep "$delay"; /usr/bin/curl -fsS --max-time 3 "$url" && exit 0; done; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager >&2; exit 1'
-"#
-}
+ExecStart=/bin/sh -c 'host="$${LABBY_MCP_HTTP_HOST:-@HOST@}"; case "$host" in 0.0.0.0|::|"[::]") host=127.0.0.1;; "["*) ;; *:*) host="[$host]";; esac; url="http://$host:$${LABBY_MCP_HTTP_PORT:-@PORT@}/ready"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; sleep 5; systemctl restart labby.service || exit 1; for delay in 1 2 4 8; do sleep "$delay"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; done; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager >&2; exit 1'
+"#;
 
 fn watchdog_escalation_text() -> &'static str {
     r#"[Unit]
@@ -3671,7 +3724,7 @@ mod tests {
 
     #[test]
     fn opt_in_watchdog_is_bounded_and_maintenance_aware() {
-        let service = watchdog_service_text();
+        let service = watchdog_service_text("127.0.0.1", 8765).unwrap();
         assert!(service.contains("ConditionPathExists=!/run/labby-maintenance"));
         assert!(service.contains("TimeoutStartSec=60"));
         assert!(service.contains("--max-time 3"));
@@ -3749,11 +3802,13 @@ mod tests {
             "#!/bin/sh\necho systemctl:$* >>\"$CALLS\"; test \"${RESTART_OK:-1}\" = 1\n",
         );
         let sleep = write_exe("sleep", "#!/bin/sh\necho sleep:$1 >>\"$CALLS\"\n");
-        let line = watchdog_service_text()
+        let line = watchdog_service_text("127.0.0.1", 8765)
+            .unwrap()
             .lines()
             .find_map(|line| {
                 line.strip_prefix("ExecStart=/bin/sh -c '")
                     .and_then(|v| v.strip_suffix('\''))
+                    .map(ToOwned::to_owned)
             })
             .unwrap();
         let script = line
@@ -3821,6 +3876,88 @@ mod tests {
         for delay in ["sleep:1", "sleep:2", "sleep:4", "sleep:8"] {
             assert!(calls.contains(delay), "missing {delay}: {calls}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_probes_the_address_the_service_listens_on() {
+        let probed = |unit: &str, env: &[(&str, &str)]| {
+            let script = unit
+                .lines()
+                .find_map(|line| line.strip_prefix("ExecStart=/bin/sh -c '"))
+                .and_then(|line| line.split_once("; /usr/bin/curl"))
+                .unwrap()
+                .0
+                .replace("$$", "$");
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("{script}; printf %s \"$url\"")])
+                .env_clear()
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        for (host, port, env, expected) in [
+            ("127.0.0.1", 9321, vec![], "127.0.0.1:9321"),
+            ("192.168.1.10", 8765, vec![], "192.168.1.10:8765"),
+            ("0.0.0.0", 8765, vec![], "127.0.0.1:8765"),
+            ("::", 8765, vec![], "127.0.0.1:8765"),
+            ("[::]", 8765, vec![], "127.0.0.1:8765"),
+            ("fd00::5", 8765, vec![], "[fd00::5]:8765"),
+            ("[fd00::5]", 8765, vec![], "[fd00::5]:8765"),
+            (
+                "127.0.0.1",
+                9321,
+                vec![
+                    ("LABBY_MCP_HTTP_HOST", "192.168.1.10"),
+                    ("LABBY_MCP_HTTP_PORT", "9500"),
+                ],
+                "192.168.1.10:9500",
+            ),
+            (
+                "192.168.1.10",
+                9321,
+                vec![("LABBY_MCP_HTTP_HOST", "$(id)")],
+                "$(id):9321",
+            ),
+        ] {
+            let unit = watchdog_service_text(host, port).unwrap();
+            assert_eq!(probed(&unit, &env), format!("http://{expected}/ready"));
+            if env.is_empty() {
+                let mapped = probe_host(Some(host));
+                assert_eq!(format!("{mapped}:{port}"), expected);
+            }
+        }
+        for host in ["", "a b", "$(id)", "a'b", "a;b", "fe80::1%eth0", "a\nb"] {
+            assert!(watchdog_service_text(host, 8765).is_err(), "{host:?}");
+        }
+    }
+
+    #[test]
+    fn an_installed_watchdog_follows_the_configuration() {
+        let units = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let service = units.path().join(WATCHDOG_SERVICE_NAME);
+        let configure = |text: &str| std::fs::write(root.path().join("config.toml"), text).unwrap();
+        configure("[mcp]\nport = 9321\n");
+        let write = |requested| write_watchdog_units(units.path(), root.path(), requested);
+
+        assert!(!write(false).unwrap(), "the watchdog stays opt-in");
+        assert!(!service.exists());
+        assert!(write(true).unwrap());
+        assert!(
+            std::fs::read_to_string(&service)
+                .unwrap()
+                .contains(":-9321}/ready")
+        );
+        assert!(!write(false).unwrap(), "nothing changed");
+        configure("[mcp]\nport = 9400\nhost = \"192.168.1.10\"\n");
+        assert!(write(false).unwrap());
+        let text = std::fs::read_to_string(&service).unwrap();
+        assert!(text.contains(":-9400}/ready") && text.contains(":-192.168.1.10}"));
+        configure("[mcp]\nhost = \"$(id)\"\n");
+        assert!(write(false).is_err());
+        assert_eq!(std::fs::read_to_string(&service).unwrap(), text);
     }
 
     #[test]
