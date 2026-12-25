@@ -1142,3 +1142,63 @@ async fn the_old_messages_of_an_added_chat_are_read_from_its_own_agent() {
     provider_saw(&rig.provider, &start).await;
     assert_eq!(count(&rig.provider, "start s1 "), 1);
 }
+
+#[tokio::test]
+async fn a_session_whose_agent_refuses_a_delete_goes_on() {
+    let mut rig = rig(Limits::default()).await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    rig.provider.fail_next_resume("acp-s1");
+    let delete = json!({"channel": S1, "_meta": {"acp": {"delete": true}}});
+    let refused = rig.alice.call("disposeSession", delete.clone()).await;
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("in use"), "{why}");
+    assert_eq!(catalog(&mut rig.alice, S1).await, [rig.first.as_str()]);
+    created(&mut rig.alice, S1, "ahp-chat:/three", json!({})).await;
+
+    // The agent of one still starting could not be told to delete it.
+    let gate = gate(&rig.provider);
+    let mut other = Client::new(&rig.host, "alice");
+    other.initialize("c2").await;
+    let starting = create(&mut other, S1, "ahp-chat:/four", json!({}));
+    let meanwhile = async {
+        for _ in 0..200 {
+            if count(&rig.provider, "start ") == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let refused = rig.alice.call("disposeSession", delete).await;
+        let why = refused["error"]["message"].as_str().unwrap();
+        assert!(why.contains("still starting"), "{why}");
+        gate.add_permits(10);
+    };
+    let (answer, ()) = tokio::join!(starting, meanwhile);
+    assert!(answer.get("error").is_none(), "{answer}");
+}
+
+/// What it is called inside the host is nothing a client could open.
+#[tokio::test]
+async fn an_agent_that_does_not_stop_is_said_to_be_closing() {
+    let mut rig = rig(Limits::default()).await;
+    created(&mut rig.alice, S1, "ahp-chat:/two", json!({})).await;
+    let agent = last_agent(&rig.provider);
+    *rig.provider.1.close_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    rig.alice
+        .call("disposeChat", json!({"channel": "ahp-chat:/two"}))
+        .await;
+    let params = json!({"channel": "ahp-session:/s2", "provider": "claude",
+        "workingDirectories": ["file:///tmp/work"],
+        "_meta": {"acp": {"sessionId": format!("acp-{agent}")}}});
+    let resume = json!({"jsonrpc": "2.0", "id": 99, "method": "createSession", "params": params});
+    rig.alice.send(resume).await;
+    // It gives the agent 10 seconds to stop.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let refused = loop {
+        let message = rig.alice.next().await;
+        if message["id"] == 99 {
+            break message;
+        }
+    };
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("still closing"), "{why}");
+}

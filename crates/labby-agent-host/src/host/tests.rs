@@ -118,7 +118,9 @@ impl Provider {
 struct StartControl {
     /// While set, each start and delete waits for a permit.
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
-    /// Resumed agent sessions whose next start fails.
+    /// While set, each close waits for a permit.
+    close_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Agent sessions whose next start or delete fails.
     fail_once: Mutex<std::collections::HashSet<String>>,
     /// Agent sessions that a process outside the host has open.
     held: Mutex<std::collections::HashSet<String>>,
@@ -222,6 +224,10 @@ impl ProviderRuntime for Provider {
     }
     async fn close(&self, session_id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().push(format!("close {session_id}"));
+        let gate = self.1.close_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
+        }
         // An adapter that takes a while to stop, as a real one can.
         if session_id.as_str().starts_with("slow") {
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -288,6 +294,9 @@ impl ProviderRuntime for Provider {
                 .push(format!("deleted with {options}"));
         }
         self.pass_gate().await;
+        if self.1.fail_once.lock().unwrap().remove(session.id) {
+            return Err(crate::AgentHostError::Provider("in use".into()));
+        }
         Ok(true)
     }
     async fn set_archived(
