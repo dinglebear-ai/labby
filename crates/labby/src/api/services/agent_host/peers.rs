@@ -7,7 +7,7 @@
 //! is read or changed on the way; the peer checks its own scopes, owners and
 //! limits.
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures::{SinkExt as _, StreamExt as _};
 use tokio_tungstenite::tungstenite;
 
@@ -50,7 +50,15 @@ pub(super) async fn relay(client: WebSocket, peer: PeerSocket, sign_in: Option<S
                         break;
                     }
                 }
-                tungstenite::Message::Close(_) => break,
+                tungstenite::Message::Close(frame) => {
+                    // It can say why the other Labby dropped the client.
+                    let frame = frame.map(|frame| CloseFrame {
+                        code: frame.code.into(),
+                        reason: frame.reason.as_str().into(),
+                    });
+                    drop(client_sink.send(Message::Close(frame)).await);
+                    break;
+                }
                 _ => {}
             }
         }

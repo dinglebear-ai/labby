@@ -22,7 +22,21 @@ struct Store(
     Arc<Mutex<HashMap<SessionId, SessionExtras>>>,
     /// Refuse writes to the index.
     Arc<std::sync::atomic::AtomicBool>,
+    /// Refuse to read it or to remove a session from it.
+    Arc<std::sync::atomic::AtomicBool>,
+    /// While set, each removal waits for a permit first, and each listing once
+    /// it has read.
+    Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
 );
+
+impl Store {
+    async fn pass_gate(&self) {
+        let gate = self.4.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("gate open").forget();
+        }
+    }
+}
 
 impl SessionStore for Store {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
@@ -39,16 +53,18 @@ impl SessionStore for Store {
         Ok(self.0.lock().unwrap().get(id).cloned())
     }
     async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|r| &r.owner == owner)
-            .cloned()
-            .collect())
+        if self.3.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("disk I/O error").into());
+        }
+        let all: Vec<_> = self.0.lock().unwrap().values().cloned().collect();
+        self.pass_gate().await;
+        Ok(all.into_iter().filter(|r| &r.owner == owner).collect())
     }
     async fn delete_session(&self, id: &SessionId) -> Result<()> {
+        if self.3.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("disk I/O error").into());
+        }
+        self.pass_gate().await;
         self.0.lock().unwrap().remove(id);
         self.1.lock().unwrap().remove(id);
         Ok(())
@@ -382,8 +398,9 @@ impl AccountResolver for Accounts {
     }
 }
 
-/// Records the actions it sees and completes every turn at once, but not one
-/// told to "keep going".
+/// Records the actions it sees and completes every turn at once, but the turn
+/// of a message `"hold"` or `"keep going"`, which goes on, and of `"fail"`,
+/// which fails.
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<String>>>);
 
@@ -396,12 +413,17 @@ impl<P: ProviderRuntime> Mapper<P> for Recorder {
             context.dispatcher.prompted(&uri);
         }
         if let StateAction::ChatTurnStarted(start) = action
-            && start.message.text != "keep going"
+            && !["hold", "keep going"].contains(&start.message.text.as_str())
         {
-            let done = serde_json::from_value(json!({
+            let mut done = json!({
                 "type": "chat/turnComplete", "turnId": start.turn_id, "duration": 1,
-            }))
-            .unwrap();
+            });
+            if start.message.text == "fail" {
+                done["type"] = json!("chat/error");
+                done["part"] = json!({"kind": "error", "resumable": true,
+                    "error": {"errorType": "providerError", "message": "out of credit"}});
+            }
+            let done = serde_json::from_value(done).unwrap();
             context.dispatcher.dispatch(channel, done).unwrap();
         }
     }
@@ -896,6 +918,68 @@ async fn work_the_agent_starts_while_it_stops_ends_with_it() {
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
     let shown = dispatcher.chat_state(&chat).unwrap();
     assert!(shown.background_work.iter().flatten().next().is_none());
+}
+
+/// A client that joins while the agent still starts follows its settings with
+/// the actions AHP has, as one that joins later is told them.
+#[tokio::test]
+async fn a_client_that_joins_a_starting_session_learns_its_settings() {
+    let (host, _, provider, _) = host(Limits::default());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    ready_session(&mut alice, "ahp-session:/modes1").await;
+    let gate = provider.hold_starts();
+    let uri = "ahp-session:/modes2";
+    let create =
+        json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    alice.call("createSession", create).await;
+    let joined = alice.call("subscribe", json!({"channel": uri})).await;
+    let snapshot = joined["result"]["snapshot"].clone();
+    assert_eq!(snapshot["state"]["lifecycle"], "creating");
+    assert_eq!(snapshot["state"]["config"]["values"], json!({}));
+    let at = alice.seen.len();
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(uri, 1, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
+    // Nor through its first chat, whose settings are the session's.
+    let chat = snapshot["state"]["defaultChat"].as_str().unwrap();
+    let mode = json!({"type": "chat/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(chat, 2, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["channel"] == chat && m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
+    gate.add_permits(5);
+    alice
+        .wait(|m| action_of(m, "session/ready") && m["params"]["channel"] == uri)
+        .await;
+    let config = &followed(&alice, at, uri, &snapshot)["config"];
+    assert_eq!(config["values"]["mode"], "ask");
+    assert!(config["schema"]["properties"]["mode"]["enum"].is_array());
+    in_step(&mut alice, at, uri, &snapshot).await;
+
+    // One that never started has no agent to change.
+    provider.fail_next_start();
+    let uri = "ahp-session:/modes3";
+    let create =
+        json!({"channel": uri, "provider": "claude", "workingDirectories": ["file:///tmp/work"]});
+    alice.call("createSession", create).await;
+    alice.call("subscribe", json!({"channel": uri})).await;
+    let dispatcher = host.dispatcher();
+    while dispatcher.session_state(uri).unwrap().lifecycle
+        != ahp_types::state::SessionLifecycle::Failed
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mode = json!({"type": "session/configChanged", "config": {"mode": "code"}});
+    alice.dispatch(uri, 3, mode).await;
+    let refused = alice
+        .wait(|m| m["params"]["channel"] == uri && m["params"]["rejectionReason"].is_string())
+        .await;
+    assert_eq!(refused["params"]["rejectionReason"], "session is not ready");
 }
 
 /// What an agent says of its settings and subagents while its history is read
@@ -3123,15 +3207,18 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 mod annotations;
 mod archive;
 mod authenticate;
+mod automations;
 #[cfg(unix)]
 mod changesets;
 mod chats;
 mod going_back;
+mod logging;
 mod manage;
 mod move_chat;
 mod official;
 mod paging;
 mod pools;
+mod recovery;
 mod reopen;
 #[cfg(unix)]
 mod resources;

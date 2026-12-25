@@ -236,8 +236,8 @@ async fn a_refused_login_is_named_in_the_chat_and_the_next_message_starts_the_ag
     };
     let last = || recorder.0.lock().unwrap().last().cloned().unwrap();
 
-    // Another error with the same number stays as it is.
-    let other = r#"agent provider failed: {"code":-32000,"message":"not now"}"#;
+    // Another error stays as it is.
+    let other = "agent provider failed: not now";
     events
         .send(answer(json!({"turnId": "t0", "error": other})))
         .await
@@ -246,15 +246,17 @@ async fn a_refused_login_is_named_in_the_chat_and_the_next_message_starts_the_ag
     assert!(last().contains("not now"), "{}", last());
     assert_eq!(closes(), 0);
 
-    let v1 = r#"agent provider failed: {"code":-32000,"message":"Authentication required"}"#;
+    let v1 = "agent provider failed: Authentication required";
     events
-        .send(answer(json!({"turnId": "t0", "error": v1})))
+        .send(answer(
+            json!({"turnId": "t0", "error": v1, "loginRefused": true}),
+        ))
         .await
         .unwrap();
     provider_saw(&provider, "close s1").await;
     settle().await;
     assert!(last().contains("sign in to work again"), "{}", last());
-    assert!(!last().contains("-32000"), "{}", last());
+    assert!(!last().contains("Authentication required"), "{}", last());
 
     let snapshot = alice
         .call("subscribe", json!({"channel": "ahp-session:/s1"}))

@@ -81,6 +81,7 @@ impl Mock {
             codex: spec,
             custom: Default::default(),
             initialize_timeout: Duration::from_secs(10),
+            open_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_millis(500),
             acp_v2: false,
         };

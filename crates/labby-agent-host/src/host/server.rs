@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
@@ -21,6 +21,8 @@ use ahp_types::state::{
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+mod automations;
 
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
@@ -45,6 +47,9 @@ pub struct Connection {
     pub inbound: mpsc::Sender<String>,
     /// JSON-RPC messages for the client.
     pub outbound: Outbound,
+    /// Why the host ended the connection, if it did for a reason of its own. Set
+    /// before `outbound` closes.
+    pub dropped: Arc<OnceLock<String>>,
 }
 
 /// Opens connections for an owner without naming the host's types.
@@ -295,9 +300,10 @@ struct Inner<S, P, A, M> {
     starting: AtomicUsize,
     /// Permits to run an agent only to read a session's history.
     readers: Arc<Semaphore>,
-    mcp_tokens: std::sync::OnceLock<Arc<dyn McpTokens>>,
-    workspaces: std::sync::OnceLock<PathBuf>,
-    private: std::sync::OnceLock<PathBuf>,
+    mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
+    workspaces: OnceLock<PathBuf>,
+    automations: OnceLock<automations::Automations>,
+    private: OnceLock<PathBuf>,
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
@@ -409,9 +415,10 @@ where
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
-                mcp_tokens: std::sync::OnceLock::new(),
-                workspaces: std::sync::OnceLock::new(),
-                private: std::sync::OnceLock::new(),
+                mcp_tokens: OnceLock::new(),
+                workspaces: OnceLock::new(),
+                automations: OnceLock::new(),
+                private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
             }),
@@ -452,17 +459,20 @@ where
     /// Open a connection for `owner`. Must be called inside a Tokio runtime.
     pub fn connect(&self, owner: OwnerId) -> Connection {
         let (inbound, inbound_rx) = mpsc::channel(64);
+        let dropped = Arc::<OnceLock<String>>::default();
         let (outbound_tx, outbound) = mpsc::channel(self.inner.limits.outbound_queue);
         let windows = Arc::new(Windows::default());
-        let conn = self
-            .inner
-            .dispatcher
-            .lock()
-            .add_conn(owner, outbound_tx, Arc::clone(&windows));
+        let conn = self.inner.dispatcher.lock().add_conn(
+            owner,
+            outbound_tx,
+            Arc::clone(&windows),
+            Arc::clone(&dropped),
+        );
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
         Connection {
             inbound,
             outbound: Outbound::new(outbound, windows),
+            dropped,
         }
     }
 
@@ -490,6 +500,15 @@ where
                 };
                 let uri = dispatchable::session_uri(session.as_str());
                 if let ProviderEvent::Exited { reason, .. } = &event {
+                    let provider = inner.dispatcher.lock().provider_of(&uri);
+                    tracing::warn!(
+                        surface = "agent_host",
+                        action = "agent_exit",
+                        %session,
+                        provider = provider.map(ProviderKind::as_str),
+                        reason,
+                        "agent exited"
+                    );
                     // First: ending the turn can start the next message, and
                     // with it an agent that has a token of its own.
                     inner.revoke_mcp(&session);
@@ -549,19 +568,9 @@ where
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let idle = {
-                    let mut core = inner.dispatcher.lock();
-                    core.close_unwatched_terminals();
-                    core.take_idle()
-                };
-                for uri in idle {
-                    tracing::info!(
-                        surface = "agent_host",
-                        action = "idle_reap",
-                        session = uri,
-                        "stopping idle agent"
-                    );
-                }
+                let mut core = inner.dispatcher.lock();
+                core.close_unwatched_terminals();
+                core.take_idle();
             }
         })
     }
@@ -678,7 +687,10 @@ where
     let id = message.get("id").cloned();
     let Some(id) = id.filter(|_| !matches!(method.as_str(), "dispatchAction" | "unsubscribe"))
     else {
-        inner.dispatcher.lock().notified(conn, &method, &raw, text);
+        let later = inner.dispatcher.lock().notified(conn, &method, &raw, text);
+        if let Some(later) = later {
+            automations::dispatch(inner, conn, &later).await;
+        }
         return;
     };
     if method == "createTcpConnection" {
@@ -724,7 +736,42 @@ where
     }
 }
 
+/// Answer a request. While the owner's index could not be read, it is read
+/// again first for a request that needs it, and a session that is not known is
+/// not said to be gone.
 async fn command<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    conn: ConnId,
+    method: &str,
+    raw: &Value,
+) -> Result<Value, RpcError>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let unread = !matches!(method, "initialize" | "reconnect") && {
+        let core = inner.dispatcher.lock();
+        core.index_is_unread(conn) && (method == "listSessions" || core.names_unknown(raw))
+    };
+    let read = if unread {
+        restore(inner, conn).await
+    } else {
+        Ok(())
+    };
+    let outcome = answer(inner, conn, method, raw).await;
+    let partial = match &outcome {
+        Ok(_) => method == "listSessions",
+        Err(error) => matches!(
+            error.code,
+            ahp_codes::NOT_FOUND | ahp_codes::SESSION_NOT_FOUND
+        ),
+    };
+    if partial { read.and(outcome) } else { outcome }
+}
+
+async fn answer<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
     method: &str,
@@ -751,7 +798,8 @@ where
                     )
                 })?
                 .to_owned();
-            restore(inner, conn).await;
+            // It works without: what is not known is only left out.
+            drop(restore(inner, conn).await);
             let initial = p.initial_subscriptions.unwrap_or_default();
             inner
                 .dispatcher
@@ -760,7 +808,16 @@ where
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
-            restore(inner, conn).await;
+            let read = restore(inner, conn).await;
+            // Its answer says which are gone, and these can still be there. The
+            // client can go on with `initialize`.
+            if !p
+                .subscriptions
+                .iter()
+                .all(|uri| inner.dispatcher.lock().knows(uri))
+            {
+                read?;
+            }
             inner.dispatcher.lock().reconnect(
                 conn,
                 &p.client_id,
@@ -795,6 +852,9 @@ where
                     .await
                     .map(|()| Value::Null);
             }
+            if let Some(outcome) = automations::command(inner, conn, method, raw).await {
+                return outcome;
+            }
             if method == "createChat" {
                 return create_chat(inner, conn, raw).await.map(|()| Value::Null);
             }
@@ -805,7 +865,7 @@ where
                 if !kept.await.unwrap_or(false) {
                     return Err(rpc_error(
                         rpc_codes::INTERNAL_ERROR,
-                        "the chat has moved, but Labby could not save that, so a restart puts it back",
+                        "the chat has moved, but Labby could not save that yet; it keeps trying, and a restart before then puts the chat back",
                     ));
                 }
                 return Ok(json!({"session": session}));
@@ -952,6 +1012,34 @@ fn pick_agent<'a>(
         })
 }
 
+/// Refuse more folders than the agent works in.
+fn one_directory(agent: &AgentInfo, directories: &[String]) -> Result<(), RpcError> {
+    let multiple = agent
+        .capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.multiple_working_directories.is_some());
+    if directories.len() > 1 && !multiple {
+        return Err(rpc_error(
+            rpc_codes::INVALID_PARAMS,
+            format!(
+                "provider {:?} accepts at most one working directory",
+                agent.provider
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The account a session's starting config names, which is not a setting of
+/// its agent.
+fn take_account(config: &mut serde_json::Map<String, Value>) -> Option<AccountId> {
+    config
+        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(AccountId::new)
+}
+
 fn create_session<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -987,19 +1075,7 @@ where
     crate::provider::check_agent_options(provider, &extras.agent_options)
         .map_err(|error| rpc_error(rpc_codes::INVALID_PARAMS, error.to_string()))?;
     let mut directories = p.working_directories.unwrap_or_default();
-    let multiple = agent
-        .capabilities
-        .as_ref()
-        .is_some_and(|caps| caps.multiple_working_directories.is_some());
-    if directories.len() > 1 && !multiple {
-        return Err(rpc_error(
-            rpc_codes::INVALID_PARAMS,
-            format!(
-                "provider {:?} accepts at most one working directory",
-                agent.provider
-            ),
-        ));
-    }
+    one_directory(agent, &directories)?;
     let active_client = match p.active_client {
         None => None,
         Some(client) => {
@@ -1017,11 +1093,7 @@ where
         }
     };
     let mut config = p.config.clone().unwrap_or_default();
-    let mut account = config
-        .remove(crate::accounts::ACCOUNT_CONFIG_KEY)
-        .as_ref()
-        .and_then(Value::as_str)
-        .map(AccountId::new);
+    let mut account = take_account(&mut config);
     let fork = if let Some(source) = source {
         // A copy lives with the original: same agent, login and folders.
         if source.provider != provider
@@ -1481,7 +1553,10 @@ where
             .map_err(|error| {
                 rpc_error(
                     rpc_codes::INTERNAL_ERROR,
-                    format!("could not read the session index: {}", error.kind()),
+                    format!(
+                        "Labby could not read its list of sessions: {}",
+                        error.with_advice()
+                    ),
                 )
             })?;
         let Some(record) = held else {
@@ -1543,7 +1618,10 @@ where
         )),
         Err(error) => Err(rpc_error(
             rpc_codes::INTERNAL_ERROR,
-            format!("could not read the session index: {}", error.kind()),
+            format!(
+                "Labby could not read its list of sessions: {}",
+                error.with_advice()
+            ),
         )),
     }
 }
@@ -1600,36 +1678,66 @@ where
         tracing::warn!(
             surface = "agent_host",
             action = "keep_extras",
-            session = uri,
+            %session,
             kind = "extras_unread",
             "did not save a session's settings over a copy that could not be read"
         );
         return false;
     }
     if let Err(error) = inner.store.put_extras(session, extras).await {
-        // Tried again with the next change, and when the agent or Labby stops.
+        note_saved(inner, &uri, true, false);
         if failed(true) {
             return false;
         }
         tracing::warn!(
             surface = "agent_host",
-            session = uri,
+            action = "keep_extras",
+            %session,
             kind = error.kind(),
+            %error,
             "could not keep a session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies"
+        );
+        let why = format!(
+            "this session's MCP servers, instructions, settings, archive state, annotations and cut off replies could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
+            error.with_advice()
         );
         crate::map::pass_through(
             &inner.dispatcher,
             session,
-            json!({"method": "createSession", "error": "this session's MCP servers, instructions, settings, archive state, annotations and cut off replies could not be saved, so a Labby restart loses them"}),
+            json!({"method": "createSession", "error": why}),
         );
         return false;
     }
     failed(false);
+    note_saved(inner, &uri, true, true);
     true
 }
 
-/// Add the owner's stored sessions that this process does not hold yet.
-async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId)
+/// Note whether the store took a session's record or its extras, and have what
+/// it refused saved later: the disk can have room again.
+fn note_saved<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, extras: bool, taken: bool)
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let Some(wait) = inner.dispatcher.lock().saved(uri, extras, taken) else {
+        return;
+    };
+    let (weak, uri) = (Arc::downgrade(inner), uri.to_owned());
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        if let Some(inner) = weak.upgrade() {
+            inner.dispatcher.lock().save_again(&uri);
+        }
+    });
+}
+
+/// Add the owner's stored sessions that this process does not hold yet. The
+/// error is for a client, and the owner's index counts as unread until this
+/// works.
+async fn restore<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, conn: ConnId) -> Result<(), RpcError>
 where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -1637,23 +1745,33 @@ where
     M: Mapper<P>,
 {
     let Some(owner) = inner.dispatcher.lock().owner_of(conn) else {
-        return;
+        return Ok(());
     };
     // A disposal during the read makes the listing stale: read it again.
-    let mut queues = Vec::new();
+    let mut queues = None;
     let mut unreadable = Vec::new();
     for _ in 0..3 {
         let before = inner.dispatcher.lock().disposals;
         let records = match inner.store.list_sessions(&owner).await {
             Ok(records) => records,
             Err(error) => {
-                tracing::warn!(
-                    surface = "agent_host",
-                    action = "restore",
-                    kind = error.kind(),
-                    "could not read the session index"
-                );
-                return;
+                // Once: it is read again at each request that needs it.
+                if inner.dispatcher.lock().index_unread.insert(owner) {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        action = "restore",
+                        kind = error.kind(),
+                        %error,
+                        "could not read the session index"
+                    );
+                }
+                return Err(rpc_error(
+                    rpc_codes::INTERNAL_ERROR,
+                    format!(
+                        "Labby could not read its list of sessions, so some may be missing: {}",
+                        error.with_advice()
+                    ),
+                ));
             }
         };
         let held: Vec<bool> = {
@@ -1678,7 +1796,9 @@ where
                         tracing::warn!(
                             surface = "agent_host",
                             action = "restore",
+                            session = %record.id,
                             kind = error.kind(),
+                            %error,
                             "could not read a session's MCP servers, instructions, settings and annotations"
                         );
                         unreadable.push(record.id.clone());
@@ -1690,15 +1810,24 @@ where
         }
         let mut core = inner.dispatcher.lock();
         if core.disposals == before {
-            queues = core.hydrate(restored);
-            for (uri, _) in &queues {
+            core.index_unread.remove(&owner);
+            let added = core.hydrate(restored);
+            for (uri, _) in &added {
                 if let Some(entry) = core.sessions.get_mut(uri) {
                     entry.extras_unread = unreadable.contains(&entry.id);
                 }
             }
+            queues = Some(added);
             break;
         }
     }
+    let Some(queues) = queues else {
+        inner.dispatcher.lock().index_unread.insert(owner);
+        return Err(rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            "sessions were removed each time Labby read its list of them; try again",
+        ));
+    };
     // Never silently drop what a client added: say so on the session.
     for session in &unreadable {
         if queues
@@ -1714,6 +1843,42 @@ where
     }
     for (uri, jobs) in queues {
         tokio::spawn(run_session(Arc::downgrade(inner), uri, jobs));
+    }
+    Ok(())
+}
+
+/// Take a removed session out of the index, however long the index refuses.
+async fn forget_session<S, P, A, M>(weak: Weak<Inner<S, P, A, M>>, uri: String, session: SessionId)
+where
+    S: SessionStore + 'static,
+{
+    for attempt in 1.. {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        match inner.store.delete_session(&session).await {
+            Ok(()) => {
+                inner.dispatcher.lock().finish_dispose(&uri);
+                tracing::info!(
+                    surface = "agent_host",
+                    action = "remove",
+                    %session,
+                    "session removed"
+                );
+                return;
+            }
+            Err(error) => tracing::warn!(
+                surface = "agent_host",
+                action = "remove",
+                %session,
+                kind = error.kind(),
+                %error,
+                attempt,
+                "could not remove a session from the index; it is tried again"
+            ),
+        }
+        drop(inner);
+        tokio::time::sleep(crate::retry_delay(attempt)).await;
     }
 }
 
@@ -1764,6 +1929,11 @@ async fn run_session<S, P, A, M>(
                             "its agent did not take the source chat's settings: {refused}"
                         )
                         .into());
+                    } else if !refused.is_empty() && inner.dispatcher.lock().is_for_run(&uri) {
+                        // Nobody is there to see that a run goes on without them.
+                        let refused = Value::Object(refused);
+                        outcome =
+                            Err(format!("the agent did not take session.config: {refused}; correct it in the automation, then run it again").into());
                     }
                 }
                 if chat.is_some() && copied {
@@ -1793,10 +1963,12 @@ async fn run_session<S, P, A, M>(
                     Err(error) => {
                         tracing::warn!(
                             surface = "agent_host",
+                            %session,
                             kind = error.kind(),
+                            %error,
                             "a disposed session may still run in its agent"
                         );
-                        Err(error.to_string())
+                        Err(error.with_advice())
                     }
                 };
                 // No client may wait for it.
@@ -1816,36 +1988,24 @@ async fn run_session<S, P, A, M>(
                 }
                 // Keep the tombstone until the row is really gone, so restore
                 // never brings back a session whose disposal was answered.
-                let mut delay = std::time::Duration::from_millis(100);
-                for attempt in 1..=5 {
-                    match inner.store.delete_session(&session).await {
-                        Ok(()) => {
-                            inner.dispatcher.lock().finish_dispose(&uri);
-                            break;
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                surface = "agent_host",
-                                kind = error.kind(),
-                                attempt,
-                                "could not remove a session from the index"
-                            );
-                            tokio::time::sleep(delay).await;
-                            delay *= 2;
-                        }
-                    }
-                }
+                drop(inner);
+                tokio::spawn(forget_session(weak.clone(), uri.clone(), session.clone()));
             }
             Job::Persist => {
                 let record = inner.dispatcher.lock().refreshed_record(&uri);
-                if let Some(record) = record
-                    && let Err(error) = inner.store.put_session(&record).await
-                {
-                    tracing::warn!(
-                        surface = "agent_host",
-                        kind = error.kind(),
-                        "could not update the session index"
-                    );
+                if let Some(record) = record {
+                    let stored = inner.store.put_session(&record).await;
+                    if let Err(error) = &stored {
+                        tracing::warn!(
+                            surface = "agent_host",
+                            action = "persist",
+                            %session,
+                            kind = error.kind(),
+                            %error,
+                            "could not update the session index; it is tried again"
+                        );
+                    }
+                    note_saved(&inner, &uri, false, stored.is_ok());
                 }
             }
             Job::PersistExtras(kept) => {
@@ -1970,7 +2130,9 @@ where
     if let Err(error) = &closed {
         tracing::debug!(
             surface = "agent_host",
+            %session,
             kind = error.kind(),
+            %error,
             "adapter close on idle"
         );
     }
@@ -2139,6 +2301,7 @@ async fn rename<S, P, A, M>(
                         surface = "agent_host",
                         session = %record.id,
                         kind = error.kind(),
+                        %error,
                         "the agent did not take its session's title"
                     );
                     if !inner.dispatcher.lock().is_same(&uri, inc) {
@@ -2147,7 +2310,7 @@ async fn rename<S, P, A, M>(
                     crate::map::pass_through(
                         &inner.dispatcher,
                         &record.id,
-                        json!({"method": "session/titleChanged", "title": title, "error": error.to_string()}),
+                        json!({"method": "session/titleChanged", "title": title, "error": error.with_advice()}),
                     );
                 }
             }
@@ -2236,7 +2399,10 @@ where
         let failed = |error: crate::AgentHostError| {
             rpc_error(
                 rpc_codes::INTERNAL_ERROR,
-                format!("the agent did not delete the session: {error}"),
+                format!(
+                    "the agent did not delete the session: {}",
+                    error.with_advice()
+                ),
             )
         };
         let account = inner
@@ -2324,13 +2490,14 @@ where
             surface = "agent_host",
             session = %record.id,
             kind = error.kind(),
+            %error,
             archived,
             "the agent did not change its session's archive state"
         );
         crate::map::pass_through(
             &inner.dispatcher,
             &record.id,
-            json!({"method": "session/isArchivedChanged", "archived": archived, "error": error.to_string()}),
+            json!({"method": "session/isArchivedChanged", "archived": archived, "error": error.with_advice()}),
         );
     }
 }
@@ -2436,6 +2603,7 @@ where
             Err(NotStarted {
                 message,
                 held_elsewhere,
+                ..
             }) => {
                 // The start may have taken it out of the agent's archive.
                 inner.dispatcher.lock().settle_archive(uri);
@@ -2560,12 +2728,11 @@ where
         return event;
     }
     // ACP v2 has the reason in an answer that is no error itself.
-    let said = match (params.get("error"), params.pointer("/result/error")) {
-        (Some(error), _) => error.as_str().map(str::to_owned),
-        (None, Some(error)) => Some(error.to_string()),
-        (None, None) => None,
-    };
-    if !said.is_some_and(|said| crate::accounts::login_refused(&said)) {
+    let refused = params.get(crate::map::LOGIN_REFUSED).is_some()
+        || params
+            .pointer("/result/error")
+            .is_some_and(|error| crate::accounts::login_refused(&error.to_string()));
+    if !refused {
         return event;
     }
     let running = {
@@ -2705,9 +2872,13 @@ async fn switch_account<S, P, A, M>(
                     surface = "agent_host",
                     session = uri,
                     kind = error.kind(),
+                    %error,
                     "could not move a session to another account"
                 );
-                format!("This chat could not move to {name}, so it stays here: {error}")
+                format!(
+                    "This chat could not move to {name}, so it stays here: {}",
+                    error.with_advice()
+                )
             }
         };
         Ok::<_, crate::AgentHostError>(Some((title, more)))
@@ -2720,10 +2891,11 @@ async fn switch_account<S, P, A, M>(
                 surface = "agent_host",
                 session = uri,
                 kind = error.kind(),
+                %error,
                 "could not look for another account"
             );
             let title = "Could not look for another account in the pool".to_owned();
-            (title, error.to_string())
+            (title, error.with_advice())
         }
     };
     let notice = ProviderEvent::Notification {
@@ -2851,6 +3023,7 @@ where
             surface = "agent_host",
             session = %session,
             kind = error.kind(),
+            %error,
             "could not close an agent's session"
         );
     }
@@ -2995,7 +3168,7 @@ where
     }
     let started = if rewind.how == GoBack::New {
         let stored = inner.store.put_session(&record).await;
-        stored.map_err(|error| error.to_string())
+        stored.map_err(|error| error.with_advice())
     } else {
         let fork = ForkPoint {
             provider_session_id,
@@ -3161,7 +3334,9 @@ where
     {
         tracing::warn!(
             surface = "agent_host",
+            session = %id,
             kind = close.kind(),
+            error = %close,
             "could not stop an unused adapter"
         );
     }
@@ -3177,6 +3352,55 @@ async fn attach<S, P, A, M>(
     fork: Option<ForkPoint>,
     reading: bool,
     has_slot: bool,
+) -> Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>
+where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let began = std::time::Instant::now();
+    let session = session_id_of(uri).unwrap_or(uri).to_owned();
+    let provider = inner.dispatcher.lock().provider_of(uri);
+    let provider = provider.map(ProviderKind::as_str);
+    let (resumed, forked) = (resume.is_some(), fork.is_some());
+    let outcome = attach_quietly(inner, uri, account, resume, fork, reading).await;
+    let elapsed_ms = began.elapsed().as_millis();
+    match &outcome {
+        Ok((record, _)) => tracing::info!(
+            surface = "agent_host",
+            action = "agent_start",
+            %session,
+            provider,
+            account = record.account.as_ref().map(tracing::field::display),
+            resumed,
+            forked,
+            elapsed_ms,
+            "agent started"
+        ),
+        Err(why) => tracing::warn!(
+            surface = "agent_host",
+            action = "agent_start",
+            %session,
+            provider,
+            resumed,
+            forked,
+            elapsed_ms,
+            reason = why.logged,
+            "agent did not start"
+        ),
+    }
+    outcome
+}
+
+/// [`attach`], without a word in the log.
+async fn attach_quietly<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    account: Option<AccountId>,
+    resume: Option<String>,
+    fork: Option<ForkPoint>,
+    reading: bool,
 ) -> Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>
 where
     S: SessionStore + 'static,
@@ -3323,7 +3547,9 @@ where
                 }
                 Err(error) => tracing::warn!(
                     surface = "agent_host",
+                    session = %id,
                     kind = error.kind(),
+                    %error,
                     "could not remove a session that did not start from the index"
                 ),
             }
@@ -3512,7 +3738,8 @@ where
         Ok(started) => started,
         Err(error) => {
             inner.revoke_mcp(id);
-            if crate::accounts::login_refused(&error.to_string())
+            if let crate::AgentHostError::Provider(said) = &error
+                && crate::accounts::login_refused(said)
                 && let Some(told) = inner.accounts.login_refused(owner, &account_id).await
             {
                 return Err(told.into());
@@ -3552,7 +3779,7 @@ async fn discard_workspace(folder: &Path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => {
-            tracing::warn!(surface = "agent_host", kind = ?error.kind(), "could not move a session's folder aside");
+            tracing::warn!(surface = "agent_host", folder = %folder.display(), %error, "could not move a session's folder aside");
             return;
         }
     }
@@ -3564,7 +3791,7 @@ async fn discard_workspace(folder: &Path) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         if let Err(error) = crate::remove_tree(&aside).await {
-            tracing::warn!(surface = "agent_host", %error, "could not delete a discarded session folder");
+            tracing::warn!(surface = "agent_host", folder = %aside.display(), %error, "could not delete a discarded session folder");
         }
     });
 }

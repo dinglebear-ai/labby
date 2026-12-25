@@ -6,7 +6,7 @@ use crate::{AgentHostError, Result};
 
 /// "LAHS": marks the file as a Labby agent host session index.
 const APPLICATION_ID: i64 = 0x4c41_4853;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// What a client added to a session (its MCP servers and instructions),
 /// sealed with the installation's key.
@@ -44,7 +44,30 @@ const V2_TO_V3_ROWS: &str = "
     DROP TABLE agent_sessions_v2;
 ";
 
-/// Create the schema in an empty file, bring a version 1 or 2 file forward,
+/// Automations and their runs. A run whose `state` is gone is past the history
+/// limit; its row still answers for the client request that made it.
+const V4: &str = "
+    CREATE TABLE agent_automations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE(owner, resource));
+    CREATE TABLE agent_automation_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        resource TEXT NOT NULL UNIQUE,
+        owner TEXT NOT NULL,
+        automation TEXT NOT NULL,
+        request_id TEXT,
+        trigger_id TEXT,
+        scheduled_for TEXT,
+        over INTEGER NOT NULL,
+        state TEXT,
+        UNIQUE(owner, automation, request_id),
+        UNIQUE(owner, automation, trigger_id, scheduled_for));
+";
+
+/// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
 pub(super) fn migrate(db: &mut Connection) -> Result<()> {
@@ -59,15 +82,19 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
     if version == 0 && application == 0 && tables == 0 {
         tx.execute_batch(SESSIONS_V3)?;
         tx.execute_batch(V2)?;
+        tx.execute_batch(V4)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if application == APPLICATION_ID && (version == 1 || version == 2) {
+    } else if application == APPLICATION_ID && (1..SCHEMA_VERSION).contains(&version) {
         if version == 1 {
             tx.execute_batch(V2)?;
         }
-        tx.execute_batch(V2_TO_V3)?;
-        tx.execute_batch(SESSIONS_V3)?;
-        tx.execute_batch(V2_TO_V3_ROWS)?;
+        if version < 3 {
+            tx.execute_batch(V2_TO_V3)?;
+            tx.execute_batch(SESSIONS_V3)?;
+            tx.execute_batch(V2_TO_V3_ROWS)?;
+        }
+        tx.execute_batch(V4)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(

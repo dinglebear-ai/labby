@@ -34,6 +34,7 @@ use crate::dispatch::helpers::{
     action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
 };
 
+pub mod automations;
 pub mod mcp_tokens;
 pub mod peers;
 
@@ -577,7 +578,7 @@ pub async fn installation_accounts(
                 open_accounts(&paths.root().join("agent-host"), &owners)
             })
             .await
-            .map_err(open_failed)?
+            .map_err(|_| open_failed("the work broke off"))?
         })
         .await
         .cloned()
@@ -589,11 +590,13 @@ const PROVIDER_EVENT_BUFFER: usize = 256;
 const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The installation's agent host, its agents' Labby MCP tokens, the runtime
-/// that owns its adapters, and the handle that closes its terminals.
+/// that owns its adapters, the scheduler of its automations, and the handle that
+/// closes its terminals.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
+    Option<tokio::task::JoinHandle<()>>,
     Dispatcher,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
@@ -604,6 +607,7 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts(preferences).await?;
@@ -615,10 +619,10 @@ pub async fn installation_host(
             crate::dispatch::helpers::create_db_file_0600(&database);
             SqliteSessionStore::open_at(&database)
                 .map(|store| store.with_sealer(sealer))
-                .map_err(host_failed)
+                .map_err(|error| host_failed(error.with_advice()))
         })
         .await
-        .map_err(host_failed)??;
+        .map_err(|_| host_failed("the work broke off"))??;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
         let mut custom = std::collections::BTreeMap::new();
@@ -658,7 +662,7 @@ pub async fn installation_host(
         let host = Host::with_agents(
             preferences.limits(),
             agents,
-            store,
+            store.clone(),
             Arc::clone(&runtime),
             accounts,
             AcpMapper::new(events),
@@ -672,13 +676,33 @@ pub async fn installation_host(
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
             host.set_private_folder(paths.root().to_owned());
         }
-        // Both tasks end when the host is dropped, which is never while Labby runs.
+        // Without its automations the host still serves chats, and says to its
+        // clients that it has none.
+        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let scheduler = scheduler.inspect_err(|error| {
+            tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
+        }).ok();
+        // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime, host.dispatcher()))
+        Ok((host.connector(), tokens, runtime, scheduler, host.dispatcher()))
     })
     .await
     .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
+}
+
+/// Start the installation's agent host if it was ever used, so its automations
+/// run without anyone connected.
+pub async fn resume_installation_host(
+    preferences: &AgentHostPreferences,
+    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
+) {
+    let used = crate::installation::InstallationPaths::resolve()
+        .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
+    if used && let Err(error) = installation_host(preferences, oauth, gate).await {
+        tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
+    }
 }
 
 /// Stop the installation host's adapters, its terminals and what either
@@ -687,7 +711,11 @@ pub async fn installation_host(
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime, dispatcher)) = HOST.get() {
+    if let Some((_, _, runtime, scheduler, dispatcher)) = HOST.get() {
+        // What is due now waits for the next start.
+        if let Some(scheduler) = scheduler {
+            scheduler.abort();
+        }
         // First, while the replies can still say why they end.
         let written = tokio::time::timeout(SAVE_GRACE, dispatcher.end_sessions());
         let ((), (), written) =
@@ -701,19 +729,14 @@ pub async fn shutdown_installation_host() {
     }
 }
 
-/// The agent host could not start: the cause goes to the log.
+/// Why the agent host did not start, for the log and for the owner who asked.
 fn host_failed(error: impl std::fmt::Display) -> ToolError {
-    tracing::warn!(service = SERVICE, error = %error, "the agent host could not start");
+    tracing::warn!(service = SERVICE, %error, "the agent host could not start");
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: format!(
-            "Labby's agent host could not start, because its session store did not open. {SEE_LOG}"
-        ),
+        message: format!("the agent host could not start: {error}"),
     }
 }
-
-/// What to do about a file of Labby's own that it cannot use.
-const SEE_LOG: &str = "Labby's log has the cause. Check the free space and the permissions of `agent-host` in Labby's folder on its host, then try again.";
 
 /// The installation's at-rest sealer for the agent host: the accounts' key,
 /// which also seals what clients add to sessions (with its own AAD).
@@ -725,7 +748,7 @@ async fn installation_sealer() -> Result<Arc<InstallationSealer>, ToolError> {
         open_key(&directory).map(|key| Arc::new(InstallationSealer(key)))
     })
     .await
-    .map_err(open_failed)?
+    .map_err(|_| open_failed("the work broke off"))?
 }
 
 fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
@@ -807,11 +830,11 @@ fn tool_error(error: AgentHostError) -> ToolError {
                 error = %error,
                 "agent host account store failed"
             );
-            unavailable()
+            unavailable(error.with_advice())
         }
         other => ToolError::Sdk {
             sdk_kind: other.kind().into(),
-            message: other.to_string(),
+            message: other.with_advice(),
         },
     }
 }
@@ -824,7 +847,17 @@ async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
     let reference = token.to_owned();
     let read = tokio::task::spawn_blocking(move || crate::config::onepassword::read(&reference))
         .await
-        .map_err(open_failed)?;
+        .map_err(|error| {
+            tracing::error!(
+                service = SERVICE,
+                panicked = error.is_panic(),
+                "reading a 1Password reference broke off"
+            );
+            ToolError::Sdk {
+                sdk_kind: "internal_error".into(),
+                message: "reading the token from 1Password broke off; try again".into(),
+            }
+        })?;
     read.map(SecretValue::new).map_err(onepassword_error)
 }
 
@@ -846,21 +879,21 @@ fn onepassword_error(error: crate::config::onepassword::OnePasswordError) -> Too
     }
 }
 
-fn unavailable() -> ToolError {
+fn unavailable(why: impl std::fmt::Display) -> ToolError {
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: format!("Labby could not open or change its stored agent accounts. {SEE_LOG}"),
+        message: format!("agent host accounts are unavailable: {why}"),
     }
 }
 
-/// [`unavailable`], logging why the account store could not open.
+/// [`unavailable`], also logging why the account store could not open.
 fn open_failed(error: impl std::fmt::Display) -> ToolError {
     tracing::warn!(
         service = SERVICE,
         error = %error,
         "agent host account store could not open"
     );
-    unavailable()
+    unavailable(error)
 }
 
 fn unknown_action(action: &str) -> ToolError {
@@ -1214,11 +1247,13 @@ mod tests {
         crate::test_support::rebuild_tracing_interest_cache();
 
         let opened = open_accounts(&file.join("agent-host"), &[]);
-        assert!(
-            matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
-            "{:?}",
-            opened.err()
-        );
+        let Err(ToolError::Sdk { sdk_kind, message }) = opened else {
+            panic!("it opened inside a file");
+        };
+        assert_eq!(sdk_kind, "service_unavailable");
+        // The owner who asked learns why too.
+        assert!(message.contains("accounts are unavailable: "), "{message}");
+        assert!(message.contains("os error"), "{message}");
         let output = crate::test_support::captured_logs(&logs);
         assert!(
             output.contains("agent host account store could not open"),

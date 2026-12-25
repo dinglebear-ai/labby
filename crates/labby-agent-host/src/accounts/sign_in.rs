@@ -46,8 +46,6 @@ const TICK: Duration = Duration::from_millis(200);
 /// Sign-ins on this Labby at one time, over all owners.
 const MAX_SIGN_INS: usize = 16;
 const MAX_CODE_BYTES: usize = 4 * 1024;
-/// Told when the login was made but Labby has no copy of it.
-const NOT_STORED: &str = "you signed in, but Labby could not store the login; check the free space and the permissions of Labby's folder on its host, where its log has the cause, then start the sign-in again";
 const TOKEN_PREFIX: &str = "sk-ant-oat";
 /// What Claude says about a pasted code it will not send on.
 const NOT_A_CODE: &[&str] = &[
@@ -549,7 +547,13 @@ async fn run(
                     %error,
                     "a finished agent sign-in was not stored"
                 );
-                Err(Failure::new("the login could not be stored", NOT_STORED))
+                Err(Failure::new(
+                    "the login could not be stored",
+                    format!(
+                        "you signed in, but the login could not be stored: {}",
+                        error.with_advice()
+                    ),
+                ))
             }
             Ok(Err(AgentHostError::Conflict(told))) => {
                 Err(Failure::new("the account conflicts with another", told))
@@ -560,9 +564,20 @@ async fn run(
             )),
             Ok(Err(error)) => Err(Failure::new(
                 "the login could not be used",
-                error.to_string(),
+                error.with_advice(),
             )),
-            Err(_) => Err(Failure::new("the login could not be stored", NOT_STORED)),
+            Err(error) => {
+                tracing::error!(
+                    surface = "agent_host",
+                    sign_in = trace.id,
+                    panicked = error.is_panic(),
+                    "storing a finished agent sign-in ended in a bug"
+                );
+                Err(Failure::new(
+                    "the login could not be stored",
+                    "you signed in, but the login could not be stored because of a bug in Labby; Labby's log says where",
+                ))
+            }
         },
         Ok(Err(failure)) => Err(failure),
         Err(_) => Err(Failure::new(
