@@ -10,8 +10,9 @@
 #
 # --tag and --tarball are optional: without them, only the thirteen
 # unraid/source/ companion-file checksums are checked (cheap, safe to run
-# on every PR — this is what ci.yml's always-on unraid-plugin-check job
-# runs). --tag/--tarball are a MANUAL tool, not wired into any CI job:
+# on every PR). ci.yml's unraid-plugin-check job runs that form when
+# unraid/labby.plg is in the checkout and skips it otherwise.
+# --tag/--tarball are a MANUAL tool, not wired into any CI job:
 # `labbyVersion` intentionally references a specific, already-published
 # labby release the operator has vetted (see "Two version numbers, on
 # purpose" in docs/runtime/UNRAID.md) — it is not meant to track whatever
