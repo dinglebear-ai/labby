@@ -294,7 +294,7 @@ test('a word that already is what an item inserts is sent, whatever the item is 
 })
 
 // Safari ends the composition before its last key, and marks that key only with 229.
-for (const [name, composing] of [['during a composition', { isComposing: true, keyCode: 229 }], ['that ends a composition', { keyCode: 229 }]] as const) {
+for (const [name, composing] of [['during a composition', { isComposing: true, keyCode: 229 }], ['marked only as composing', { isComposing: true }], ['that ends a composition', { keyCode: 229 }]] as const) {
   test(`Enter ${name} does not send, and the next Enter does`, async () => {
     const chat = await openChat([])
     try {

@@ -8,7 +8,8 @@ import type { WorkflowPlan } from './snippets/workflow-model.ts'
 const window = installTestDom()
 for (const name of ['self', 'NodeFilter', 'HTMLInputElement', 'HTMLTextAreaElement', 'ResizeObserver'] as const) Object.defineProperty(globalThis, name, { configurable: true, value: name === 'self' ? window : window[name] })
 
-const COMPOSING = [{ isComposing: true, keyCode: 229 }, { keyCode: 229 }]
+// A browser marks such a key with either sign, or with both.
+const COMPOSING = [{ isComposing: true, keyCode: 229 }, { isComposing: true }, { keyCode: 229 }]
 
 async function render(element: React.ReactElement) {
   const { renderClient } = await import('../lib/testing/dom-test-utils.tsx')
@@ -105,6 +106,19 @@ test('the artifact composer takes a tag and a name on their keys, not while comp
     assert.ok(labelled('Artifact name'))
     await press(labelled('Artifact name'), 'Enter')
     assert.ok(!labelled('Artifact name'))
+  } finally { await view.unmount() }
+})
+
+test('Tab indents the artifact content, not while composing', async () => {
+  const { ArtifactComposer } = await import('./library/artifact-composer.tsx')
+  const view = await render(<ArtifactComposer/>)
+  try {
+    const content = document.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')!
+    const before = content.value
+    for (const init of COMPOSING) await press(content, 'Tab', init)
+    assert.equal(content.value, before)
+    await press(content, 'Tab')
+    assert.equal(content.value.length, before.length + 2)
   } finally { await view.unmount() }
 })
 
