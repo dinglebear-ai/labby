@@ -911,8 +911,11 @@ finished, or of one that the person stopped in Claude, which has the words.
 After a restart the replayed reply shows that text and its start, and either
 `hostStopped`, with which it can be resumed, or that it was stopped. Words that
 the replay has are not shown twice. After a kill there is no text, and the error
-says that the last words are lost. If the agent has text of that reply, it may
-have finished, so a notice says that and it cannot be resumed. Text is given back
+says that the last words are lost. A reply may have
+finished without Labby noting it: after a kill, if the agent has text of it, and
+always if the agent has more of it than Labby, or it ends with a tool call that
+did its work. A notice then says so, and the reply cannot be resumed, as that
+could do its work twice. Text is given back
 only to a reply that is surely the same: when the agent has dropped one of
 several equal messages, it is dropped too, and the log says so. A message
 sent meanwhile goes out after it, to an agent started again with those settings.
