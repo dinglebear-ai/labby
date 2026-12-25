@@ -1455,6 +1455,30 @@ both. A sender that fixes the key itself cannot be used.
   call. The log says which
   (`webhook.call`), but for a restart. Calls need Code Mode on.
 
+**GitHub.** In the repository's settings add a webhook with the address, the key
+as its secret and the content type `application/json`; Labby answers 400 to the
+form that GitHub offers first. Choose single events there. Their names come in a
+header that Labby does not read, so give each kind of event a trigger of its own
+or tell them apart by a field that only one has. GitHub's first `ping` gets 204.
+This `config` answers comments that begin with `@labby`, from one person, in one
+session for each issue or pull request, and sends the answer to a Roam chat:
+
+```json
+{
+  "signature": "github",
+  "only": {"/action": ["created"], "/comment/user/login": ["octocat"]},
+  "matches": {"/comment/body": "(?i)^@labby\\b"},
+  "conversation": ["/repository/full_name", ["/issue/number", "/pull_request/number"]],
+  "calls": {"answered": {"tool": "roam::chat_post",
+    "arguments": {"chatId": "<your own chat>", "text": {"$answer": true}}}}
+}
+```
+
+An answer posted on GitHub instead is written by your account, so one that itself
+begins with `@labby` would start another run, and in a public repository everyone
+can read what the session looked up. For failed workflow runs use
+`"only": {"/action": ["completed"], "/workflow_run/conclusion": ["failure"]}`.
+
 ## Windowed delivery
 
 A client that offers `flowControl` in `subscribe` gets
