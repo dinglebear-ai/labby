@@ -189,6 +189,8 @@ struct ChatEntry {
     /// A client stopped its last turn. What is queued then waits until a client
     /// goes on, whatever else ends a turn here.
     held: bool,
+    /// What telemetry needs of the turn in it.
+    told: telemetry::Told,
 }
 
 /// What a subagent's chat shows beside its turns.
@@ -551,6 +553,7 @@ impl Core {
         if client_id.is_empty() {
             return Err(rpc_error(rpc_codes::INVALID_PARAMS, "clientId is required"));
         }
+        telemetry::check(initial)?;
         let key = self
             .bind_client(conn, client_id)
             .ok_or_else(|| rpc_error(rpc_codes::INTERNAL_ERROR, "connection closed"))?;
@@ -595,6 +598,7 @@ impl Core {
         if client_id.is_empty() {
             return Err(rpc_error(rpc_codes::INVALID_PARAMS, "clientId is required"));
         }
+        telemetry::check(subscriptions)?;
         let subs = unique(subscriptions);
         let offers = windows
             .map(|windows| resume_offers(windows, &subs))
@@ -611,6 +615,7 @@ impl Core {
         let mut replay = known && last <= self.seq;
         let mut floors = HashMap::new();
         let mut missing = Vec::new();
+        let mut live = Vec::new();
         let old = self
             .clients
             .get(&key)
@@ -630,6 +635,11 @@ impl Core {
                 }
                 None => {}
             }
+            // It has nothing to replay and no state.
+            if kind_of(uri) == Some(Kind::Telemetry) {
+                live.push(uri);
+                continue;
+            }
             match old.get(uri) {
                 Some(info) if info.inc == inc => {
                     let floor = last.max(info.floor);
@@ -643,6 +653,9 @@ impl Core {
             record.subs.clear();
         }
         let mut result = if replay {
+            for uri in live {
+                self.subscribe(conn, uri);
+            }
             for uri in floors.keys() {
                 self.add_subscriber(conn, uri);
                 if let (Some(record), Some(info)) = (self.clients.get_mut(&key), old.get(uri)) {
@@ -843,6 +856,7 @@ impl Core {
                 subs: HashSet::new(),
                 cancellable: false,
                 held: false,
+                told: telemetry::Told::default(),
             },
         );
         self.sessions.insert(
@@ -1338,6 +1352,7 @@ impl Core {
     }
 
     fn drop_chat(&mut self, uri: &str) {
+        self.observe_end(uri);
         if let Some(chat) = self.chats.remove(uri) {
             for conn in chat.subs {
                 if let Some(c) = self.conns.get_mut(&conn) {
@@ -1413,6 +1428,7 @@ impl Core {
                 subs: HashSet::new(),
                 cancellable: false,
                 held: false,
+                told: telemetry::Told::default(),
             },
         );
         self.commit_internal(
@@ -1446,8 +1462,11 @@ impl Core {
         }
         let session = self.chats[uri].session.clone();
         if let Some(turn) = self.chats[uri].state.active_turn.as_ref() {
-            let cancel =
-                action(json!({"type": "chat/turnCancelled", "turnId": turn.id, "duration": 0}));
+            let cancel = action(json!({
+                "type": "chat/turnCancelled",
+                "turnId": turn.id,
+                "duration": elapsed_ms(&turn.started_at),
+            }));
             self.commit_internal(uri, cancel);
         }
         self.drop_chat(uri);
@@ -2337,6 +2356,7 @@ impl Core {
                 subs: HashSet::new(),
                 cancellable: false,
                 held: false,
+                told: telemetry::Told::default(),
             };
             self.chats.insert(uri.to_owned(), entry);
         }

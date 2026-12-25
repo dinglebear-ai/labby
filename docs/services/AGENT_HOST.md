@@ -538,14 +538,23 @@ owner gets only what is about their own sessions.
 - **Logs**, `ahp-otlp://logs{?level}`: a session that is ready or failed to
   start and each turn's start and end at `info`, tool calls at `debug`, and
   failures at `error`.
-- **Traces**, `ahp-otlp://traces`: a span for each turn that ended.
+- **Traces**, `ahp-otlp://traces`: a span for each turn that ended, with
+  `ahp.turn.state`.
 - **Metrics**, `ahp-otlp://metrics`: `ahp.turn.duration` and `ahp.turn.tokens`,
   as deltas for each turn that ended.
 
-They carry the session, turn and tool call identifiers, tool names, the model
-and error types. They never carry a title, message, command, path or result, since
-a client can pass them on to a collector others read. What a client missed is
-not sent again.
+They carry the session, chat, turn and tool call identifiers, tool names, the
+model and error types. The host never puts a title, message, command, path or
+result there, since a client can pass them on to a collector others read.
+Clients and agents choose turn identifiers, tool names and models themselves;
+one longer than 200 bytes or with a space is left out. A tool call that its turn
+cuts off has no log record of its own end.
+
+A turn that is resumed after a failure gives a second span and only what it used
+since. A turn whose client gave it times OTLP cannot hold has log records only.
+What a client missed is not sent again, and what waits too long for a client's
+window is dropped. An `ahp-otlp:` channel the host does not have is refused, also
+in `initialize` and `reconnect`.
 
 ## Port forwarding
 

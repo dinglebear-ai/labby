@@ -75,6 +75,9 @@ pub const QUIET_METHOD: &str = "_labby/turn_quiet";
 
 /// How long an agent may take to answer a settings change before the change
 /// counts as refused.
+/// What the id of a turn that only shows a notice begins with.
+pub(crate) const NOTICE_TURN: &str = "notice-";
+
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Comes behind what the agent has sent so far. See [`Mapper::caught_up`].
@@ -1310,7 +1313,7 @@ impl AcpMapper {
         let Some(chat) = self.chat_of(dispatcher, session) else {
             return;
         };
-        let turn_id = format!("notice-{}", uuid::Uuid::new_v4());
+        let turn_id = format!("{NOTICE_TURN}{}", uuid::Uuid::new_v4());
         let actions = [
             json!({
                 "type": "chat/turnStarted",

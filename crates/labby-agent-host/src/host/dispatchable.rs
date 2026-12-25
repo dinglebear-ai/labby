@@ -116,6 +116,11 @@ pub(super) fn session_of_annotations(uri: &str) -> Option<String> {
     uri.strip_prefix(ANNOTATIONS_PREFIX).map(session_uri)
 }
 
+/// The id in a chat URI.
+pub(super) fn chat_id_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix(CHAT_PREFIX)
+}
+
 /// The identifier part of a session URI.
 pub(super) fn session_id_of(uri: &str) -> Option<&str> {
     uri.strip_prefix(SESSION_PREFIX).filter(|id| valid_id(id))

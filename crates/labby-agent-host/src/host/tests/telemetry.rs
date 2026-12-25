@@ -46,7 +46,8 @@ fn run(host: &TestHost, chat: &str, id: &str, end: Value) {
     start["message"]["text"] = json!("PRIVATE question");
     let call = |call: &str, name: &str| {
         json!({"type": "chat/toolCallStart", "turnId": id, "toolCallId": call,
-            "toolName": name, "displayName": "PRIVATE command"})
+            "toolName": name, "displayName": "PRIVATE command",
+            "_meta": {"labby": {"unnamed": name == "PRIVATE-command"}}})
     };
     let ready = |call: &str| {
         json!({"type": "chat/toolCallReady", "turnId": id, "toolCallId": call,
@@ -61,7 +62,7 @@ fn run(host: &TestHost, chat: &str, id: &str, end: Value) {
         call("a", "Bash"),
         ready("a"),
         done("a", true),
-        call("b", "PRIVATE command"),
+        call("b", "PRIVATE-command"),
         ready("b"),
         done("b", false),
         json!({"type": "chat/usage", "turnId": id,
@@ -145,7 +146,9 @@ async fn an_owner_sees_what_ran_and_no_text_of_it() {
     assert_eq!(took, 1_500_000_000);
     assert_eq!(span["traceId"].as_str().unwrap().len(), 32);
     assert_eq!(span["spanId"].as_str().unwrap().len(), 16);
-    assert_eq!(span["status"]["code"], 1);
+    assert_eq!(span.get("status"), None);
+    assert_eq!(attribute(span, "ahp.turn.state"), "complete");
+    assert_eq!(attribute(span, "ahp.chat.id"), chat["ahp-chat:/".len()..]);
     assert_eq!(attribute(span, "gen_ai.response.model"), "m1");
     let span = &traces[1]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
     assert_eq!(span["status"]["code"], 2);
@@ -189,6 +192,21 @@ async fn telemetry_channels_are_the_ones_the_host_names() {
         assert_eq!(answer["error"]["code"], -32008, "{answer}");
         let why = answer["error"]["message"].as_str().unwrap();
         assert_eq!(why.contains("canvases"), channel.contains("canvas"));
+        assert_eq!(why.contains("?level="), channel.contains("otlp"));
+    }
+    // A new connection that asks for one is refused too: a channel left out
+    // would look like one without a snapshot.
+    let asks = json!(["ahp-root://", "ahp-otlp://logs?level=loud"]);
+    for (method, params) in [
+        ("initialize", json!({"channel": "ahp-root://", "clientId": "c2",
+            "protocolVersions": ["1.1.0"], "initialSubscriptions": asks})),
+        ("reconnect", json!({"channel": "ahp-root://", "clientId": "c2",
+            "lastSeenServerSeq": 0, "subscriptions": asks})),
+    ] {
+        let answer = Client::new(&host, "alice").call(method, params).await;
+        assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        let why = answer["error"]["message"].as_str().unwrap();
+        assert!(why.contains("?level="), "{why}");
     }
     // A client cannot send any.
     alice
@@ -242,4 +260,132 @@ async fn telemetry_goes_on_after_a_reconnect_without_what_was_missed() {
     run(&host, &chat, "t3", completed("t3"));
     again.call("ping", json!({"channel": "ahp-root://"})).await;
     assert_eq!(exported(&again, SIGNALS[0]), [Value::Null; 0]);
+}
+
+/// Apply raw actions to a chat.
+fn apply(host: &TestHost, chat: &str, actions: &[Value]) {
+    for action in actions {
+        let action = serde_json::from_value(action.clone()).unwrap();
+        host.dispatcher().dispatch(chat, action).unwrap();
+    }
+}
+
+fn spans(client: &Client) -> Vec<Value> {
+    exported(client, SIGNALS[1])
+        .iter()
+        .map(|payload| payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone())
+        .collect()
+}
+
+fn tokens(client: &Client) -> Vec<String> {
+    exported(client, SIGNALS[2])
+        .iter()
+        .flat_map(|payload| {
+            let all = &payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"];
+            let points = all[1]["sum"]["dataPoints"].as_array().cloned();
+            points.unwrap_or_default()
+        })
+        .map(|point| point["asInt"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_resumed_turn_adds_only_what_is_new() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = client(&host, "alice", "c1", &SIGNALS).await;
+    let chat = ready_session(&mut alice, SESSION).await;
+    let usage = |input: i64, output: i64| {
+        json!({"type": "chat/usage", "turnId": "t1",
+            "usage": {"inputTokens": input, "outputTokens": output}})
+    };
+    let mut start = turn("t1");
+    start["startedAt"] = json!("2026-12-19T00:00:00Z");
+    let failed = json!({"type": "chat/error", "turnId": "t1", "duration": 600_000, "part":
+        {"kind": "error", "resumable": true, "error": {"errorType": "gone", "message": ""}}});
+    apply(
+        &host,
+        &chat,
+        &[
+            start,
+            usage(1000, 100),
+            failed,
+            json!({"type": "chat/turnResume", "turnId": "t1"}),
+            usage(1005, 101),
+            completed("t1"),
+        ],
+    );
+    alice.call("ping", json!({"channel": "ahp-root://"})).await;
+    let said = ["turn started", "turn failed", "turn resumed", "turn completed"];
+    assert_eq!(bodies(&alice, SIGNALS[0])[1..], said);
+    assert_eq!(tokens(&alice), ["1000", "100", "5", "1"]);
+    let spans = spans(&alice);
+    let number = |value: &Value| value.as_str().unwrap().parse::<u64>().unwrap();
+    assert!(number(&spans[1]["startTimeUnixNano"]) >= number(&spans[0]["endTimeUnixNano"]));
+}
+
+#[tokio::test]
+async fn a_turn_is_told_once_and_always_ends() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = client(&host, "alice", "c1", &SIGNALS).await;
+    let chat = ready_session(&mut alice, SESSION).await;
+    // As when the agent refuses to go back: the open turn is opened again.
+    let cut = json!({"type": "chat/truncated"});
+    let loaded = json!({"type": "chat/turnsLoaded", "turns": []});
+    apply(&host, &chat, &[turn("t1"), cut, loaded, turn("t1")]);
+    // Times OTLP has no number for give no span, and a notice is no turn.
+    apply(&host, &chat, &[completed("t1")]);
+    for (id, at) in [("t2", "1960-01-01T00:00:00Z"), ("t3", "2600-01-01T00:00:00Z")] {
+        let mut start = turn(id);
+        start["startedAt"] = json!(at);
+        apply(&host, &chat, &[start, completed(id)]);
+    }
+    apply(&host, &chat, &[turn("notice-1"), completed("notice-1")]);
+    // Names that are no names are left out.
+    apply(&host, &chat, &[turn("rm -rf /private")]);
+    alice
+        .call("disposeSession", json!({"channel": SESSION}))
+        .await;
+    let pair = ["turn started", "turn completed"];
+    let mut expected = [pair, pair, pair].concat();
+    expected.extend(["turn started", "turn cancelled"]);
+    assert_eq!(bodies(&alice, SIGNALS[0])[1..], expected);
+    let logs = records(&alice, SIGNALS[0]);
+    assert_eq!(attribute(&logs[7], "ahp.turn.id"), Value::Null);
+    let spans = spans(&alice);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(attribute(&spans[1], "ahp.turn.state"), "cancelled");
+}
+
+#[tokio::test]
+async fn telemetry_nobody_takes_is_dropped_and_forces_no_snapshot() {
+    let limits = Limits {
+        replay_bytes: 40_000,
+        ..Limits::default()
+    };
+    let (host, ..) = host(limits);
+    let mut alice = client(&host, "alice", "c1", &[]).await;
+    let chat = ready_session(&mut alice, SESSION).await;
+    let offer = json!({"receive": {"windowBytes": 1024, "maxFrameBytes": 1024}});
+    let params = json!({"channel": SIGNALS[0], "flowControl": offer});
+    alice.call("subscribe", params).await;
+    for n in 0..40 {
+        let id = format!("t{n}");
+        apply(&host, &chat, &[turn(&id), completed(&id)]);
+    }
+    let pong = alice.call("ping", json!({"channel": "ahp-root://"})).await;
+    assert!(pong.get("error").is_none(), "{pong}");
+    let waiting = host.dispatcher().lock().waiting_on_windows();
+    assert!(waiting > 0 && waiting <= 20_000, "{waiting}");
+    let snapshot = alice.call("subscribe", json!({"channel": SESSION})).await;
+    let seen = snapshot["result"]["snapshot"]["fromSeq"].clone();
+    drop(alice);
+    let mut again = Client::new(&host, "alice");
+    let back = json!({"channel": "ahp-root://", "clientId": "c1", "lastSeenServerSeq": seen,
+        "subscriptions": [SESSION, SIGNALS[0], SIGNALS[1]]});
+    let answer = again.call("reconnect", back).await;
+    assert_eq!(answer["result"]["type"], "replay", "{answer}");
+    apply(&host, &chat, &[turn("last"), completed("last")]);
+    again.call("ping", json!({"channel": "ahp-root://"})).await;
+    assert_eq!(bodies(&again, SIGNALS[0]), ["turn started", "turn completed"]);
+    assert_eq!(spans(&again).len(), 1);
 }

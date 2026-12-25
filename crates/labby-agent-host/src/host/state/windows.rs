@@ -69,8 +69,9 @@ impl Core {
         let channel = params.channel.as_str();
         if self.visible_inc(conn, channel).is_none() {
             let mut why = format!("channel not found: {channel}");
-            if channel.starts_with("ahp-canvas:") {
-                why.push_str("; no agent this host can run offers canvases");
+            if let Some(more) = super::telemetry::why_not(channel) {
+                why.push_str("; ");
+                why.push_str(more);
             }
             return Err(rpc_error(ahp_codes::NOT_FOUND, why));
         }
@@ -211,6 +212,14 @@ impl Core {
             return;
         };
         let most = self.limits.replay_bytes;
+        // Telemetry that nobody takes is dropped sooner than it ends a
+        // connection with chats on it.
+        if entry.windows.waits(channel)
+            && entry.windows.waiting() + message.len() > most / 2
+            && kind_of(channel) == Some(Kind::Telemetry)
+        {
+            return;
+        }
         match entry.windows.push(channel, &message, envelope, most) {
             Pushed::Ordinary => self.send(conn, message),
             Pushed::Waits => {}
