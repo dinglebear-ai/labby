@@ -3,6 +3,7 @@
 //! Product state must resolve through [`InstallationPaths`]. A running daemon
 //! owns the exclusive lifecycle lock for its entire lifetime; stopped-daemon
 //! setup and recovery commands acquire the same lock before inspecting state.
+//! While an interrupted restore is unsettled, only recovery commands get it.
 
 pub(crate) mod identity;
 pub(crate) mod readiness;
@@ -138,6 +139,12 @@ impl InstallationLifecycleLock {
         Self::try_acquire(paths, LifecycleOwner::Offline)
     }
 
+    /// Acquire the lock for durable-state recovery, the one owner that may
+    /// hold it while an interrupted restore has yet to be settled.
+    pub(crate) fn acquire_recovery(paths: &InstallationPaths) -> Result<Self, InstallationError> {
+        Self::try_acquire(paths, LifecycleOwner::Recovery)
+    }
+
     fn try_acquire(
         paths: &InstallationPaths,
         owner: LifecycleOwner,
@@ -156,6 +163,13 @@ impl InstallationLifecycleLock {
                 source,
             })?;
         std::mem::forget(guard);
+        if !matches!(owner, LifecycleOwner::Recovery)
+            && crate::durable_state::restore_is_unfinished(paths)
+        {
+            return Err(InstallationError::RestoreUnfinished {
+                root: paths.root.clone(),
+            });
+        }
         Ok(Self {
             _lock: lock,
             paths: paths.clone(),
@@ -172,13 +186,14 @@ impl InstallationLifecycleLock {
 enum LifecycleOwner {
     Daemon,
     Offline,
+    Recovery,
 }
 
 impl LifecycleOwner {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Daemon => "daemon",
-            Self::Offline => "offline operation",
+            Self::Offline | Self::Recovery => "offline operation",
         }
     }
 }
@@ -209,6 +224,10 @@ pub enum InstallationError {
         owner: &'static str,
         source: io::Error,
     },
+    #[error(
+        "a restore of {root} was interrupted, so its files are part old and part restored. Run `labby state restore --bundle DIR` again to finish it, or `labby state export --output DIR` to undo it and back up the result; then start Labby again"
+    )]
+    RestoreUnfinished { root: PathBuf },
 }
 
 fn validate_root_metadata(path: &Path, metadata: &fs::Metadata) -> Result<(), InstallationError> {
