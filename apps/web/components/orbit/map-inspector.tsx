@@ -6,6 +6,7 @@ import useSWR from 'swr'
 import { toast } from 'sonner'
 import { Bot, Clock, MonitorSmartphone, RotateCcw, ScanSearch, Server, ServerCog, ShieldCheck, Trash2, WandSparkles, Zap, type LucideIcon } from 'lucide-react'
 
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { connectionAge, formatHostBytes, useOverviewRuntime } from '@/components/dashboard/runtime-panels'
 import { removeGatewayDescription } from '@/components/gateway/gateway-confirmations'
@@ -60,6 +61,7 @@ const CALLS_UNREAD = 'Calls could not be read'
 /** The gateway core: process health, host load, traffic and gateway-wide actions. */
 export function CoreInspector({ onClose }: { onClose: () => void }) {
   const router = useRouter()
+  const mayOpen = useMayOpenPage()
   const { health, host } = useOverviewRuntime()
   const day = useDashboardMetrics('24h')
   const data = useGatewayMapData()
@@ -103,7 +105,7 @@ export function CoreInspector({ onClose }: { onClose: () => void }) {
       ]}
       actions={[
         { label: 'Run full audit', icon: ShieldCheck, action: 'doctor.audit.full', busy: busy === 'doctor.audit.full', run: () => void audit() },
-        { label: 'Find local MCP configs', icon: ScanSearch, action: 'gateway.discover', run: () => router.push('/imports') },
+        ...(mayOpen('/imports') ? [{ label: 'Find local MCP configs', icon: ScanSearch, action: 'gateway.discover', run: () => router.push('/imports') }] : []),
       ]}
       secondary={{ label: 'Diagnostics', href: '/settings/doctor' }}
       primary={{ label: 'Host', href: '/host' }}

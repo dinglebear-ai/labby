@@ -4,6 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { ArrowRight, Search, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 
 /**
@@ -326,7 +327,8 @@ export function sparkPaths(series: readonly number[]): { line: string; area: str
 /**
  * The Orbit prototype's inspector: icon box, title and meta, badges, a big
  * figure with an optional sparkline, fields, a list, an ACTIONS list and a
- * secondary/primary footer.
+ * secondary/primary footer. A footer link shows only when the session may
+ * open its page.
  */
 export function OrbitInspector({
   icon: Icon,
@@ -366,6 +368,9 @@ export function OrbitInspector({
   children?: React.ReactNode
 }) {
   const paths = spark ? sparkPaths(spark) : null
+  const mayOpen = useMayOpenPage()
+  const offered = (link: InspectorLink | undefined) => link && (!link.href || mayOpen(link.href)) ? link : undefined
+  const footer = { secondary: offered(secondary), primary: offered(primary) }
   const footerButton = (link: InspectorLink, primaryTone: boolean) => link.href
     ? <Link href={link.href} className={`orbit-btn orbit-btn-sm${primaryTone ? ' orbit-btn-primary' : ' orbit-btn-ghost'}`} style={primaryTone ? { marginLeft: 'auto' } : undefined}>{link.label}{primaryTone ? <ArrowRight aria-hidden="true" /> : null}</Link>
     : <OrbitButton tone={primaryTone ? 'primary' : 'ghost'} onClick={link.run} style={primaryTone ? { marginLeft: 'auto' } : undefined}>{link.label}{primaryTone ? <ArrowRight aria-hidden="true" /> : null}</OrbitButton>
@@ -430,10 +435,10 @@ export function OrbitInspector({
           </div>
         ) : null}
       </div>
-      {secondary || primary ? (
+      {footer.secondary || footer.primary ? (
         <div className="orbit-insp-foot">
-          {secondary ? footerButton(secondary, false) : null}
-          {primary ? footerButton(primary, true) : null}
+          {footer.secondary ? footerButton(footer.secondary, false) : null}
+          {footer.primary ? footerButton(footer.primary, true) : null}
         </div>
       ) : null}
     </div>

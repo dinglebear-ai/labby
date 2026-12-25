@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Bell, Server, ShieldCheck } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { OrbitBadge, OrbitBanner, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
 import { mapRead, mapReadBoth, type MapRead } from '@/components/orbit/use-gateway-map-data'
 import { doctorApi, type DoctorFinding } from '@/lib/api/doctor-client'
@@ -81,6 +82,7 @@ const ICON = { server: <Server />, capability: <ShieldCheck />, event: <Bell /> 
  */
 export function AttentionPage(): React.ReactElement {
   const router = useRouter()
+  const mayOpen = useMayOpenPage()
   const session = useBrowserSession()
   const admin = session.status === 'authenticated' && session.isAdmin === true
   const { data: gateways, error: gatewaysError, runtimeError, runtimeUpdatedAt, isValidating } = useGateways()
@@ -170,7 +172,7 @@ export function AttentionPage(): React.ReactElement {
           rows={rows}
           rowKey={(item) => item.id}
           rowLabel={(item) => `${item.title}, ${item.severity.label}`}
-          onOpen={(item) => router.push(item.href)}
+          onOpen={rows.some((item) => mayOpen(item.href)) ? (item) => { if (mayOpen(item.href)) router.push(item.href) } : undefined}
           minWidth={640}
           empty={chipRead[chip] === 'ready' ? items.length === 0 && chipRead.all === 'ready' ? 'Nothing needs attention.' : undefined
             : chipRead[chip] === 'failed' ? 'Not everything could be read, so this list may be missing something.'

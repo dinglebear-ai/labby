@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { ArrowUpRight, Bot, HardDrive } from 'lucide-react'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAgentDetail } from '@/lib/hooks/use-usage-drilldown'
@@ -33,6 +34,7 @@ export function AgentDetailDrawer({
   onClose: () => void
   onDrill: (target: DrillTarget) => void
 }) {
+  const mayOpenUsage = useMayOpenPage()('/usage')
   const { data, isLoading, error, mutate } = useAgentDetail(target, window)
   const detail = data && target && sameAttributionDrillFilter(data.filter, target.filter)
     ? data
@@ -106,14 +108,14 @@ export function AgentDetailDrawer({
 
           <DrawerSection
             title="Recent calls"
-            action={
+            action={mayOpenUsage ? (
               <Button variant="ghost" size="sm" asChild>
                 <Link href={target ? actorUsageHref(target, window) : '/usage'}>
                   Open in explorer
                   <ArrowUpRight className="ml-1 size-3.5" />
                 </Link>
               </Button>
-            }
+            ) : null}
           >
             <RecentCallsList calls={detail.recent} />
           </DrawerSection>

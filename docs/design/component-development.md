@@ -1,7 +1,7 @@
 ---
 title: "Component Development Process"
 created: "2026-07-30"
-updated: "2026-08-18"
+updated: "2026-12-25"
 ---
 
 # Component Development Process
@@ -52,6 +52,8 @@ Mockups are ephemeral design work products. Do not commit them to the repository
 Production pages live under the existing Next.js route structure, normally `app/(admin)/...`. Reuse the typed API clients, hooks, session/auth machinery, and shared feature components already used by adjacent pages. Do not create a second transport or policy layer in browser code.
 
 Backend authorization, destructive-action policy, validation, and redaction remain authoritative. The UI should surface structured failures and recovery guidance rather than weakening those contracts.
+
+A page opens only for a session whose selected workspace has the capability that `components/console/nav-model.ts` lists for its route. Before linking to another page, ask `useMayOpenPage` from `components/auth/page-access.ts`, which gives the same answer as the page's own boundary. When it says no, leave a pure navigation control out, and show a figure or row that carries information as plain text.
 
 ### 6. Review The Real Component
 
