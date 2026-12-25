@@ -35,7 +35,7 @@ fn says(message: &str, body: &str) -> Value {
 }
 
 /// The chat's finished turns, once there are `count` and none is running.
-async fn turns(agent: &CustomAgent, count: usize) -> Vec<Value> {
+pub(super) async fn turns(agent: &CustomAgent, count: usize) -> Vec<Value> {
     let done = || {
         let state = agent.dispatcher.chat_state(&agent.chat)?;
         (state.active_turn.is_none() && state.turns.len() >= count).then_some(state.turns)
@@ -48,7 +48,7 @@ async fn turns(agent: &CustomAgent, count: usize) -> Vec<Value> {
         .collect()
 }
 
-async fn ask(agent: &mut CustomAgent, turn: &str) {
+pub(super) async fn ask(agent: &mut CustomAgent, turn: &str) {
     let chat = agent.chat.clone();
     let started = json!({
         "type": "chat/turnStarted",

@@ -283,3 +283,71 @@ async fn pools_leave_the_schema_version_alone() {
         .unwrap();
     assert_eq!(open().pools(&jake).await.unwrap(), []);
 }
+
+fn switching() -> PoolChange {
+    PoolChange {
+        switch_at_limit: Some(true),
+        ..PoolChange::default()
+    }
+}
+
+/// Claude says how much of a window an account has used.
+fn used(accounts: &Accounts, account: &AccountId, status: &str) {
+    let report = serde_json::json!({"error": {"data": {"rateLimit": {
+        "status": status, "rateLimitType": "five_hour", "utilization": 0.5,
+        "resetsAt": jiff::Timestamp::now().as_second() + 3600,
+    }}}});
+    accounts.note_update(account, std::time::Instant::now(), &report);
+}
+
+#[tokio::test]
+async fn a_pool_that_switches_goes_on_to_the_next_account_with_some_left() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let mut ids = Vec::new();
+    for label in ["a", "b", "c", "d"] {
+        ids.push(claude(&accounts, &jake, label).await);
+    }
+    let [a, b, c, d] = &ids[..] else {
+        unreachable!()
+    };
+    let alone = claude(&accounts, &jake, "alone").await;
+    let pool = accounts
+        .create_pool(&jake, "main", ids.clone())
+        .await
+        .unwrap();
+    let after = async |account: &AccountId| {
+        let limit = accounts.after_limit(&jake, account).await.unwrap()?;
+        assert_eq!(limit.pool, "main");
+        Some((limit.account, limit.next.map(|(id, _)| id)))
+    };
+    let runs = async || accounts.pools(&jake).await.unwrap().remove(0).active;
+
+    // Off until its owner turns it on.
+    assert!(!pool.switch_at_limit);
+    used(&accounts, a, "rejected");
+    assert_eq!(after(a).await, None);
+    assert_eq!(runs().await.as_ref(), Some(a));
+    let on = accounts.update_pool(&jake, &pool.id, switching());
+    assert!(on.await.unwrap().switch_at_limit);
+    assert_eq!(after(&alone).await, None);
+
+    // Nobody knows how much b has left, and c has some for sure.
+    used(&accounts, c, "allowed");
+    assert_eq!(after(a).await, Some(("a".into(), Some(c.clone()))));
+    assert_eq!(runs().await.as_ref(), Some(c));
+    // Another chat on a follows, though d has some left too.
+    used(&accounts, d, "allowed");
+    assert_eq!(after(a).await, Some(("a".into(), Some(c.clone()))));
+    used(&accounts, c, "rejected");
+    assert_eq!(after(c).await, Some(("c".into(), Some(d.clone()))));
+    used(&accounts, d, "rejected");
+    assert_eq!(after(d).await, Some(("d".into(), Some(b.clone()))));
+    used(&accounts, b, "rejected");
+    assert_eq!(after(b).await, Some(("b".into(), None)));
+    assert_eq!(runs().await.as_ref(), Some(b));
+
+    // Another change leaves the switch as it is.
+    let changed = accounts.update_pool(&jake, &pool.id, active(a)).await;
+    assert!(changed.unwrap().switch_at_limit);
+}

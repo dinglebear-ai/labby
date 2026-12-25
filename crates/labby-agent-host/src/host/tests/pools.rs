@@ -3,8 +3,9 @@
 use super::*;
 
 /// "pool" stands for the account it names now, or for none.
+/// A chat that reaches a limit goes on under "personal" when `1` is set.
 #[derive(Clone)]
-struct Pool(Arc<Mutex<Option<&'static str>>>);
+struct Pool(Arc<Mutex<Option<&'static str>>>, Arc<Mutex<bool>>);
 
 impl AccountResolver for Pool {
     async fn resolve(
@@ -22,6 +23,19 @@ impl AccountResolver for Pool {
         };
         Accounts.resolve(owner, provider, account.as_ref()).await
     }
+
+    async fn after_limit(
+        &self,
+        _: &OwnerId,
+        account: &AccountId,
+    ) -> Result<Option<crate::LimitReached>> {
+        Ok(self.1.lock().unwrap().then(|| crate::LimitReached {
+            account: account.to_string(),
+            pool: "main".into(),
+            next: (account.as_str() != "personal")
+                .then(|| (AccountId::new("personal"), "Personal".into())),
+        }))
+    }
 }
 
 async fn pooled(
@@ -34,7 +48,7 @@ async fn pooled(
     Client,
 ) {
     let (store, provider) = (Store::default(), Provider::default());
-    let pool = Pool(Arc::new(Mutex::new(active)));
+    let pool = Pool(Arc::new(Mutex::new(active)), Arc::default());
     let host = Host::new(
         Limits::default(),
         store.clone(),
@@ -111,4 +125,57 @@ async fn a_session_that_never_started_is_not_started_by_a_message() {
         .wait(|m| m.to_string().contains("the session never started"))
         .await;
     assert_eq!(provider.calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_account() {
+    let (host, store, provider, pool, mut alice) = pooled(Some("work")).await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let refused = |data: Value| ProviderEvent::Notification {
+        session_id: SessionId::new("s1"),
+        method: crate::provider::RATE_LIMITED_METHOD.into(),
+        params: json!({"error": data}),
+    };
+    let quota = || refused(json!({"code": -32003, "data": {"rateLimit": null}}));
+    let account = || {
+        store.0.lock().unwrap()[&SessionId::new("s1")]
+            .account
+            .clone()
+    };
+    let closes = || {
+        provider
+            .calls()
+            .iter()
+            .filter(|call| *call == "close s1")
+            .count()
+    };
+    let settle = || tokio::time::sleep(Duration::from_millis(200));
+
+    // No pool of its switches.
+    events.send(quota()).await.unwrap();
+    settle().await;
+    // A limit that work goes on beyond.
+    *pool.1.lock().unwrap() = true;
+    let warned = json!({"code": -32000, "data": {"rateLimit": {"status": "allowed_warning"}}});
+    events.send(refused(warned)).await.unwrap();
+    settle().await;
+    assert_eq!((account(), closes()), (Some(AccountId::new("work")), 0));
+
+    events.send(quota()).await.unwrap();
+    provider_saw(&provider, "close s1").await;
+    settle().await;
+    assert_eq!(account(), Some(AccountId::new("personal")));
+    // The next one has nowhere to go.
+    events.send(quota()).await.unwrap();
+    settle().await;
+    assert_eq!((account(), closes()), (Some(AccountId::new("personal")), 1));
+
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let chat = snapshot["result"]["snapshot"]["state"]["defaultChat"].clone();
+    alice.dispatch(chat.as_str().unwrap(), 1, turn("t1")).await;
+    provider_saw(&provider, "start s1 /tmp/work Some(\"acp-s1\") personal").await;
 }

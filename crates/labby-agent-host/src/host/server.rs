@@ -369,7 +369,6 @@ where
                 {
                     instructions_delivered(&inner, &uri, &session).await;
                 }
-                let mut at_limit = None;
                 if let ProviderEvent::Notification { method, params, .. } = &event
                     && [
                         "session/update",
@@ -382,14 +381,14 @@ where
                     if let Some((account, began)) = account {
                         inner.accounts.note_update(&account, began, params);
                         if method != "session/update" && crate::accounts::refused_at_limit(params) {
-                            let turn = inner.dispatcher.lock().active_turn(&uri);
-                            at_limit = Some(Job::AtLimit { account, turn });
+                            // Before the turn ends, so that a message which
+                            // waits for that starts in the next account.
+                            let core = inner.dispatcher.lock();
+                            let turn = core.active_turn(&uri);
+                            core.enqueue(&uri, Job::AtLimit { account, turn });
                         }
                     }
                     if method == crate::provider::RATE_LIMITED_METHOD {
-                        if let Some(job) = at_limit {
-                            inner.dispatcher.lock().enqueue(&uri, job);
-                        }
                         // The turn's own error tells the client.
                         continue;
                     }
@@ -400,9 +399,6 @@ where
                     session: &session,
                 };
                 inner.mapper.provider_event(context, event).await;
-                if let Some(job) = at_limit {
-                    inner.dispatcher.lock().enqueue(&uri, job);
-                }
             }
         })
     }
@@ -1958,10 +1954,13 @@ async fn switch_account<S, P, A, M>(
     M: Mapper<P>,
 {
     // The refusal gets here before the turn it ends is over.
-    for _ in 0..100 {
-        if refused.is_none() || inner.dispatcher.lock().active_turn(uri) != refused {
-            break;
+    let mut tries = 0;
+    while refused.is_some() && inner.dispatcher.lock().active_turn(uri) == refused {
+        if tries == 100 {
+            // Something else keeps it going. The next refusal tries again.
+            return;
         }
+        tries += 1;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let record = {

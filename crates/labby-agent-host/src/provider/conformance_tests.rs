@@ -655,7 +655,7 @@ async fn prompts_only_carry_content_the_agent_accepts() {
 }
 
 /// Refuses to seal: a custom agent has no account, and its session no secrets.
-struct NoSecrets;
+pub(super) struct NoSecrets;
 
 impl SecretSealer for NoSecrets {
     fn seal(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>> {
@@ -1114,9 +1114,19 @@ async fn connect_over(
         shutdown_grace: Duration::from_millis(500),
         ..ProviderConfig::default()
     };
+    let accounts = Accounts::memory(dir.join("codex"), Arc::new(NoSecrets)).unwrap();
+    connect_with(dir, store, config, accounts, offered).await
+}
+
+pub(super) async fn connect_with(
+    dir: &std::path::Path,
+    store: SqliteSessionStore,
+    config: ProviderConfig,
+    accounts: Accounts,
+    offered: &str,
+) -> CustomAgent {
     let (sink, events) = mpsc::channel(64);
     let runtime = Arc::new(AcpProviderRuntime::new(config, sink.clone()));
-    let accounts = Accounts::memory(dir.join("codex"), Arc::new(NoSecrets)).unwrap();
     let host = Host::with_agents(
         Limits::default(),
         agent_info(ProviderKind::from_name(offered).unwrap(), offered, "")
@@ -1155,7 +1165,7 @@ async fn connect_over(
 }
 
 /// Subscribe to the session and its chat; returns the session's state.
-async fn open_chat(agent: &mut CustomAgent) -> Value {
+pub(super) async fn open_chat(agent: &mut CustomAgent) -> Value {
     let snapshot = agent
         .call("subscribe", json!({"channel": CustomAgent::SESSION}))
         .await;
