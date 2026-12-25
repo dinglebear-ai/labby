@@ -1,7 +1,7 @@
 ---
 title: "Gateway Management"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Gateway Management
@@ -216,6 +216,12 @@ Structured gateway logs identify `transport = "unix_socket"` and a classified
 failure `kind` while redacting the filesystem socket path from the target.
 When `auto_reconnect` is enabled, normal reprobe scheduling/backoff performs the
 recovery; there is no socket-specific recovery loop.
+
+The web UI turns that error into product copy wherever it shows a server's
+state, such as the Home cards and notifications. A request that never got
+through reads "Could not connect to" with the configured address, and any other
+transport failure keeps its cause without the internal type name. Source:
+[gateway adapter](../../apps/web/lib/server/gateway-adapter.ts).
 
 Configuration mutations wait at most two minutes for the shared mutation lease
 and then fail with `service_unavailable`; retry once the running change
