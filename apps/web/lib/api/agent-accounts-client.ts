@@ -1,4 +1,4 @@
-import { agentHostActionUrl } from './gateway-config.ts'
+import { agentHostActionUrl, agentHostPeerActionUrl } from './gateway-config.ts'
 import { performServiceAction, type ServiceActionError } from './service-action-client.ts'
 
 export type AgentProvider = 'claude' | 'codex'
@@ -74,54 +74,55 @@ const MOCK_ACCOUNTS: AgentAccount[] = [
   { id: '0b9f3c52-0000-4000-8000-000000000002', provider: 'codex', label: 'work', is_default: true, created_at: '2026-12-02T09:00:00Z' },
 ]
 
-function call<T>(action: string, params: object, signal?: AbortSignal): Promise<T> {
+/** An agent host action, on this gateway or on one of the caller's `device`s. */
+export function agentHostAction<T>(action: string, params: object, { device, signal }: { device?: string; signal?: AbortSignal } = {}): Promise<T> {
   return performServiceAction<T, AgentAccountsApiError>({
-    action: `agent_host.accounts.${action}`,
+    action: `agent_host.${action}`,
     params,
     signal,
-    serviceLabel: 'Agent accounts',
-    url: agentHostActionUrl(),
+    serviceLabel: 'Agent host',
+    url: device === undefined ? agentHostActionUrl() : agentHostPeerActionUrl(device),
     createError: (message, status, code, param) => new AgentAccountsApiError(message, status, code, param),
   })
 }
 
-/** The caller's accounts, defaults first. */
-export async function listAgentAccounts(signal?: AbortSignal): Promise<AgentAccount[]> {
+/** The caller's accounts, defaults first. Every call here takes a `device` whose accounts to use instead of this gateway's. */
+export async function listAgentAccounts(signal?: AbortSignal, device?: string): Promise<AgentAccount[]> {
   if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') return MOCK_ACCOUNTS
-  return call<AgentAccount[]>('list', {}, signal)
+  return agentHostAction<AgentAccount[]>('accounts.list', {}, { device, signal })
 }
 
 /** Start the agent's own login on the server. It replaces one that was still waiting. */
-export function startAgentSignIn(wanted: AgentSignInFor): Promise<AgentSignIn> {
-  return call('sign_in', wanted)
+export function startAgentSignIn(wanted: AgentSignInFor, device?: string): Promise<AgentSignIn> {
+  return agentHostAction('accounts.sign_in', wanted, { device })
 }
 
 /** Hand over the code Claude's page showed, or wait up to 20 seconds for approval. */
-export function finishAgentSignIn(id: string, code?: string, signal?: AbortSignal): Promise<AgentSignInStatus> {
-  return call('sign_in_finish', code === undefined ? { sign_in_id: id } : { sign_in_id: id, code }, signal)
+export function finishAgentSignIn(id: string, code?: string, signal?: AbortSignal, device?: string): Promise<AgentSignInStatus> {
+  return agentHostAction('accounts.sign_in_finish', code === undefined ? { sign_in_id: id } : { sign_in_id: id, code }, { device, signal })
 }
 
 /** Stop a sign-in that is still waiting. */
-export function cancelAgentSignIn(id: string): Promise<unknown> {
-  return call('sign_in_cancel', { sign_in_id: id })
+export function cancelAgentSignIn(id: string, device?: string): Promise<unknown> {
+  return agentHostAction('accounts.sign_in_cancel', { sign_in_id: id }, { device })
 }
 
 /** Add an account without the sign-in. The token is sent once, sealed by the server and never returned. */
-export function addAgentAccount(account: NewAgentAccount): Promise<AddedAgentAccount> {
-  return call('add', account)
+export function addAgentAccount(account: NewAgentAccount, device?: string): Promise<AddedAgentAccount> {
+  return agentHostAction('accounts.add', account, { device })
 }
 
 /** Remove an account with its stored token or Codex login. */
-export function removeAgentAccount(id: string): Promise<AgentAccount> {
-  return call('remove', { account_id: id })
+export function removeAgentAccount(id: string, device?: string): Promise<AgentAccount> {
+  return agentHostAction('accounts.remove', { account_id: id }, { device })
 }
 
 /** Use this account for its provider's sessions that name none. */
-export function setDefaultAgentAccount(id: string): Promise<AgentAccount> {
-  return call('set_default', { account_id: id })
+export function setDefaultAgentAccount(id: string, device?: string): Promise<AgentAccount> {
+  return agentHostAction('accounts.set_default', { account_id: id }, { device })
 }
 
 /** Whether a session can start under the account now. */
-export function checkAgentAccount(id: string): Promise<AgentAccountHealth> {
-  return call('check', { account_id: id })
+export function checkAgentAccount(id: string, device?: string): Promise<AgentAccountHealth> {
+  return agentHostAction('accounts.check', { account_id: id }, { device })
 }
