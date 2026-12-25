@@ -96,6 +96,43 @@ test('the workspace menu opens downward from the top chrome', async () => {
   await view.unmount()
 })
 
+test('long workspace names and long lists stay inside the workspace menu', async () => {
+  const long = 'x'.repeat(256)
+  const { view, rows } = await openSwitcher({
+    ...authority,
+    teams: [{ id: long, role: 'member', membershipEpoch: 1, policyEpoch: 1 }],
+    projects: [{ id: long, role: 'manager', name: long }],
+  })
+  const named = rows.filter(row => row.textContent?.includes(long))
+  assert.equal(named.length, 2)
+  for (const row of named) {
+    const name = row.querySelector('strong')
+    assert.equal(name?.style.textOverflow, 'ellipsis')
+    assert.equal(name?.style.overflow, 'hidden')
+    // A grid item is as wide as its text unless its own minimum is lifted.
+    assert.equal(name?.parentElement?.style.minWidth, '0')
+  }
+  const menu = view.container.querySelector<HTMLElement>('[data-scopemenu] [data-anim="menu"]')
+  assert.match(menu?.style.maxHeight ?? '', /dvh/)
+  assert.equal(menu?.style.overflowY, 'auto')
+  await view.unmount()
+})
+
+test('arrow keys skip a workspace that cannot be chosen, and a choice returns focus to the button', async () => {
+  const unavailable = await openSwitcher(undefined)
+  const down = () => act(async () => { document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+  await act(async () => { unavailable.switcher.focus() })
+  await down()
+  assert.match(document.activeElement?.textContent ?? '', /Teams and invitations/)
+  await unavailable.view.unmount()
+
+  const { view, switcher, personal } = await openSwitcher(authority)
+  await act(async () => { personal.focus(); personal.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.equal(switcher.getAttribute('aria-expanded'), 'false')
+  assert.equal(document.activeElement === switcher, true)
+  await view.unmount()
+})
+
 /** Open one top-bar menu under a stand-in for the shell's own Escape shortcut, which listens on window first. */
 async function openMenu(name: 'AccountMenu' | 'WorkspaceSwitcher') {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', authority })
@@ -151,6 +188,12 @@ for (const name of ['AccountMenu', 'WorkspaceSwitcher'] as const) {
     assert.deepEqual(menu.shellActions, [])
     assert.equal(document.activeElement === menu.trigger, true)
 
+    // Repeats of a held key stop counting as that press once another key is used.
+    assert.equal(await menu.press('Escape', { repeat: true }), true)
+    await menu.press('Shift')
+    assert.equal(await menu.press('Escape', { repeat: true }), false)
+    menu.shellActions.splice(0)
+
     // With the menu closed, Escape is the shell's again.
     await menu.press('Escape')
     assert.deepEqual(menu.shellActions, ['backToMap'])
@@ -177,6 +220,8 @@ for (const name of ['AccountMenu', 'WorkspaceSwitcher'] as const) {
     assert.equal(focused(), 0)
     await menu.press('ArrowUp')
     assert.equal(focused(), enabled.length - 1)
+    await menu.press('ArrowUp')
+    assert.equal(focused(), enabled.length - 2)
     await menu.press('Home')
     assert.equal(focused(), 0)
 
