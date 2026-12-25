@@ -3043,6 +3043,18 @@ where
         .resolve(owner, provider, account.as_ref())
         .await?;
     let account_id = launch.account_id.clone();
+    tracing::info!(
+        surface = "agent_host",
+        session = id.as_str(),
+        provider = provider.as_str(),
+        account = %account_id,
+        why = match &account {
+            None => "the default",
+            Some(asked) if *asked != account_id => "active in its pool",
+            Some(_) => "asked for",
+        },
+        "picked an account"
+    );
     let mcp_servers = match inner.mcp_tokens.get().map(|tokens| tokens.issue(owner, id)) {
         Some(Ok(endpoint)) => vec![endpoint],
         Some(Err(reason)) => {
