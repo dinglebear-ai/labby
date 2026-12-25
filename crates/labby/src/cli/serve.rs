@@ -34,6 +34,9 @@ use crate::dispatch::gateway::manager::{
 };
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::types::CatalogChangeNotifier;
+use crate::http_connections::{
+    BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service,
+};
 use crate::mcp::peers::PeerNotifier;
 use crate::mcp::server::LabMcpServer;
 use crate::output::theme::{CliTheme, ColorPolicy, RenderContext, RenderEnv};
@@ -2061,7 +2064,9 @@ async fn serve_tcp_listener(
         "labby serve ready"
     );
 
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let listener =
+        BoundedListener::new(LoggedTcpListener(listener), ConnectionLimits::for_process());
+    let service = bounded_service(router);
     #[cfg(unix)]
     {
         use std::future::IntoFuture;
@@ -2167,7 +2172,8 @@ async fn serve_unix_listener(
         "labby serve ready"
     );
 
-    let service = router.into_make_service_with_connect_info::<unix_listener::UnixConnectInfo>();
+    let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
+    let service = bounded_service(router);
     use std::future::IntoFuture;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, service)

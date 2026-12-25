@@ -1,7 +1,7 @@
 ---
 title: "Transport Contract"
 created: "2026-07-30"
-updated: "2026-08-01"
+updated: "2026-12-25"
 ---
 
 # Transport Contract
@@ -82,6 +82,22 @@ assets when available.
 
 The generated route inventory in
 [../generated/api-routes.md](../generated/api-routes.md) is authoritative.
+
+### Connection limits
+
+These apply to the TCP and the Unix-socket listener of `labby serve`:
+
+- A new connection has 15 seconds to send its first complete request head.
+- A connection may stay idle between requests for 5 minutes.
+- A client that leaves a response unread for 5 minutes is disconnected.
+- At most half of the process's soft open-file limit is used for connections,
+  and never more than 4096. At that limit Labby logs `connection limit reached`
+  and closes the connection that has been idle longest to admit a new one. When
+  every connection is in use, new clients wait. Raise the open-file limit
+  (`LimitNOFILE=` in a systemd unit) to serve more clients at once.
+
+A request in progress, a response stream such as SSE, and an upgraded WebSocket
+are not idle, however long they last.
 
 ### Direct stdio proxy
 
