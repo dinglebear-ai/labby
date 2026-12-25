@@ -144,6 +144,7 @@ impl Labby {
             links: agent_host::peers::Links::new(None, "", None),
             caller: agent_host::usage::UsageCaller::default(),
             devices: Err(ToolError::internal_message("no devices here")),
+            host: None,
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
     }

@@ -91,6 +91,23 @@ const V6: &str = "
         PRIMARY KEY(owner, provider, account));
 ";
 
+/// Finds the session of an agent's own session id. No version of its own: an
+/// older Labby works with the file as before.
+const AGENT_SESSION_INDEX: &str = "
+    CREATE INDEX IF NOT EXISTS agent_sessions_agent
+        ON agent_sessions(provider_session_id, provider);
+";
+
+/// Whose an agent session was that no session here has any more. No version of
+/// its own either.
+const FORMER_OWNERS: &str = "
+    CREATE TABLE IF NOT EXISTS agent_session_owners (
+        provider_session_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        PRIMARY KEY (provider_session_id, provider)) WITHOUT ROWID;
+";
+
 /// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
@@ -141,6 +158,8 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              expected {APPLICATION_ID} and {SCHEMA_VERSION}"
         )));
     }
+    tx.execute_batch(AGENT_SESSION_INDEX)?;
+    tx.execute_batch(FORMER_OWNERS)?;
     tx.commit()?;
     Ok(())
 }

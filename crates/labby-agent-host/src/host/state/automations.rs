@@ -647,7 +647,7 @@ impl Core {
         message: &Message,
         runs_under: Option<&AccountId>,
         job: Job,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let extras = SessionExtras {
             conversation: event.and_then(|event| event.conversation.clone()),
             read_only: event.is_some_and(|event| event.read_only),

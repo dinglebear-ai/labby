@@ -93,6 +93,7 @@ impl Fixture {
                 },
                 made_by: None,
                 relay: None,
+                host: None,
             },
             sources: Sources {
                 usage,

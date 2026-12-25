@@ -27,9 +27,19 @@ struct Store(
     /// While set, each removal waits for a permit first, and each listing once
     /// it has read.
     Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    /// Whose the agent sessions were that no session has any more.
+    Arc<Mutex<HashMap<(ProviderKind, String), OwnerId>>>,
 );
 
 impl Store {
+    fn let_go(&self, was: Option<SessionRecord>, now: Option<&str>) {
+        let let_go = was.and_then(|was| Some((was.provider, was.provider_session_id?, was.owner)));
+        if let Some((provider, id, owner)) = let_go
+            && now != Some(&id)
+        {
+            self.5.lock().unwrap().insert((provider, id), owner);
+        }
+    }
     async fn pass_gate(&self) {
         let gate = self.4.lock().unwrap().clone();
         if let Some(gate) = gate {
@@ -43,10 +53,12 @@ impl SessionStore for Store {
         if self.2.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(std::io::Error::other("index unwritable").into());
         }
-        self.0
+        let was = self
+            .0
             .lock()
             .unwrap()
             .insert(record.id.clone(), record.clone());
+        self.let_go(was, record.provider_session_id.as_deref());
         Ok(())
     }
     async fn get_session(&self, id: &SessionId) -> Result<Option<SessionRecord>> {
@@ -65,7 +77,8 @@ impl SessionStore for Store {
             return Err(std::io::Error::other("disk I/O error").into());
         }
         self.pass_gate().await;
-        self.0.lock().unwrap().remove(id);
+        let was = self.0.lock().unwrap().remove(id);
+        self.let_go(was, None);
         self.1.lock().unwrap().remove(id);
         Ok(())
     }
@@ -78,6 +91,28 @@ impl SessionStore for Store {
     }
     async fn get_extras(&self, id: &SessionId) -> Result<SessionExtras> {
         Ok(self.1.lock().unwrap().get(id).cloned().unwrap_or_default())
+    }
+    async fn add_sessions(
+        &self,
+        sessions: Vec<(SessionRecord, SessionExtras)>,
+    ) -> Result<std::collections::HashSet<SessionId>> {
+        self.pass_gate().await;
+        let mut added = std::collections::HashSet::new();
+        for (record, extras) in sessions {
+            let id = record.provider_session_id.as_deref().unwrap();
+            let held = self.find_by_provider_session(record.provider, id).await?;
+            let former = self.former_owner(record.provider, id).await?;
+            if held.is_none() && former.is_none_or(|owner| owner == record.owner) {
+                added.insert(record.id.clone());
+                self.put_extras(&record.id, &extras).await?;
+                self.put_session(&record).await?;
+            }
+        }
+        Ok(added)
+    }
+    async fn former_owner(&self, provider: ProviderKind, id: &str) -> Result<Option<OwnerId>> {
+        let key = (provider, id.to_owned());
+        Ok(self.5.lock().unwrap().get(&key).cloned())
     }
     async fn find_by_provider_session(
         &self,
@@ -152,7 +187,9 @@ impl Provider {
 /// Lets a test hold starts open, or fail one resume once.
 #[derive(Default)]
 struct StartControl {
-    /// While set, each start and delete waits for a permit.
+    /// Agent sessions in the agent's archive, which it does not open.
+    archived: Mutex<std::collections::HashSet<String>>,
+    /// While set, each start, read and delete waits for a permit.
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// While set, each close waits for a permit.
     close_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -164,6 +201,8 @@ struct StartControl {
     fail_start: std::sync::atomic::AtomicBool,
     /// This provider's agents take no fork.
     no_fork: Mutex<Option<ProviderKind>>,
+    /// The chats the agents have on the machine, last used first.
+    stored: Mutex<Vec<crate::provider::StoredChat>>,
     /// No agent has run yet, so nobody knows what it offers.
     offers_unknown: std::sync::atomic::AtomicBool,
     /// What the agent of an account says of new sessions; without one, a look
@@ -176,6 +215,37 @@ struct StartControl {
 }
 
 impl ProviderRuntime for Provider {
+    /// A page ends with the number of the next chat.
+    async fn stored_chats(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        query: crate::provider::StoredChatQuery<'_>,
+    ) -> Result<crate::provider::StoredChats> {
+        use crate::provider::{StoredChatQuery, StoredChats};
+        let account = &account.account_id;
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("list {} {account}", provider.as_str()));
+        let stored = self.1.stored.lock().unwrap().clone();
+        Ok(match query {
+            StoredChatQuery::Ids(ids) => StoredChats {
+                chats: (stored.into_iter())
+                    .filter(|chat| ids.contains(&chat.id))
+                    .collect(),
+                next_cursor: None,
+            },
+            StoredChatQuery::Page { cursor, limit } => {
+                let from = cursor.map_or(0, |cursor| cursor.parse().unwrap());
+                let to = (from + limit).min(stored.len());
+                StoredChats {
+                    chats: stored[from..to].to_vec(),
+                    next_cursor: (to < stored.len()).then(|| to.to_string()),
+                }
+            }
+        })
+    }
     fn retire_login(&self, id: &SessionId) {
         self.0.lock().unwrap().push(format!("retire {id}"));
     }
@@ -250,6 +320,12 @@ impl ProviderRuntime for Provider {
         {
             return Err(crate::AgentHostError::HeldElsewhere);
         }
+        if let Some(resume) = &request.resume
+            && self.1.archived.lock().unwrap().contains(resume)
+        {
+            let unknown = json!({"code": -32002, "message": "Session not found"});
+            return Err(crate::AgentHostError::Provider(unknown.to_string()));
+        }
         // A resumed agent session keeps its id, as the adapters do.
         let new = format!("acp-{}", request.session_id);
         let own = request.fork.as_ref();
@@ -301,6 +377,27 @@ impl ProviderRuntime for Provider {
             return Err(crate::AgentHostError::Provider("no answer".into()));
         }
         Ok(())
+    }
+    async fn replay(&self, session: StoredSession<'_>, _: &SessionId, _: &OwnerId) -> Result<bool> {
+        if self.1.held.lock().unwrap().contains(session.id) {
+            return Err(crate::AgentHostError::HeldElsewhere);
+        }
+        let id = session.id;
+        // An older adapter cannot do it.
+        let reads = self.1.archived.lock().unwrap().contains(id)
+            || (!id.starts_with("old") && self.1.stored.lock().unwrap().iter().any(|c| c.id == id));
+        if reads {
+            self.0.lock().unwrap().push(format!("read {id}"));
+            self.pass_gate().await;
+        }
+        Ok(reads)
+    }
+    async fn unarchive(&self, session: StoredSession<'_>) -> Result<bool> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("unarchive {}", session.id));
+        Ok(self.1.archived.lock().unwrap().remove(session.id))
     }
     async fn is_held_elsewhere(&self, session_id: &SessionId) -> bool {
         let held = self.1.held.lock().unwrap();
@@ -3307,6 +3404,7 @@ mod automations;
 mod changesets;
 mod chats;
 mod going_back;
+mod import;
 mod lending;
 mod logging;
 mod looks;

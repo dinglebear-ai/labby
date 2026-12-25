@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use labby_agent_host::accounts::{Accounts, MadeBy, PoolChange, SecretSealer, SignInFor};
-use labby_agent_host::host::{Connector, Dispatcher, Host, Webhooks};
+use labby_agent_host::host::{Host, MAX_CHATS, Webhooks};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
@@ -68,6 +68,9 @@ const POOL_ID: ParamSpec = ParamSpec {
     required: true,
     description: "Pool id from agent_host.pools.list",
 };
+
+/// The agent host as this installation runs it.
+pub type LabbyHost = Host<SqliteSessionStore, Arc<AcpProviderRuntime>, Arc<Accounts>, AcpMapper>;
 
 const LINKED_LABBY: ParamSpec = ParamSpec {
     name: "upstream",
@@ -538,6 +541,46 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.chats.list",
+        description: "List the chats Claude or Codex has on this machine from outside Labby, archived ones too, last used first, and which of them are in Labby already. Needs the account that uses the machine's own login",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ACCOUNT_ID,
+            ParamSpec {
+                name: "cursor",
+                ty: "string",
+                required: false,
+                description: "`next_cursor` of the page before; the first page when left out",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "The most chats to list, 1 to 200; 100 when left out. A page can have fewer, or none, and still a next one",
+            },
+        ],
+        returns: "{ chats: { id, agent, folder, folder_exists, title, updated_at, archived, session }[], next_cursor }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.chats.import",
+        description: "Add chats from agent_host.chats.list to Labby. No agent is started and the chats' own files stay as they are. Can be repeated: a chat that is in Labby already is skipped",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ACCOUNT_ID,
+            ParamSpec {
+                name: "ids",
+                ty: "string[]",
+                required: true,
+                description: "The chats' ids, 1 to 200 at a time",
+            },
+        ],
+        returns: "{ results: { id, session?, skipped?, message? }[] }",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.usage.report",
         description: "Show how many tokens agent chats used: input, cached input and output, with the cost where the agent gives one, in total, over time and split by person, machine, account, pool, agent, model or chat. A count nobody knows is null, and never zero",
         destructive: false,
@@ -780,7 +823,7 @@ const MACHINE: ParamSpec = ParamSpec {
 
 /// What a bound surface supplies: the verified owner, the account store and
 /// the linked Labbys the owner can reach, or why they cannot reach any.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AgentHostDispatchContext {
     /// The verified principal acting.
     pub owner: OwnerId,
@@ -796,6 +839,14 @@ pub struct AgentHostDispatchContext {
     pub caller: usage::UsageCaller,
     /// The machines this Labby installed itself on.
     pub devices: Result<devices::Devices, ToolError>,
+    /// The agent host, for the actions that [`needs_host`] names.
+    pub host: Option<LabbyHost>,
+}
+
+/// Whether an action works on the agent host's sessions.
+#[must_use]
+pub fn needs_host(action: &str) -> bool {
+    action.starts_with("agent_host.chats.")
 }
 
 /// Dispatch an account action for a bound owner.
@@ -813,6 +864,31 @@ pub async fn dispatch(
                 .map(provider)
                 .transpose()?;
             to_json(accounts.list(owner, provider).await.map_err(tool_error)?)
+        }
+        "agent_host.chats.list" => {
+            let (host, provider, account) = chats_of(context, &params).await?;
+            let cursor = optional_str(&params, "cursor")?;
+            let limit = match params.get("limit").filter(|limit| !limit.is_null()) {
+                None => 100,
+                // Zero is refused with the rest that is out of range.
+                Some(limit) => limit
+                    .as_u64()
+                    .and_then(|limit| usize::try_from(limit).ok())
+                    .unwrap_or(0),
+            };
+            let page = host.list_chats(owner, provider, &account, cursor, limit);
+            to_json(page.await.map_err(tool_error)?)
+        }
+        "agent_host.chats.import" => {
+            let ids = params.get("ids").cloned().unwrap_or_default();
+            let ids: Vec<String> =
+                serde_json::from_value(ids).map_err(|_| ToolError::InvalidParam {
+                    message: format!("ids must be a list of 1 to {MAX_CHATS} chat ids"),
+                    param: "ids".into(),
+                })?;
+            let (host, provider, account) = chats_of(context, &params).await?;
+            let results = host.import_chats(owner, provider, &account, ids);
+            Ok(json!({ "results": results.await.map_err(tool_error)? }))
         }
         "agent_host.accounts.sign_in" => {
             let wanted = sign_in_for(&params)?;
@@ -1195,11 +1271,10 @@ const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 /// that owns its adapters, the scheduler of its automations, the handle that
 /// closes its terminals, and its webhooks.
 type InstallationHost = (
-    Connector,
+    LabbyHost,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
     Option<tokio::task::JoinHandle<()>>,
-    Dispatcher,
     Arc<dyn Webhooks>,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
@@ -1211,7 +1286,7 @@ pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
     gate: automations::AdministratorGate,
-) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
+) -> Result<(LabbyHost, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts(preferences).await?;
         let store = installation_sessions().await?;
@@ -1304,12 +1379,11 @@ pub async fn installation_host(
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
         drop(host.run_looks(gate));
-        let (connector, dispatcher) = (host.connector(), host.dispatcher());
-        let webhooks: Arc<dyn Webhooks> = Arc::new(host);
-        Ok((connector, tokens, runtime, scheduler, dispatcher, webhooks))
+        let webhooks: Arc<dyn Webhooks> = Arc::new(host.clone());
+        Ok((host, tokens, runtime, scheduler, webhooks))
     })
     .await
-    .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
+    .map(|(host, tokens, ..)| (host.clone(), tokens.clone()))
 }
 
 /// The webhooks of the installation's agent host, once that runs.
@@ -1321,10 +1395,10 @@ pub fn installation_webhooks() -> Option<&'static Arc<dyn Webhooks>> {
 /// agent that runs it, by the id of the access token it called with. `None`
 /// when no hosted agent holds that token.
 pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::ArtifactSaved)> {
-    let (_, tokens, _, _, dispatcher, _) = HOST.get()?;
+    let (host, tokens, ..) = HOST.get()?;
     let tokens = Arc::clone(tokens.as_ref()?);
     let session = tokens.session_of(token)?;
-    let (dispatcher, token) = (dispatcher.clone(), token.to_owned());
+    let (dispatcher, token) = (host.dispatcher(), token.to_owned());
     let saved = move |folder: &Path, path: &str, kind: &str| {
         // The agent can have stopped, and its session's id can be another's now.
         if let Some(session) = tokens.session_of(&token) {
@@ -1398,7 +1472,8 @@ pub async fn resume_installation_host(
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime, scheduler, dispatcher, _)) = HOST.get() {
+    if let Some((host, _, runtime, scheduler, _)) = HOST.get() {
+        let dispatcher = host.dispatcher();
         // What is due now waits for the next start.
         if let Some(scheduler) = scheduler {
             scheduler.abort();
@@ -1501,6 +1576,26 @@ fn provider(value: &str) -> Result<ProviderKind, ToolError> {
 
 fn account_id(params: &Value) -> Result<AccountId, ToolError> {
     Ok(AccountId::new(require_str(params, "account_id")?))
+}
+
+/// The agent host, and the agent and account whose chats PARAMS mean.
+async fn chats_of<'a>(
+    context: &'a AgentHostDispatchContext,
+    params: &Value,
+) -> Result<(&'a LabbyHost, ProviderKind, AccountId), ToolError> {
+    let id = account_id(params)?;
+    let own = context.accounts.list(&context.owner, None).await;
+    let own = own.map_err(tool_error)?;
+    let account = own.into_iter().find(|account| account.id == id);
+    let account = account.ok_or_else(|| ToolError::Sdk {
+        sdk_kind: "not_found".into(),
+        message: format!("you have no account {id}; agent_host.accounts.list has yours"),
+    })?;
+    let host = context
+        .host
+        .as_ref()
+        .ok_or_else(|| host_failed("it does not run here"))?;
+    Ok((host, account.provider, id))
 }
 
 fn tool_error(error: AgentHostError) -> ToolError {
@@ -1617,6 +1712,7 @@ mod tests {
             links: peers::Links::new(None, "user-test", None),
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
+            host: None,
         }
     }
 
@@ -1857,6 +1953,7 @@ mod tests {
             links: context.links.clone(),
             caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
+            host: None,
         };
         let error = dispatch(
             &other,
@@ -1989,10 +2086,75 @@ mod tests {
             links: peers::Links::new(None, "user-test", None),
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
+            host: None,
         };
         let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
         let added = dispatch(&context, "agent_host.accounts.add", params).await;
         assert_eq!(added.unwrap()["account"]["machine_login"], true);
+    }
+
+    /// What is wrong with a request for chats is said before an agent starts,
+    /// and only the caller's own account on the machine's login will do.
+    #[tokio::test]
+    async fn chats_are_only_for_who_may_use_the_machines_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = ["user-test".to_owned()];
+        let accounts = open_accounts(&dir.path().join("agent-host"), &named).unwrap();
+        let (events, _received) = tokio::sync::mpsc::channel(1);
+        let none = labby_agent_host::provider::LaunchSpec {
+            command: "no-agent-here".into(),
+            ..ProviderConfig::default().claude
+        };
+        let config = ProviderConfig {
+            claude: none,
+            ..ProviderConfig::default()
+        };
+        let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let host = Host::with_agents(
+            AgentHostPreferences::default().limits(),
+            labby_agent_host::host::default_agents(),
+            SqliteSessionStore::memory().unwrap(),
+            runtime,
+            Arc::clone(&accounts),
+            AcpMapper::new(events),
+        );
+        let mut context = AgentHostDispatchContext {
+            owner: OwnerId::new("user-test"),
+            accounts,
+            links: peers::Links::new(None, "user-test", None),
+            caller: usage::UsageCaller::default(),
+            devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
+            host: Some(host),
+            made_by: None,
+            relay: None,
+        };
+        let add = json!({ "provider": "claude", "label": "here", "machine_login": true });
+        let added = dispatch(&context, "agent_host.accounts.add", add).await;
+        let id = added.unwrap()["account"]["id"].clone();
+        for (action, params) in [
+            ("list", json!({ "account_id": id, "limit": 0 })),
+            ("list", json!({ "account_id": id, "limit": 201 })),
+            ("list", json!({ "account_id": id, "limit": "10" })),
+            ("import", json!({ "account_id": id })),
+            ("import", json!({ "account_id": id, "ids": [] })),
+            ("import", json!({ "account_id": id, "ids": "a" })),
+            ("import", json!({ "account_id": id, "ids": [1] })),
+        ] {
+            let action = format!("agent_host.chats.{action}");
+            let error = dispatch(&context, &action, params.clone()).await;
+            assert_eq!(error.unwrap_err().kind(), "invalid_param", "{params}");
+        }
+        context.owner = OwnerId::new("user-other");
+        for (action, params) in [
+            ("agent_host.chats.list", json!({ "account_id": id })),
+            (
+                "agent_host.chats.import",
+                json!({ "account_id": id, "ids": ["a"] }),
+            ),
+        ] {
+            let error = dispatch(&context, action, params).await.unwrap_err();
+            assert_eq!(error.kind(), "not_found");
+        }
     }
 
     #[tokio::test]

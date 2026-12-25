@@ -1,6 +1,7 @@
 //! The host's connections, JSON-RPC commands, per-session queues, the
 //! provider event pump and the idle reaper.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,7 +24,10 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 pub(super) mod automations;
+mod import;
 mod looks;
+
+pub use import::{ChatPage, ImportedChat, ListedChat, MAX_CHATS, Skipped};
 
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
@@ -367,6 +371,8 @@ struct Inner<S, P, A, M> {
     starting: AtomicUsize,
     /// Permits to run an agent only to read a session's history.
     readers: Arc<Semaphore>,
+    /// Held while an import adds chats.
+    importing: tokio::sync::Mutex<()>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     workspaces: OnceLock<PathBuf>,
     automations: OnceLock<automations::Automations>,
@@ -484,6 +490,7 @@ where
                 storm: StormBreaker::default(),
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
+                importing: tokio::sync::Mutex::default(),
                 mcp_tokens: OnceLock::new(),
                 workspaces: OnceLock::new(),
                 automations: OnceLock::new(),
@@ -1704,9 +1711,10 @@ const DISPOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Refuse to resume an agent session that a host session already runs. The
 /// index holds every owner's sessions, so another owner's is refused as not
-/// found, and the caller's own is to be opened, not copied. An agent session
-/// the index does not hold was started outside the host, and the route's
-/// admin scope already gives the caller that machine's agent sessions.
+/// found, also after it left Labby, and the caller's own is to be opened, not
+/// copied. An agent session that never was in the index was started outside the
+/// host, and the route's admin scope already gives the caller that machine's
+/// agent sessions.
 async fn resume_is_free<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -1727,22 +1735,25 @@ where
     // A session disposed just before keeps its row until its adapter stops,
     // so a resume right after a dispose waits for that.
     let deadline = tokio::time::Instant::now() + DISPOSE_WAIT;
+    let unread = |error: crate::AgentHostError| {
+        rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            format!(
+                "Labby could not read its list of sessions: {}",
+                error.with_advice()
+            ),
+        )
+    };
     let record = loop {
-        let held = inner
-            .store
-            .find_by_provider_session(provider, id)
-            .await
-            .map_err(|error| {
-                rpc_error(
-                    rpc_codes::INTERNAL_ERROR,
-                    format!(
-                        "Labby could not read its list of sessions: {}",
-                        error.with_advice()
-                    ),
-                )
-            })?;
-        let Some(record) = held else {
-            return Ok(());
+        let store = &inner.store;
+        let held = store.find_by_provider_session(provider, id).await;
+        let Some(record) = held.map_err(unread)? else {
+            let former = store.former_owner(provider, id).await.map_err(unread)?;
+            let own = inner.dispatcher.lock().owner_of(conn);
+            return match former {
+                Some(former) if own.as_ref() != Some(&former) => Err(resume_refused(id, "", false)),
+                _ => Ok(()),
+            };
         };
         let uri = dispatchable::session_uri(record.id.as_str());
         if !inner.dispatcher.lock().is_disposing(&uri) || tokio::time::Instant::now() >= deadline {
@@ -1959,38 +1970,30 @@ where
                 ));
             }
         };
-        let held: Vec<bool> = {
+        let new: Vec<SessionRecord> = {
             let core = inner.dispatcher.lock();
-            records
-                .iter()
-                .map(|record| {
-                    core.sessions
-                        .contains_key(&dispatchable::session_uri(record.id.as_str()))
-                })
+            let uri = |record: &SessionRecord| dispatchable::session_uri(record.id.as_str());
+            (records.into_iter())
+                .filter(|record| !core.sessions.contains_key(&uri(record)))
                 .collect()
         };
-        let mut restored = Vec::with_capacity(records.len());
+        let ids = new.iter().map(|record| record.id.clone()).collect();
+        let all = inner.store.get_all_extras(ids).await;
+        let mut restored = Vec::with_capacity(new.len());
         unreadable.clear();
-        for (record, held) in records.into_iter().zip(held) {
-            let extras = if held {
+        for (record, extras) in new.into_iter().zip(all) {
+            let extras = extras.unwrap_or_else(|error| {
+                tracing::warn!(
+                    surface = "agent_host",
+                    action = "restore",
+                    session = %record.id,
+                    kind = error.kind(),
+                    %error,
+                    "could not read a session's MCP servers, instructions, settings and annotations"
+                );
+                unreadable.push(record.id.clone());
                 SessionExtras::default()
-            } else {
-                match inner.store.get_extras(&record.id).await {
-                    Ok(extras) => extras,
-                    Err(error) => {
-                        tracing::warn!(
-                            surface = "agent_host",
-                            action = "restore",
-                            session = %record.id,
-                            kind = error.kind(),
-                            %error,
-                            "could not read a session's MCP servers, instructions, settings and annotations"
-                        );
-                        unreadable.push(record.id.clone());
-                        SessionExtras::default()
-                    }
-                }
-            };
+            });
             restored.push((record, extras));
         }
         let mut core = inner.dispatcher.lock();
@@ -2071,7 +2074,7 @@ where
 async fn run_session<S, P, A, M>(
     weak: Weak<Inner<S, P, A, M>>,
     uri: String,
-    mut jobs: mpsc::UnboundedReceiver<Job>,
+    mut jobs: mpsc::UnboundedReceiver<Box<Job>>,
 ) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
@@ -2085,240 +2088,259 @@ async fn run_session<S, P, A, M>(
         let Some(inner) = weak.upgrade() else {
             return;
         };
-        match job {
-            Job::Create {
-                account,
-                resume,
-                fork,
-                config,
-                chat,
-            } => {
-                let copied = fork.is_some();
-                let fresh = !copied && resume.is_none();
-                let whole = fork.as_ref().is_some_and(|fork| fork.cursor_id.is_none());
-                if resume.is_some() || fork.is_some() {
-                    inner.dispatcher.lock().set_partial(&uri, true);
-                }
-                let outcome = attach(&inner, &uri, account, resume, fork, false, false).await;
-                let mut outcome = outcome.map(|(record, _)| record);
-                if chat.is_some() && whole && !inner.dispatcher.lock().source_is_unchanged(&uri) {
-                    outcome = outcome.and(Err(
-                        "the source chat went on while its agent copied it; try again".into(),
-                    ));
-                }
-                if outcome.is_ok() {
-                    let refused = apply_start_config(&inner, &uri, &session, &config).await;
-                    if chat.is_some() && !refused.is_empty() {
-                        // They can be what holds the source chat's agent back.
-                        let refused = Value::Object(refused);
-                        outcome = Err(format!(
-                            "its agent did not take the source chat's settings: {refused}"
-                        )
-                        .into());
-                    } else if !refused.is_empty() && inner.dispatcher.lock().is_for_run(&uri) {
-                        // Nobody is there to see that a run goes on without them.
-                        let refused = Value::Object(refused);
-                        outcome =
+        // On its own, so that a session with nothing to do holds little: the
+        // work of a job is large, and there can be very many sessions.
+        Box::pin(run_job(&inner, &uri, &session, *job)).await;
+    }
+}
+
+async fn run_job<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+    job: Job,
+) where
+    S: SessionStore + 'static,
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    match job {
+        Job::Create {
+            account,
+            resume,
+            fork,
+            config,
+            chat,
+        } => {
+            let copied = fork.is_some();
+            let fresh = !copied && resume.is_none();
+            let whole = fork.as_ref().is_some_and(|fork| fork.cursor_id.is_none());
+            if resume.is_some() || fork.is_some() {
+                inner.dispatcher.lock().set_partial(uri, true);
+            }
+            let outcome = attach(inner, uri, account, resume, fork, false, false).await;
+            let mut outcome = outcome.map(|(record, _)| record);
+            if chat.is_some() && whole && !inner.dispatcher.lock().source_is_unchanged(uri) {
+                outcome = outcome.and(Err(
+                    "the source chat went on while its agent copied it; try again".into(),
+                ));
+            }
+            if outcome.is_ok() {
+                let refused = apply_start_config(inner, uri, session, &config).await;
+                if chat.is_some() && !refused.is_empty() {
+                    // They can be what holds the source chat's agent back.
+                    let refused = Value::Object(refused);
+                    outcome = Err(format!(
+                        "its agent did not take the source chat's settings: {refused}"
+                    )
+                    .into());
+                } else if !refused.is_empty() && inner.dispatcher.lock().is_for_run(uri) {
+                    // Nobody is there to see that a run goes on without them.
+                    let refused = Value::Object(refused);
+                    outcome =
                             Err(format!("the agent did not take session.config: {refused}; correct it in the automation, then run it again").into());
-                    }
-                }
-                if chat.is_some() && copied {
-                    // The history it copied comes before the first message.
-                    while !inner.mapper.caught_up(&session).await {}
-                }
-                let failed = outcome.as_ref().err().map(|why| why.message.clone());
-                let mut core = inner.dispatcher.lock();
-                if let Some(usage) = core.usage.as_ref().filter(|_| fresh && failed.is_none()) {
-                    usage.fresh(session.as_str());
-                }
-                core.finish_create(&uri, outcome);
-                if let Some(OpenChat { opened, message }) = chat {
-                    let answer = match failed {
-                        Some(why) => Err(why),
-                        None if core.open_chat(&uri, message) => Ok(()),
-                        None => Err("its session was removed".to_owned()),
-                    };
-                    // The client may have gone.
-                    drop(opened.send(answer));
                 }
             }
-            Job::Dispose { attached, closed } => {
-                inner.mapper.session_disposed(&session);
-                inner.provider.forget(&session);
-                inner.revoke_mcp(&session);
-                let outcome = match inner.provider.close(&session).await {
-                    // Nothing ran it.
-                    Ok(()) | Err(crate::AgentHostError::NotFound(_)) => Ok(()),
-                    Err(error) => {
-                        tracing::warn!(
-                            surface = "agent_host",
-                            %session,
-                            kind = error.kind(),
-                            %error,
-                            "a disposed session may still run in its agent"
-                        );
-                        Err(error.with_advice())
-                    }
+            if chat.is_some() && copied {
+                // The history it copied comes before the first message.
+                while !inner.mapper.caught_up(session).await {}
+            }
+            let failed = outcome.as_ref().err().map(|why| why.message.clone());
+            let mut core = inner.dispatcher.lock();
+            if let Some(usage) = core.usage.as_ref().filter(|_| fresh && failed.is_none()) {
+                usage.fresh(session.as_str());
+            }
+            core.finish_create(uri, outcome);
+            if let Some(OpenChat { opened, message }) = chat {
+                let answer = match failed {
+                    Some(why) => Err(why),
+                    None if core.open_chat(uri, message) => Ok(()),
+                    None => Err("its session was removed".to_owned()),
                 };
-                // No client may wait for it.
-                drop(closed.send(outcome));
-                if attached {
-                    inner.dispatcher.lock().stopped();
-                }
-                // The session's own folder goes with it. A new session with
-                // this id also discards any folder left behind (see
-                // `session_workspace`), so a failure here inherits nothing.
-                if let Some(folder) = inner
-                    .workspaces
-                    .get()
-                    .and_then(|root| workspace_of(root, &session))
-                {
-                    discard_workspace(&folder).await;
-                }
-                copy_plugins(&inner, &uri).await;
-                // Keep the tombstone until the row is really gone, so restore
-                // never brings back a session whose disposal was answered.
-                drop(inner);
-                tokio::spawn(forget_session(weak.clone(), uri.clone(), session.clone()));
+                // The client may have gone.
+                drop(opened.send(answer));
             }
-            Job::Persist => {
-                let record = inner.dispatcher.lock().refreshed_record(&uri);
-                if let Some(record) = record {
-                    let stored = inner.store.put_session(&record).await;
-                    if let Err(error) = &stored {
-                        tracing::warn!(
-                            surface = "agent_host",
-                            action = "persist",
-                            %session,
-                            kind = error.kind(),
-                            %error,
-                            "could not update the session index; it is tried again"
-                        );
-                    }
-                    note_saved(&inner, &uri, false, stored.is_ok());
+        }
+        Job::Dispose { attached, closed } => {
+            inner.mapper.session_disposed(session);
+            inner.provider.forget(session);
+            inner.revoke_mcp(session);
+            let outcome = match inner.provider.close(session).await {
+                // Nothing ran it.
+                Ok(()) | Err(crate::AgentHostError::NotFound(_)) => Ok(()),
+                Err(error) => {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        %session,
+                        kind = error.kind(),
+                        %error,
+                        "a disposed session may still run in its agent"
+                    );
+                    Err(error.with_advice())
                 }
+            };
+            // No client may wait for it.
+            drop(closed.send(outcome));
+            if attached {
+                inner.dispatcher.lock().stopped();
             }
-            Job::PersistExtras(kept) => {
-                let extras = inner.dispatcher.lock().extras_to_keep(&uri);
-                let written = match extras {
-                    Some(extras) => keep_extras(&inner, &session, &extras).await,
-                    None => false,
-                };
-                if let Some(kept) = kept {
-                    // The client may have gone.
-                    let _gone = kept.send(written);
-                }
-            }
-            Job::EndHold => inner.dispatcher.lock().end_hold(&uri),
-            Job::Detach => {
-                if !inner.dispatcher.lock().begin_detach(&uri) {
-                    continue;
-                }
-                stop_adapter(&inner, &uri, &session).await;
-                let mut core = inner.dispatcher.lock();
-                if core
-                    .sessions
-                    .get(&uri)
-                    .is_some_and(|entry| entry.extras_unsaved)
-                {
-                    core.enqueue(&uri, Job::PersistExtras(None));
-                }
-            }
-            Job::AtLimit(account, began) => {
-                switch_account(&inner, &uri, &session, &account, began).await;
-            }
-            Job::LoginRefused(account, began) => {
-                drop_login(&inner, &uri, &session, &account, began).await;
-            }
-            Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
-            Job::Archive => sync_archive(&inner, &uri).await,
-            Job::Asked(run) => automations::asked(&inner, &run).await,
-            Job::Rename => {
-                let waits = {
-                    let core = inner.dispatcher.lock();
-                    let entry = core.sessions.get(&uri);
-                    entry.is_some_and(|entry| {
-                        !entry.attached && !inner.provider.knows_offers(entry.provider)
-                    })
-                };
-                if waits {
-                    // Whether it takes a title shows once it runs. That is no
-                    // reason to start it.
-                    continue;
-                }
-                // Apart from the queue: a message need not wait for a title.
-                let due = inner.dispatcher.lock().take_rename(&uri, None);
-                if let Some(due) = due {
-                    tokio::spawn(rename(Arc::clone(&inner), uri.clone(), due));
-                }
-            }
-            Job::Rewind(rewind) => {
-                let attached = if rewind.how == GoBack::Rewind {
-                    let cut = StateAction::ChatTruncated(ChatTruncatedAction {
-                        turn_id: rewind.kept.clone(),
-                    });
-                    ensure_attached(&inner, &uri, &rewind.chat, &cut).await
-                } else {
-                    go_on_before(&inner, &uri, &rewind).await
-                };
-                let context = MapContext {
-                    provider: &inner.provider,
-                    dispatcher: &inner.dispatcher,
-                    session: &session,
-                };
-                inner.mapper.rewind(context, rewind, attached).await;
-            }
-            Job::Reopen(reopen) => reopen_agent(&inner, &uri, &session, reopen).await,
-            // The agent hears of it through its own job.
-            Job::Action { action, .. } if matches!(*action, StateAction::ChatTruncated(_)) => {}
-            // Without an agent session yet, the next message starts one, with
-            // these. A session started for them alone may not be there again.
-            Job::Action { ref action, .. }
-                if let StateAction::SessionConfigChanged(change) = &**action
-                    && inner.dispatcher.lock().starts_anew(&uri) =>
+            // The session's own folder goes with it. A new session with
+            // this id also discards any folder left behind (see
+            // `session_workspace`), so a failure here inherits nothing.
+            if let Some(folder) = inner
+                .workspaces
+                .get()
+                .and_then(|root| workspace_of(root, session))
             {
-                inner.mapper.settings_kept(&session, &change.config);
-                inner.dispatcher.lock().keep_settings(&uri, &change.config);
+                discard_workspace(&folder).await;
             }
-            Job::Action { ref action, .. }
-                if matches!(
-                    **action,
-                    StateAction::SessionActiveClientSet(_)
-                        | StateAction::SessionActiveClientRemoved(_)
-                        | StateAction::SessionCustomizationToggled(_)
-                ) =>
+            copy_plugins(inner, uri).await;
+            // Keep the tombstone until the row is really gone, so restore
+            // never brings back a session whose disposal was answered.
+            tokio::spawn(forget_session(
+                Arc::downgrade(inner),
+                uri.to_owned(),
+                session.clone(),
+            ));
+        }
+        Job::Persist => {
+            let record = inner.dispatcher.lock().refreshed_record(uri);
+            if let Some(record) = record {
+                let stored = inner.store.put_session(&record).await;
+                if let Err(error) = &stored {
+                    tracing::warn!(
+                        surface = "agent_host",
+                        action = "persist",
+                        %session,
+                        kind = error.kind(),
+                        %error,
+                        "could not update the session index; it is tried again"
+                    );
+                }
+                note_saved(inner, uri, false, stored.is_ok());
+            }
+        }
+        Job::PersistExtras(kept) => {
+            let extras = inner.dispatcher.lock().extras_to_keep(uri);
+            let written = match extras {
+                Some(extras) => keep_extras(inner, session, &extras).await,
+                None => false,
+            };
+            if let Some(kept) = kept {
+                // The client may have gone.
+                let _gone = kept.send(written);
+            }
+        }
+        Job::EndHold => inner.dispatcher.lock().end_hold(uri),
+        Job::Detach => {
+            if !inner.dispatcher.lock().begin_detach(uri) {
+                return;
+            }
+            stop_adapter(inner, uri, session).await;
+            let mut core = inner.dispatcher.lock();
+            if core
+                .sessions
+                .get(uri)
+                .is_some_and(|entry| entry.extras_unsaved)
             {
-                lend(&inner, &uri, &session).await;
+                core.enqueue(uri, Job::PersistExtras(None));
             }
-            Job::Lend => lend(&inner, &uri, &session).await,
-            Job::Action { channel, action } => {
-                if matches!(*action, StateAction::ChatTurnStarted(_)) {
-                    copy_plugins(&inner, &uri).await;
-                }
-                if matches!(*action, StateAction::ChatTurnStarted(_))
-                    && let Some(method) = outdated(&inner, &uri, &session)
-                    && inner.dispatcher.lock().begin_lending(&uri)
-                {
-                    let reopen = Reopen {
-                        method: method.to_owned(),
-                        server: None,
-                        waited: false,
-                    };
-                    reopen_agent(&inner, &uri, &session, reopen).await;
-                }
-                if ensure_attached(&inner, &uri, &channel, &action)
-                    .await
-                    .is_err()
-                {
-                    continue;
-                }
-                let context = MapContext {
-                    provider: &inner.provider,
-                    dispatcher: &inner.dispatcher,
-                    session: &session,
+        }
+        Job::AtLimit(account, began) => {
+            switch_account(inner, uri, session, &account, began).await;
+        }
+        Job::LoginRefused(account, began) => {
+            drop_login(inner, uri, session, &account, began).await;
+        }
+        Job::ReadHistory(permit) => read_history(inner, uri, session, permit).await,
+        Job::Archive => sync_archive(inner, uri).await,
+        Job::Asked(run) => automations::asked(inner, &run).await,
+        Job::Rename => {
+            let waits = {
+                let core = inner.dispatcher.lock();
+                let entry = core.sessions.get(uri);
+                entry.is_some_and(|entry| {
+                    !entry.attached && !inner.provider.knows_offers(entry.provider)
+                })
+            };
+            if waits {
+                // Whether it takes a title shows once it runs. That is no
+                // reason to start it.
+                return;
+            }
+            // Apart from the queue: a message need not wait for a title.
+            let due = inner.dispatcher.lock().take_rename(uri, None);
+            if let Some(due) = due {
+                tokio::spawn(rename(Arc::clone(inner), uri.to_owned(), due));
+            }
+        }
+        Job::Rewind(rewind) => {
+            let attached = if rewind.how == GoBack::Rewind {
+                let cut = StateAction::ChatTruncated(ChatTruncatedAction {
+                    turn_id: rewind.kept.clone(),
+                });
+                ensure_attached(inner, uri, &rewind.chat, &cut).await
+            } else {
+                go_on_before(inner, uri, &rewind).await
+            };
+            let context = MapContext {
+                provider: &inner.provider,
+                dispatcher: &inner.dispatcher,
+                session,
+            };
+            inner.mapper.rewind(context, rewind, attached).await;
+        }
+        Job::Reopen(reopen) => reopen_agent(inner, uri, session, reopen).await,
+        // The agent hears of it through its own job.
+        Job::Action { action, .. } if matches!(*action, StateAction::ChatTruncated(_)) => {}
+        // Without an agent session yet, the next message starts one, with
+        // these. A session started for them alone may not be there again.
+        Job::Action { ref action, .. }
+            if let StateAction::SessionConfigChanged(change) = &**action
+                && inner.dispatcher.lock().starts_anew(uri) =>
+        {
+            inner.mapper.settings_kept(session, &change.config);
+            inner.dispatcher.lock().keep_settings(uri, &change.config);
+        }
+        Job::Action { ref action, .. }
+            if matches!(
+                **action,
+                StateAction::SessionActiveClientSet(_)
+                    | StateAction::SessionActiveClientRemoved(_)
+                    | StateAction::SessionCustomizationToggled(_)
+            ) =>
+        {
+            lend(inner, uri, session).await;
+        }
+        Job::Lend => lend(inner, uri, session).await,
+        Job::Action { channel, action } => {
+            if matches!(*action, StateAction::ChatTurnStarted(_)) {
+                copy_plugins(inner, uri).await;
+            }
+            if matches!(*action, StateAction::ChatTurnStarted(_))
+                && let Some(method) = outdated(inner, uri, session)
+                && inner.dispatcher.lock().begin_lending(uri)
+            {
+                let reopen = Reopen {
+                    method: method.to_owned(),
+                    server: None,
+                    waited: false,
                 };
-                inner.mapper.client_action(context, &channel, &action).await;
+                reopen_agent(inner, uri, session, reopen).await;
             }
+            if ensure_attached(inner, uri, &channel, &action)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let context = MapContext {
+                provider: &inner.provider,
+                dispatcher: &inner.dispatcher,
+                session,
+            };
+            inner.mapper.client_action(context, &channel, &action).await;
         }
     }
 }
@@ -2488,7 +2510,7 @@ async fn read_history<S, P, A, M>(
         });
         return;
     };
-    let record = {
+    let (record, unopened) = {
         let mut core = inner.dispatcher.lock();
         let Some(entry) = core.sessions.get_mut(uri) else {
             return;
@@ -2500,14 +2522,37 @@ async fn read_history<S, P, A, M>(
         }
         let config = entry.state.config.clone();
         entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
-        entry.record.clone()
+        let read = (entry.record.clone(), entry.extras.unopened);
+        // Why the last read failed says nothing of this one.
+        let acp = entry.state.meta.as_ref().and_then(|meta| meta.get("acp"));
+        if acp.is_some_and(|acp| acp["method"] == "session/load") {
+            drop(core.update_meta(uri, |meta| {
+                meta.remove("acp");
+            }));
+        }
+        read
+    };
+    // An agent that opens a chat writes to it. One from outside Labby stays as
+    // it is until it has a message here, unless its adapter cannot read it so.
+    let told = if unopened {
+        replay(inner, uri, session).await
+    } else {
+        Ok(false)
     };
     let failed = match record {
         None => None,
         Some(record) => {
             let resume = record.provider_session_id;
-            match attach(inner, uri, record.account, resume, None, true, false).await {
-                Ok(_) => {
+            let folder = record.working_directories.first().cloned();
+            let opened = match told {
+                Ok(false) => {
+                    Some(attach(inner, uri, record.account, resume, None, true, false).await)
+                }
+                _ => None,
+            };
+            let read = match opened {
+                None => told.map(|_| ()).map_err(|error| error.with_advice()),
+                Some(Ok(_)) => {
                     // All of the replay has to be here before the agent goes.
                     while !inner.mapper.caught_up(session).await {}
                     let context = async {
@@ -2519,17 +2564,44 @@ async fn read_history<S, P, A, M>(
                     if inner.dispatcher.lock().let_go(uri) {
                         stop_adapter(inner, uri, session).await;
                     }
-                    let core = inner.dispatcher.lock();
-                    let state = core.session_state(uri);
-                    let chat = state.and_then(|state| state.default_chat);
-                    chat.and_then(|chat| core.chat_state(&chat))
-                        .is_some_and(|chat| chat.turns.is_empty())
-                        .then(|| "the agent gave no earlier messages".to_owned())
+                    Ok(())
                 }
-                Err(NotStarted { message, .. }) => {
+                Some(Err(NotStarted {
+                    message,
+                    unknown,
+                    held_elsewhere,
+                    ..
+                })) => {
                     inner.dispatcher.lock().settle_archive(uri);
-                    Some(message)
+                    // One in the agent's archive or whose folder is gone can
+                    // still be read. One that is open elsewhere goes on there,
+                    // so it is read when an agent can open it.
+                    let shut = unknown
+                        || match folder {
+                            Some(folder) => tokio::fs::metadata(folder).await.is_err(),
+                            None => false,
+                        };
+                    let read = shut && !held_elsewhere;
+                    if read && replay(inner, uri, session).await.unwrap_or(false) {
+                        Ok(())
+                    } else {
+                        Err(message)
+                    }
                 }
+            };
+            match read {
+                Ok(()) => {
+                    let core = inner.dispatcher.lock();
+                    let unread = core.sessions.get(uri).is_some_and(|entry| entry.unread);
+                    let next = if unread {
+                        "; a new message in this chat opens it, which can bring them back"
+                    } else {
+                        ""
+                    };
+                    core.is_blank(uri)
+                        .then(|| format!("the agent gave no earlier messages{next}"))
+                }
+                Err(message) => Some(message),
             }
         }
     };
@@ -2554,6 +2626,70 @@ async fn read_history<S, P, A, M>(
             json!({"method": "session/load", "error": message}),
         );
     }
+}
+
+/// Show the history of a session without its agent opening it. `false` when the
+/// adapter cannot do that. One that tells of no messages has not been read.
+async fn replay<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+    session: &SessionId,
+) -> crate::Result<bool>
+where
+    P: ProviderRuntime + 'static,
+    A: AccountResolver + 'static,
+    M: Mapper<P>,
+{
+    let record = {
+        let core = inner.dispatcher.lock();
+        core.sessions
+            .get(uri)
+            .and_then(|entry| entry.record.clone())
+    };
+    let Some((record, id)) =
+        record.and_then(|record| Some((record.clone(), record.provider_session_id?)))
+    else {
+        return Ok(false);
+    };
+    let told = async {
+        let account = inner
+            .accounts
+            .resolve(&record.owner, record.provider, record.account.as_ref())
+            .await?;
+        let stored = StoredSession {
+            provider: record.provider,
+            account: &account,
+            options: &agent_options(inner, uri),
+            id: &id,
+        };
+        inner.provider.replay(stored, session, &record.owner).await
+    }
+    .await;
+    match &told {
+        Ok(true) => {
+            while !inner.mapper.caught_up(session).await {}
+            let empty = inner.dispatcher.lock().is_blank(uri);
+            if let Some(entry) = inner.dispatcher.lock().sessions.get_mut(uri) {
+                entry.unread = empty;
+            }
+            tracing::info!(
+                surface = "agent_host",
+                %session,
+                provider = record.provider.as_str(),
+                empty,
+                "read the history of a chat without opening it"
+            );
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
+            surface = "agent_host",
+            %session,
+            provider = record.provider.as_str(),
+            kind = error.kind(),
+            "could not read the history of a chat without opening it"
+        ),
+    }
+    told
 }
 
 /// The options a client gave a session's agent.
@@ -3387,6 +3523,7 @@ where
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
     }
+    core.show_account(uri);
     if record.provider == ProviderKind::Codex {
         // Codex keeps it apart from the session's file.
         core.title_again(uri);
@@ -3778,10 +3915,20 @@ where
 {
     let began = Instant::now();
     let session = session_id_of(uri).unwrap_or(uri).to_owned();
-    let provider = inner.dispatcher.lock().provider_of(uri);
-    let provider = provider.map(ProviderKind::as_str);
     let (resumed, forked) = (resume.is_some(), fork.is_some());
+    let provider = {
+        let mut core = inner.dispatcher.lock();
+        let of = core.sessions.get(uri);
+        let of = of.map(|entry| (entry.provider, entry.owner.clone()));
+        if let Some((provider, owner)) = of.clone().filter(|_| !resumed) {
+            let since = (provider, owner, jiff::Timestamp::now());
+            core.unnamed.insert(uri.to_owned(), since);
+        }
+        of.map(|(provider, _)| provider.as_str())
+    };
     let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
+    // If it started, its row is there now.
+    inner.dispatcher.lock().unnamed.remove(uri);
     let elapsed_ms = began.elapsed().as_millis();
     // One that only reads the history is no start a person asked for.
     if !reading || outcome.is_err() {
@@ -3912,7 +4059,8 @@ where
     let mut extras = extras;
     let is_new = resume.is_none() && fork.is_none();
     extras.unprompted |= is_new;
-    if std::mem::take(&mut extras.agent_archived) {
+    let was_archived = std::mem::take(&mut extras.agent_archived);
+    if was_archived {
         // Starting a session takes it out of the agent's archive, and a copy is
         // not in it. Kept now, so a Labby that stops halfway archives it again.
         inner.dispatcher.lock().agent_archived(uri, false);
@@ -3950,18 +4098,36 @@ where
         fork,
         extras,
         created_at.is_none(),
+        reading,
     )
     .await;
     let (account_id, picked, started) = match outcome {
         Ok(started) => started,
-        Err(message) => {
+        Err(why) => {
             if let Some(folder) = &new_folder {
                 discard_workspace(folder).await;
             }
             inner.starting.fetch_sub(1, Ordering::SeqCst);
-            return Err(message);
+            if was_archived && why.unknown {
+                // It is still in there, so it is not archived again.
+                inner.dispatcher.lock().agent_archived(uri, true);
+            }
+            return Err(why);
         }
     };
+    // The agent's session is new to the index, so an import can have found it.
+    // Claimed until its row is there, as an import does.
+    let key = (provider, started.provider_session_id.clone());
+    let (mut claimed, mut taken) = (false, false);
+    if asked_for.as_ref() != Some(&started.provider_session_id) {
+        match inner.dispatcher.lock().resumed.entry(key.clone()) {
+            Entry::Vacant(free) => {
+                free.insert((uri.to_owned(), owner.clone()));
+                claimed = true;
+            }
+            Entry::Occupied(held) => taken = held.get().0 != uri,
+        }
+    }
     if asked_for.is_some_and(|asked| asked != started.provider_session_id) {
         // It started over.
         inner.dispatcher.lock().title_again(uri);
@@ -3979,7 +4145,16 @@ where
         updated_at: updated_at.unwrap_or(now),
         read_only,
     };
-    let stored = inner.store.put_session(&record).await;
+    let stored = if taken {
+        Err(crate::AgentHostError::Conflict(
+            "the agent's new session was just imported as a chat of its own; open that one, or try again".into(),
+        ))
+    } else {
+        inner.store.put_session(&record).await
+    };
+    if claimed {
+        inner.dispatcher.lock().resumed.remove(&key);
+    }
     if stored.is_ok()
         && let Some(extras) = &kept
     {
@@ -4101,6 +4276,7 @@ where
             );
         }));
     }
+    core.opened(uri);
     if record.provider == ProviderKind::Claude
         && let Some(usage) = &core.usage
     {
@@ -4146,6 +4322,7 @@ async fn launch<S, P, A, M>(
     fork: Option<ForkPoint>,
     mut extras: SessionExtras,
     fresh: bool,
+    reading: bool,
 ) -> Result<(AccountId, Instant, crate::StartedSession), NotStarted>
 where
     S: SessionStore + 'static,
@@ -4272,13 +4449,33 @@ where
         extras,
     };
     let mut started = inner.provider.start(request.clone()).await;
-    let unknown = match &started {
-        Err(crate::AgentHostError::Provider(error)) => crate::provider::is_unknown_session(error),
-        // It said so when it was asked for the session's status.
-        Err(crate::AgentHostError::NotFound(_)) => true,
-        _ => false,
+    let is_unknown = |started: &crate::Result<_>| {
+        let error = started.as_ref().err();
+        error.is_some_and(crate::provider::says_unknown)
     };
-    if unknown && unprompted && request.resume.is_some() {
+    // Codex says the same of a session in its archive. Looking at the chat does
+    // not take it out, but work that needs the agent does.
+    if !reading
+        && is_unknown(&started)
+        && let Some(id) = &request.resume
+    {
+        let stored = StoredSession {
+            provider,
+            account: &request.account,
+            options: &request.extras.agent_options,
+            id,
+        };
+        match inner.provider.unarchive(stored).await {
+            Ok(true) => started = inner.provider.start(request.clone()).await,
+            Ok(false) => {}
+            Err(error) => tracing::debug!(
+                session = request.session_id.as_str(),
+                kind = error.kind(),
+                "a session the agent does not know is not in its archive either"
+            ),
+        }
+    }
+    if is_unknown(&started) && unprompted && request.resume.is_some() {
         // Claude Code and Codex keep a session from its first message on.
         request.resume = None;
         started = inner.provider.start(request).await;

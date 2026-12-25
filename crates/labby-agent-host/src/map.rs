@@ -178,6 +178,9 @@ struct History {
     mapper: ChatMapper,
     chat: ChatState,
     title: Option<String>,
+    /// The agent only reads the chat. Without having opened it, it may not know
+    /// its messages and tell of none.
+    unopened: bool,
 }
 
 impl History {
@@ -186,6 +189,7 @@ impl History {
             mapper,
             chat: scratch_chat(),
             title: None,
+            unopened: false,
         }
     }
 
@@ -313,6 +317,9 @@ struct Live {
     /// It has turns of an earlier run or its replayed history, so a replay
     /// holds nothing new.
     shown_before: bool,
+    /// How many of its first turns were read without the agent opening the
+    /// session. It can have more, which its first opening tells.
+    only_read: usize,
     /// The host has the agent's session result. An option list or a mode the
     /// agent sends before that is newer than the result.
     attached: bool,
@@ -492,6 +499,7 @@ impl Live {
             lost: std::mem::take(&mut self.lost),
             commands: std::mem::take(&mut self.commands),
             shown_before: self.shown_before || self.shown,
+            only_read: self.only_read,
             children: self.children.stopped(),
             cursors: std::mem::take(&mut self.cursors),
             cursors_before: self.cursors_before.take(),
@@ -2029,13 +2037,30 @@ impl AcpMapper {
             mapper,
             chat,
             title,
+            unopened,
         } = history;
+        // The agent opens a chat that was only read so far.
+        let read = if failed || unopened || chat.turns.is_empty() {
+            0
+        } else {
+            self.with(session, |live| std::mem::take(&mut live.only_read))
+        };
+        let shown = self.chat_of(dispatcher, session);
+        let shown = shown.filter(|_| read > 0);
+        let shown = shown.and_then(|chat| dispatcher.chat_state(&chat));
+        let read = match shown.as_ref().and_then(|shown| shown.turns.get(..read)) {
+            Some(turns) if !alike(turns, &chat.turns) => read,
+            _ => 0,
+        };
         self.with(session, |live| {
             let replaced = std::mem::take(&mut live.replaced_cursors);
             if failed {
                 live.cursors = replaced;
                 // The session never opened, so its agent reports no end of it.
                 live.foreground = false;
+            } else if read > 0 {
+                live.cursors.settle(&mapper);
+                live.root.mapper().replace_past(mapper.into_past());
             } else if live.shown_before {
                 live.cursors.place_again(live.root.mapper());
                 live.cursors.place_like(&replaced);
@@ -2048,9 +2073,13 @@ impl AcpMapper {
         if !failed {
             // A load that failed partway shows no half-replayed history.
             let first = self.with(session, |live| !live.shown_before);
-            self.load_turns(dispatcher, session, None, chat.turns);
+            let untold = unopened && chat.turns.is_empty();
+            if unopened && first {
+                self.with(session, |live| live.only_read = chat.turns.len());
+            }
+            self.load_turns(dispatcher, session, None, chat.turns, read);
             dispatcher.forget_use(&dispatcher.session_uri(session));
-            if first {
+            if first && !untold {
                 dispatcher.shows_all(&dispatcher.session_uri(session));
             }
             if let Some(title) = title {
@@ -2064,13 +2093,15 @@ impl AcpMapper {
     }
 
     /// Show replayed turns, above any message sent since. A chat that has turns
-    /// of an earlier run of the agent has its history on screen already.
+    /// of an earlier run of the agent has its history on screen already, except
+    /// that the first `read` turns were only read: these take their place.
     fn load_turns(
         &self,
         dispatcher: &Dispatcher,
         session: &SessionId,
         child: Option<&str>,
         mut turns: Vec<ahp_types::state::Turn>,
+        read: usize,
     ) {
         let chat = match child {
             None => self.chat_of(dispatcher, session),
@@ -2079,9 +2110,10 @@ impl AcpMapper {
             }),
         };
         let unseen = match child {
-            None => self.with(session, |live| !live.shown_before),
+            None => read > 0 || self.with(session, |live| !live.shown_before),
             Some(_) => chat
-                .and_then(|chat| dispatcher.chat_state(&chat))
+                .as_ref()
+                .and_then(|chat| dispatcher.chat_state(chat))
                 .is_some_and(|state| state.turns.is_empty()),
         };
         if turns.is_empty() || !unseen {
@@ -2106,6 +2138,13 @@ impl AcpMapper {
         );
         if child.is_none() {
             dispatcher.restore_replies(&dispatcher.session_uri(session), &mut turns);
+        }
+        if let Some(chat) = chat.filter(|_| read > 0) {
+            dispatcher.edit_chat(&chat, |state| {
+                turns.extend(state.turns.iter().skip(read).cloned());
+                rewind::show_instead(state, &turns)
+            });
+            return;
         }
         let loaded = json!({"type": "chat/turnsLoaded", "turns": turns});
         self.publish_in(dispatcher, session, child, vec![loaded]);
@@ -3690,6 +3729,19 @@ where
     }
 }
 
+/// Whether two tellings of a chat say the same. Each names its turns its own
+/// way. A chat only grows, by a turn or at the end of its last one.
+fn alike(one: &[ahp_types::state::Turn], other: &[ahp_types::state::Turn]) -> bool {
+    let said = |turn: &ahp_types::state::Turn| {
+        let last = match turn.response_parts.last() {
+            Some(ResponsePart::Markdown(part)) => Some(part.content.clone()),
+            _ => None,
+        };
+        (turn.message.text.clone(), turn.response_parts.len(), last)
+    };
+    one.iter().map(said).eq(other.iter().map(said))
+}
+
 impl AcpMapper {
     async fn take_event<P>(&self, context: &MapContext<'_, P>, event: ProviderEvent)
     where
@@ -3699,7 +3751,8 @@ impl AcpMapper {
         match event {
             ProviderEvent::Notification { method, params, .. } => match method.as_str() {
                 HISTORY_STARTED_METHOD => self.with(session, |live| {
-                    let begun = History::new(ChatMapper::new(true));
+                    let mut begun = History::new(ChatMapper::new(true));
+                    begun.unopened = field(&params, "unopened") == &json!(true);
                     let cursors = std::mem::take(&mut live.cursors);
                     if live.root.history.replace(begun).is_none() {
                         live.replaced_cursors = cursors;

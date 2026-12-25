@@ -85,6 +85,25 @@ impl SqliteSessionStore {
         self
     }
 
+    /// Extras as the index keeps them: `None` when there is nothing to keep, or
+    /// no key to keep it with.
+    fn seal_extras(&self, id: &str, extras: &SessionExtras) -> Result<Option<Vec<u8>>> {
+        let unsealed = || self.unsealed.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.sealer.is_none() && !extras.is_empty() && unsealed().insert(id.to_owned()) {
+            tracing::warn!(
+                surface = "agent_host",
+                session = id,
+                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies; open the index with a sealer to keep them"
+            );
+        }
+        let sealer = self.sealer.as_ref().filter(|_| !extras.is_empty());
+        let seal = |sealer: &Arc<dyn SecretSealer>| {
+            let plain = serde_json::to_vec(extras)?;
+            sealer.seal(format!("{EXTRAS_AAD}{id}").as_bytes(), &plain)
+        };
+        sealer.map(seal).transpose()
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
@@ -144,28 +163,7 @@ impl SqliteSessionStore {
 impl SessionStore for SqliteSessionStore {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
         let record = record.clone();
-        let directories = serde_json::to_string(&record.working_directories)?;
-        let created = timestamp_ns(record.created_at)?;
-        let updated = timestamp_ns(record.updated_at)?;
-        self.run(move |db| {
-            db.execute(
-                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
-                params![
-                    record.id.as_str(),
-                    record.owner.as_str(),
-                    record.provider.as_str(),
-                    record.account.as_ref().map(AccountId::as_str),
-                    record.provider_session_id,
-                    directories,
-                    record.title,
-                    created,
-                    updated,
-                    record.read_only,
-                ],
-            )?;
-            Ok(())
-        })
-        .await
+        self.run(move |db| put_row(db, &record)).await
     }
 
     async fn get_session(&self, session_id: &SessionId) -> Result<Option<SessionRecord>> {
@@ -209,10 +207,31 @@ impl SessionStore for SqliteSessionStore {
         .await
     }
 
+    async fn former_owner(
+        &self,
+        provider: ProviderKind,
+        provider_session_id: &str,
+    ) -> Result<Option<OwnerId>> {
+        let id = provider_session_id.to_owned();
+        self.run(move |db| {
+            let owner: Option<String> = db
+                .query_row(
+                    "SELECT owner FROM agent_session_owners \
+                     WHERE provider_session_id = ?1 AND provider = ?2",
+                    [id.as_str(), provider.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(owner.map(OwnerId::new))
+        })
+        .await
+    }
+
     /// Removing a session that is not in the index is not an error.
     async fn delete_session(&self, session_id: &SessionId) -> Result<()> {
         let id = session_id.as_str().to_owned();
         self.run(move |db| {
+            keep_owner(db, &id, None)?;
             db.execute("DELETE FROM agent_session_extras WHERE id = ?1", [&id])?;
             db.execute("DELETE FROM agent_sessions WHERE id = ?1", [&id])?;
             Ok(())
@@ -222,28 +241,10 @@ impl SessionStore for SqliteSessionStore {
 
     async fn put_extras(&self, session_id: &SessionId, extras: &SessionExtras) -> Result<()> {
         let id = session_id.as_str().to_owned();
-        let unsealed = || self.unsealed.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.sealer.is_none() && !extras.is_empty() && unsealed().insert(id.clone()) {
-            tracing::warn!(
-                surface = "agent_host",
-                session = id,
-                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies; open the index with a sealer to keep them"
-            );
-        }
-        let sealed = match &self.sealer {
-            Some(sealer) if !extras.is_empty() => Some(sealer.seal(
-                format!("{EXTRAS_AAD}{id}").as_bytes(),
-                &serde_json::to_vec(extras)?,
-            )?),
-            // Nothing to keep, or no key to keep it with.
-            _ => None,
-        };
+        let sealed = self.seal_extras(&id, extras)?;
         self.run(move |db| {
             match sealed {
-                Some(sealed) => db.execute(
-                    "INSERT OR REPLACE INTO agent_session_extras (id, sealed) VALUES (?1, ?2)",
-                    params![id, sealed],
-                )?,
+                Some(sealed) => put_sealed(db, &id, &sealed)?,
                 None => db.execute("DELETE FROM agent_session_extras WHERE id = ?1", [id])?,
             };
             Ok(())
@@ -278,31 +279,128 @@ impl SessionStore for SqliteSessionStore {
             return Ok(SessionExtras::default());
         };
         let id = session_id.as_str().to_owned();
-        let aad = format!("{EXTRAS_AAD}{id}");
-        let sealed: Option<Vec<u8>> = self
-            .run(move |db| {
-                Ok(db
-                    .query_row(
-                        "SELECT sealed FROM agent_session_extras WHERE id = ?1",
-                        [id],
-                        |row| row.get(0),
-                    )
-                    .optional()?)
-            })
-            .await?;
-        let Some(sealed) = sealed else {
-            return Ok(SessionExtras::default());
+        self.run(move |db| read_extras(db, &*sealer, &id)).await
+    }
+
+    async fn get_all_extras(&self, session_ids: Vec<SessionId>) -> Vec<Result<SessionExtras>> {
+        let count = session_ids.len();
+        let Some(sealer) = self.sealer.clone() else {
+            return (0..count).map(|_| Ok(SessionExtras::default())).collect();
         };
-        let plain = sealer.open(aad.as_bytes(), &sealed)?;
-        serde_json::from_str(plain.expose()).map_err(|error| {
-            // Its own text quotes the value, which can be a secret.
-            AgentHostError::Io(std::io::Error::other(format!(
-                "what Labby kept for the session cannot be read: {:?} error at column {}",
-                error.classify(),
-                error.column()
-            )))
+        let read = self.run(move |db| {
+            let one = |id: &SessionId| read_extras(db, &*sealer, id.as_str());
+            Ok(session_ids.iter().map(one).collect())
+        });
+        read.await.unwrap_or_else(|error| {
+            let why = error.to_string();
+            let failed = || AgentHostError::Io(std::io::Error::other(why.clone()));
+            (0..count).map(|_| Err(failed())).collect()
         })
     }
+
+    async fn add_sessions(
+        &self,
+        sessions: Vec<(SessionRecord, SessionExtras)>,
+    ) -> Result<HashSet<SessionId>> {
+        let mut rows = Vec::with_capacity(sessions.len());
+        for (record, extras) in sessions {
+            let sealed = self.seal_extras(record.id.as_str(), &extras)?;
+            rows.push((record, sealed));
+        }
+        self.run(move |db| {
+            // Rolls back when dropped. The store's lock keeps others out.
+            let tx = db.unchecked_transaction()?;
+            let mut added = HashSet::new();
+            for (record, sealed) in rows {
+                let held: bool = tx
+                    .prepare_cached(
+                        "SELECT EXISTS (SELECT 1 FROM agent_sessions \
+                         WHERE provider_session_id = ?1 AND provider = ?2) \
+                         OR EXISTS (SELECT 1 FROM agent_session_owners \
+                         WHERE provider_session_id = ?1 AND provider = ?2 AND owner <> ?3)",
+                    )?
+                    .query_row(
+                        params![
+                            record.provider_session_id,
+                            record.provider.as_str(),
+                            record.owner.as_str()
+                        ],
+                        |row| row.get(0),
+                    )?;
+                if held {
+                    continue;
+                }
+                put_row(&tx, &record)?;
+                if let Some(sealed) = sealed {
+                    put_sealed(&tx, record.id.as_str(), &sealed)?;
+                }
+                added.insert(record.id);
+            }
+            tx.commit()?;
+            Ok(added)
+        })
+        .await
+    }
+}
+
+/// Remember whose the agent session of row `id` is, before the row goes or
+/// names another one, `next`.
+fn keep_owner(db: &Connection, id: &str, next: Option<&str>) -> rusqlite::Result<usize> {
+    db.prepare_cached(
+        "INSERT OR REPLACE INTO agent_session_owners (provider_session_id, provider, owner) \
+         SELECT provider_session_id, provider, owner FROM agent_sessions \
+         WHERE id = ?1 AND provider_session_id IS NOT NULL AND provider_session_id IS NOT ?2",
+    )?
+    .execute(params![id, next])
+}
+
+fn put_row(db: &Connection, record: &SessionRecord) -> Result<()> {
+    keep_owner(
+        db,
+        record.id.as_str(),
+        record.provider_session_id.as_deref(),
+    )?;
+    db.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+    ))?
+    .execute(params![
+        record.id.as_str(),
+        record.owner.as_str(),
+        record.provider.as_str(),
+        record.account.as_ref().map(AccountId::as_str),
+        record.provider_session_id,
+        serde_json::to_string(&record.working_directories)?,
+        record.title,
+        timestamp_ns(record.created_at)?,
+        timestamp_ns(record.updated_at)?,
+        record.read_only,
+    ])?;
+    Ok(())
+}
+
+fn put_sealed(db: &Connection, id: &str, sealed: &[u8]) -> rusqlite::Result<usize> {
+    db.prepare_cached("INSERT OR REPLACE INTO agent_session_extras (id, sealed) VALUES (?1, ?2)")?
+        .execute(params![id, sealed])
+}
+
+fn read_extras(db: &Connection, sealer: &dyn SecretSealer, id: &str) -> Result<SessionExtras> {
+    let sealed: Option<Vec<u8>> = db
+        .prepare_cached("SELECT sealed FROM agent_session_extras WHERE id = ?1")?
+        .query_row([id], |row| row.get(0))
+        .optional()?;
+    let Some(sealed) = sealed else {
+        return Ok(SessionExtras::default());
+    };
+    let plain = sealer.open(format!("{EXTRAS_AAD}{id}").as_bytes(), &sealed)?;
+    serde_json::from_str(plain.expose()).map_err(|error| {
+        // Its own text quotes the value, which can be a secret.
+        AgentHostError::Io(std::io::Error::other(format!(
+            "what Labby kept for the session cannot be read: {:?} error at column {}",
+            error.classify(),
+            error.column()
+        )))
+    })
 }
 
 /// One row as SQLite holds it, decoded outside the rusqlite callback so that
