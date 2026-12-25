@@ -270,8 +270,9 @@ nothing hides it from the provider. Codex keeps a session's file in its
 account's `CODEX_HOME`, so Labby copies that file to the next account's,
 with the one it was forked from. The first account keeps its file until the
 chat is deleted: that deletes it from every account that has it. Two copies can
-stay, each until its account is removed: one that a fork there still needs, and
-one with an account that cannot be used at that moment, which the log names. The files of the chat's
+stay, each until its account is removed: one that a fork there needs or may need, and
+one with an account that cannot be used at that moment. The log names both. A
+chat whose fork is with the same account can only be deleted after that fork. The files of the chat's
 subagents stay behind. Codex can refuse to go on with a
 session of another login; the turn then fails with what it says, and a new
 session is the way on.

@@ -2466,7 +2466,10 @@ where
                 .accounts
                 .copies(&record.owner, record.provider, current, &agent_session)
                 .await
-                .map_err(failed)?,
+                .map_err(|error| match error {
+                    crate::AgentHostError::Conflict(why) => rpc_error(ahp_codes::CONFLICT, why),
+                    error => failed(error),
+                })?,
             None => Vec::new(),
         };
         let options = agent_options(inner, uri);

@@ -686,23 +686,40 @@ impl AccountResolver for Accounts {
             return Ok(copies);
         }
         for other in self.list(owner, Some(provider)).await? {
-            if other.id == *account {
-                continue;
-            }
             let found = async {
                 let launch = self.resolve(owner, provider, Some(&other.id)).await?;
                 let Some(home) = launch.env.get(CODEX_HOME_ENV) else {
-                    return Ok(None);
+                    return Ok((launch, codex::Kept::Missing));
                 };
                 let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
-                let free = move || codex::has_free_copy(&home, &session);
-                let free = tokio::task::spawn_blocking(free)
+                let copy = move || codex::copy_in(&home, &session);
+                let copy = tokio::task::spawn_blocking(copy)
                     .await
                     .map_err(join_error)??;
-                Ok::<_, AgentHostError>(free.then_some(launch))
+                Ok::<_, AgentHostError>((launch, copy))
             };
             match found.await {
-                Ok(found) => copies.extend(found),
+                // Before anything is deleted. A fork that moved here may not
+                // have run yet, so Codex may not know of it.
+                Ok((_, codex::Kept::Needed)) if other.id == *account => {
+                    return Err(AgentHostError::Conflict(
+                        "a fork of this chat still needs it; delete the fork first".into(),
+                    ));
+                }
+                Ok(_) if other.id == *account => {}
+                Ok((_, codex::Kept::Missing)) => {}
+                Ok((launch, codex::Kept::Free)) => copies.push(launch),
+                Ok((_, copy)) => tracing::info!(
+                    surface = "agent_host",
+                    account = %other.id,
+                    agent_session = session,
+                    why = if copy == codex::Kept::Needed {
+                        "a fork there needs it"
+                    } else {
+                        "a later session there cannot be read, and may be a fork of it"
+                    },
+                    "kept a deleted chat's copy with an account"
+                ),
                 // Such as the machine's own login, which its owner may not use
                 // any more. That must not keep every other chat from going.
                 Err(error) => tracing::warn!(

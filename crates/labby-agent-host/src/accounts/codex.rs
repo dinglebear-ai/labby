@@ -116,18 +116,52 @@ fn rollout(home: &Path, session: &str) -> Result<Option<PathBuf>> {
     })
 }
 
-/// Whether `home` holds `session`, and no fork there that needs it: Codex opens
-/// none without its original. A compressed fork is not read, but Codex itself
-/// refuses to delete the original of one that it knows.
-pub(super) fn has_free_copy(home: &Path, session: &str) -> Result<bool> {
+/// What a delete would do to the file of a session in a home.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    Missing,
+    /// Nothing there needs it.
+    Free,
+    /// A fork there does: Codex opens none without its original.
+    Needed,
+    /// A later session there cannot be read, so it may be a fork that does.
+    Unclear,
+}
+
+pub(super) fn copy_in(home: &Path, session: &str) -> Result<Kept> {
     if rollout(home, session)?.is_none() {
-        return Ok(false);
+        return Ok(Kept::Missing);
     }
-    let fork = find(home, |file| {
-        file.extension().is_some_and(|kind| kind == "jsonl")
-            && original(file).is_ok_and(|id| id.as_deref() == Some(session))
-    })?;
-    Ok(fork.is_none())
+    let is_fork = |file: &Path| {
+        is_session(file) && original(file).is_ok_and(|id| id.as_deref() == Some(session))
+    };
+    if find(home, is_fork)?.is_some() {
+        return Ok(Kept::Needed);
+    }
+    let unread =
+        |file: &Path| is_session(file) && original(file).is_err() && !is_before(file, session);
+    Ok(match find(home, unread)? {
+        Some(_) => Kept::Unclear,
+        None => Kept::Free,
+    })
+}
+
+fn is_session(file: &Path) -> bool {
+    is_compressed(file) || file.extension().is_some_and(|kind| kind == "jsonl")
+}
+
+/// Whether `file` is `session`'s own, or of one that began before it and so is
+/// no fork of it. Codex's ids (UUID version 7) go up with time.
+fn is_before(file: &Path, session: &str) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.trim_end_matches(".zst").trim_end_matches(".jsonl");
+    let id = stem.len().checked_sub(36).and_then(|at| stem.get(at..));
+    let id = id.and_then(|id| uuid::Uuid::parse_str(id).ok());
+    let (Some(id), Ok(session)) = (id, uuid::Uuid::parse_str(session)) else {
+        return false;
+    };
+    let timed = id.get_version_num() == 7 && session.get_version_num() == 7;
+    id == session || (timed && id < session)
 }
 
 /// The first of the session files in `home` that `wanted` takes.

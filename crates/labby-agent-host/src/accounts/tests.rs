@@ -863,20 +863,89 @@ fn a_codex_session_is_copied_and_only_its_newest_copy_counts() {
 
 /// A delete takes no original from a fork that lives in the same home.
 #[test]
-fn a_copy_that_a_fork_needs_is_not_free() {
+fn a_copy_stays_while_a_fork_needs_it_or_may() {
     let dir = tempfile::tempdir().unwrap();
-    let [first, fork] = [1, 2].map(|n| uuid::Uuid::from_u128(n).to_string());
+    let [first, fork] = [
+        "01a2ac1b-8af8-72f0-8b43-000000000001",
+        "01a2ac1b-8dda-7570-8118-000000000002",
+    ]
+    .map(str::to_owned);
     let day = dir.path().join("sessions/2026/12/25");
-    let free = || codex::has_free_copy(dir.path(), &first).unwrap();
-    assert!(!free(), "it is not there");
+    let copy = |id: &str| codex::copy_in(dir.path(), id).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Missing);
     std::fs::create_dir_all(&day).unwrap();
     let file = |id: &str| day.join(format!("rollout-x-{id}.jsonl"));
     std::fs::write(file(&first), "{\"payload\":{}}\n").unwrap();
-    assert!(free());
+    assert_eq!(copy(&first), codex::Kept::Free);
     let meta = serde_json::json!({"payload": {"history_base": {"thread_id": first}}});
     std::fs::write(file(&fork), format!("{meta}\n")).unwrap();
-    assert!(!free());
-    assert!(codex::has_free_copy(dir.path(), &fork).unwrap());
+    assert_eq!(copy(&first), codex::Kept::Needed);
+    assert_eq!(copy(&fork), codex::Kept::Free);
+
+    // Compressed, it cannot be read, and may be a fork of an earlier one only.
+    std::fs::rename(file(&fork), day.join(format!("rollout-x-{fork}.jsonl.zst"))).unwrap();
+    assert_eq!(copy(&first), codex::Kept::Unclear);
+    assert_eq!(copy(&fork), codex::Kept::Free);
+    let last = "01a2ac1b-8dda-7570-8118-000000000003";
+    std::fs::write(file(last), "{\"payload\":{}}\n").unwrap();
+    assert_eq!(copy(last), codex::Kept::Free);
+}
+
+/// A fork that moved took its original's file along. Deleting the original
+/// leaves that file while the fork is there.
+#[tokio::test]
+async fn deleting_a_chat_leaves_its_moved_fork_whole() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("jake");
+    let mut homes = Vec::new();
+    let mut ids = Vec::new();
+    for label in ["one", "two", "three"] {
+        let (account, login) = accounts.add_codex(&jake, label).await.unwrap();
+        homes.push(login.codex_home);
+        ids.push(account.id);
+    }
+    let [first, fork] = [1, 2].map(|n| uuid::Uuid::from_u128(n).to_string());
+    let day = homes[0].join("sessions/2026/12/25");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = serde_json::json!({"payload": {"history_base": {"thread_id": first}}});
+    std::fs::write(day.join(format!("rollout-x-{first}.jsonl")), "{}\n").unwrap();
+    std::fs::write(
+        day.join(format!("rollout-x-{fork}.jsonl")),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+    codex::copy_session(&homes[0], &homes[1], &fork).unwrap();
+    codex::copy_session(&homes[0], &homes[2], &first).unwrap();
+
+    let copies = async |at: &AccountId, session: &str| {
+        let copies = accounts
+            .copies(&jake, ProviderKind::Codex, at, session)
+            .await?;
+        Ok::<_, AgentHostError>(
+            copies
+                .into_iter()
+                .map(|copy| copy.account_id)
+                .collect::<Vec<_>>(),
+        )
+    };
+    // The chat is with the third now. The first two still have the fork.
+    assert!(copies(&ids[2], &first).await.unwrap().is_empty());
+    let refused = copies(&ids[1], &first).await;
+    assert!(
+        matches!(refused, Err(AgentHostError::Conflict(_))),
+        "{refused:?}"
+    );
+    // With the fork gone, nothing needs the chat any more.
+    assert_eq!(copies(&ids[1], &fork).await.unwrap(), [ids[0].clone()]);
+    for home in &homes[..2] {
+        let day = home.join("sessions/2026/12/25");
+        std::fs::remove_file(day.join(format!("rollout-x-{fork}.jsonl"))).unwrap();
+    }
+    let mut left = copies(&ids[2], &first).await.unwrap();
+    left.sort_by_key(ToString::to_string);
+    let mut both = ids[..2].to_vec();
+    both.sort_by_key(ToString::to_string);
+    assert_eq!(left, both);
 }
 
 /// Codex 0.180 does not open a fork without the file of its original.

@@ -858,7 +858,8 @@ pub trait AccountResolver: Send + Sync {
     }
 
     /// The owner's other accounts that hold a copy of `session`, the agent's
-    /// own id, that nothing there needs any more.
+    /// own id, that nothing there needs any more. An error when a fork needs
+    /// the one with `account`, where it is now.
     fn copies(
         &self,
         _owner: &OwnerId,
