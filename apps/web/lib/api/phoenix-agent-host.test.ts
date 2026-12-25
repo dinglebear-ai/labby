@@ -268,6 +268,13 @@ test('an agent host that cannot be opened or never answers reports why', async (
   await assert.rejects(openPhoenixHost({ status: () => new Promise(() => undefined) }, async () => [], 20), /did not answer within 0\.02 seconds/)
 })
 
+test('a server that refuses the socket and answers nothing else is not waited for longer than a slow one', async () => {
+  const refused = { status: async () => { throw new Error('socket closed') } }
+  const opened = openPhoenixHost(refused, () => new Promise(() => undefined), 20).then(() => 'available', (reason: Error) => reason.message)
+  const still = new Promise((resolve) => setTimeout(resolve, 500, 'still waiting'))
+  assert.match(String(await Promise.race([opened, still])), /did not answer within 0\.02 seconds/)
+})
+
 test('the context report from the host feeds the context meter', async () => {
   const { phoenixContextWindow, phoenixTotalTokens } = await import('../../components/console/phoenix-event-timeline.tsx')
   const view = projectAgentHostChat({

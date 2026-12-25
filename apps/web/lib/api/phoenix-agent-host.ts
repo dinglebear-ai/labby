@@ -731,7 +731,8 @@ export async function openPhoenixHost(host: Pick<PhoenixHost, 'status'>, account
     const status = await Promise.race([host.status(), slow])
     if (status) return status
   } catch (reason) {
-    throw new Error(await unreachableReason(accounts, reason), { cause: reason })
+    const why = await Promise.race([unreachableReason(accounts, reason), slow])
+    if (why) throw new Error(why, { cause: reason })
   } finally {
     clearTimeout(timer)
   }
