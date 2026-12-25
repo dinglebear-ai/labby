@@ -8,7 +8,7 @@ use ahp_types::actions::StateAction;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Connection, Host, Limits, MapContext, Mapper};
+use super::{Connection, Dispatcher, Host, Limits, MapContext, Mapper};
 use crate::mcp_token::McpTokens;
 use crate::{
     AccountId, AccountLaunch, AccountResolver, McpEndpoint, OwnerId, ProviderEvent, ProviderKind,

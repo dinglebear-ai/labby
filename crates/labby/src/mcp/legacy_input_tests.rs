@@ -15,7 +15,8 @@ use rmcp::model::{
     ClientConfig, ClientRequest, ContentBlock, ElicitRequest, ElicitRequestParams, ElicitResult,
     ElicitationAction, ElicitationCapability, ElicitationSchema, ErrorCode, ErrorData,
     InputRequest, InputRequests, InputRequiredResult, InputResponses, PrimitiveSchemaDefinition,
-    ProtocolVersion, ServerCapabilities, ServerConfig, ServerResult, SubscriptionFilter,
+    ProtocolVersion, RequestParamsMeta, ServerCapabilities, ServerConfig, ServerResult,
+    SubscriptionFilter,
 };
 use rmcp::service::{
     ClientLifecycleMode, ClientServiceExt, NotificationContext, PeerRequestOptions, RequestContext,
@@ -101,9 +102,11 @@ impl ClientHandler for LegacyClient {
 
     async fn create_elicitation(
         &self,
-        request: ElicitRequestParams,
-        _context: RequestContext<RoleClient>,
+        mut request: ElicitRequestParams,
+        context: RequestContext<RoleClient>,
     ) -> Result<ElicitResult, ErrorData> {
+        // The SDK takes `_meta` off the params on arrival.
+        *request.meta_mut() = Some(context.meta);
         self.elicitations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
