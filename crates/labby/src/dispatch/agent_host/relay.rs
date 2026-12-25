@@ -10,11 +10,14 @@
 //! Nothing here logs a login, a code, a key, or what passes through a tunnel.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use labby_agent_host::accounts::{Accounts, Asking, Catalog, Joined, Lender, Machine, UsageWindow};
+use labby_agent_host::accounts::{
+    Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, NextAccount, UsageWindow,
+};
 use labby_agent_host::host::Connection;
 use labby_agent_host::usage::{Usage, UsageRow};
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, SecretValue};
@@ -41,6 +44,9 @@ pub const TICKET_HEADER: &str = "x-labby-relay-ticket";
 /// The error kind that tells a machine its relay key is worth nothing now.
 /// Only this ends a link: a proxy between the two can answer 401 as well.
 pub const KEY_REFUSED: &str = "relay_key_refused";
+/// The one for a request without a relay key. A machine always shows its own,
+/// so something on the way took it out, and the link goes on trying.
+pub const KEY_MISSING: &str = "relay_key_missing";
 /// How often the main Labby says something on an open connection.
 pub const PING_EVERY: Duration = Duration::from_secs(20);
 /// How long a connection may be silent before it counts as lost.
@@ -130,6 +136,11 @@ pub struct SyncAnswer {
     #[serde(default)]
     machines: Vec<OtherMachine>,
 }
+
+/// The main Labby's answer to a [`labby_agent_host::accounts::LimitReport`].
+/// `None` when the account's pool does not switch.
+#[derive(Debug, Serialize, Deserialize)]
+struct LimitAnswer(Option<NextAccount>);
 
 /// A Labby that a joined machine can open through the main one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,7 +444,7 @@ impl Relay {
         if machine.accounts_only {
             return Err(ToolError::Forbidden {
                 message: format!(
-                    "`{}` joined {} to borrow accounts only, so it opens no other machine's chats",
+                    "`{}` joined {} to borrow accounts only, so it opens no chats there. To allow it, join again with a code from `labby auth account relay invite --open-chats`",
                     machine.name, self.name
                 ),
                 required_scopes: Vec::new(),
@@ -460,7 +471,12 @@ impl Relay {
     }
 
     /// Take a machine in for the code it sent.
-    pub async fn accept(&self, request: JoinRequest) -> Result<JoinAnswer, ToolError> {
+    /// `from` is the address it came from, for the log.
+    pub async fn accept(
+        &self,
+        request: JoinRequest,
+        from: Option<IpAddr>,
+    ) -> Result<JoinAnswer, ToolError> {
         if request.installation == self.installation {
             return Err(invalid(
                 "code",
@@ -479,6 +495,7 @@ impl Relay {
                     event = "relay.join",
                     outcome = "refused",
                     kind = error.kind(),
+                    from = from.map(tracing::field::display),
                     "a machine could not join this Labby"
                 );
                 return Err(tool_error(error));
@@ -496,6 +513,7 @@ impl Relay {
             machine = %machine.name,
             replaced = accepted.replaced.is_some(),
             accounts_only = machine.accounts_only,
+            from = from.map(tracing::field::display),
             "a machine joined this Labby"
         );
         Ok(JoinAnswer {
@@ -510,7 +528,7 @@ impl Relay {
     async fn join(&self, owner: &OwnerId, params: &Value) -> Result<Value, ToolError> {
         let (address, code) =
             link::address_and_code(optional_str(params, "url")?, require_str(params, "code")?)?;
-        let accounts_only = optional_bool(params, "accounts_only")?.unwrap_or_default();
+        let accounts_only = accounts_only(params)?;
         let _one = self.moving.lock().await;
         let current = self.accounts.joined().await.map_err(tool_error)?;
         let current = current
@@ -612,6 +630,60 @@ impl Relay {
         Ok(json!({ "left": joined.labby_name, "told": told, "message": message }))
     }
 
+    /// OWNER's machines that joined this Labby.
+    pub(super) async fn machines(&self, owner: &OwnerId) -> Result<Vec<Machine>, ToolError> {
+        self.accounts.machines(owner).await.map_err(tool_error)
+    }
+
+    /// OWNER's machine NAME, if it joined this Labby.
+    pub(super) async fn machine(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+    ) -> Result<Option<Machine>, ToolError> {
+        let machines = self.machines(owner).await?;
+        Ok(machines.into_iter().find(|machine| machine.name == name))
+    }
+
+    /// What OWNER's device NAME needs to join this Labby at URL, or at its own
+    /// public address, and only borrow.
+    pub(super) async fn code_for(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        made_by: Option<MadeBy>,
+        url: Option<&str>,
+    ) -> Result<Value, ToolError> {
+        let url = url.or(self.public_url.as_deref()).ok_or_else(|| {
+            invalid(
+                "url",
+                "this Labby has no public address, so the device cannot find it: set LABBY_PUBLIC_URL, or give the https:// address the device reaches it at",
+            )
+        })?;
+        if name == self.name {
+            return Err(invalid(
+                "name",
+                "this Labby has that name itself: add the device under another one",
+            ));
+        }
+        // Checked here, where the person can put it right.
+        link::address_and_code(Some(url), "x")?;
+        let invite = self
+            .accounts
+            .invite(owner, name, true, made_by)
+            .await
+            .map_err(tool_error)?;
+        Ok(json!({ "url": url, "code": invite.code.expose(), "accounts_only": true }))
+    }
+
+    /// Void a code for NAME that was not used.
+    pub(super) async fn withdraw_code(&self, owner: &OwnerId, name: &str) -> Result<(), ToolError> {
+        self.accounts
+            .withdraw_code(owner, name)
+            .await
+            .map_err(tool_error)
+    }
+
     async fn status(&self, owner: &OwnerId) -> Result<Value, ToolError> {
         let machines = self.accounts.machines(owner).await.map_err(tool_error)?;
         let machines = machines
@@ -664,9 +736,22 @@ impl Lender for Links {
         owner: &'a OwnerId,
         account: &'a AccountId,
         usable: Vec<AccountId>,
-    ) -> Asking<'a, Option<Option<AccountId>>> {
+    ) -> Asking<'a, Option<NextAccount>> {
         Box::pin(async move { self.of(owner)?.at_limit(account, usable).await })
     }
+}
+
+/// The relay, or what to do when there is none.
+pub(super) fn started(context: &AgentHostDispatchContext) -> Result<&Arc<Relay>, ToolError> {
+    context.relay.as_ref().ok_or_else(|| ToolError::Sdk {
+        sdk_kind: "service_unavailable".into(),
+        message: "this Labby's relay did not start; its log says why (relay.start)".into(),
+    })
+}
+
+/// An agent host is a shell on its machine, so joining opens none by itself.
+fn accounts_only(params: &Value) -> Result<bool, ToolError> {
+    Ok(optional_bool(params, "accounts_only")?.unwrap_or(true))
 }
 
 /// `agent_host.relay.*`, for a bound owner.
@@ -676,10 +761,7 @@ pub(super) async fn dispatch(
     params: &Value,
 ) -> Result<Value, ToolError> {
     let (accounts, owner) = (&context.accounts, &context.owner);
-    let relay = context.relay.as_ref().ok_or_else(|| ToolError::Sdk {
-        sdk_kind: "service_unavailable".into(),
-        message: "this Labby's relay did not start; its log says why (relay.start)".into(),
-    })?;
+    let relay = started(context)?;
     match action {
         "agent_host.relay.status" => relay.status(owner).await,
         "agent_host.relay.invite" => {
@@ -690,7 +772,7 @@ pub(super) async fn dispatch(
                     "this Labby has that name itself; give the machine another one",
                 ));
             }
-            let accounts_only = optional_bool(params, "accounts_only")?.unwrap_or_default();
+            let accounts_only = accounts_only(params)?;
             let invite = accounts
                 .invite(owner, name, accounts_only, context.made_by.clone())
                 .await

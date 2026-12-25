@@ -124,6 +124,7 @@ Normative cross-surface contracts live under [contracts/](./contracts/):
 - [Claude Code Aurora theme](./design/CLAUDE_CODE_AURORA_THEME.md)
 - [Google credential broker](./design/GOOGLE_CREDENTIAL_BROKER.md)
 - [Remote gateway target](./design/REMOTE_GATEWAY_TARGET.md)
+- [Add a device over SSH](./design/AGENT_HOST_DEVICES.md)
 - [Brand assets](./assets/brand/README.md)
 
 ## Maintained Plans And Implementation Records

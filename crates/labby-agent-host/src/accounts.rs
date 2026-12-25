@@ -40,8 +40,8 @@ use crate::{
 pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, valid_home};
 pub use codex::CodexLogin;
 pub use lending::{
-    Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, Loan, Machine, MadeBy, Renewed,
-    SharedAccount, SharedPool,
+    Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, LimitReport, Loan, Machine, MadeBy,
+    NextAccount, Renewed, SharedAccount, SharedPool, is_relay_key,
 };
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};

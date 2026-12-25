@@ -24,8 +24,10 @@ import {
   type AgentSignIn,
   type AgentSignInFor,
 } from '@/lib/api/agent-accounts-client'
+import { shareWithMachines } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentMachinesCard } from './agent-machines-card'
 import { AgentPoolsCard } from './agent-pools-card'
 import { AgentSignInSteps } from './agent-sign-in'
 import { AgentUsageLines } from './agent-usage-lines'
@@ -41,14 +43,30 @@ const USAGE_FRESH_MS = 60_000
 
 type Notice = { ok: boolean; text: string }
 
-function loadFailure(reason: unknown): string {
+function loadFailure(reason: unknown, device?: string): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
-    ? 'This gateway does not run agent sessions, so it keeps no agent accounts.'
+    ? `${device ?? 'This gateway'} does not run agent sessions, so it keeps no agent accounts.`
     : getErrorMessage(reason, 'Could not load your agent accounts.')
+}
+
+/** It ends by itself after a while if this does not reach the server. */
+function stopSignIn(id: string, device?: string): void {
+  cancelAgentSignIn(id, device).catch(() => undefined)
 }
 
 /** Settings › Agent accounts: the caller's Claude and Codex logins for agent sessions. */
 export function AgentAccountsSettingsPage(): React.ReactElement {
+  return (
+    <>
+      <SettingsPageHead />
+      <AgentAccounts />
+    </>
+  )
+}
+
+/** The caller's logins on this gateway, or on one of the caller's devices. */
+export function AgentAccounts({ device }: { device?: string }): React.ReactElement {
+  const host = device ?? 'the gateway’s host'
   const [accounts, setAccounts] = useState<AgentAccount[]>()
   const [loadError, setLoadError] = useState<string>()
   const [provider, setProvider] = useState<AgentProvider>('claude')
@@ -69,6 +87,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const token = useRef<HTMLInputElement>(null)
   // Only the newest list counts, so a slow older one never brings back a removed account.
   const latestLoad = useRef(0)
+  // The sign-in the server waits for, stopped when these accounts are closed.
+  const waiting = useRef<string>(undefined)
+  const closed = useRef(false)
 
   // When each account's plan use was last asked for. Only the newest answer counts.
   const usageAsked = useRef<Record<string, { at: number }>>({})
@@ -76,15 +97,15 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const readUsage = useCallback((id: string): void => {
     const asked = { at: Date.now() }
     usageAsked.current[id] = asked
-    readAgentAccountUsage(id)
+    readAgentAccountUsage(id, device)
       .catch((reason: unknown): AgentAccountUsage => ({ account_id: id, windows: [], message: getErrorMessage(reason, 'could not be read') }))
       .then((read) => { if (usageAsked.current[id] === asked) setUsage((all) => ({ ...all, [id]: read })) })
-  }, [])
+  }, [device])
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
     const turn = ++latestLoad.current
     try {
-      const listed = await listAgentAccounts(signal)
+      const listed = await listAgentAccounts(signal, device)
       if (signal?.aborted || turn !== latestLoad.current) return
       setAccounts(listed)
       setLoadError(undefined)
@@ -93,9 +114,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
       for (const { id } of listed) if (!usageAsked.current[id]) readUsage(id)
     } catch (reason) {
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
-      setLoadError(loadFailure(reason))
+      setLoadError(loadFailure(reason, device))
     }
-  }, [readUsage])
+  }, [device, readUsage])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -119,6 +140,14 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     readUsage(id)
   }
 
+  useEffect(() => {
+    closed.current = false
+    return () => {
+      closed.current = true
+      if (waiting.current) stopSignIn(waiting.current, device)
+    }
+  }, [device])
+
   async function add(event: React.FormEvent): Promise<void> {
     event.preventDefault()
     const secret = token.current?.value.trim() ?? ''
@@ -137,6 +166,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     try {
       const added = await addAgentAccount(
         provider === 'claude' ? { provider, label: name, token: secret } : { provider, label: name },
+        device,
       )
       if (token.current) token.current.value = ''
       setHasToken(false)
@@ -155,7 +185,10 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     setAddError(undefined)
     setLoginCommand(undefined)
     try {
-      setSignIn({ start: await startAgentSignIn(wanted), name, accountId: 'account_id' in wanted ? wanted.account_id : undefined })
+      const start = await startAgentSignIn(wanted, device)
+      if (closed.current) return stopSignIn(start.sign_in_id, device)
+      waiting.current = start.sign_in_id
+      setSignIn({ start, name, accountId: 'account_id' in wanted ? wanted.account_id : undefined })
       // The form makes way for the steps, and its token goes with it.
       setHasToken(false)
     } catch (reason) {
@@ -165,10 +198,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
     }
   }
 
-  function cancelSignIn(id: string): void {
+  function endSignIn(): void {
+    waiting.current = undefined
     setSignIn(undefined)
-    // It ends by itself after a while if this does not reach the server.
-    cancelAgentSignIn(id).catch(() => undefined)
   }
 
   async function run(account: AgentAccount, work: () => Promise<Notice | undefined>): Promise<void> {
@@ -195,8 +227,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
 
   return (
     <>
-      <SettingsPageHead />
-      <SettingsCard title="Your accounts">
+      <SettingsCard title={device ? `Accounts on ${device}` : 'Your accounts'}>
         {loadError ? <p role="alert" className="hs-result" style={{ paddingTop: 14 }}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{loadError}</p> : null}
         {!accounts && !loadError ? <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Loading your accounts…</p> : null}
         {accounts?.length === 0 ? <p className="hs-card-desc" style={{ paddingBottom: 14 }}>No accounts yet. Add one below, then start an agent session.</p> : null}
@@ -205,8 +236,8 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
           return (
             <SettingsRow
               key={account.id}
-              label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null}</>}
-              description={`${PROVIDER_NAMES[account.provider]} · added ${new Date(account.created_at).toLocaleDateString()}`}
+              label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null} {account.shared ? <OrbitBadge tone="accent">Shared</OrbitBadge> : null}</>}
+              description={`${PROVIDER_NAMES[account.provider]} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
                 <AgentUsageLines name={named(account)} usage={usage[account.id]} />
                 {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
@@ -221,27 +252,40 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
                     disabled={busy !== undefined}
                     onClick={() => void run(account, async () => {
                       readUsage(account.id)
-                      const health = await checkAgentAccount(account.id)
+                      const health = await checkAgentAccount(account.id, device)
                       return { ok: health.ready, text: health.message }
                     })}
                   >Check</OrbitButton>
-                  <OrbitButton
+                  {account.borrowed && account.provider === 'claude' ? null : <OrbitButton
                     aria-label={`Sign in to ${named(account)} again`}
                     disabled={busy !== undefined || adding || signIn !== undefined}
                     onClick={() => void startSignIn({ account_id: account.id }, named(account))}
-                  >Sign in again</OrbitButton>
+                  >Sign in again</OrbitButton>}
+                  {account.borrowed || device ? null : (
+                    <OrbitButton
+                      aria-label={account.shared ? `Stop sharing ${named(account)}` : `Share ${named(account)} with your machines`}
+                      disabled={busy !== undefined}
+                      onClick={() => void run(account, async () => {
+                        await shareWithMachines(account.id, !account.shared)
+                        await load()
+                        return account.shared
+                          ? { ok: true, text: 'Your other machines can start no more chats with it.' }
+                          : { ok: true, text: 'Every machine that joined this Labby can use it now.' }
+                      })}
+                    >{account.shared ? 'Stop sharing' : 'Share'}</OrbitButton>
+                  )}
                   {account.is_default ? null : (
                     <OrbitButton
                       aria-label={`Make ${named(account)} the default`}
                       disabled={busy !== undefined}
                       onClick={() => void run(account, async () => {
-                        await setDefaultAgentAccount(account.id)
+                        await setDefaultAgentAccount(account.id, device)
                         await load()
                         return undefined
                       })}
                     >Make default</OrbitButton>
                   )}
-                  <OrbitButton aria-label={`Remove ${named(account)}`} disabled={busy !== undefined} onClick={() => setRemoving(account)}>Remove</OrbitButton>
+                  {account.borrowed && !account.borrowed.withdrawn ? null : <OrbitButton aria-label={`Remove ${named(account)}`} disabled={busy !== undefined} onClick={() => setRemoving(account)}>Remove</OrbitButton>}
                 </>
               }
             />
@@ -249,7 +293,9 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
         })}
       </SettingsCard>
 
-      {accounts?.length ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} /> : null}
+      {accounts?.length && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} /> : null}
+
+      {accounts && !device ? <AgentMachinesCard onChanged={() => void load()} /> : null}
 
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>
@@ -257,25 +303,26 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
             key={signIn.start.sign_in_id}
             signIn={signIn.start}
             agentName={PROVIDER_NAMES[signIn.start.provider]}
+            device={device}
             onDone={(account) => {
-              setSignIn(undefined)
+              endSignIn()
               setLabel('')
               setNotices((all) => ({ ...all, [account.id]: { ok: true, text: `Signed in to ${named(account)}.` } }))
               forgetUsage(account.id)
               void load()
             }}
             onFailed={(message) => {
-              setSignIn(undefined)
+              endSignIn()
               setAddError(message)
               // The account can be there even so, when only the answer was lost.
               if (signIn.accountId) forgetUsage(signIn.accountId)
               void load()
             }}
-            onCancel={() => cancelSignIn(signIn.start.sign_in_id)}
+            onCancel={() => { endSignIn(); stopSignIn(signIn.start.sign_in_id, device) }}
           />
         </SettingsCard>
       ) : accounts ? <form onSubmit={(event) => void add(event)}>
-        <SettingsCard title="Add an account">
+        <SettingsCard title={device ? `Add an account on ${device}` : 'Add an account'}>
           <SettingsRow
             label="Agent"
             htmlFor="agent-account-provider"
@@ -305,7 +352,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
               control={<Input id="agent-account-token" style={SETTINGS_CONTROL_STYLE} ref={token} type="password" autoComplete="new-password" spellCheck={false} disabled={adding} onChange={(event) => setHasToken(event.target.value.trim() !== '')} />}
             />
           ) : (
-            <SettingsRow label="Sign-in" description="After you add it, Labby shows one command to run on the gateway’s host. It prints a link and a code to sign in with." />
+            <SettingsRow label="Sign-in" description={`After you add it, Labby shows one command to run on ${host}. It prints a link and a code to sign in with.`} />
           )}
           <SettingsRow
             control={
@@ -330,7 +377,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
             <SettingsRow
               layout="stacked"
               label="Finish signing in"
-              description="Run this on the gateway’s host, as the user Labby runs as. Then use Check above."
+              description={`Run this on ${host}, as the user Labby runs as. Then use Check above.`}
               control={
                 <>
                   <code className="hs-value">{loginCommand}</code>
@@ -355,7 +402,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
         onConfirm={() => {
           if (!removing) return
           void run(removing, async () => {
-            await removeAgentAccount(removing.id)
+            await removeAgentAccount(removing.id, device)
             await load()
             return undefined
           }).finally(() => setRemoving(undefined))

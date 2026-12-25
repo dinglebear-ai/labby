@@ -2314,7 +2314,7 @@ Options:
 ```text
 On the main Labby: make a one-time code for another machine to join with.
 
-The code works for 10 minutes. The machine can then use the accounts you share, and the two can open each other's chats.
+The code works for 10 minutes. The machine can then use the accounts you share.
 
 Usage: labby auth account relay invite [OPTIONS] <MACHINE>
 
@@ -2323,11 +2323,11 @@ Arguments:
           Your name for the machine
 
 Options:
-      --accounts-only
-          Let it borrow accounts, and not open chats on this Labby or on others
-
       --json
           Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --open-chats
+          Also let the machine open chats on this Labby and on your other machines. A chat there can run any command, and so reach every account this Labby holds, shared or not
 
       --color <COLOR>
           Control human-readable CLI styling
@@ -2521,14 +2521,14 @@ Options:
       --url <URL>
           The main Labby's address, when the code does not hold it
 
-      --accounts-only
-          Borrow accounts, and let nobody open this machine's chats
-
       --color <COLOR>
           Control human-readable CLI styling
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --open-chats
+          Also let the main Labby, and the machines it lets do so, open chats on this machine. A chat can run any command here
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail

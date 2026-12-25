@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt as _, StreamExt as _};
-use labby_agent_host::accounts::{Account, Accounts, Joined, LOAN_LASTS};
+use labby_agent_host::accounts::{Account, Accounts, Joined, LOAN_LASTS, LimitReport, NextAccount};
 use labby_agent_host::host::Connection;
 use labby_agent_host::usage::UsageRow;
 use labby_agent_host::{AccountId, AgentHostError, SecretValue};
@@ -25,9 +25,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::breaker::{Breaker, Open, seconds, wait_after};
 use super::{
-    FromMachine, Heard, JoinAnswer, JoinRequest, KEY_REFUSED, MAX_MESSAGE_BYTES, OpenHost,
-    OpenUsage, OtherMachine, PATH, PING_EVERY, SILENT_FOR, SyncAnswer, SyncRequest, TICKET_HEADER,
-    ToMachine, UsageCopied, UsageCopy, invalid, pipe,
+    FromMachine, Heard, JoinAnswer, JoinRequest, KEY_MISSING, KEY_REFUSED, LimitAnswer,
+    MAX_MESSAGE_BYTES, OpenHost, OpenUsage, OtherMachine, PATH, PING_EVERY, SILENT_FOR, SyncAnswer,
+    SyncRequest, TICKET_HEADER, ToMachine, UsageCopied, UsageCopy, invalid, pipe,
 };
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
@@ -244,6 +244,11 @@ fn read(
     if kind.as_deref() == Some(KEY_REFUSED) {
         return Err(Failure::KeyRefused);
     }
+    if kind.as_deref() == Some(KEY_MISSING) {
+        return Err(away(
+            "this machine's key did not arrive there; something in between, such as a proxy, takes the Authorization header out or puts its own in",
+        ));
+    }
     let code = status.as_u16();
     if status.is_server_error() || status == http::StatusCode::TOO_MANY_REQUESTS {
         let retry_after = headers
@@ -274,6 +279,8 @@ struct Held {
     label: String,
     /// The login, for Claude. Only ever in memory.
     token: Option<SecretValue>,
+    /// Which login that is, as the main Labby tells them apart.
+    version: String,
     /// Until when agents may start with it without hearing from its Labby.
     expires_at: jiff::Timestamp,
     /// When the main Labby last gave it.
@@ -311,8 +318,8 @@ struct State {
     calls: Breaker,
     accounts: HashMap<AccountId, (String, Breaker)>,
     held: HashMap<AccountId, Held>,
-    /// Limits that could not be told yet, and which accounts can start here.
-    limits: Vec<(AccountId, Vec<AccountId>, Instant)>,
+    /// Limits that could not be told yet, and when each was reached.
+    limits: Vec<(LimitReport, Instant)>,
     machines: Vec<OtherMachine>,
     synced_at: Option<jiff::Timestamp>,
     /// When the main Labby last had all token use, and why it has not now.
@@ -614,7 +621,7 @@ impl Link {
     /// the tunnel until it ends.
     async fn dial_back(&self, ticket: &str) -> Result<(), String> {
         if self.joined.accounts_only {
-            return Err("it joined to borrow accounts only, so nobody opens its chats".into());
+            return Err("it joined to borrow accounts only, so nobody opens its chats. To allow it, join again there with `labby auth account relay join --open-chats`".into());
         }
         let host = (self.open_host)(self.joined.owner.clone());
         let host = host.await.map_err(|error| error.to_string())?;
@@ -912,6 +919,7 @@ impl Link {
                 Held {
                     label: account.label.clone(),
                     token: Some(loan.token.clone()),
+                    version: loan.version,
                     expires_at,
                     given: now,
                     used: now,
@@ -980,6 +988,7 @@ impl Link {
                 Held {
                     label: account.label.clone(),
                     token: None,
+                    version: String::new(),
                     expires_at,
                     given: now,
                     used: now,
@@ -1007,9 +1016,33 @@ impl Link {
         &self,
         account: &AccountId,
         usable: Vec<AccountId>,
-    ) -> labby_agent_host::Result<Option<Option<AccountId>>> {
-        let why = match self.tell_limit(account, &usable).await {
+    ) -> labby_agent_host::Result<Option<NextAccount>> {
+        let at = Instant::now();
+        // What is on loan can be newer than the list of what is shared.
+        let held = self
+            .state()
+            .held
+            .get(account)
+            .map(|held| held.version.clone());
+        let login = match held {
+            Some(version) => version,
+            None => {
+                let heard = self.accounts.heard_here(account).await?;
+                heard.map(|(version, _)| version).unwrap_or_default()
+            }
+        };
+        let report = LimitReport {
+            account_id: account.clone(),
+            login,
+            ago_seconds: 0,
+            usable,
+        };
+        let why = match self.tell_limit(report.clone(), at).await {
             Ok(next) => {
+                if next.as_ref().and_then(|next| next.next.as_ref()) == Some(account) {
+                    // It was signed in to again there, so the login here is old.
+                    self.state().held.remove(account);
+                }
                 // Its new active account, and what was used up, show there.
                 self.sync_now.notify_one();
                 return Ok(next);
@@ -1024,8 +1057,8 @@ impl Link {
             Err(Unanswered::Ended(reason)) => reason,
             Err(Unanswered::Away(open)) => {
                 let mut state = self.state();
-                state.limits.retain(|(id, ..)| id != account);
-                state.limits.push((account.clone(), usable, Instant::now()));
+                state.limits.retain(|(old, _)| old.account_id != *account);
+                state.limits.push((report, at));
                 open.reason
             }
         };
@@ -1037,31 +1070,30 @@ impl Link {
 
     async fn tell_limit(
         &self,
-        account: &AccountId,
-        usable: &[AccountId],
-    ) -> Result<Option<Option<AccountId>>, Unanswered> {
-        #[derive(Deserialize)]
-        struct Next {
-            switches: bool,
-            next: Option<AccountId>,
-        }
-        let params = json!({ "account_id": account, "usable": usable });
+        mut report: LimitReport,
+        at: Instant,
+    ) -> Result<Option<NextAccount>, Unanswered> {
+        report.ago_seconds = at.elapsed().as_secs();
+        let params = serde_json::to_value(&report).unwrap_or_default();
         let answer = self.call("limit", &params, LIMIT_TIMEOUT).await?;
-        let answer: Next = serde_json::from_value(answer).map_err(|_| Unanswered::Refused {
-            kind: "upstream_error".into(),
-            message: "it sent an answer this Labby cannot read; update the older of the two".into(),
-        })?;
+        let answer: LimitAnswer =
+            serde_json::from_value(answer).map_err(|_| Unanswered::Refused {
+                kind: "upstream_error".into(),
+                message: "it sent an answer this Labby cannot read; update the older of the two"
+                    .into(),
+            })?;
         tracing::info!(
             service = SERVICE,
             event = "relay.switch",
             labby = %self.joined.labby_name,
             machine = %self.joined.machine,
-            account = %account,
-            next = answer.next.as_ref().map(tracing::field::display),
+            account = %report.account_id,
+            switches = answer.0.is_some(),
+            next = answer.0.as_ref().and_then(|next| next.next.as_ref()).map(tracing::field::display),
             reason = "the account reached its limit",
             "the Labby this machine joined said which account comes next"
         );
-        Ok(answer.switches.then_some(answer.next))
+        Ok(answer.0)
     }
 
     // The state of the loans.
@@ -1101,14 +1133,14 @@ impl Link {
         let waiting = std::mem::take(&mut self.state().limits);
         let mut waiting = waiting
             .into_iter()
-            .filter(|(.., at)| at.elapsed() < LIMIT_MATTERS)
+            .filter(|(_, at)| at.elapsed() < LIMIT_MATTERS)
             .collect::<std::collections::VecDeque<_>>();
-        while let Some((account, usable, at)) = waiting.pop_front() {
+        while let Some((report, at)) = waiting.pop_front() {
             // What it answers now is for a chat that went on already.
-            match self.tell_limit(&account, &usable).await {
+            match self.tell_limit(report.clone(), at).await {
                 Ok(_) | Err(Unanswered::Refused { .. }) => {}
                 Err(gone) => {
-                    waiting.push_front((account, usable, at));
+                    waiting.push_front((report, at));
                     self.state().limits.extend(waiting);
                     return Err(gone);
                 }
@@ -1403,6 +1435,7 @@ impl Link {
 #[derive(Deserialize)]
 struct Loan {
     token: SecretValue,
+    version: String,
 }
 
 fn lasts_until() -> jiff::Timestamp {

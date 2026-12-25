@@ -131,9 +131,12 @@ impl Labby {
             made_by: Some(MadeBy {
                 issuer: "https://accounts.example".into(),
                 subject: "jake".into(),
+                email: None,
             }),
             relay: Some(Arc::clone(&self.relay)),
             caller: agent_host::usage::UsageCaller::default(),
+            links: agent_host::peers::Links::new(None, "", None),
+            devices: Err(ToolError::internal_message("no devices here")),
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
     }
@@ -152,8 +155,14 @@ impl Labby {
     }
 
     async fn join(&self, main: &Self, server: &Server, name: &str) -> Value {
-        let invite = main.ask("relay.invite", json!({"machine": name})).await;
-        let params = json!({"url": server.url(), "code": invite["code"]});
+        self.join_as(main, server, name, json!(false)).await
+    }
+
+    /// `accounts_only` is null for what both do when nobody says.
+    async fn join_as(&self, main: &Self, server: &Server, name: &str, only: Value) -> Value {
+        let invite = json!({"machine": name, "accounts_only": only});
+        let invite = main.ask("relay.invite", invite).await;
+        let params = json!({"url": server.url(), "code": invite["code"], "accounts_only": only});
         self.ask("relay.join", params).await
     }
 
@@ -378,10 +387,6 @@ async fn a_machine_that_crashed_comes_back_and_its_old_loans_end() {
     let loans = |status: &Value| status["machines"][0]["loans"].as_array().unwrap().len();
     main.until("on loan", |status| loans(status) == 1).await;
     // Nothing is given back: only the connections go.
-    laptop
-        .relay
-        .hub
-        .leash(&main.accounts.machines(&main.owner).await.unwrap()[0]);
     drop(laptop);
 
     let laptop = Labby::start(&folder, "laptop");
@@ -477,13 +482,11 @@ async fn machines_open_each_others_agent_hosts_through_the_main_labby() {
 }
 
 #[tokio::test]
-async fn a_machine_that_only_borrows_opens_nothing_and_is_not_opened() {
+async fn a_machine_only_borrows_unless_more_is_asked_for() {
     let (folder, main, server, _laptop, _work) = two().await;
     let desk = Labby::start(&folder, "desk");
-    let invite = json!({"machine": "desk", "accounts_only": true});
-    let code = main.ask("relay.invite", invite).await["code"].clone();
-    let join = json!({"url": server.url(), "code": code, "accounts_only": true});
-    desk.ask("relay.join", join).await;
+    // Nobody said that it may do more.
+    desk.join_as(&main, &server, "desk", Value::Null).await;
     let status = desk.connected().await;
     assert_eq!(status["joined"]["machines"], json!([]));
     let refused = desk.open("main").await.unwrap_err();
@@ -576,11 +579,13 @@ async fn joining_says_what_is_wrong() {
 async fn a_key_is_needed_and_good_for_the_relay_only() {
     let (_folder, _main, server, _laptop, _work) = two().await;
     let client = reqwest::Client::new();
-    for key in [
-        None,
-        Some("Bearer nope"),
-        Some("Basic nope"),
-        Some("Bearer "),
+    let unknown = format!("Bearer {}", "0".repeat(64));
+    for (key, kind) in [
+        (None, KEY_MISSING),
+        (Some("Bearer nope"), KEY_MISSING),
+        (Some("Basic nope"), KEY_MISSING),
+        (Some("Bearer "), KEY_MISSING),
+        (Some(unknown.as_str()), KEY_REFUSED),
     ] {
         let mut request = client
             .post(format!("{}/agent-relay/call", server.url()))
@@ -591,7 +596,7 @@ async fn a_key_is_needed_and_good_for_the_relay_only() {
         let answer = request.send().await.unwrap();
         assert_eq!(answer.status(), 401);
         let body: Value = answer.json().await.unwrap();
-        assert_eq!(body["kind"], KEY_REFUSED);
+        assert_eq!(body["kind"], kind, "{key:?}");
     }
 }
 
@@ -746,4 +751,190 @@ async fn a_turn_the_main_labby_refuses_does_not_hold_up_the_others() {
         })
         .await;
     assert!(status["joined"]["usage"]["problem"].is_null(), "{status}");
+}
+
+/// Signing out is not losing administrator rights.
+#[tokio::test]
+async fn an_owner_who_signed_out_keeps_their_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = labby_auth::config::AuthConfig {
+        mode: labby_auth::config::AuthMode::OAuth,
+        public_url: Some(url::Url::parse("https://lab.example.com").unwrap()),
+        sqlite_path: dir.path().join("auth.db"),
+        key_path: dir.path().join("auth-jwt.pem"),
+        bootstrap_secret: Some("bootstrap-secret".to_string()),
+        admin_emails: vec!["jake@example.com".into()],
+        google: labby_auth::config::GoogleConfig {
+            client_id: "client-id".to_string(),
+            client_secret: "client-secret".to_string(),
+            callback_url: None,
+            callback_path: "/auth/google/callback".to_string(),
+            scopes: vec!["openid".into(), "email".into(), "profile".into()],
+        },
+        token_encryption_key: Some(
+            labby_auth::at_rest::TokenEncryptionKey::from_encoded(
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            )
+            .unwrap(),
+        ),
+        ..labby_auth::config::AuthConfig::default()
+    };
+    let auth = labby_auth::state::AuthState::new(config).await.unwrap();
+    let issuer = "https://accounts.google.com";
+    // Signed in an hour ago; the session is gone since.
+    let then = jiff::Timestamp::now().as_second() - 3600;
+    auth.store
+        .upsert_verified_inbound_identity(issuer, "jake", "jake@example.com", then)
+        .await
+        .unwrap();
+    // No access store yet, so only the listed address says who is one.
+    let access = crate::access::AccessRuntime::initialize(dir.path().join("access.db")).await;
+    let state = AppState::new().with_access_runtime(Arc::new(access));
+    let is_admin = still_admin(state.with_oauth_state(auth.clone()));
+    let by = MadeBy {
+        issuer: issuer.into(),
+        subject: "jake".into(),
+        email: Some("jake@example.com".into()),
+    };
+    assert!(is_admin(by.clone()).await.unwrap(), "before the cleanup");
+    // Labby runs this by itself every now and then.
+    auth.store.cleanup_expired().await.unwrap();
+    assert!(is_admin(by.clone()).await.unwrap(), "after the cleanup");
+    // Taking the address off the list does withdraw it, signed in or not.
+    let other = MadeBy {
+        email: Some("former@example.com".into()),
+        ..by.clone()
+    };
+    assert!(!is_admin(other).await.unwrap(), "no longer listed");
+    // What they prove now counts for more than what they proved then.
+    let now = jiff::Timestamp::now().as_second();
+    auth.store
+        .upsert_verified_inbound_identity(issuer, "jake", "new@example.com", now)
+        .await
+        .unwrap();
+    assert!(!is_admin(by).await.unwrap(), "another address now");
+}
+
+/// A proxy that keeps the key to itself is not the main Labby's refusal.
+#[tokio::test]
+async fn a_key_lost_on_the_way_ends_no_link() {
+    let (_folder, main, server, laptop, _work) = two().await;
+    laptop.connected().await;
+    let address = server.address;
+    server.task.abort();
+    main.relay.shut_down().await;
+    drop(main);
+    let main = Labby::start(&_folder, "main");
+    let strip = axum::middleware::map_request(|mut request: axum::extract::Request| async move {
+        request.headers_mut().remove("authorization");
+        request
+    });
+    let yes: StillAdmin = Arc::new(|_| Box::pin(async { Ok(true) }));
+    let router = test_router(Arc::clone(&main.relay), yes).layer(strip);
+    let listener = loop {
+        match tokio::net::TcpListener::bind(address).await {
+            Ok(listener) => break listener,
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    };
+    let proxy = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    laptop.ask("relay.retry", json!({})).await;
+    laptop
+        .until("told why", |status| {
+            let reason = status["joined"]["reason"].as_str().unwrap_or_default();
+            assert_ne!(status["joined"]["state"], "ended", "{status}");
+            reason.contains("Authorization header")
+        })
+        .await;
+    proxy.abort();
+    let _server = main.serve(Some(address)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    laptop.connected().await;
+}
+
+/// A machine whose opening is under way when it is removed gets no agent host.
+#[tokio::test]
+async fn a_machine_removed_while_it_opens_a_host_is_cut_off() {
+    drop(rustls::crypto::ring::default_provider().install_default());
+    let folder = tempfile::tempdir().unwrap();
+    let mut main = Labby::start(&folder, "main");
+    let (asked, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let slow: OpenHost = {
+        let (asked, go) = (Arc::clone(&asked), Arc::clone(&go));
+        Arc::new(move |owner| {
+            let (asked, go) = (Arc::clone(&asked), Arc::clone(&go));
+            Box::pin(async move {
+                asked.notify_one();
+                go.notified().await;
+                let (client, mut host) = pipe();
+                tokio::spawn(async move {
+                    host.inbound.send(format!("{owner} on main")).await.ok();
+                    while let Some(text) = host.outbound.recv().await {
+                        if host.inbound.send(text).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                Ok(client)
+            })
+        })
+    };
+    main.relay = Relay::new(Setup {
+        accounts: Arc::clone(&main.accounts),
+        installation: "installation-main".into(),
+        name: "main".into(),
+        public_url: None,
+        open_host: slow,
+        open_usage: Arc::clone(&main.open_usage),
+    })
+    .unwrap();
+    let server = main.serve(None).await;
+    main.share("work").await;
+    let invite = main
+        .ask(
+            "relay.invite",
+            json!({"machine": "laptop", "accounts_only": false}),
+        )
+        .await;
+    let answer: Value = reqwest::Client::new()
+        .post(format!("{}/agent-relay/join", server.url()))
+        .json(&json!({"code": invite["code"], "installation": "laptop"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = answer["key"].as_str().unwrap().to_owned();
+    let address = format!("ws://{}/agent-relay/hosts/main", server.address);
+    let dial = tokio::spawn(async move {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+        let mut request = address.into_client_request().unwrap();
+        let shown = format!("Bearer {key}").parse().unwrap();
+        request.headers_mut().insert("authorization", shown);
+        tokio_tungstenite::connect_async(request).await
+    });
+    tokio::time::timeout(Duration::from_secs(10), asked.notified())
+        .await
+        .unwrap();
+    main.ask("relay.remove", json!({"machine": "laptop"})).await;
+    go.notify_one();
+    let Ok((mut socket, _)) = dial.await.unwrap() else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let typed = tokio_tungstenite::tungstenite::Message::Text("rm -rf".into());
+    socket.send(typed).await.ok();
+    let mut heard = Vec::new();
+    while let Ok(Some(Ok(message))) =
+        tokio::time::timeout(Duration::from_secs(3), socket.next()).await
+    {
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = message {
+            heard.push(text.to_string());
+        }
+    }
+    assert!(!heard.contains(&"rm -rf".to_owned()), "{heard:?}");
 }
