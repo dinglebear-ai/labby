@@ -29,7 +29,9 @@ import type {
   ProtectedMcpRouteInput,
   ProtectedMcpRouteTestResult,
 } from '@/lib/types/gateway'
+import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { cn, getErrorMessage } from '@/lib/utils'
+import { REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL, REMOVE_PROTECTED_ROUTE_TITLE, removeProtectedRouteDescription } from './gateway-confirmations'
 
 type RouteDraft = {
   name: string
@@ -220,7 +222,8 @@ export type ProtectedMcpRoutesView = {
   pendingAction: string | null
   startCreate: () => void
   startEdit: (route: ProtectedMcpRoute) => void
-  remove: (route: ProtectedMcpRoute) => Promise<void>
+  /** Ask for confirmation, then remove the route. */
+  remove: (route: ProtectedMcpRoute) => void
   /** The add/edit editor inside its dialog; render it once. */
   editorDialog: ReactNode
 }
@@ -245,6 +248,8 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
   const [testResult, setTestResult] = useState<ProtectedMcpRouteTestResult | null>(null)
   const [smokeResult, setSmokeResult] = useState<DoctorReport | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [removeTarget, setRemoveTarget] = useState<ProtectedMcpRoute | null>(null)
+  const [removeError, setRemoveError] = useState<string | null>(null)
 
   const visibleRoutes = useMemo(
     () => upstreamNames?.length ? routes.filter((route) => route.upstream && upstreamNames.includes(route.upstream)) : routes,
@@ -274,13 +279,17 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
     setSmokeResult(null)
   }
 
-  const startCreate = () => {
-    setEditorOpen(true)
+  const resetEditor = () => {
     setEditingName(null)
     setDraft({ ...EMPTY_DRAFT, upstream: upstreamNames?.[0] ?? '' })
     setTestResult(null)
     setSmokeResult(null)
     setFormError(null)
+  }
+
+  const startCreate = () => {
+    setEditorOpen(true)
+    resetEditor()
   }
 
   const startEdit = (route: ProtectedMcpRoute) => {
@@ -402,11 +411,20 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
     }
   }
 
+  const removalWaitsForRestart = (route: ProtectedMcpRoute) =>
+    pendingRestartCount > 0 || route.target?.kind === 'gateway_subset' || route.restart_required === true
+
+  const requestRemove = (route: ProtectedMcpRoute) => {
+    setRemoveError(null)
+    setRemoveTarget(route)
+  }
+
   const handleRemove = async (route: ProtectedMcpRoute) => {
     const controller = new AbortController()
     setPendingAction(`remove:${route.name}`)
+    setRemoveError(null)
     try {
-      if (pendingRestartCount > 0 || route.target?.kind === 'gateway_subset' || route.restart_required) {
+      if (removalWaitsForRestart(route)) {
         const staged = await stageProtectedRouteRemove(route.name, controller.signal)
         toast.success(
           staged.restart_required
@@ -418,10 +436,11 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
         toast.success('Protected route removed')
       }
       if (editingName === route.name) {
-        startCreate()
+        resetEditor()
       }
+      setRemoveTarget(null)
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to remove protected route'))
+      setRemoveError(getErrorMessage(error, 'Failed to remove protected route'))
     } finally {
       setPendingAction(null)
     }
@@ -630,8 +649,24 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
   )
 
   const editorDialog = <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{isEditing ? 'Edit route' : 'Add route'}</DialogTitle><DialogDescription>{upstreamNames ? 'Configure a protected MCP route for this server.' : 'Configure a protected MCP route.'}</DialogDescription></DialogHeader>{routeEditor}</DialogContent></Dialog>
+  const removeDialog = (
+    <ActionConfirmationDialog
+      open={removeTarget !== null}
+      title={REMOVE_PROTECTED_ROUTE_TITLE}
+      description={removeTarget ? removeProtectedRouteDescription(
+        removeTarget.name,
+        routeResource(removeTarget),
+        removeTarget.pending_operation === 'add' ? 'never-mounted' : removalWaitsForRestart(removeTarget) ? 'after-restart' : 'now',
+      ) : ''}
+      confirmLabel={REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL}
+      busy={pendingAction?.startsWith('remove:')}
+      error={removeError ? { title: 'The route was not removed.', detail: removeError } : undefined}
+      onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
+      onConfirm={() => { if (removeTarget) void handleRemove(removeTarget) }}
+    />
+  )
   if (renderPage) {
-    return <div data-protected-routes-panel>{renderPage({ routes: sortedRoutes, isLoading, error, pendingRestartCount, pendingAction, startCreate, startEdit, remove: handleRemove, editorDialog })}</div>
+    return <div data-protected-routes-panel>{renderPage({ routes: sortedRoutes, isLoading, error, pendingRestartCount, pendingAction, startCreate, startEdit, remove: requestRemove, editorDialog })}{removeDialog}</div>
   }
 
   return (
@@ -672,7 +707,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       <div className={upstreamNames ? "mt-3" : "mt-4 grid gap-4 xl:grid-cols-[minmax(22rem,0.7fr)_minmax(0,1fr)]"}>
         {upstreamNames ? <div className="space-y-3">
           {isLoading ? <p className="p-4 text-xs text-aurora-text-muted">Loading protected routes…</p> : error ? null : sortedRoutes.length ? sortedRoutes.map((route) => <article key={route.name} className="overflow-hidden rounded-xl border border-aurora-border-default" style={{ background: 'var(--gw1-0_62)' }}>
-            <div className="flex items-center justify-between gap-3 border-b border-aurora-border-subtle px-4 py-3"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-aurora-accent-strong"/><strong className="text-[13px]">{route.name}</strong><span className="text-[10px] text-aurora-text-muted">{route.enabled ? 'Enabled' : 'Disabled'}{route.restart_required ? ' · restart required' : ''}</span></div><div className="flex gap-3 text-[11px]"><button type="button" onClick={() => startEdit(route)}>Edit</button><button type="button" disabled={pendingAction !== null} onClick={() => void handleRemove(route)} className="text-aurora-error">Remove</button></div></div>
+            <div className="flex items-center justify-between gap-3 border-b border-aurora-border-subtle px-4 py-3"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-aurora-accent-strong"/><strong className="text-[13px]">{route.name}</strong><span className="text-[10px] text-aurora-text-muted">{route.enabled ? 'Enabled' : 'Disabled'}{route.restart_required ? ' · restart required' : ''}</span></div><div className="flex gap-3 text-[11px]"><button type="button" onClick={() => startEdit(route)}>Edit</button><button type="button" disabled={pendingAction !== null} onClick={() => requestRemove(route)} className="text-aurora-error">Remove</button></div></div>
             <dl className="grid grid-cols-2 gap-4 px-4 py-3 lg:grid-cols-4">{[['Public endpoint', routeResource(route)], ['Upstream', route.upstream ?? route.backend_url ?? '—'], ['Scopes', route.scopes.join(', ') || 'None'], ['Health path', route.health_path ?? 'Not configured']].map(([label, value]) => <div key={label}><dt className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-aurora-text-muted">{label}</dt><dd className="break-all font-mono text-[11px]">{value}</dd></div>)}</dl>
           </article>) : <p className="rounded-xl border border-aurora-border-default p-8 text-center text-xs text-aurora-text-muted">No protected routes target this server.</p>}
         </div> : (        <div className="order-2 overflow-hidden rounded-lg border xl:order-2">
@@ -751,7 +786,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
                           className="size-8"
                           onClick={(event) => {
                             event.stopPropagation()
-                            void handleRemove(route)
+                            requestRemove(route)
                           }}
                           disabled={pendingAction === `remove:${route.name}` || route.pending_operation === 'remove'}
                           aria-label={`Remove protected route ${route.name}`}
@@ -774,6 +809,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
 
         {upstreamNames ? editorDialog : routeEditor}
       </div>
+      {removeDialog}
     </div>
   )
 }

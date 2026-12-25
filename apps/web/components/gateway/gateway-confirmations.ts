@@ -36,3 +36,16 @@ export function removeGatewayDescription(name: string, importedFrom?: string): s
     'Connected clients lose access immediately and the configuration cannot be recovered.'
   )
 }
+
+/** Title for the remove-route confirmation, on every surface that offers it. */
+export const REMOVE_PROTECTED_ROUTE_TITLE = 'Remove protected route?'
+
+/** Confirm-button label for the remove-route confirmation. */
+export const REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL = 'Remove route'
+
+/** Body copy naming the route and saying when clients lose it. */
+export function removeProtectedRouteDescription(name: string, resource: string, when: 'now' | 'after-restart' | 'never-mounted'): string {
+  if (when === 'never-mounted') return `This deletes the saved configuration of ${name}. ${resource} was not mounted yet, so no client uses it.`
+  if (when === 'after-restart') return `This deletes the configuration of ${name}. ${resource} stops answering after the next Labby restart, and its clients lose access.`
+  return `This deletes the configuration of ${name}. ${resource} stops answering immediately, and its clients lose access.`
+}
