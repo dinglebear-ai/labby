@@ -152,9 +152,8 @@ The limits are fixed in code:
   the original one through.
 - **`agent_host_peer_refused` (HTTP 401, 403 or 404)**: the linked Labby has no
   agent host, or your sign-in there lacks `lab:admin`: you must be an
-  administrator there. The relay also sends the
-  link's `headers` and `headers_env`; it does not check the link's `enabled`
-  setting.
+  administrator there. The relay also sends the link's `headers` and
+  `headers_env`; it does not check the link's `enabled` setting.
 - **`oauth_needs_reauth` from a linked Labby**: you have not signed in to it, or
   that sign-in ended; see [Linked Labbys](#linked-labbys).
 - **`reaches that Labby with one credential for everybody`**: change the link to
@@ -258,15 +257,15 @@ on that upstream:
 agent_host_url = "wss://proxy/labby-b/v1/agent-host"
 ```
 
-A sign-in is for the link's own address, and the agent host takes only one for `/mcp`. So a
-link that signs people in must be at the other Labby's `/mcp`, not at a protected route.
-
 It replaces the worked-out address. Because the relay sends a token there, it must
 have the same host, port and security as `url`, and a path of `PREFIX/v1/agent-host` where
 `url` is `PREFIX` or under `PREFIX/`. Set it in `config.toml`, in `gateway.add`'s `spec`, or with
 `gateway.update`'s `patch.agent_host_url` (`null` removes it). When `gateway.update` moves
 `url`, the address stays only if the new `url` is `PREFIX/mcp` or under `PREFIX/mcp/`;
 otherwise it is removed, and you set it again.
+
+A sign-in is for the link's own address, and the agent host takes only one for `/mcp`. So a
+link that signs people in must be at the other Labby's `/mcp`, not at a protected route.
 
 The peer checks its own scopes, owners and limits. Only an upstream reached over HTTP is
 relayed, and none that named itself anything but `labby` when the gateway connected.
