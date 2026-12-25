@@ -36,18 +36,20 @@ adding another; it would have to replace the header.
 
 The console is mounted as the final fallback of the listener, so it also
 receives requests for API and protocol routes that do not exist. The host keeps
-an exact list of console page addresses (`is_web_navigation` in
-`crates/labby/src/api/web.rs`, including each page under `/settings/`); a new
-page needs an entry there. Any other address that is not a file of the export
-answers `404 Not Found`:
+an exact list of console page addresses (`WEB_PAGES` in
+`crates/labby/src/api/web.rs`, including each page under `/settings/`); a page
+that is added, moved or removed changes that list, and a test compares the two.
+Any other address that is not a file of the export answers `404 Not Found`:
 
 | Request | Body |
 | --- | --- |
 | `GET` or `HEAD` whose `Accept` names `text/html`, as a browser opening a page sends | The console's not-found page (`404.html` of the export) with a link to Home, the headers above and `Cache-Control: no-store` |
 | Any other request, including `Accept: */*` | Empty |
 
-Clients must decide on the status, not on the body. An export without `404.html`
-answers with an empty body in both cases.
+Both kinds of answer to `GET` and `HEAD` carry `Vary: Accept`. An `Accept` with
+`text/html;q=0` does not count as naming it. Clients must decide on the status,
+not on the body. An export without `404.html` answers with an empty body in both
+cases.
 
 ## Palette capability routes
 

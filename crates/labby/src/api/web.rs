@@ -102,7 +102,9 @@ pub async fn serve_web_request(State(state): State<AppState>, request: Request) 
     }
 
     // Every miss is a 404. Only a client that asks for HTML gets a page with
-    // it; API and protocol clients keep the empty body.
+    // it; API and protocol clients keep the empty body. `Vary` keeps a shared
+    // cache from giving one client the answer of the other.
+    let vary = [(axum::http::header::VARY, "accept")];
     if accepts_html(request.headers())
         && let Ok(page) = serve_asset("/404.html", &source).await
     {
@@ -114,13 +116,14 @@ pub async fn serve_web_request(State(state): State<AppState>, request: Request) 
             axum::http::header::CACHE_CONTROL,
             axum::http::HeaderValue::from_static("no-store"),
         );
-        return response;
+        return (vary, response).into_response();
     }
-    StatusCode::NOT_FOUND.into_response()
+    (StatusCode::NOT_FOUND, vary).into_response()
 }
 
 /// Whether `Accept` names `text/html`, as a browser opening a page does.
-/// Wildcards do not count: scripts, images and API clients send those.
+/// Wildcards do not count: scripts, images and API clients send those. Neither
+/// does `text/html;q=0`, which refuses it.
 #[cfg(feature = "web-ui")]
 fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
     headers
@@ -128,64 +131,77 @@ fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .filter_map(|range| range.split(';').next())
-        .any(|media_type| media_type.trim().eq_ignore_ascii_case("text/html"))
+        .any(|range| {
+            let mut parts = range.split(';').map(str::trim);
+            parts
+                .next()
+                .is_some_and(|media_type| media_type.eq_ignore_ascii_case("text/html"))
+                && !parts.any(|parameter| {
+                    parameter
+                        .split_once('=')
+                        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                        .and_then(|(_, weight)| weight.trim().parse::<f32>().ok())
+                        == Some(0.0)
+                })
+        })
 }
+
+/// Address of every page of the console, without a trailing slash. A page that is
+/// added, moved or removed under `apps/web/app` changes this list with it.
+#[cfg(feature = "web-ui")]
+const WEB_PAGES: &[&str] = &[
+    "/",
+    "/agent-usage",
+    "/agents",
+    "/attention",
+    "/browsers",
+    "/clients",
+    "/code-mode",
+    "/create",
+    "/design-system",
+    "/devices",
+    "/docs",
+    "/gateway",
+    "/gateways",
+    "/host",
+    "/imports",
+    "/library",
+    "/loadouts",
+    "/logs",
+    "/mcp/code-mode",
+    "/requests",
+    "/routes",
+    "/settings",
+    "/settings/accounts",
+    "/settings/advanced",
+    "/settings/authentication",
+    "/settings/backup",
+    "/settings/core",
+    "/settings/credentials",
+    "/settings/design-system",
+    "/settings/devices",
+    "/settings/doctor",
+    "/settings/extract",
+    "/settings/features",
+    "/settings/notifications",
+    "/settings/relay",
+    "/settings/service",
+    "/settings/services",
+    "/settings/setup",
+    "/settings/sign-in",
+    "/settings/surfaces",
+    "/settings/teams",
+    "/skill-sources",
+    "/skills",
+    "/snippets",
+    "/stash",
+    "/tools",
+    "/traces",
+    "/usage",
+];
 
 #[cfg(feature = "web-ui")]
 fn is_web_navigation(path: &str) -> bool {
-    const EXACT: &[&str] = &[
-        "/",
-        "/404",
-        "/agent-usage",
-        "/agents",
-        "/attention",
-        "/browsers",
-        "/clients",
-        "/code-mode",
-        "/create",
-        "/design-system",
-        "/devices",
-        "/docs",
-        "/gateway",
-        "/gateways",
-        "/host",
-        "/imports",
-        "/library",
-        "/loadouts",
-        "/logs",
-        "/mcp/code-mode",
-        "/requests",
-        "/routes",
-        "/settings",
-        "/settings/accounts",
-        "/settings/advanced",
-        "/settings/authentication",
-        "/settings/backup",
-        "/settings/core",
-        "/settings/credentials",
-        "/settings/design-system",
-        "/settings/devices",
-        "/settings/doctor",
-        "/settings/extract",
-        "/settings/features",
-        "/settings/notifications",
-        "/settings/relay",
-        "/settings/service",
-        "/settings/services",
-        "/settings/setup",
-        "/settings/sign-in",
-        "/settings/surfaces",
-        "/settings/teams",
-        "/skill-sources",
-        "/skills",
-        "/snippets",
-        "/stash",
-        "/tools",
-        "/traces",
-        "/usage",
-    ];
-
     // Preserve the root route: stripping its only slash would turn it into an
     // empty string and incorrectly disable the embedded index page.
     let normalized = if path == "/" {
@@ -193,7 +209,7 @@ fn is_web_navigation(path: &str) -> bool {
     } else {
         path.strip_suffix('/').unwrap_or(path)
     };
-    EXACT.contains(&normalized)
+    WEB_PAGES.contains(&normalized)
 }
 
 /// No asset bundle is compiled in without `web-ui` — the SPA fallback route
@@ -207,7 +223,7 @@ pub async fn serve_web_request(State(_state): State<AppState>, _request: Request
 
 #[cfg(all(test, feature = "web-ui"))]
 mod tests {
-    use std::fs;
+    use std::{collections::BTreeSet, fs};
 
     use axum::{
         body::Body,
@@ -237,6 +253,15 @@ mod tests {
         headers
             .get(header::CONTENT_SECURITY_POLICY)
             .map(|value| value.to_str().unwrap())
+    }
+
+    fn varies_by_accept(headers: &HeaderMap) -> usize {
+        headers
+            .get_all(header::VARY)
+            .iter()
+            .flat_map(|value| value.to_str().unwrap().split(','))
+            .filter(|name| name.trim().eq_ignore_ascii_case("accept"))
+            .count()
     }
 
     fn nosniff(headers: &HeaderMap) -> bool {
@@ -377,6 +402,7 @@ mod tests {
         let (_dir, app) = console_from_directory();
         for path in [
             "/nope",
+            "/404",
             "/skills/foo",
             "/definitions",
             "/projects",
@@ -395,6 +421,7 @@ mod tests {
                 assert_eq!(body, "<html>Missing</html>", "{path}");
                 assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
                 assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{path}");
+                assert_eq!(varies_by_accept(&headers), 1, "{path}");
                 assert!(policy(&headers).is_some(), "{path} has no policy");
                 assert!(nosniff(&headers), "{path} can be sniffed");
             }
@@ -419,11 +446,16 @@ mod tests {
                 None,
                 Some("*/*"),
                 Some("text/*"),
+                Some("text/html;q=0, application/json"),
+                Some("text/html; Q=0.0"),
+                Some("application/xhtml+xml"),
                 Some("application/json, text/event-stream"),
                 Some("image/avif,image/webp,*/*;q=0.8"),
             ] {
                 let what = format!("{path} {accept:?}");
-                bare(answer(&app, Method::GET, path, accept).await, &what);
+                let given = answer(&app, Method::GET, path, accept).await;
+                assert_eq!(varies_by_accept(&given.1), 1, "{what}");
+                bare(given, &what);
             }
             let posted = answer(&app, Method::POST, path, Some(BROWSER_ACCEPT)).await;
             bare(posted, &format!("POST {path}"));
@@ -438,27 +470,45 @@ mod tests {
         bare(missing, "an export without a not-found page");
     }
 
+    /// Adds the address of each `page.tsx` below `dir`. A `(group)` folder is
+    /// not part of an address.
+    fn page_addresses(dir: &std::path::Path, address: &str, found: &mut BTreeSet<String>) {
+        for entry in fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            let name = entry.file_name().into_string().unwrap();
+            if entry.path().is_dir() {
+                let group = name.starts_with('(');
+                let below = if group {
+                    address.to_owned()
+                } else {
+                    format!("{address}/{name}")
+                };
+                page_addresses(&entry.path(), &below, found);
+            } else if name == "page.tsx" {
+                found.insert(if address.is_empty() { "/" } else { address }.to_owned());
+            }
+        }
+    }
+
     #[tokio::test]
-    async fn every_settings_page_opens_from_its_address() {
-        let pages = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/web/app/(admin)/settings");
-        let Ok(entries) = fs::read_dir(&pages) else {
+    async fn the_page_list_names_exactly_the_pages_of_the_web_app() {
+        let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/app");
+        if !app_dir.is_dir() {
             return; // Source checkout without the web app.
-        };
+        }
+        let mut pages = BTreeSet::new();
+        page_addresses(&app_dir, "", &mut pages);
+        let listed: BTreeSet<String> = super::WEB_PAGES.iter().map(|&page| page.into()).collect();
+        assert_eq!(listed, pages, "left: listed by the host, right: in the app");
+
         let (_dir, app) = console_from_directory();
-        let mut checked = 0;
-        for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            for path in [format!("/settings/{name}"), format!("/settings/{name}/")] {
+        for page in &pages {
+            for path in [page.clone(), format!("{}/", page.trim_end_matches('/'))] {
                 let (status, _, body) =
                     answer(&app, Method::GET, &path, Some(BROWSER_ACCEPT)).await;
-                assert_eq!(status, StatusCode::OK, "{path} is not a navigation route");
+                assert_eq!(status, StatusCode::OK, "{path}");
                 assert_eq!(body, "<html>Labby</html>", "{path}");
             }
-            checked += 1;
         }
-        assert!(checked > 15, "expected the settings pages, found {checked}");
     }
 
     #[tokio::test]
