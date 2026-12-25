@@ -64,7 +64,9 @@ project and membership state.
 Labby reads an `op://vault/item/field` reference with the 1Password CLI
 (`op read`) in one place: a Claude account's `token` in
 [`agent_host.accounts.add`](../services/AGENT_HOST.md). Other variables take
-the text as is.
+the text as is. Space around the reference is ignored. `op://` must be in small
+letters and without quotes; anything else that reads as a reference is refused
+as `invalid_param`, not stored as the token.
 
 - `LABBY_OP_PROGRAM` names the `op` binary to run. Default: `op` on the `PATH`.
 - `op` must be signed in for the OS user that runs Labby. For a service, set
