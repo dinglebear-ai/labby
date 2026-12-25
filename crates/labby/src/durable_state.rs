@@ -913,23 +913,15 @@ fn set_mode(_: &Path, _: u32) -> Result<()> {
     Ok(())
 }
 fn ensure_version_compatible(producer: &str) -> Result<()> {
-    let parse = |version: &str| -> Result<(u64, u64, u64)> {
-        let core = version.split_once('-').map_or(version, |(core, _)| core);
-        let mut parts = core.split('.');
-        let major = parts.next().context("missing major version")?.parse()?;
-        let minor = parts.next().context("missing minor version")?.parse()?;
-        let patch = parts.next().context("missing patch version")?.parse()?;
-        ensure!(parts.next().is_none(), "invalid Labby version");
-        Ok((major, minor, patch))
-    };
-    let producer = parse(producer).context("invalid backup Labby version")?;
-    let current = parse(env!("CARGO_PKG_VERSION"))?;
+    ensure_compatible(producer, env!("CARGO_PKG_VERSION"))
+}
+
+fn ensure_compatible(producer: &str, current: &str) -> Result<()> {
+    let version = crate::self_update::version(producer).context("invalid backup Labby version")?;
+    let running = crate::self_update::version(current)?;
     ensure!(
-        producer.0 == current.0 && producer <= current,
-        "backup was created by incompatible Labby {}.{}.{}",
-        producer.0,
-        producer.1,
-        producer.2
+        version.base[0] == running.base[0] && !crate::self_update::newer(version, running),
+        "backup was created by incompatible Labby {producer}; this is Labby {current}"
     );
     Ok(())
 }
@@ -1987,5 +1979,26 @@ mod tests {
         assert!(restore_bundle_locked(&paths, &bundle).is_err());
         assert_eq!(fs::read(&first).unwrap(), b"prior");
         assert_eq!(fs::metadata(first).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn only_bundles_of_the_same_major_that_are_not_newer_are_compatible() {
+        for (producer, current, compatible) in [
+            ("3.0.0-dev.3", "3.0.0-dev.3", true),
+            ("3.0.0-dev.2", "3.0.0-dev.10", true),
+            ("3.0.0-dev.3", "3.0.0", true),
+            ("3.0.0", "3.1.0-dev.1", true),
+            ("3.0.0-dev.3", "3.0.0-dev.1", false),
+            ("3.0.0", "3.0.0-dev.1", false),
+            ("3.0.1-dev.1", "3.0.0", false),
+            ("2.11.0", "3.0.0", false),
+            ("3.0.0-other", "3.0.0", false),
+        ] {
+            assert_eq!(
+                ensure_compatible(producer, current).is_ok(),
+                compatible,
+                "{producer} on {current}"
+            );
+        }
     }
 }

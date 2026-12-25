@@ -65,7 +65,8 @@ Everywhere else, export and restore reject symbolic-link path components,
 hard-linked or non-regular files, unsafe manifest paths, destination topology collisions,
 unconfigured external destinations, group/world-writable source parts, digest
 or size drift, an unsupported manifest schema, a different installation root,
-or a bundle from a newer or incompatible Labby version. Bundle directories are
+or a bundle from a newer or incompatible Labby version, development revisions
+(`-dev.N`) included. Bundle directories are
 created owner-only and payload/manifest files are created mode `0600`. Restore
 verifies the complete bundle before changing live state, stages replacement
 files beside their destinations, atomically renames each file, removes

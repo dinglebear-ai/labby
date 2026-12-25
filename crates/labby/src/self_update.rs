@@ -53,13 +53,13 @@ impl UpdateChannel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Version {
-    base: [u64; 3],
+pub(crate) struct Version {
+    pub(crate) base: [u64; 3],
     // Stable sorts after every dev revision at the same base.
     revision: Option<u64>,
 }
 
-fn version(text: &str) -> Result<Version> {
+pub(crate) fn version(text: &str) -> Result<Version> {
     let text = text.trim().strip_prefix("labby ").unwrap_or(text.trim());
     let text = text.strip_prefix('v').unwrap_or(text);
     let (base, dev) = match text.split_once("-dev.") {
@@ -89,7 +89,7 @@ fn version(text: &str) -> Result<Version> {
     })
 }
 
-fn newer(candidate: Version, current: Version) -> bool {
+pub(crate) fn newer(candidate: Version, current: Version) -> bool {
     candidate.base > current.base
         || (candidate.base == current.base
             && match (candidate.revision, current.revision) {
