@@ -53,6 +53,8 @@ pub mod routes;
 pub mod session;
 #[cfg(feature = "http-axum")]
 mod setup_handoff;
+#[cfg(all(test, feature = "http-axum"))]
+mod sign_in_admission_tests;
 pub mod sqlite;
 pub mod state;
 #[cfg(feature = "http-axum")]

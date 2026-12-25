@@ -6,7 +6,7 @@ use tracing::{info, warn};
 use super::{add_column_if_missing, hash_token, sqlite_error};
 use crate::error::AuthError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 20;
+pub(crate) const SCHEMA_VERSION: i64 = 21;
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<(), AuthError> {
     run_migrations_inner(conn, None)
@@ -438,6 +438,24 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         add_column_if_missing(&transaction, "upstream_oauth_state", "return_to", "TEXT")?;
         transaction
             .execute_batch("PRAGMA user_version = 20;")
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+    }
+    if current < 21 {
+        // v21: tell clients that somebody signed in with from registrations
+        // that were never used, which are bounded.
+        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        add_column_if_missing(&transaction, "registered_clients", "used_at", "INTEGER")?;
+        transaction
+            .execute_batch(
+                "UPDATE registered_clients SET used_at = created_at
+                  WHERE used_at IS NULL
+                    AND (client_id IN (SELECT client_id FROM refresh_tokens)
+                      OR client_id IN (SELECT client_id FROM authorization_codes));
+                 CREATE INDEX IF NOT EXISTS idx_registered_clients_unused
+                   ON registered_clients(created_at) WHERE used_at IS NULL;
+                 PRAGMA user_version = 21;",
+            )
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
     }
