@@ -51,6 +51,7 @@ import { AppHeader } from '@/components/app-header'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
 import { Tabs, TabsContent } from '@/components/ui/tabs'
@@ -212,7 +213,6 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const [inventorySearch, setInventorySearch] = useState('')
   const [inventoryFilter, setInventoryFilter] = useState<'tools' | 'resources' | 'prompts' | 'ui-resources'>('tools')
   const [envDraft, setEnvDraft] = useState('')
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false)
   const [isStartingOauth, setIsStartingOauth] = useState(false)
   const [toolCheckOpen, setToolCheckOpen] = useState(false)
   const [catalogEditorOpen, setCatalogEditorOpen] = useState(false)
@@ -576,17 +576,17 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       <OrbitButton icon={<RefreshCw className={isReloading ? 'animate-spin' : undefined} />} onClick={handleReload} disabled={isReloading || !isEnabledForActions} aria-label="Reload server" title="Reload server">Reload</OrbitButton>
       <OrbitButton icon={<Pencil />} onClick={() => setEditOpen(true)} aria-label="Edit server" title="Edit server">Edit</OrbitButton>
       <OrbitButton icon={<Trash2 />} onClick={() => setRemoveConfirmationOpen(true)} aria-label="Remove server" title="Remove server">Remove</OrbitButton>
-      <span className="relative">
-        <button type="button" className="orbit-icon-btn" onClick={() => setHeaderMenuOpen((open) => !open)} aria-label="More server actions" aria-expanded={headerMenuOpen} title="More actions"><MoreHorizontal size={16} aria-hidden="true" /></button>
-        {headerMenuOpen ? (
-          <div className="absolute right-0 top-10 z-50 min-w-48 rounded-lg border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-[var(--aurora-shadow-strong)]">
-            <button type="button" onClick={() => { setActiveTab('logs'); setHeaderMenuOpen(false) }} aria-label="View server logs" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><AlignLeft size={13}/>View in Logs</button>
-            <button type="button" onClick={() => { setHeaderMenuOpen(false); router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`) }} aria-label="Generate skill" title="Generate SKILL.md from this server's schema" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-accent-pink hover:bg-aurora-hover-bg"><Sparkles size={13}/>Generate skill</button>
-            <button type="button" onClick={() => { setActiveTab('settings'); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Settings size={13}/>Server settings</button>
-            <button type="button" onClick={() => { void handleCopyConfig(); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Copy size={13}/>Copy client config</button>
-          </div>
-        ) : null}
-      </span>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className="orbit-icon-btn" aria-label="More server actions" title="More actions"><MoreHorizontal size={16} aria-hidden="true" /></button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-48">
+          <DropdownMenuItem onSelect={() => setActiveTab('logs')} aria-label="View server logs"><AlignLeft />View in Logs</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`)} title="Generate SKILL.md from this server's schema" className="text-aurora-accent-pink focus:text-aurora-accent-pink"><Sparkles className="text-aurora-accent-pink" />Generate skill</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setActiveTab('settings')}><Settings />Server settings</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void handleCopyConfig()}><Copy />Copy client config</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>
   )
 
