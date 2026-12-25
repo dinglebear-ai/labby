@@ -20,11 +20,12 @@ type Reply = (call: Call) => Response
 const claude = { id: 'id-1', provider: 'claude', label: 'personal', is_default: true, created_at: '2026-12-01T09:00:00Z' }
 const codex = { id: 'id-2', provider: 'codex', label: 'work', is_default: false, created_at: '2026-12-02T09:00:00Z' }
 
-async function open(reply: Reply) {
+async function open(reply: Reply, usageReply: Reply | undefined = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' })) {
   const calls: Call[] = []
   globalThis.fetch = async (url, init) => {
     const call = { url: String(url), ...JSON.parse(String(init?.body)) } as Call
     calls.push(call)
+    if (call.action === 'agent_host.accounts.usage' && usageReply) return usageReply(call)
     return reply(call)
   }
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
@@ -249,5 +250,29 @@ test('a gateway without agent sessions says so and offers no form', async () => 
   try {
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /does not run agent sessions/)
     assert.equal(document.querySelector('form'), null)
+  } finally { await page.unmount() }
+})
+
+test('each account shows its own plan use, and one that cannot be read says so', async () => {
+  const resets = new Date(Date.now() + 86_400_000).toISOString()
+  const page = await open(
+    () => Response.json([claude, codex]),
+    (call) => call.params.account_id === codex.id
+      ? Response.json({
+          account_id: codex.id,
+          windows: [
+            { name: '5-hour', used_percent: 100, limit_reached: true, resets_at: resets, read_at: new Date().toISOString() },
+            { name: 'Weekly', used_percent: null, limit_reached: false, resets_at: null, read_at: '2026-01-01T00:00:00Z' },
+          ],
+        })
+      : Response.json({ kind: 'internal_error', message: 'no answer from the host' }, { status: 500 }),
+  )
+  try {
+    const [first, second] = [...page.container.querySelectorAll('[aria-label="Plan use"]')].map((item) => item.textContent ?? '')
+    assert.match(first, /Plan use: .*no answer from the host/)
+    assert.doesNotMatch(first, /%/)
+    assert.match(second, /5-hour: limit reached, resets /)
+    assert.doesNotMatch(second, /0%/)
+    assert.match(second, /Weekly: use not given \(as of /)
   } finally { await page.unmount() }
 })

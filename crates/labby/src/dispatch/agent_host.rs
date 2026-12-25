@@ -200,6 +200,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.accounts.usage",
+        description: "Show how much of its plan an account has used and when each limit resets. Codex is asked now; Claude reports only while a chat runs, so its limits are the last ones reported",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "AccountUsage",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.accounts.login",
         description: "Return the `codex login --device-auth` command that signs a Codex account in again",
         destructive: false,
@@ -299,6 +308,12 @@ pub async fn dispatch(
         "agent_host.accounts.check" => to_json(
             accounts
                 .check(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        "agent_host.accounts.usage" => to_json(
+            accounts
+                .usage(owner, &account_id(&params)?)
                 .await
                 .map_err(tool_error)?,
         ),
@@ -684,6 +699,14 @@ mod tests {
                 "agent_host.accounts.set_default",
                 json!({ "account_id": claude_id }),
             ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": claude_id }),
+            ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": codex_id }),
+            ),
         ] {
             outputs.push(dispatch(&context, action, params).await.unwrap());
         }
@@ -691,6 +714,10 @@ mod tests {
         assert_eq!(outputs[3].as_array().unwrap().len(), 1);
         assert_eq!(outputs[4]["ready"], true);
         assert_eq!(outputs[5]["ready"], false);
+        for usage in &outputs[8..10] {
+            assert_eq!(usage["windows"], json!([]));
+            assert!(usage["message"].is_string());
+        }
 
         let removed = dispatch(
             &context,

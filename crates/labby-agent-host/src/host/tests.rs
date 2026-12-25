@@ -2441,3 +2441,76 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 
 mod archive;
 mod manage;
+
+/// [`Accounts`] that keeps what each account's sessions reported.
+#[derive(Clone, Default)]
+struct Noting(Arc<Mutex<Vec<(String, Value)>>>);
+
+impl AccountResolver for Noting {
+    async fn resolve(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> Result<AccountLaunch> {
+        Accounts.resolve(owner, provider, requested).await
+    }
+
+    fn note_update(&self, account: &AccountId, params: &Value) {
+        let noted = (account.as_str().to_owned(), params.clone());
+        self.0.lock().unwrap().push(noted);
+    }
+}
+
+#[tokio::test]
+async fn an_agents_updates_reach_the_account_it_runs_under() {
+    let noted = Noting::default();
+    let host = Host::new(
+        Limits::default(),
+        Store::default(),
+        Provider::default(),
+        noted.clone(),
+        Recorder::default(),
+    );
+    let (events, receiver) = mpsc::channel(8);
+    let pump = host.run_provider_events(receiver);
+    let mut alice = Client {
+        conn: host.connect(OwnerId::new("alice")),
+        next_id: 0,
+        seen: Vec::new(),
+    };
+    alice.initialize("c1").await;
+    for (session, account) in [("s1", "personal"), ("s2", "work")] {
+        let params = json!({
+            "channel": format!("ahp-session:/{session}"),
+            "provider": "claude",
+            "workingDirectories": ["file:///tmp/work"],
+            "config": {"account": account},
+        });
+        let created = alice.call("createSession", params).await;
+        assert!(created.get("error").is_none(), "{created}");
+        alice.wait(|m| m["method"] == "root/sessionAdded").await;
+    }
+    for (session_id, method) in [
+        ("s2", "session/update"),
+        ("s1", "quota/status_update"),
+        ("s1", "session/update"),
+        ("gone", "session/update"),
+    ] {
+        let event = ProviderEvent::Notification {
+            session_id: SessionId::new(session_id),
+            method: method.into(),
+            params: json!({"from": session_id}),
+        };
+        events.send(event).await.unwrap();
+    }
+    drop(events);
+    pump.await.unwrap();
+    assert_eq!(
+        *noted.0.lock().unwrap(),
+        [
+            ("work".to_owned(), json!({"from": "s2"})),
+            ("personal".to_owned(), json!({"from": "s1"})),
+        ]
+    );
+}

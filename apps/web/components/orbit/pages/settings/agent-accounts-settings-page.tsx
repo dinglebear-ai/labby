@@ -14,10 +14,12 @@ import {
   cancelAgentSignIn,
   checkAgentAccount,
   listAgentAccounts,
+  readAgentAccountUsage,
   removeAgentAccount,
   setDefaultAgentAccount,
   startAgentSignIn,
   type AgentAccount,
+  type AgentAccountUsage,
   type AgentProvider,
   type AgentSignIn,
   type AgentSignInFor,
@@ -25,6 +27,7 @@ import {
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
 import { AgentSignInSteps } from './agent-sign-in'
+import { AgentUsageLines } from './agent-usage-lines'
 import { SettingsPageHead } from './settings-nav'
 
 const PROVIDER_NAMES: Record<AgentProvider, string> = { claude: 'Claude', codex: 'Codex' }
@@ -56,6 +59,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
   const [copied, setCopied] = useState<string>()
   const [busy, setBusy] = useState<string>()
   const [notices, setNotices] = useState<Record<string, Notice>>({})
+  const [usage, setUsage] = useState<Record<string, AgentAccountUsage>>({})
   const [removing, setRemoving] = useState<AgentAccount>()
   // The token stays in its field, out of React state, and is cleared once saved.
   const token = useRef<HTMLInputElement>(null)
@@ -69,6 +73,12 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
       if (signal?.aborted || turn !== latestLoad.current) return
       setAccounts(listed)
       setLoadError(undefined)
+      // Each on its own, so a slow or failing one holds up no other.
+      for (const { id } of listed) {
+        readAgentAccountUsage(id, signal)
+          .catch((reason: unknown): AgentAccountUsage => ({ account_id: id, windows: [], message: getErrorMessage(reason, 'could not be read') }))
+          .then((read) => { if (!signal?.aborted && turn === latestLoad.current) setUsage((all) => ({ ...all, [id]: read })) })
+      }
     } catch (reason) {
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(loadFailure(reason))
@@ -169,12 +179,13 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
               key={account.id}
               label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null}</>}
               description={`${PROVIDER_NAMES[account.provider]} · added ${new Date(account.created_at).toLocaleDateString()}`}
-              meta={notice ? (
-                <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
+              meta={<>
+                <AgentUsageLines usage={usage[account.id]} />
+                {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
                   {notice.ok ? <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-aurora-success" /> : <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />}
                   {notice.text}
-                </p>
-              ) : undefined}
+                </p> : null}
+              </>}
               control={
                 <>
                   <OrbitButton

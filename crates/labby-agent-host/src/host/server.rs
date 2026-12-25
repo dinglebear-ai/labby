@@ -368,6 +368,14 @@ where
                 {
                     instructions_delivered(&inner, &uri, &session).await;
                 }
+                if let ProviderEvent::Notification { method, params, .. } = &event
+                    && method == "session/update"
+                {
+                    let account = inner.dispatcher.lock().account_of(&uri);
+                    if let Some(account) = account {
+                        inner.accounts.note_update(&account, params);
+                    }
+                }
                 let context = MapContext {
                     provider: &inner.provider,
                     dispatcher: &inner.dispatcher,

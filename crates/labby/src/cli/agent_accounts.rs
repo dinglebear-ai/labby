@@ -61,6 +61,11 @@ pub enum AccountCommand {
     Default(AccountRef),
     /// Check whether a session can start under an account.
     Check(AccountRef),
+    /// Show how much of its plan an account has used and when each limit resets.
+    ///
+    /// Codex is asked now. Claude reports its limits only while a chat runs,
+    /// so for Claude these are the last ones reported.
+    Usage(AccountRef),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -158,6 +163,11 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         }
         AccountCommand::Default(wanted) => (
             "set_default",
+            json!({ "account_id": find_account(&accounts, &wanted)?["id"] }),
+            false,
+        ),
+        AccountCommand::Usage(wanted) => (
+            "usage",
             json!({ "account_id": find_account(&accounts, &wanted)?["id"] }),
             false,
         ),

@@ -695,6 +695,11 @@ pub trait AccountResolver: Send + Sync {
     ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
         async { Ok(None) }
     }
+
+    /// The `params` of a `session/update` from an agent that runs under
+    /// `account`, which can say how much of its plan is left. Called for every
+    /// update, so it must not block.
+    fn note_update(&self, _account: &AccountId, _params: &Value) {}
 }
 
 impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
@@ -713,6 +718,10 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         provider: ProviderKind,
     ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
         (**self).session_config(owner, provider)
+    }
+
+    fn note_update(&self, account: &AccountId, params: &Value) {
+        (**self).note_update(account, params);
     }
 }
 

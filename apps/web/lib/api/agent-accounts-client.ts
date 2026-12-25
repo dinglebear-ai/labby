@@ -45,6 +45,24 @@ export interface AgentAccountHealth {
   message: string
 }
 
+/** One limit of an account's plan, such as the weekly one. */
+export interface AgentUsageWindow {
+  name: string
+  /** Missing when the provider did not say. */
+  used_percent: number | null
+  limit_reached: boolean
+  resets_at: string | null
+  /** When the provider said this. */
+  read_at: string
+}
+
+export interface AgentAccountUsage {
+  account_id: string
+  /** Empty when the limits are not known; `message` then says why. */
+  windows: AgentUsageWindow[]
+  message?: string
+}
+
 export type NewAgentAccount =
   | { provider: 'claude'; label: string; token: string }
   | { provider: 'codex'; label: string }
@@ -124,4 +142,12 @@ export function setDefaultAgentAccount(id: string): Promise<AgentAccount> {
 /** Whether a session can start under the account now. */
 export function checkAgentAccount(id: string): Promise<AgentAccountHealth> {
   return call('check', { account_id: id })
+}
+
+/** How much of its plan the account has used. Asking Codex takes a moment. */
+export function readAgentAccountUsage(id: string, signal?: AbortSignal): Promise<AgentAccountUsage> {
+  if (process.env.NEXT_PUBLIC_MOCK_DATA === 'true') {
+    return Promise.resolve({ account_id: id, windows: [{ name: 'Weekly', used_percent: 42, limit_reached: false, resets_at: '2027-01-04T09:00:00Z', read_at: '2026-12-31T09:00:00Z' }] })
+  }
+  return call('usage', { account_id: id }, signal)
 }

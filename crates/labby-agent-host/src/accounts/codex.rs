@@ -117,6 +117,24 @@ pub(super) fn remove_left_behind(root: &Path) {
     }
 }
 
+/// `program` for the account whose home is `home`, told nothing else of
+/// Labby's and with nobody to talk to.
+pub(super) fn command(program: &Path, home: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command
+        // Labby's environment can hold secrets, or a key that changes the answer.
+        .env_clear()
+        .envs(crate::provider::inherited_env(std::env::vars()))
+        .env(super::CODEX_HOME_ENV, home)
+        // Codex reads `.codex/config.toml` in its working folder as project
+        // config, so it runs in its own home, not wherever Labby runs.
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
 /// `(ready, message)` for the account whose home is `home`.
 pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
     let login = || CodexLogin::new(program, home.to_path_buf()).command;
@@ -129,19 +147,9 @@ pub(super) async fn status(program: &Path, home: &Path) -> (bool, String) {
             ),
         );
     }
-    let child = tokio::process::Command::new(program)
+    let child = command(program, home)
         .args(["login", "status"])
-        // Labby's environment can hold secrets, or a key that changes the answer.
-        .env_clear()
-        .envs(crate::provider::inherited_env(std::env::vars()))
-        .env(super::CODEX_HOME_ENV, home)
-        // Codex reads `.codex/config.toml` in its working folder as project
-        // config, so it runs in its own home, not wherever Labby runs.
-        .current_dir(home)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
         .status();
     match tokio::time::timeout(STATUS_TIMEOUT, child).await {
         Ok(Ok(status)) if status.success() => (true, "signed in".into()),

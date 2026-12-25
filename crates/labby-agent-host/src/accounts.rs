@@ -17,6 +17,7 @@
 mod codex;
 mod sign_in;
 mod store;
+mod usage;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use crate::{
 
 pub use codex::CodexLogin;
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
+pub use usage::{AccountUsage, UsageWindow};
 
 /// The session config property that carries the account pick.
 pub const ACCOUNT_CONFIG_KEY: &str = "account";
@@ -94,6 +96,7 @@ pub struct Accounts {
     claude_program: PathBuf,
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,
+    claude_reports: usage::ClaudeReports,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -134,6 +137,7 @@ impl Accounts {
             claude_program: PathBuf::from("claude"),
             sealer,
             sign_ins: sign_in::SignIns::default(),
+            claude_reports: usage::ClaudeReports::default(),
         })
     }
 
@@ -237,6 +241,7 @@ impl Accounts {
         let removed = self
             .blocking(move |connection| store::remove(connection, &owner, &id))
             .await?;
+        self.claude_reports.forget(account);
         if removed.provider == ProviderKind::Codex {
             // A sign-in that was just being stored can have made it again.
             let home = codex::home(&self.codex_root, account)?;
@@ -289,6 +294,29 @@ impl Accounts {
         Ok(AccountHealth {
             account_id: account.clone(),
             ready,
+            message,
+        })
+    }
+
+    /// How much of its plan `account` has used. Codex is asked now; for Claude
+    /// this is what its chats last reported.
+    pub async fn usage(&self, owner: &OwnerId, account: &AccountId) -> Result<AccountUsage> {
+        let record = self.owned(owner, account).await?;
+        let (windows, message) = match record.account.provider {
+            ProviderKind::Claude => self.claude_reports.read(account),
+            ProviderKind::Codex => {
+                usage::codex(
+                    &self.codex_program,
+                    &codex::home(&self.codex_root, account)?,
+                )
+                .await
+            }
+            // The store holds no accounts for custom agents.
+            ProviderKind::Custom(_) => (Vec::new(), None),
+        };
+        Ok(AccountUsage {
+            account_id: account.clone(),
+            windows,
             message,
         })
     }
@@ -399,6 +427,10 @@ impl AccountResolver for Accounts {
         provider: ProviderKind,
     ) -> Result<Option<SessionConfigPropertySchema>> {
         self.session_config_property(owner, provider).await
+    }
+
+    fn note_update(&self, account: &AccountId, params: &serde_json::Value) {
+        self.claude_reports.note(account, params);
     }
 
     async fn resolve(

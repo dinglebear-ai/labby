@@ -64,8 +64,8 @@ Each person signs in to their own Claude and Codex accounts, either way needing
   labby auth account remove personal --server https://labby.example
   ```
 
-  `login` signs in again to an account that exists. `default` and `check` take
-  an account's name or id too.
+  `login` signs in again to an account that exists. `default`, `check` and
+  `usage` take an account's name or id too.
 
 Labby runs the agent program's own login on its host and hands out the link it
 shows, which you can open on any device:
@@ -105,9 +105,26 @@ Both use `POST /v1/agent-host`, which takes the usual `{"action", "params"}` bod
 | `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive) |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
+| `agent_host.accounts.usage` | `account_id` | returns `windows`, each with `name`, `used_percent`, `limit_reached`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
 
 `help` and `schema` describe these actions. A token is never returned.
+
+### Plan usage
+
+Settings, Agent accounts, and `labby auth account usage NAME` show how much of
+its plan an account has used and when each limit resets. The provider decides
+which limits there are.
+
+- **Codex** is asked each time, with `account/rateLimits/read` from
+  `codex app-server` in the account's own `CODEX_HOME`. This spends no message.
+- **Claude** cannot be asked: the login Labby stores can run a chat, but not
+  read the plan's usage. Its adapter reports the limits while a chat runs, so
+  Labby shows the last report and when it came. Reports are kept in memory, so
+  a restart of Labby forgets them, and one is dropped when its limit resets or
+  the account is signed in to again.
+
+A limit that is not known is said to be unknown, never shown as unused.
 
 ## Files and limits
 

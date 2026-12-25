@@ -2081,6 +2081,11 @@ impl Core {
         self.disposing.contains(uri)
     }
 
+    /// The account the session at `uri` runs under, once it is stored.
+    pub(super) fn account_of(&self, uri: &str) -> Option<AccountId> {
+        self.sessions.get(uri)?.record.as_ref()?.account.clone()
+    }
+
     /// The session's index row with its title and working directories as the
     /// session state has them now, or `None` when it has no row yet.
     pub(super) fn refreshed_record(&mut self, uri: &str) -> Option<SessionRecord> {
