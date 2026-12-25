@@ -1857,6 +1857,25 @@ async fn an_agent_that_keeps_failing_to_start_is_left_alone_for_a_while() {
     assert_eq!(tried(), 5);
 }
 
+/// Who signs in again after the refusal does not wait for nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_sign_in_lets_the_agent_start_at_once() {
+    let (h, tries) = broken_agent();
+    let tried = || std::fs::read_to_string(&tries).unwrap().lines().count();
+    let home = tempfile::tempdir().unwrap();
+    let env = [("CODEX_HOME", home.path().to_str().unwrap())];
+    for _ in 0..4 {
+        let request = start_request("h1", ProviderKind::Codex, launch("x", &env));
+        h.runtime.start(request).await.unwrap_err();
+    }
+    assert_eq!(tried(), 3);
+    std::fs::write(home.path().join("auth.json"), "{}").unwrap();
+    let request = start_request("h1", ProviderKind::Codex, launch("x", &env));
+    h.runtime.start(request).await.unwrap_err();
+    assert_eq!(tried(), 4);
+}
+
 /// The reason is what the agent wrote last, which only the log had.
 #[cfg(unix)]
 #[tokio::test]

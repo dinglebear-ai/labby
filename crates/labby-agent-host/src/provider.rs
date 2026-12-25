@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -312,6 +312,19 @@ struct Failing {
     /// When it may be tried again.
     until: Instant,
     why: String,
+    /// [`signed_in`] then. A new sign-in can be what it needed.
+    signed_in: Option<SystemTime>,
+}
+
+/// When the account that an agent starts with was last signed in to: Codex reads
+/// its login from a file. Claude's comes with each session, not with the start.
+async fn signed_in(key: &ProcessKey) -> Option<SystemTime> {
+    let (_, home) = key
+        .env
+        .iter()
+        .find(|(name, _)| name == crate::accounts::CODEX_HOME_ENV)?;
+    let login = PathBuf::from(home).join(crate::accounts::LOGIN_FILE);
+    tokio::fs::metadata(login).await.ok()?.modified().ok()
 }
 
 /// How many starts in a row fail before an agent is left alone for a while.
@@ -574,7 +587,9 @@ impl AcpProviderRuntime {
     /// [`Self::spawn`], unless it failed again and again just now: each message
     /// of a person asks for a start.
     async fn try_spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
+        let signed_in = signed_in(key).await;
         if let Some(failing) = lock(&self.failing).get(key)
+            && failing.signed_in == signed_in
             && let left = failing.until.saturating_duration_since(Instant::now())
             && !left.is_zero()
         {
@@ -592,7 +607,10 @@ impl AcpProviderRuntime {
             Ok(_) => drop(all.remove(key)),
             Err(_) if self.stopped.load(Ordering::Acquire) => {}
             Err(error) => {
-                let times = all.get(key).map_or(0, |failing| failing.times) + 1;
+                let before = all
+                    .get(key)
+                    .filter(|failing| failing.signed_in == signed_in);
+                let times = before.map_or(0, |failing| failing.times) + 1;
                 let wait = match times.checked_sub(START_TRIES) {
                     Some(more) => crate::retry_delay(more + 1),
                     None => Duration::ZERO,
@@ -613,6 +631,7 @@ impl AcpProviderRuntime {
                     times,
                     until: Instant::now() + wait,
                     why: error.to_string(),
+                    signed_in,
                 };
                 all.insert(key.clone(), failing);
             }

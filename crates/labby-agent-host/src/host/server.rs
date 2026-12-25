@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use ahp_types::actions::{ChatTruncatedAction, StateAction};
 use ahp_types::commands::{
@@ -38,6 +38,9 @@ pub struct Connection {
     pub inbound: mpsc::Sender<String>,
     /// JSON-RPC messages for the client.
     pub outbound: mpsc::Receiver<String>,
+    /// Why the host ended the connection, if it did for a reason of its own. Set
+    /// before `outbound` closes.
+    pub dropped: Arc<OnceLock<String>>,
 }
 
 /// Opens connections for an owner without naming the host's types.
@@ -412,10 +415,19 @@ where
     /// Open a connection for `owner`. Must be called inside a Tokio runtime.
     pub fn connect(&self, owner: OwnerId) -> Connection {
         let (inbound, inbound_rx) = mpsc::channel(64);
+        let dropped = Arc::<OnceLock<String>>::default();
         let (outbound_tx, outbound) = mpsc::channel(self.inner.limits.outbound_queue);
-        let conn = self.inner.dispatcher.lock().add_conn(owner, outbound_tx);
+        let conn = self
+            .inner
+            .dispatcher
+            .lock()
+            .add_conn(owner, outbound_tx, Arc::clone(&dropped));
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
-        Connection { inbound, outbound }
+        Connection {
+            inbound,
+            outbound,
+            dropped,
+        }
     }
 
     /// A [`Connector`] for this host, for surfaces that should not name its

@@ -530,7 +530,7 @@ impl Dispatcher {
                 let behind = core.behind(terminal);
                 if behind.is_empty() || Instant::now() >= deadline {
                     for conn in behind {
-                        core.drop_slow(conn, "does not take a terminal's output");
+                        core.drop_client(conn, "does not take a terminal's output");
                     }
                     core.commit_internal(
                         uri,

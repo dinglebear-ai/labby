@@ -179,6 +179,7 @@ a message again by itself, because the agent may already have acted on it.
 | An agent exits or hangs | the reply ends with the reason; the next message starts the agent again |
 | The disk is full, or the session database refuses a change | sessions go on; Labby tries again after about 1 second, then waits longer each time, up to a minute. A restart before that loses the change |
 | The session index cannot be read | listing fails with the reason instead of showing no sessions; running sessions go on, and the next request reads it again |
+| A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
 | One session's row is damaged | that session is left out, and the log names it |
 | The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
 

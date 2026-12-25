@@ -11,7 +11,7 @@
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
 //! Codex accounts, and pick defaults), bound to the caller as owner.
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, State};
@@ -254,6 +254,7 @@ async fn pump(socket: WebSocket, connection: Connection) {
     let Connection {
         inbound,
         mut outbound,
+        dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
     let writer = async move {
@@ -261,6 +262,13 @@ async fn pump(socket: WebSocket, connection: Connection) {
             if sink.send(Message::Text(message.into())).await.is_err() {
                 break;
             }
+        }
+        if let Some(why) = dropped.get() {
+            let frame = CloseFrame {
+                code: close_code::AGAIN,
+                reason: why.as_str().into(),
+            };
+            drop(sink.send(Message::Close(Some(frame))).await);
         }
         drop(sink.close().await);
     };
@@ -441,5 +449,40 @@ mod tests {
             ("origin", "https://evil.example"),
         ])));
         assert!(!same_origin(&headers(&[("origin", "https://labby.local")])));
+    }
+
+    /// A client that only sees its socket close cannot tell what to change.
+    #[tokio::test]
+    async fn a_dropped_client_is_told_why() {
+        let router = axum::Router::new().route(
+            "/",
+            get(|upgrade: WebSocketUpgrade| async {
+                upgrade.on_upgrade(|socket| async {
+                    let (inbound, _kept) = tokio::sync::mpsc::channel(1);
+                    let (_, outbound) = tokio::sync::mpsc::channel(1);
+                    let dropped = std::sync::Arc::new(std::sync::OnceLock::new());
+                    dropped.set("this client fell behind".to_owned()).unwrap();
+                    let connection = Connection {
+                        inbound,
+                        outbound,
+                        dropped,
+                    };
+                    pump(socket, connection).await;
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/"))
+            .await
+            .unwrap();
+        let ended = socket.next().await.unwrap().unwrap();
+        server.abort();
+        let tokio_tungstenite::tungstenite::Message::Close(Some(frame)) = ended else {
+            panic!("no reason: {ended:?}");
+        };
+        assert_eq!(u16::from(frame.code), close_code::AGAIN);
+        assert_eq!(frame.reason.as_str(), "this client fell behind");
     }
 }

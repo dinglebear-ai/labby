@@ -276,7 +276,7 @@ async fn catch_up(files: &Files, source: &Source) {
             }
             if Instant::now() >= deadline {
                 for conn in behind {
-                    core.drop_slow(conn, "does not take a changeset's files");
+                    core.drop_client(conn, "does not take a changeset's files");
                 }
                 return;
             }

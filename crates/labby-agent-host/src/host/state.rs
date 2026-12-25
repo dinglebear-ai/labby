@@ -11,6 +11,7 @@
 mod chats;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ahp::reducers::{
@@ -88,6 +89,8 @@ struct ConnEntry {
     /// `None` once the host stopped sending to it; the connection's task
     /// then ends it with the usual cleanup.
     tx: Option<mpsc::Sender<String>>,
+    /// Why the host ended it, for its transport to say.
+    dropped: Arc<OnceLock<String>>,
 }
 
 pub(super) struct SessionEntry {
@@ -375,7 +378,12 @@ impl Core {
 
     // ── Connections ────────────────────────────────────────────────────
 
-    pub(super) fn add_conn(&mut self, owner: OwnerId, tx: mpsc::Sender<String>) -> ConnId {
+    pub(super) fn add_conn(
+        &mut self,
+        owner: OwnerId,
+        tx: mpsc::Sender<String>,
+        dropped: Arc<OnceLock<String>>,
+    ) -> ConnId {
         let id = self.next_conn;
         self.next_conn += 1;
         self.conns.insert(
@@ -385,6 +393,7 @@ impl Core {
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
+                dropped,
             },
         );
         id
@@ -440,8 +449,8 @@ impl Core {
         self.conns.get(&conn).map(|c| c.owner.clone())
     }
 
-    /// End the connection of a client that does not keep up.
-    pub(super) fn drop_slow(&mut self, conn: ConnId, why: &str) {
+    /// End the connection of a client that breaks a limit, telling it why.
+    pub(super) fn drop_client(&mut self, conn: ConnId, why: &str) {
         tracing::warn!(
             surface = "agent_host",
             action = "connection.overflow",
@@ -452,6 +461,14 @@ impl Core {
             why,
             "dropping an AHP client; it can connect again"
         );
+        if let Some(entry) = self.conns.get(&conn) {
+            // The first reason stays.
+            drop(
+                entry
+                    .dropped
+                    .set(format!("this client {why}; connect again")),
+            );
+        }
         self.close(conn);
     }
 
@@ -466,7 +483,7 @@ impl Core {
             return;
         };
         if tx.try_send(message).is_err() {
-            self.drop_slow(conn, "fell too far behind");
+            self.drop_client(conn, "fell too far behind");
         }
     }
 

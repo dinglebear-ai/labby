@@ -15,6 +15,7 @@
 //! there is just one. Team accounts and pools are a later phase.
 
 mod codex;
+pub(crate) use codex::LOGIN_FILE;
 mod sign_in;
 mod store;
 
