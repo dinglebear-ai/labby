@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::counts::{self, Counts};
+use super::counts::{self, Counts, ModelUse};
 use super::row::{MAX_MICROS, Problem, TurnState, UsageRow};
 use crate::{AccountId, OwnerId, ProviderKind};
 
@@ -22,6 +22,11 @@ const AFTER_TURN_MS: i64 = 10 * 60 * 1000;
 const BETWEEN_TURNS_MS: i64 = 60 * 60 * 1000;
 /// Longest id of an agent's message that is kept.
 const MAX_ID: usize = 512;
+/// How far from what its tokens should cost a turn's cost may be when the
+/// chat's total was read from a new agent, and how close is close enough to
+/// take the total as going on.
+const PRICE_SPREAD: f64 = 3.0;
+const PRICE_NOISE: f64 = 1.25;
 /// Chats whose last cost reading is kept in memory.
 const MAX_COSTS: usize = 20_000;
 
@@ -62,6 +67,17 @@ pub(super) struct CostReading {
     pub(super) at_ms: i64,
 }
 
+/// What a session's agent can have counted its total from, as micros. Claude
+/// goes on from the total it saved when it last stopped. One that was killed
+/// saved none, and versions before 2.1.300 or so always start from zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NewAgent {
+    /// Its newest total.
+    micros: i64,
+    /// Likeliest first.
+    bases: Vec<i64>,
+}
+
 /// Turns whose use is lost for good.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Lost {
@@ -92,6 +108,8 @@ struct Segment {
     pool_known: bool,
     /// Part of its cost could not be told from what came before it.
     cost_unknown: bool,
+    /// The cost of a new agent, until the turn's tokens tell what it is of.
+    new_agent: Option<NewAgent>,
     /// The log says already that its use is not known.
     reported_missing: bool,
 }
@@ -110,6 +128,12 @@ pub(super) struct Recorder {
     /// gives at the end of a prompt are then those calls again.
     by_call: HashSet<String>,
     costs: HashMap<String, CostReading>,
+    /// Sessions whose Claude started and gave no cost yet.
+    restarted: HashSet<String>,
+    /// What each session's running Claude counted its total from.
+    bases: HashMap<String, i64>,
+    /// What a token of uncached input costs by model, in micros.
+    prices: HashMap<Option<String>, f64>,
     dirty_rows: HashSet<String>,
     dirty_costs: HashSet<String>,
     lost: Vec<Lost>,
@@ -134,6 +158,11 @@ impl Recorder {
         self.costs.entry(session.to_owned()).or_insert(zero);
         self.dirty_costs.insert(session.to_owned());
         self.trim_costs();
+    }
+
+    /// A session's Claude started, for the first time or again.
+    pub(super) fn restarted(&mut self, session: &str) {
+        self.restarted.insert(session.to_owned());
     }
 
     pub(super) fn started(&mut self, at: &Place<'_>, now: i64) {
@@ -283,17 +312,32 @@ impl Recorder {
             // An agent that crashed says so before it has read its history.
             return;
         }
+        let new_agent = self.restarted.remove(at.session)
+            && at.provider == ProviderKind::Claude
+            && before.is_some_and(|before| before.micros > 0);
         if before.is_some_and(|before| before.micros == micros) {
-            if micros > 0 {
+            if micros > 0 && !new_agent {
                 return;
             }
         } else {
-            let reading = CostReading { micros, at_ms: now };
+            // Always later than the one before, also after the clock was set
+            // back, or the store would keep the older one.
+            let at_ms = before.map_or(now, |before| now.max(before.at_ms.saturating_add(1)));
+            let reading = CostReading { micros, at_ms };
             self.costs.insert(at.session.to_owned(), reading);
             self.dirty_costs.insert(at.session.to_owned());
             self.trim_costs();
         }
         let id = self.segment(at, now);
+        let bases = new_agent.then(|| {
+            let last = before.map(|before| before.micros);
+            // That of the one before, in case it was killed.
+            let earlier = self.bases.get(at.session).copied();
+            let mut bases: Vec<_> = [last, earlier, Some(0)].into_iter().flatten().collect();
+            bases.retain(|base| *base < micros);
+            bases.dedup();
+            bases
+        });
         self.change(&id, now, |segment| match before {
             // Its history cost something too, and how much is not known.
             None => {
@@ -301,6 +345,8 @@ impl Recorder {
                 segment.row.cost_micros = None;
             }
             _ if segment.cost_unknown => {}
+            _ if let Some(bases) = bases => segment.new_agent = Some(NewAgent { micros, bases }),
+            _ if let Some(new_agent) = &mut segment.new_agent => new_agent.micros = micros,
             Some(CostReading { micros: before, .. }) => {
                 // Below the last one, the agent counts from zero again.
                 let spent = if micros < before {
@@ -312,6 +358,72 @@ impl Recorder {
                 segment.row.cost_micros = Some(cost.min(MAX_MICROS));
             }
         });
+    }
+
+    /// Tell a new agent's cost from its turn's tokens, and learn from the other
+    /// turns what tokens cost.
+    fn price(&mut self, id: &str) {
+        let Some(segment) = self.segments.get_mut(id) else {
+            return;
+        };
+        let Some(new_agent) = segment.new_agent.take() else {
+            self.learn_price(id);
+            return;
+        };
+        let row = &mut segment.row;
+        let before = row.cost_micros.unwrap_or(0);
+        let expected = weigh(row).and_then(|(model, weight)| {
+            let price = self.prices.get(&model)?;
+            #[allow(clippy::cast_precision_loss)]
+            Some(price * weight - before as f64)
+        });
+        let spent = |base: &i64| new_agent.micros - base;
+        #[allow(clippy::cast_precision_loss)]
+        let off = |base: &i64| match expected {
+            Some(expected) if expected > 0.0 => (spent(base) as f64 / expected).ln().abs(),
+            _ => f64::INFINITY,
+        };
+        let goes_on = new_agent.bases.first();
+        let base = goes_on
+            .filter(|base| off(base) <= PRICE_NOISE.ln())
+            .or_else(|| {
+                let bases = new_agent.bases.iter();
+                bases.min_by(|a, b| off(a).total_cmp(&off(b)))
+            })
+            .filter(|base| off(base) <= PRICE_SPREAD.ln());
+        let Some(base) = base else {
+            segment.cost_unknown = true;
+            row.cost_micros = None;
+            tracing::info!(
+                surface = "agent_host",
+                session = %row.session,
+                turn = row.turn.as_deref(),
+                "the chat's agent started again and may have lost count of its cost, so this turn's cost shows as unknown; later turns are counted"
+            );
+            return;
+        };
+        let cost = before.saturating_add(spent(base));
+        row.cost_micros = Some(cost.min(MAX_MICROS));
+        self.bases.insert(row.session.clone(), *base);
+    }
+
+    fn learn_price(&mut self, id: &str) {
+        if let Some(segment) = self.segments.get(id)
+            && !segment.cost_unknown
+        {
+            learn(&mut self.prices, &segment.row);
+        }
+    }
+
+    /// Learn what tokens cost from turns of earlier runs, oldest first.
+    pub(super) fn load_prices(&mut self, rows: &[UsageRow]) {
+        let mut prices = HashMap::new();
+        for row in rows {
+            learn(&mut prices, row);
+        }
+        for (model, price) in prices {
+            self.prices.entry(model).or_insert(price);
+        }
     }
 
     // ── Rows ───────────────────────────────────────────────────────────
@@ -370,6 +482,7 @@ impl Recorder {
             pool_known: row.account.is_none(),
             row,
             cost_unknown: false,
+            new_agent: None,
             reported_missing: false,
         };
         self.segments.insert(id.clone(), segment);
@@ -400,6 +513,7 @@ impl Recorder {
                 segment.row.state = TurnState::Ended;
             }
         });
+        self.price(id);
     }
 
     fn missing(&mut self, id: &str, problem: Problem, why: &str, now: i64) {
@@ -452,17 +566,21 @@ impl Recorder {
     /// The last cost of sessions from before this start, for those that have
     /// reported none since.
     pub(super) fn load_costs(&mut self, costs: impl IntoIterator<Item = (String, CostReading)>) {
-        for (session, reading) in costs {
-            self.costs.entry(session).or_insert(reading);
+        for (session, saved) in costs {
+            let reading = self.costs.entry(session.clone()).or_insert(saved);
+            if *reading != saved && reading.at_ms <= saved.at_ms {
+                // Newer all the same: the clock was ahead in the last run.
+                reading.at_ms = saved.at_ms.saturating_add(1);
+                self.dirty_costs.insert(session);
+            }
         }
     }
 
-    /// Rows whose account has not been looked up: its pool, and the Labby that
-    /// lent it.
+    /// Rows whose account has not been looked up, saved or not: its pool, and
+    /// the Labby that lent it.
     pub(super) fn without_pool(&self) -> Vec<(String, OwnerId, AccountId)> {
-        self.dirty_rows
-            .iter()
-            .filter_map(|id| self.segments.get(id))
+        self.segments
+            .values()
             .filter(|segment| !segment.pool_known)
             .filter_map(|segment| {
                 let account = segment.row.account.clone()?;
@@ -474,9 +592,14 @@ impl Recorder {
 
     pub(super) fn set_pool(&mut self, id: &str, pool: Option<String>, home: Option<String>) {
         if let Some(segment) = self.segments.get_mut(id) {
-            segment.row.pool = pool;
-            segment.row.account_home = home;
             segment.pool_known = true;
+            if segment.row.pool != pool || segment.row.account_home != home {
+                segment.row.pool = pool;
+                segment.row.account_home = home;
+                // It can be saved already without.
+                segment.row.rev += 1;
+                self.dirty_rows.insert(id.to_owned());
+            }
         }
     }
 
@@ -607,6 +730,7 @@ impl Recorder {
             .map(|(session, _)| session.clone());
         if let Some(session) = oldest {
             self.costs.remove(&session);
+            self.bases.remove(&session);
         }
     }
 }
@@ -615,6 +739,27 @@ fn segment_turn(segments: &HashMap<String, Segment>, id: &str) -> bool {
     segments
         .get(id)
         .is_some_and(|segment| segment.row.turn.is_some())
+}
+
+/// The model that most of a row's cost is for, and what its tokens weigh.
+fn weigh(row: &UsageRow) -> Option<(Option<String>, f64)> {
+    let weight = |one: &ModelUse| one.counts.weight();
+    let most = row
+        .models
+        .iter()
+        .max_by(|a, b| weight(a).total_cmp(&weight(b)))?;
+    let all: f64 = row.models.iter().map(weight).sum();
+    (all > 0.0).then(|| (most.model.clone(), all))
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn learn(prices: &mut HashMap<Option<String>, f64>, row: &UsageRow) {
+    if row.provider == ProviderKind::Claude.as_str()
+        && let Some(cost) = row.cost_micros.filter(|cost| *cost > 0)
+        && let Some((model, weight)) = weigh(row)
+    {
+        prices.insert(model, cost as f64 / weight);
+    }
 }
 
 fn all_zero(models: &[(Option<String>, Counts)]) -> bool {

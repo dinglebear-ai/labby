@@ -255,6 +255,8 @@ fn save_rows(tx: &Transaction<'_>, rows: &[UsageRow]) -> Result<usize> {
                      ?17, ?18, ?19)
                  ON CONFLICT (machine, id) DO UPDATE SET rev = excluded.rev, seq = excluded.seq,
                      pool = excluded.pool, updated_ms = excluded.updated_ms,
+                     account_home = CASE WHEN excluded.account IS usage_turns.account
+                         THEN excluded.account_home ELSE usage_turns.account_home END,
                      state = excluded.state, problem = excluded.problem,
                      cost_micros = excluded.cost_micros, message = excluded.message
                  WHERE excluded.rev > usage_turns.rev AND excluded.owner = usage_turns.owner",
@@ -364,6 +366,21 @@ pub(super) fn of_session(
     ))?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut rows = query.query(params![session, machine, owner.as_str(), limit])?;
+    let mut found = Vec::new();
+    collect(&mut rows, |row| found.push(row), |_| Ok(()))?;
+    Ok(found)
+}
+
+/// The newest of Claude's turns whose cost is known, oldest first.
+pub(super) fn priced(connection: &Connection) -> Result<Vec<UsageRow>> {
+    let mut query = connection.prepare(&format!(
+        "SELECT {COLUMNS} FROM
+             (SELECT * FROM usage_turns WHERE provider = 'claude' AND cost_micros > 0
+              ORDER BY seq DESC LIMIT 200) AS t
+         JOIN usage_models AS m ON m.machine = t.machine AND m.id = t.id
+         ORDER BY t.seq, m.model"
+    ))?;
+    let mut rows = query.query([])?;
     let mut found = Vec::new();
     collect(&mut rows, |row| found.push(row), |_| Ok(()))?;
     Ok(found)

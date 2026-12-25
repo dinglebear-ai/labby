@@ -58,6 +58,8 @@ const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// Asking for an account's pool must not hold up saving.
 const POOL_TIMEOUT: Duration = Duration::from_secs(2);
+/// How far another Labby's clock may be ahead before the log says so.
+const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 /// Largest file of rows set aside that is read back.
 const MAX_ASIDE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -75,8 +77,9 @@ struct Inner {
     recorder: Mutex<Recorder>,
     changed: Arc<Notify>,
     /// Held while saving, so two saves never cross.
-    saving: tokio::sync::Mutex<Saver>,
+    saving: Arc<tokio::sync::Mutex<Saver>>,
     health: Mutex<Health>,
+    lookups: Mutex<Lookups>,
 }
 
 impl Drop for Inner {
@@ -96,6 +99,16 @@ struct Saver {
     left_behind: Batch,
     /// Each session's last cost from earlier runs, for the recorder.
     costs: BTreeMap<String, recorder::CostReading>,
+    /// Turns of earlier runs whose tokens and cost are known, for the recorder.
+    priced: Vec<UsageRow>,
+}
+
+/// How looking up the pools of accounts goes.
+#[derive(Default)]
+struct Lookups {
+    failures: u32,
+    /// The next try is on its way.
+    is_due: bool,
 }
 
 #[derive(Default)]
@@ -148,8 +161,9 @@ impl Usage {
                 accounts,
                 recorder: Mutex::new(Recorder::new(machine.to_owned())),
                 changed: Arc::default(),
-                saving: tokio::sync::Mutex::default(),
+                saving: Arc::default(),
                 health: Mutex::default(),
+                lookups: Mutex::default(),
             }),
         };
         let left_behind = usage.read_aside().await;
@@ -218,6 +232,12 @@ impl Usage {
         self.record(|recorder, now| recorder.fresh(session, now));
     }
 
+    /// A session's Claude started, for the first time or again, so its next
+    /// cost may count from another total.
+    pub(crate) fn restarted(&self, session: &str) {
+        self.record(|recorder, _| recorder.restarted(session));
+    }
+
     /// A turn started or goes on.
     pub(crate) fn started(&self, at: &Place<'_>) {
         self.record(|recorder, now| recorder.started(at, now));
@@ -261,7 +281,16 @@ impl Usage {
         self.save().await;
     }
 
+    /// Save what waits. It goes on when the caller gives up, so that the open
+    /// store and what the last run left are never lost halfway.
     async fn save(&self) {
+        let usage = self.clone();
+        if let Err(error) = tokio::spawn(async move { usage.save_all().await }).await {
+            tracing::error!(surface = "agent_host", %error, "the task that saves token use failed");
+        }
+    }
+
+    async fn save_all(&self) {
         let mut saver = self.inner.saving.lock().await;
         self.find_pools().await;
         let (batch, live) = {
@@ -300,10 +329,21 @@ impl Usage {
                 Err(std::io::Error::other(format!("the saving task failed: {error}")).into())
             }
         };
-        lock(&self.inner.recorder).load_costs(std::mem::take(&mut saver.costs));
+        {
+            let mut recorder = lock(&self.inner.recorder);
+            recorder.load_costs(std::mem::take(&mut saver.costs));
+            recorder.load_prices(&std::mem::take(&mut saver.priced));
+        }
         match outcome {
             Ok(()) => {
-                lock(&self.inner.recorder).saved(&batch);
+                let waits = {
+                    let mut recorder = lock(&self.inner.recorder);
+                    recorder.saved(&batch);
+                    !recorder.batch_is_empty()
+                };
+                if waits {
+                    self.inner.changed.notify_one();
+                }
                 self.worked(batch.rows.len()).await;
             }
             Err(error) => {
@@ -372,35 +412,66 @@ impl Usage {
         }
     }
 
-    /// Note each waiting row's pool, as it is now, and whose the account is.
+    /// Note the pool of each row that has none noted, as it is now, and whose
+    /// the account is. After a failure all that are still in memory are looked
+    /// up again.
     async fn find_pools(&self) {
         let rows = lock(&self.inner.recorder).without_pool();
+        if rows.is_empty() {
+            return;
+        }
+        let failed = self.look_up_pools(rows).await.err();
+        let mut lookups = lock(&self.inner.lookups);
+        let Some(why) = failed else {
+            if std::mem::take(&mut lookups.failures) > 0 {
+                tracing::info!(
+                    surface = "agent_host",
+                    "the pools and accounts of a person can be read again, and the token use that waited names its pool and lender"
+                );
+            }
+            return;
+        };
+        lookups.failures = lookups.failures.saturating_add(1);
+        if lookups.failures == 1 {
+            tracing::warn!(
+                surface = "agent_host",
+                reason = %why,
+                "the pools or accounts of a person could not be read, so their newest token use names no pool or lender for now; it is looked up again"
+            );
+        }
+        if std::mem::replace(&mut lookups.is_due, true) {
+            return;
+        }
+        let pause = pause_after(lookups.failures, uuid::Uuid::new_v4());
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            tokio::time::sleep(pause).await;
+            if let Some(inner) = inner.upgrade() {
+                lock(&inner.lookups).is_due = false;
+                inner.changed.notify_one();
+            }
+        });
+    }
+
+    async fn look_up_pools(
+        &self,
+        rows: Vec<(String, OwnerId, AccountId)>,
+    ) -> std::result::Result<(), String> {
         let mut pools: HashMap<OwnerId, HashMap<AccountId, AccountId>> = HashMap::new();
         let mut homes: HashMap<AccountId, Option<String>> = HashMap::new();
         let Some(accounts) = &self.inner.accounts else {
-            return;
+            return Ok(());
         };
         for (id, owner, account) in rows {
             if !homes.contains_key(&account) {
-                let found = tokio::time::timeout(POOL_TIMEOUT, accounts.home_of(&account)).await;
-                let Ok(Ok(home)) = found else {
-                    tracing::warn!(
-                        surface = "agent_host",
-                        "it could not be read whose account the newest token use is of; it is looked up again"
-                    );
-                    return;
-                };
+                let home = home_of(accounts, &account).await?;
                 homes.insert(account.clone(), home);
             }
             if !pools.contains_key(&owner) {
                 let found = tokio::time::timeout(POOL_TIMEOUT, accounts.pools(&owner)).await;
-                let Ok(Ok(found)) = found else {
-                    tracing::warn!(
-                        surface = "agent_host",
-                        "the pools of a person could not be read, so their newest token use names no pool for now"
-                    );
-                    return;
-                };
+                let found = found
+                    .map_err(|_| "it took too long".to_owned())?
+                    .map_err(|error| error.to_string())?;
                 let members = found.into_iter().flat_map(|pool| {
                     let id = pool.id;
                     pool.accounts.into_iter().map(move |one| (one, id.clone()))
@@ -412,6 +483,7 @@ impl Usage {
             let home = homes.get(&account).cloned().flatten();
             lock(&self.inner.recorder).set_pool(&id, pool, home);
         }
+        Ok(())
     }
 
     // ── The file for what could not be saved ───────────────────────────
@@ -571,7 +643,28 @@ impl Usage {
         let cursor = self
             .with_store(move |connection| store::copied_until(connection, &key.0, &key.1))
             .await?;
-        self.rows_since(owner, cursor, limit).await
+        let mut batch = self.rows_since(owner, cursor, limit).await?;
+        // When the lookup failed as a turn was recorded, it is not known yet
+        // that its account is borrowed.
+        let mut homes: HashMap<AccountId, Option<String>> = HashMap::new();
+        for row in &mut batch.rows {
+            let (Some(accounts), Some(account), None) =
+                (&self.inner.accounts, &row.account, &row.account_home)
+            else {
+                continue;
+            };
+            let account = AccountId::new(account.clone());
+            if !homes.contains_key(&account) {
+                let home = home_of(accounts, &account).await.map_err(|why| {
+                    AgentHostError::Unavailable(format!(
+                        "it could not be read whose account a turn ran on: {why}"
+                    ))
+                })?;
+                homes.insert(account.clone(), home);
+            }
+            row.account_home = homes.get(&account).cloned().flatten();
+        }
+        Ok(batch)
     }
 
     /// Note that `to` has `owner`'s rows up to `cursor`. It lasts: what was
@@ -591,7 +684,7 @@ impl Usage {
         from: &str,
         owner: &OwnerId,
         lent: &HashSet<AccountId>,
-        rows: Vec<UsageRow>,
+        mut rows: Vec<UsageRow>,
     ) -> Result<usize> {
         let refuse = |why: String| Err(AgentHostError::InvalidRequest(why));
         if from == self.inner.machine {
@@ -600,9 +693,8 @@ impl Usage {
         if rows.len() > MAX_COPIED {
             return refuse(format!("send at most {MAX_COPIED} usage rows at a time"));
         }
-        let now = now_ms();
         for row in &rows {
-            row.check(now)?;
+            row.check()?;
             if row.machine != from || row.owner != owner.as_str() {
                 return refuse(
                     "a usage row names another machine or person than the one who sent it, so none of these rows were saved".into(),
@@ -618,30 +710,52 @@ impl Usage {
                 );
             }
         }
+        let now = now_ms();
+        let ahead = rows.iter_mut().map(|row| row.not_after(now)).max();
+        if let Some(ahead) = ahead.filter(|ahead| *ahead > CLOCK_SKEW_MS) {
+            tracing::warn!(
+                surface = "agent_host",
+                machine = from,
+                ahead_minutes = ahead / 60_000,
+                "a linked Labby sent token use from the future, so it counts as used now; check both machines' clocks"
+            );
+        }
         self.with_store(move |connection| store::save_copies(connection, &rows))
             .await
     }
 
+    /// Run `work` on the open store, which stays open when the caller gives up.
     async fn with_store<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let mut saver = self.inner.saving.lock().await;
-        let Some(mut connection) = saver.connection.take() else {
+        let mut saver = Arc::clone(&self.inner.saving).lock_owned().await;
+        if saver.connection.is_none() {
             let message = lock(&self.inner.health).message.clone();
             return Err(AgentHostError::Unavailable(message.unwrap_or_else(|| {
                 "Token use is not being saved yet. Try again in a moment".to_owned()
             })));
-        };
-        let (connection, outcome) = tokio::task::spawn_blocking(move || {
-            let outcome = work(&mut connection);
-            (connection, outcome)
+        }
+        tokio::task::spawn_blocking(move || match &mut saver.connection {
+            Some(connection) => work(connection),
+            None => Err(AgentHostError::Unavailable(
+                "Token use is not being saved yet. Try again in a moment".to_owned(),
+            )),
         })
         .await
-        .map_err(|error| std::io::Error::other(format!("the usage task failed: {error}")))?;
-        saver.connection = Some(connection);
-        outcome
+        .map_err(|error| std::io::Error::other(format!("the usage task failed: {error}")))?
     }
+}
+
+/// The Labby that lent `account` to this one, if one did.
+async fn home_of(
+    accounts: &Accounts,
+    account: &AccountId,
+) -> std::result::Result<Option<String>, String> {
+    tokio::time::timeout(POOL_TIMEOUT, accounts.home_of(account))
+        .await
+        .map_err(|_| "it took too long".to_owned())?
+        .map_err(|error| error.to_string())
 }
 
 /// The pause after `failures` failed saves: twice the last one, and a little
@@ -667,6 +781,7 @@ fn write(
     };
     if !saver.begun {
         saver.costs = store::begin(connection, machine, &saver.left_behind, live)?;
+        saver.priced = store::priced(connection)?;
         if !saver.left_behind.is_empty() {
             tracing::info!(
                 surface = "agent_host",

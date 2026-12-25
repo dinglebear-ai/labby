@@ -69,6 +69,16 @@ impl Counts {
         self.all().into_iter().fold(None, sum)
     }
 
+    /// The tokens as uncached input would cost the same. Anthropic prices its
+    /// models alike against their input: a tenth to read the cache, a quarter
+    /// more to write it, five times as much for output.
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn weight(self) -> f64 {
+        let [input, cache_read, cache_write, output] =
+            self.all().map(|count| count.unwrap_or(0) as f64);
+        input + cache_read * 0.1 + cache_write * 1.25 + output * 5.0
+    }
+
     pub(crate) fn add(&mut self, other: Self) {
         self.input = sum(self.input, other.input);
         self.cache_read = sum(self.cache_read, other.cache_read);

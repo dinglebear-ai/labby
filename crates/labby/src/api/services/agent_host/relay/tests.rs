@@ -938,3 +938,32 @@ async fn a_machine_removed_while_it_opens_a_host_is_cut_off() {
     }
     assert!(!heard.contains(&"rm -rf".to_owned()), "{heard:?}");
 }
+
+/// A turn ran while the machine's clock was two days ahead. The clock is right
+/// again; the turn's time stays as it was written.
+#[tokio::test]
+async fn a_turn_from_a_wrong_clock_does_not_hold_up_the_others() {
+    let (folder, main, _server, laptop, work) = two().await;
+    let home = Some("installation-main");
+    // Nothing is copied until all three are there.
+    main.records.store(false, Ordering::Relaxed);
+    laptop.used(&folder, "ahead", (work.as_str(), home)).await;
+    let file = folder.path().join("usage-laptop/usage.sqlite3");
+    let days = 2 * 24 * 60 * 60 * 1000_i64;
+    let changed = rusqlite::Connection::open(file).unwrap().execute(
+        "UPDATE usage_turns SET started_ms = started_ms + ?1, updated_ms = updated_ms + ?1",
+        [days],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    laptop.used(&folder, "b", (work.as_str(), home)).await;
+    laptop.used(&folder, "c", (work.as_str(), home)).await;
+    main.records.store(true, Ordering::Relaxed);
+    laptop.ask("relay.retry", json!({})).await;
+    main.counts(3, Dimension::Machine).await;
+    let status = laptop
+        .until("copied", |status| {
+            !status["joined"]["usage"]["copied_at"].is_null()
+        })
+        .await;
+    assert_eq!(status["joined"]["usage"]["problem"], Value::Null);
+}

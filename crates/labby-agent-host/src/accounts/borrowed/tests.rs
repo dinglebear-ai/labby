@@ -379,3 +379,75 @@ async fn an_ended_link_withdraws_all_unless_the_machine_joined_again() {
     accounts.forget_joined(&jake).await.unwrap();
     assert!(accounts.joined().await.unwrap().is_empty());
 }
+
+/// A machine that only borrows sends the use of accounts it knows are lent.
+#[tokio::test]
+async fn use_recorded_while_the_accounts_cannot_be_read_still_names_their_lender() {
+    use crate::usage::{Ending, Place, Usage};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("accounts.sqlite3");
+    let sealer = Arc::new(super::super::tests::TestSealer);
+    let accounts = Accounts::open(&file, dir.path().join("codex"), sealer).unwrap();
+    accounts.save_joined(&link("made-up-key")).await.unwrap();
+    let (work, jake) = (id(), owner("jake"));
+    mirror(&accounts, &[account(&work, CLAUDE, "work")], &[]).await;
+    let accounts = Arc::new(accounts);
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        Connection::open(&file)
+            .unwrap()
+            .execute_batch(&sql)
+            .unwrap();
+    };
+    let start = || Usage::start(dir.path(), "laptop", Some(accounts.clone()));
+    let turn = |usage: &Usage, turn: &str| {
+        let at = Place {
+            owner: &jake,
+            provider: CLAUDE,
+            account: Some(&work),
+            session: "s1",
+            chat: "ahp-chat:/s1",
+            subagent: false,
+            turn: Some(turn),
+            model: None,
+        };
+        usage.started(&at);
+        let used = serde_json::json!({"usage": {"inputTokens": 1, "outputTokens": 1}});
+        usage.answered(&at, &used, false);
+        usage.ended(&at, Ending::Complete);
+    };
+    let lenders = |rows: &[crate::usage::UsageRow]| {
+        let homes = rows.iter().map(|row| row.account_home.clone());
+        homes.collect::<Vec<_>>()
+    };
+    let hub = || Some(HUB.to_owned());
+
+    rename("accounts", "away");
+    let usage = start().await;
+    turn(&usage, "t1");
+    usage.flush().await;
+    // Not sent as a turn of the machine's own, which it would keep to itself.
+    let error = usage.not_copied(HUB, &jake, 9).await.unwrap_err();
+    assert_eq!(error.kind(), "service_unavailable");
+    rename("away", "accounts");
+    let unsent = usage.not_copied(HUB, &jake, 9).await.unwrap();
+    assert_eq!(lenders(&unsent.rows), [hub()]);
+    // The turn does not change again, and its row learns it all the same.
+    for tries in 0.. {
+        let saved = usage.rows_since(&jake, 0, 9).await.unwrap().rows;
+        if lenders(&saved) == [hub()] {
+            break;
+        }
+        assert!(tries < 400, "it was not looked up again");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    // Labby stops before the next look.
+    rename("accounts", "away");
+    turn(&usage, "t2");
+    usage.flush().await;
+    drop(usage);
+    rename("away", "accounts");
+    let unsent = start().await.not_copied(HUB, &jake, 9).await.unwrap();
+    assert_eq!(lenders(&unsent.rows), [hub(), hub()]);
+}
