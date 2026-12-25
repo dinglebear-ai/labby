@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "labby-model"
-version = "2.11.0"
+version = "3.0.0-dev.2"
 dependencies = [
  "serde",
  "serde_json",
