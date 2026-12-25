@@ -280,17 +280,19 @@ service is changed.
 
 For loopback development, `labby serve` can bootstrap a missing bearer token for
 you. If `LABBY_MCP_HTTP_TOKEN` is absent and `LABBY_AUTH_MODE` is not `oauth`, it
-generates a token, writes a minimal `~/.labby/.env`, reloads it into the running
+generates a token, saves it in `~/.labby/.env`, uses it in the running
 process, prints configuration guidance, and continues. The token itself is stored in
 `~/.labby/.env` rather than printed.
 
-Bootstrap writes these required `setup` keys if no env exists yet:
+Bootstrap writes these keys, also when the file already exists without a token:
 
 - `LABBY_MCP_HTTP_TOKEN` (generated random 64-character hex token)
-- `LABBY_MCP_TRANSPORT=http`
-- `LABBY_MCP_HTTP_HOST=127.0.0.1`
-- `LABBY_MCP_HTTP_PORT=8765`
 - `LABBY_AUTH_MODE=bearer`
+
+Every other setting in the file stays as it is. The listener comes from
+`config.toml`, or defaults to HTTP on `127.0.0.1:8765`. When the file connects this
+computer to another Labby server (`LABBY_SERVER_URL`), or the token cannot be saved,
+`labby serve` stops with an instruction instead of running without authentication.
 
 It also enforces secure file creation via Labby's `env_merge` path (`0600` perms on
 Unix). This is a minimal loopback bootstrap, not the guided onboarding flow.

@@ -3,7 +3,7 @@
 //! These tests drive the real binary because the binding depends on where a
 //! value came from: the caller's environment or the `.env` loaded at startup.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -320,4 +320,31 @@ fn serve_refuses_to_save_a_token_beside_another_servers_address() {
 
 fn listens(port: &str) -> bool {
     std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok()
+}
+
+#[tokio::test]
+async fn first_run_keeps_the_listener_that_config_toml_selects() {
+    let home = Home::with_env("");
+    std::fs::remove_file(home.env_path()).unwrap();
+    let port = unused_port();
+    write_config(
+        &home.root,
+        &format!("[mcp]\ntransport = \"http\"\nhost = \"127.0.0.1\"\nport = {port}\n"),
+    );
+    drop(serve(&home, &["serve"], port).await);
+    let token = home.saved(TOKEN).expect("generated token");
+    for key in [
+        "LABBY_MCP_TRANSPORT",
+        "LABBY_MCP_HTTP_HOST",
+        "LABBY_MCP_HTTP_PORT",
+    ] {
+        assert_eq!(home.saved(key), None, "{key}");
+    }
+    let _serving = serve(&home, &["serve"], port).await;
+    assert_eq!(initialize_status(port, None).await, 401);
+    assert_eq!(initialize_status(port, Some(&token)).await, 200);
+}
+
+fn write_config(root: &Path, body: &str) {
+    std::fs::write(root.join("config.toml"), body).unwrap();
 }

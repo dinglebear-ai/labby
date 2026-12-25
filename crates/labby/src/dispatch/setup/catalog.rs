@@ -296,7 +296,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "bootstrap",
-        description: "Create ~/.labby/.env with a generated token + loopback defaults when absent (first-run)",
+        description: "Create ~/.labby/.env with a generated bearer token when absent (first-run)",
         destructive: true,
         requires_admin: true,
         returns: "BootstrapOutcome",
