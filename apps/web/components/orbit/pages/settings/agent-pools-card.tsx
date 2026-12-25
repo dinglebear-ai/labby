@@ -138,7 +138,7 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
             <>
               {pool.accounts.length ? (
                 <Select value={pool.active ?? ''} disabled={busy} onValueChange={(active) => void run(() => updateAgentPool(pool.id, { active }))}>
-                  <SelectTrigger aria-label={`Active account of ${named(pool)}`} className="w-[180px]" style={SETTINGS_CONTROL_STYLE}><SelectValue>{pool.active ? nameOf(pool.active) : 'Pick one'}</SelectValue></SelectTrigger>
+                  <SelectTrigger aria-label={`Active account of ${named(pool)}`} className="w-[180px]" style={SETTINGS_CONTROL_STYLE}><SelectValue placeholder="Pick one">{pool.active ? nameOf(pool.active) : null}</SelectValue></SelectTrigger>
                   <SelectContent>
                     {pool.accounts.map((id) => <SelectItem key={id} value={id}>{nameOf(id)}</SelectItem>)}
                   </SelectContent>
