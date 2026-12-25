@@ -334,6 +334,16 @@ async fn sqlite_store_opens_through_a_link_to_a_new_database() {
     assert!(path.is_symlink() && target.exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_names_the_database_it_cannot_create() {
+    let path = temp_db_path();
+    std::os::unix::fs::symlink(path.with_file_name("missing").join("auth.db"), &path).unwrap();
+    let err = SqliteStore::open(path.clone()).await.unwrap_err();
+    let expected = format!("create `{}`", path.display());
+    assert!(err.to_string().contains(&expected), "{err}");
+}
+
 #[tokio::test]
 async fn sqlite_store_rejects_expired_authorization_code() {
     let store = temp_store().await;
