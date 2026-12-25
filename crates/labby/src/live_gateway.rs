@@ -849,7 +849,7 @@ fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool, source: &
                 "Could not use the Labby at {server}: {}{suppression}.",
                 failure.message
             ),
-            "Check the address, and that Labby runs there and can be reached from this computer. Then run this again.",
+            "Check the address, and that Labby runs there and can be reached from this computer. If it is not running, start it there with `labby serve`. Then run this again.",
         )
     };
     crate::oauth::cli_session::failure::with_next(failure.kind, action, message, next.to_owned())
@@ -2407,6 +2407,41 @@ pub(crate) mod tests {
             "{error}"
         );
         assert!(!error.contains("Health"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_says_nothing_was_sent_and_how_to_start_labby() {
+        // Free again once dropped, so nothing listens there.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        for source in [ExplicitSource::Operator, ExplicitSource::Plugin] {
+            let target = TargetSet::Explicit {
+                base_url: normalize_base_url(&url).unwrap(),
+                source,
+            };
+            let token = Some("probe-token-value".to_string());
+            let error = match detect_targets(target, token, DISCOVERY_TIMEOUT, "test").await {
+                Err(error) => error,
+                Ok(_) => panic!("nothing listens there"),
+            };
+            let envelope = error.to_agent_value();
+            assert_eq!(envelope["kind"], "service_unavailable");
+            assert_eq!(envelope["side_effects"], "none_expected");
+            assert_eq!(envelope["recovery"]["action"], "retry_later");
+            let shown = crate::cli::diagnostics::render_failure(
+                &json!({"command": "gateway status", "error": envelope}),
+            );
+            for expected in [
+                url.as_str(),
+                "refused",
+                "No operation side effects are expected",
+                "`labby serve`",
+            ] {
+                assert!(shown.contains(expected), "{expected} in {shown}");
+            }
+            assert!(!shown.contains("probe-token-value"), "{shown}");
+        }
     }
 
     #[tokio::test]
