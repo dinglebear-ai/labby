@@ -24,6 +24,8 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   const session = useBrowserSession()
   const [token, setToken] = useState('')
   const [bearerError, setBearerError] = useState<string>()
+  // Only a submitted token makes the field invalid; a refused setup link does not.
+  const [tokenRefused, setTokenRefused] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   useEffect(() => {
     const fragment = new URLSearchParams(window.location.hash.slice(1))
@@ -53,6 +55,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
     event.preventDefault()
     if (submitting) return
     setBearerError(undefined)
+    setTokenRefused(false)
     setSubmitting(true)
     try {
       const next = await exchangeBearerBrowserSession(token)
@@ -61,6 +64,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
       }
     } catch (error) {
       setBearerError(error instanceof Error ? error.message : 'Labby rejected that bearer token.')
+      setTokenRefused(true)
     } finally {
       // The setup token is a long-lived operator credential; whether the
       // exchange succeeded or was refused, it must not linger in the form.
@@ -84,7 +88,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         <p className="mt-2 text-sm leading-[1.5] text-aurora-text-muted">{introCopy}</p>
 
         {errorMessage ? (
-          <div className="mt-4 rounded-aurora-2 border border-aurora-warn/30 bg-aurora-warn/10 px-3 py-2.5 text-sm text-aurora-warn">
+          <div role="alert" className="mt-4 rounded-aurora-2 border border-aurora-warn/30 bg-aurora-warn/10 px-3 py-2.5 text-sm text-aurora-warn">
             <p>{errorMessage}</p>
             {requestId ? <p className="mt-1.5 text-xs text-aurora-warn/80">Request ID: {requestId}</p> : null}
           </div>
@@ -103,9 +107,11 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
               value={token}
               onChange={(event) => setToken(event.currentTarget.value)}
               placeholder="Paste bearer token"
+              aria-invalid={tokenRefused || undefined}
+              aria-describedby={bearerError ? 'labby-bearer-error' : undefined}
               className="mt-2 h-11 w-full rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 font-mono text-sm text-aurora-text-primary outline-none transition focus:border-aurora-accent focus:ring-2 focus:ring-aurora-accent/20"
             />
-            {bearerError ? <p className="mt-2 text-xs text-aurora-warn">{bearerError}</p> : null}
+            {bearerError ? <p id="labby-bearer-error" role="alert" className="mt-2 text-xs text-aurora-warn">{bearerError}</p> : null}
             <Button className="mt-3 w-full" size="lg" disabled={submitting || token.trim().length === 0} type="submit">
               {submitting ? 'Signing in…' : 'Continue'}
             </Button>
