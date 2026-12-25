@@ -67,7 +67,7 @@ cannot take the name of an existing upstream.
 | --- | --- |
 | `install VERSION CHANNEL` | installs that release with this Labby's own `install.sh`, the ACP adapters and a per-user service with the agent host on, on a free loopback port. Safe to repeat |
 | `token LABBY_HOME PORT` | prints the token of the Labby there, if this user's own program listens on that port. Another user of the machine could take the port while Labby is down |
-| `remove` | stops and removes only what `install` made. Chats, accounts and other Labbys stay |
+| `remove` | stops and removes only what `install` made. Chats, accounts and other Labbys stay. First the machine is asked for its installation ID: while another device here is the same machine, only the record goes, and when the machine does not answer, its Labby stays and the device fails |
 
 Standard output has only these lines; everything else goes to standard error:
 
