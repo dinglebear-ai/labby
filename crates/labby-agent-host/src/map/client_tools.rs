@@ -25,7 +25,7 @@ pub(super) fn lent(dispatcher: &Dispatcher, session: &SessionId, name: &str) -> 
 }
 
 /// A call in the chat's running turn, or in one that has ended.
-fn call_in<'a>(chat: &'a ChatState, id: &str) -> Option<&'a ToolCallState> {
+pub(super) fn call_in<'a>(chat: &'a ChatState, id: &str) -> Option<&'a ToolCallState> {
     let active = chat.active_turn.iter().map(|turn| &turn.response_parts);
     let ended = chat.turns.iter().rev().map(|turn| &turn.response_parts);
     active.chain(ended).flatten().find_map(|part| match part {
@@ -70,7 +70,8 @@ impl AcpMapper {
         if !stopped {
             self.open_for_request(dispatcher, session, child);
         }
-        let input = asked.get("arguments").map(Value::to_string);
+        let input = asked.get("arguments").filter(|input| !input.is_null());
+        let input = input.map(Value::to_string);
         let id = text(params, "toolCallId");
         let started = self.with(session, |live| {
             let lane = live.lane(child).filter(|_| !stopped);

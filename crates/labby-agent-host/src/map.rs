@@ -44,7 +44,7 @@ use std::time::Duration;
 use ahp::reducers::apply_action_to_chat;
 use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
-use ahp_types::state::{ChatState, PendingMessageKind, ResponsePart};
+use ahp_types::state::{ChatState, PendingMessageKind, ResponsePart, ToolCallState};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -2774,8 +2774,18 @@ impl AcpMapper {
     ) {
         let child = self.child_at(context.session, chat);
         let child = child.as_deref();
+        // The chat has the answer already, so an open question is a newer one,
+        // which this does not answer.
+        let asks_again = context.dispatcher.look_at(chat, |chat| {
+            let call = client_tools::call_in(chat, tool_call_id)?;
+            matches!(call, ToolCallState::PendingConfirmation(_)).then_some(())
+        });
         let parked = self.with(context.session, |live| {
             let lane = live.lane(child)?;
+            if asks_again.is_some() {
+                lane.mapper().answered_too_late(tool_call_id);
+                return None;
+            }
             if lane
                 .parked
                 .get(tool_call_id)

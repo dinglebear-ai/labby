@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use ahp_types::state::{ActiveTurn, ResponsePart};
 use serde_json::{Map, Value, json};
 
+use crate::client_tools;
 use crate::provider::MARK;
 
 /// Longest tool output kept in a result, in characters.
@@ -124,6 +125,10 @@ struct Call {
     input: Option<String>,
     readied: bool,
     asked: bool,
+    /// The person was asked about it, whatever came of that.
+    put: bool,
+    /// Its client can have run it with an input from before a newer question.
+    ran_before: bool,
     /// The host answered its question, as a client had asked for.
     by_setting: bool,
     finished: bool,
@@ -142,6 +147,12 @@ impl Call {
         self.name = lent.name;
         self.display_name = lent.title;
         self.unnamed = false;
+    }
+
+    /// A client's tool runs with the input that the person or the client was
+    /// shown, so what the agent reports later is not the call's input.
+    fn input_is_fixed(&self) -> bool {
+        self.client.is_some() && (self.put || self.readied || self.called)
     }
 }
 
@@ -978,6 +989,15 @@ impl ChatMapper {
         self.flush_steer(now_ms())
     }
 
+    /// An approval came for a question that a newer one has replaced. A client
+    /// that saw it runs its tool with the older question's input.
+    pub(super) fn answered_too_late(&mut self, tool_call_id: &str) {
+        let turn = self.turn.as_mut();
+        if let Some(call) = turn.and_then(|turn| turn.calls.get_mut(tool_call_id)) {
+            call.ran_before = true;
+        }
+    }
+
     /// A client's tool that was asked about in this turn and that the agent has
     /// not called: a chat still takes an answer when the agent took its question
     /// back.
@@ -1052,9 +1072,14 @@ impl ChatMapper {
                 let open = calls.filter(|call| is_for(call) && !call.called && !call.finished);
                 // The one with this input, if the agent reported more.
                 open.min_by_key(|call| {
-                    let other = has_input(call, input.as_deref()).map(|same| !same);
-                    // One whose input the agent did not tell can be the one.
-                    let fit = other.map_or(1, |other| if other { 2 } else { 0 });
+                    let fit = if has_input(call, input.as_deref()) {
+                        0
+                    } else if call.input.is_none() && !call.input_is_fixed() {
+                        // The agent has yet to tell its input.
+                        1
+                    } else {
+                        2
+                    };
                     (fit, waits(call), call.started_at)
                 })
             }
@@ -1069,7 +1094,7 @@ impl ChatMapper {
         // The person's answer, and what the client runs, is for that input.
         if own
             && reported.is_some_and(|call| {
-                call.readied && has_input(call, input.as_deref()) == Some(false)
+                call.input_is_fixed() && (call.ran_before || !has_input(call, input.as_deref()))
             })
         {
             return Err("the person was asked about this tool with another input");
@@ -1145,11 +1170,14 @@ impl ChatMapper {
             call.started_at = Some(now_ms());
             actions.push(tool_start(&turn_id, call));
         }
-        // The request's arguments are the ones the client approves.
-        if let Some(raw) = tool_call.get("rawInput") {
-            call.input = Some(raw.to_string());
+        // The request's arguments are the ones the client approves. Those of a
+        // client's tool that can run already stay, and are the ones shown.
+        let runs = call.client.is_some() && (call.readied || call.called);
+        if !runs && let Some(input) = told_input(call, tool_call) {
+            call.input = Some(input);
         }
         call.asked = true;
+        call.put = true;
         call.by_setting = false;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
@@ -1547,13 +1575,8 @@ impl ChatMapper {
         if !known {
             actions.push(tool_start(&turn_id, call));
         }
-        let arrived = update.get("rawInput").map(Value::to_string);
-        // What was approved for a client's tool is what the client runs.
-        let approved = call.client.is_some() && call.readied && !call.called;
-        if let Some(input) = arrived
-            .as_ref()
-            .filter(|_| !approved || call.input.is_none())
-        {
+        let arrived = told_input(call, update).filter(|_| !call.input_is_fixed());
+        if let Some(input) = &arrived {
             call.input = Some(input.clone());
         }
         if field(field(update, "_meta"), "is_mcp_tool_call") == true
@@ -2197,13 +2220,29 @@ fn may_ready(call: &Call) -> bool {
         && (call.client.is_none() || call.called)
 }
 
-/// Whether the agent reported the call with this input, if it told one. Codex
-/// reports the arguments beside the server's and the tool's name.
-fn has_input(call: &Call, input: Option<&str>) -> Option<bool> {
-    let read = |json: &str| serde_json::from_str::<Value>(json).ok();
-    let reported = call.input.as_deref().and_then(read)?;
-    let given = input.and_then(read).unwrap_or_else(|| json!({}));
-    Some(reported == given || reported.get("arguments") == Some(&given))
+/// The input that a report of a call tells. A client's tool takes only the
+/// arguments, which Codex reports beside the server's and the tool's name.
+fn told_input(call: &Call, report: &Value) -> Option<String> {
+    let raw = report.get("rawInput").filter(|raw| !raw.is_null())?;
+    let is_codex = field(field(report, "_meta"), "is_mcp_tool_call") == true;
+    let codex = call.client.is_some()
+        && (is_codex || call.mcp_server.is_some())
+        && text(raw, "server") == Some(client_tools::SERVER);
+    if !codex {
+        return Some(raw.to_string());
+    }
+    let arguments = raw.get("arguments").filter(|raw| !raw.is_null());
+    Some(arguments.map_or_else(|| "{}".to_owned(), Value::to_string))
+}
+
+/// Whether the call has this input. None at all is the same as an empty one.
+fn has_input(call: &Call, input: Option<&str>) -> bool {
+    let read = |json: Option<&str>| {
+        let read = json.and_then(|json| serde_json::from_str::<Value>(json).ok());
+        read.filter(|input| !input.is_null())
+            .unwrap_or_else(|| json!({}))
+    };
+    read(call.input.as_deref()) == read(input)
 }
 
 fn diff_text(path: &str, old_text: &str, new_text: &str) -> String {

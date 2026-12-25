@@ -109,13 +109,14 @@ def call_tools(session_id, text):
     for number, word in enumerate(word for word in words if named(word)):
         name = named(word)[0]
         call = f"tool-{word}-{number}"
+        arguments = profile.get("tool_arguments", {}).get(word, {"n": number})
 
         def tell(update):
             send({"jsonrpc": "2.0", "method": "session/update",
                   "params": {"sessionId": session_id, "update": update}})
 
         tell({"sessionUpdate": "tool_call", "toolCallId": call, "title": name, "status": "pending",
-              "_meta": {"claudeCode": {"toolName": f"mcp__client-tools__{name}"}}})
+              "rawInput": arguments, "_meta": {"claudeCode": {"toolName": f"mcp__client-tools__{name}"}}})
         if profile.get("asks_first"):
             # `impatient` calls without waiting for the answer.
             send({"jsonrpc": "2.0", "id": f"ask-{call}", "method": "session/request_permission",
@@ -129,7 +130,7 @@ def call_tools(session_id, text):
                 handle(message)
         about = {} if profile.get("unnamed_calls") else {"toolCallId": call}
         waits = ask_server(session_id, "tools/call", {
-            "name": name, "arguments": profile.get("tool_arguments", {}).get(word, {"n": number})},
+            "name": name, "arguments": arguments},
                            sessionId=session_id, **about)
         while True:
             message = read()

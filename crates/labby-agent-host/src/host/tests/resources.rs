@@ -1746,6 +1746,9 @@ async fn shown_in(desk: &mut Desk, chat: &str) -> Vec<String> {
 async fn what_a_second_chats_agent_saves_shows_in_that_chat_also_once_moved() {
     let mut desk = Desk::new().await;
     desk.session("ahp-session:/s2", &["work"]).await;
+    for session in [SESSION, "ahp-session:/s2"] {
+        assert!(wait_ready(&mut desk.alice, session).await);
+    }
     let new = json!({"channel": SESSION, "chat": "ahp-chat:/two"});
     let made = desk.alice.call("createChat", new).await;
     assert!(made.get("error").is_none(), "{made}");

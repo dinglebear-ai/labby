@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ahp_types::actions::StateAction;
 use ahp_types::state::{ChatState, ResponsePart, ToolCallState, TurnState};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -492,6 +493,24 @@ impl Fixture {
             "params": {"channel": channel, "clientSeq": self.seq, "action": action},
         });
         self.conn.inbound.send(message.to_string()).await.unwrap();
+    }
+
+    /// The chat has a client's answer, and the mapper has yet to hear of it.
+    fn answer_in_chat(&self, action: &Value) -> StateAction {
+        let action: StateAction = serde_json::from_value(action.clone()).unwrap();
+        let dispatcher = self.host.dispatcher();
+        dispatcher.dispatch(&self.chat, action.clone()).unwrap();
+        action
+    }
+
+    async fn hear(&self, action: &StateAction) {
+        let context = MapContext {
+            provider: &self.adapter,
+            dispatcher: &self.host.dispatcher(),
+            session: &self.session,
+        };
+        let chat = &self.chat;
+        self.mapper.client_action(context, chat, action).await;
     }
 
     /// Feed an adapter event to the mapper, as the host's event pump does.
@@ -4909,6 +4928,19 @@ async fn a_call_whose_name_is_only_its_title_says_so() {
     }
 }
 
+/// Without its input when the test gives none.
+/// Codex names the tool in the input.
+fn reported(mut update: Value, name: &str) -> Value {
+    if update["rawInput"]["server"] == "client-tools" {
+        update["_meta"] = json!({"is_mcp_tool_call": true});
+        update["rawInput"]["tool"] = json!(name);
+    }
+    if update["rawInput"] == "untold" {
+        update.as_object_mut().unwrap().remove("rawInput");
+    }
+    update
+}
+
 /// A client lends a tool, and the agent reports and asks about a call of it.
 async fn asks_for_lent(f: &mut Fixture, calls: &[(i64, &str, Value)]) -> String {
     f.dispatch_on(
@@ -4920,11 +4952,12 @@ async fn asks_for_lent(f: &mut Fixture, calls: &[(i64, &str, Value)]) -> String 
     f.start_turn("t1").await;
     let name = crate::client_tools::agent_name("c1", "look");
     for (id, call, input) in calls {
-        f.update(
+        f.update(reported(
             json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": name,
             "status": "pending", "rawInput": input,
             "_meta": {"claudeCode": {"toolName": format!("mcp__client-tools__{name}")}}}),
-        )
+            &name,
+        ))
         .await;
         f.ask(
             *id,
@@ -5091,4 +5124,247 @@ async fn an_approved_call_runs_only_with_its_own_input() {
             );
         }
     }
+}
+
+/// The client runs its tool with the call's input, so that must be the tool's
+/// arguments and not Codex's report of the call.
+#[tokio::test]
+async fn a_client_gets_the_arguments_of_an_approved_codex_call() {
+    let mut f = Fixture::new().await;
+    let codex = json!({"server": "client-tools", "tool": "look", "arguments": {"n": 1}});
+    let name = asks_for_lent(&mut f, &[(7, "one", codex)]).await;
+    f.dispatch(
+        json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+    )
+    .await;
+    let calls = calls_of(&f);
+    assert_eq!(calls[0]["status"], "running");
+    let input: Value = serde_json::from_str(calls[0]["toolInput"].as_str().unwrap()).unwrap();
+    assert_eq!(input, json!({"n": 1}), "{calls:#?}");
+}
+
+/// The agent never told the input, so the person approved, and the client ran,
+/// a call without one. Its result is not that of a call with some.
+#[tokio::test]
+async fn a_call_approved_without_its_input_does_not_answer_one_with_some() {
+    for late in [false, true] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!("untold"))]).await;
+        let shown = calls_of(&f)[0].clone();
+        f.dispatch(
+            json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+        )
+        .await;
+        f.eventually(|f| f.adapter.calls("respond").len() == 1)
+            .await;
+        if late {
+            f.update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                "rawInput": {"n": 5}}),
+            )
+            .await;
+        }
+        f.ask(
+            9,
+            "mcp/message",
+            json!({"sessionId": "acp-s1", "method": "tools/call",
+            "toolCallId": "one", "params": {"name": name, "arguments": {"n": 5}}}),
+        )
+        .await;
+        f.dispatch(
+            json!({"type": "chat/toolCallComplete", "turnId": "t1", "toolCallId": "one",
+            "result": {"success": true, "pastTenseMessage": "looked",
+                "content": [{"type": "text", "text": "result without input"}]}}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let answers = json!(f.adapter.calls("respond")).to_string();
+        assert!(
+            !answers.contains("result without input"),
+            "late {late}\n{shown:#?}\n{answers}"
+        );
+    }
+}
+
+/// The person approves n=1 just as the agent, which took its question back,
+/// calls the tool with n=2.
+#[tokio::test]
+async fn an_approval_that_crosses_a_call_with_another_input() {
+    for approved in [true, false] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+        f.notify(
+            crate::provider::REQUEST_SETTLED_METHOD,
+            json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+        )
+        .await;
+        let answer = f.answer_in_chat(
+            &json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": approved, "confirmed": "user-action", "reason": "denied"}),
+        );
+        let status = if approved { "running" } else { "cancelled" };
+        assert_eq!(calls_of(&f)[0]["status"], status);
+        f.ask(
+            9,
+            "mcp/message",
+            json!({"sessionId": "acp-s1", "method": "tools/call",
+            "toolCallId": "one", "params": {"name": name, "arguments": {"n": 2}}}),
+        )
+        .await;
+        f.hear(&answer).await;
+        f.dispatch(
+            json!({"type": "chat/toolCallComplete", "turnId": "t1", "toolCallId": "one",
+            "result": {"success": true, "pastTenseMessage": "looked",
+                "content": [{"type": "text", "text": "result of n=1"}]}}),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let answers = json!(f.adapter.calls("respond")).to_string();
+        assert!(!answers.contains("result of n=1"), "{answers}");
+    }
+}
+
+/// Only Codex wraps a tool's arguments; another agent's `arguments` is a field.
+#[tokio::test]
+async fn a_field_named_arguments_is_not_the_input() {
+    let mut f = Fixture::new().await;
+    let own = json!({"path": "/a", "arguments": {"n": 1}});
+    let name = asks_for_lent(&mut f, &[(7, "one", own)]).await;
+    f.dispatch(
+        json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+    )
+    .await;
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+    )
+    .await;
+    let answers = json!(f.adapter.calls("respond")).to_string();
+    assert!(answers.contains("another input"), "{answers}");
+}
+
+/// While the question is open, or after the agent took it back, the agent
+/// reports another input. The person sees the first, so only that one counts.
+#[tokio::test]
+async fn an_input_reported_after_the_question_is_not_the_approved_one() {
+    for withdrawn in [true, false] {
+        let mut f = Fixture::new().await;
+        let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+        if withdrawn {
+            f.notify(
+                crate::provider::REQUEST_SETTLED_METHOD,
+                json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+            )
+            .await;
+        }
+        f.update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+            "rawInput": {"n": 2}}),
+        )
+        .await;
+        f.dispatch(
+            json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+            "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"}),
+        )
+        .await;
+        f.eventually(|f| calls_of(f)[0]["status"] == "running")
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        f.ask(
+            9,
+            "mcp/message",
+            json!({"sessionId": "acp-s1", "method": "tools/call",
+            "toolCallId": "one", "params": {"name": name, "arguments": {"n": 2}}}),
+        )
+        .await;
+        assert_eq!(calls_of(&f)[0]["toolInput"], "{\"n\":1}");
+        let answers = json!(f.adapter.calls("respond")).to_string();
+        assert!(answers.contains("another input"), "{answers}");
+    }
+}
+
+/// The client runs the tool with the agent's arguments, whatever the agent
+/// reports or asks about that call meanwhile.
+#[tokio::test]
+async fn a_running_call_keeps_the_input_it_was_called_with() {
+    let mut f = Fixture::new().await;
+    let name = asks_for_lent(&mut f, &[]).await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 1}}}),
+    )
+    .await;
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+        "status": "in_progress", "rawInput": {"n": 2}}),
+    )
+    .await;
+    assert_eq!(calls_of(&f)[0]["toolInput"], "{\"n\":1}");
+    f.ask(
+        8,
+        "session/request_permission",
+        json!({"sessionId": "acp-s1",
+        "toolCall": {"toolCallId": "one", "rawInput": {"n": 2}},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+    )
+    .await;
+    assert_eq!(calls_of(&f)[0]["toolInput"], "{\"n\":1}");
+}
+
+/// The person approves a question just as the agent replaces it with one about
+/// another input. That answers neither the new question nor a call with it.
+#[tokio::test]
+async fn an_approval_does_not_answer_a_newer_question() {
+    let mut f = Fixture::new().await;
+    let name = asks_for_lent(&mut f, &[(7, "one", json!({"n": 1}))]).await;
+    let approve = json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "one",
+        "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"});
+    let answer = f.answer_in_chat(&approve);
+    assert_eq!(calls_of(&f)[0]["status"], "running");
+    f.notify(
+        crate::provider::REQUEST_SETTLED_METHOD,
+        json!({"requestId": 7, "method": "session/request_permission", "withdrawn": true}),
+    )
+    .await;
+    f.ask(
+        8,
+        "session/request_permission",
+        json!({"sessionId": "acp-s1",
+        "toolCall": {"toolCallId": "one", "rawInput": {"n": 2}},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+    )
+    .await;
+    f.hear(&answer).await;
+    let to = |f: &Fixture, id: u64| f.adapter.calls("respond").iter().any(|it| it["id"] == id);
+    assert_eq!(calls_of(&f)[0]["status"], "pending-confirmation");
+    assert!(!to(&f, 8), "{:?}", f.adapter.calls("respond"));
+    f.dispatch(approve).await;
+    f.eventually(|f| to(f, 8)).await;
+    f.ask(
+        9,
+        "mcp/message",
+        json!({"sessionId": "acp-s1", "method": "tools/call",
+        "toolCallId": "one", "params": {"name": name, "arguments": {"n": 2}}}),
+    )
+    .await;
+    let answers = json!(f.adapter.calls("respond")).to_string();
+    assert!(answers.contains("another input"), "{answers}");
 }

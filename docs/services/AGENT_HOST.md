@@ -1084,10 +1084,11 @@ fails, and the turn goes on. The agent sees each tool's name cut to 36 character
 with a hash behind it that is this client's tool's alone, such as `look-1a2b3c4d`.
 So what a person approved for one client's tool never runs another's, and clients
 have to keep their `clientId`. A call the agent makes before the person answered
-its question is refused, and so is one with another input than the person
-approved. When the agent takes its question back, the tool runs once the agent
-calls it, or once the person approves it after all. An agent that does not listen
-for changes opens its session again before the next message.
+its question is refused. So is one with another input than the question showed,
+and one with an input the agent did not tell when it asked: an approval counts
+only for what the person saw. When the agent takes its question back, the tool
+runs once the agent calls it, or once the person approves it after all. An agent
+that does not listen for changes opens its session again before the next message.
 
 **Plugins.** `customizations` list a client's
 [Open Plugins](https://open-plugins.com/). The host reads each one from its client
