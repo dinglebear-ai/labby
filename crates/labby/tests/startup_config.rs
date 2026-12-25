@@ -178,6 +178,21 @@ impl Drop for Served {
     }
 }
 
+const GOOD_CONFIG: &str = "upstream_request_timeout_ms = 41000\n";
+
+/// A home that already served [`GOOD_CONFIG`] once.
+fn served_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().expect("labby home");
+    std::fs::write(home.path().join("config.toml"), GOOD_CONFIG).expect("config");
+    drop(Served::start(home.path()).expect("serve starts on a good config"));
+    assert_eq!(last_good(home.path()), GOOD_CONFIG);
+    home
+}
+
+fn last_good(home: &std::path::Path) -> String {
+    std::fs::read_to_string(home.join("config.toml.last-good")).expect("last good copy")
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn serve_starts_with_its_home_below_a_shared_root() {
@@ -186,6 +201,31 @@ fn serve_starts_with_its_home_below_a_shared_root() {
     std::fs::create_dir_all(&home).expect("nested home");
     Served::start(&home).expect("serve must start");
     assert!(home.join("artifacts/library").is_dir());
+}
+
+#[test]
+fn an_emptied_config_keeps_the_running_gateway_and_the_last_good_copy() {
+    let home = served_home();
+    let config = home.path().join("config.toml");
+    let served = Served::start(home.path()).expect("serve");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::fs::write(&config, "").expect("failed save");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !served.log().contains("looks like a failed save") {
+        assert!(
+            std::time::Instant::now() < deadline && last_good(home.path()) == GOOD_CONFIG,
+            "the save must be refused: {}",
+            served.log()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(served);
+    assert_eq!(last_good(home.path()), GOOD_CONFIG);
+
+    // The next start recovers from the copy as well.
+    drop(Served::start(home.path()).expect("serve on the last good copy"));
+    assert_eq!(last_good(home.path()), GOOD_CONFIG);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "");
 }
 
 #[test]
