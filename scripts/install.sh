@@ -518,6 +518,18 @@ remove_retired_companions() {
     rm -rf "$retired_companions" || say "could not remove unused files at $retired_companions"
 }
 
+require_runnable_binary() {
+    # $1 = staged binary, $2 = release tag it must report, or empty.
+    # Run from the install directory: a temporary directory may forbid execution.
+    if ! reported_version=$("$1" --version 2>"$activation_dir/version-error" </dev/null); then
+        say "$(head -n 5 "$activation_dir/version-error" 2>/dev/null || :)"
+        fail "labby ${resolved_version} does not run on this system; the installed version was not changed.
+Prebuilt Linux binaries need glibc 2.39 or newer. On an older system, build Labby from source."
+    fi
+    [ -z "$2" ] || [ "${reported_version##* }" = "${2#v}" ] ||
+        fail "release $2 contains a binary that reports '$reported_version'; the installed version was not changed"
+}
+
 back_up_live_file() {
     # $1 = live file, $2 = name in the activation journal.
     [ -f "$1" ] || return 0
@@ -529,10 +541,11 @@ back_up_live_file() {
 # the shell ignores set -e. Nothing live changes before the prepared state.
 install_binary_atomic() {
     # $1 = source binary, $2 = provenance, $3 = resolved version, $4 = artifact
-    # identity (default: binary digest).
+    # identity (default: binary digest), $5 = tag the binary must report.
     source_binary=$1
     install_source=$2
     resolved_version=$3
+    expected_release=${5:-}
     mkdir -p "$INSTALL_DIR" "$ARTIFACTS_DIR" || fail "cannot create $ARTIFACTS_DIR"
     chmod 700 "$INSTALL_METADATA_DIR" "$ARTIFACTS_DIR" || fail "cannot protect $INSTALL_METADATA_DIR"
     recover_activation || fail "activation recovery FAILED; journal retained at $ACTIVATION_JOURNAL"
@@ -557,6 +570,7 @@ install_binary_atomic() {
     mkdir "$activation_dir" || fail "cannot create $activation_dir"
     chmod 700 "$activation_dir" || fail "cannot protect $activation_dir"
     install -m 755 "$artifact" "$activation_dir/new-binary" || fail "cannot stage the new binary in $activation_dir"
+    require_runnable_binary "$activation_dir/new-binary" "$expected_release"
     write_receipt "$activation_dir/receipt" "$install_source" "$VERSION" "$resolved_version" "$digest" ||
         fail "cannot write the installation receipt"
     if [ -f "$RECEIPT_PATH" ]; then
@@ -698,7 +712,7 @@ install_from_release() {
     [ -f "$bin" ] && [ ! -L "$bin" ] || fail "archive $asset did not contain a 'labby' binary"
 
     archive_digest=$(binary_sha256 "$tmp/$asset") || fail "cannot read $asset"
-    install_binary_atomic "$bin" release "${resolved_version:-$VERSION}" "$archive_digest"
+    install_binary_atomic "$bin" release "${resolved_version:-$VERSION}" "$archive_digest" "${resolved_version:-$VERSION}"
 }
 
 run_first_run_setup() {
