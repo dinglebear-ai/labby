@@ -306,6 +306,9 @@ install() {
     trap 'exit 1' HUP INT TERM
     tell step labby
     install_labby "$1" "$2"
+    # A build that is not released yet installs the last release of its version.
+    "$LABBY" auth account --help >/dev/null 2>&1 ||
+        stop "unsupported Labby ${1#v}, as released, has no agent host, which chats on a device need. The Labby you are adding it from is a newer build with the same version. Update it to a release that has the agent host, then try again"
     tell step node
     install_node
     tell step adapters
