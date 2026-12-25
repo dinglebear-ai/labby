@@ -347,6 +347,9 @@ pub(super) fn max_transport_response_bytes() -> usize {
     max_response_bytes().max(max_skill_response_bytes())
 }
 
+/// Start of the message `discover_all` records when a server does not answer.
+pub(super) const DISCOVERY_TIMED_OUT: &str = "upstream discovery timed out after ";
+
 /// Classify a raw transport/connect error for breaker, backoff, and operator
 /// logging (`auth_failed` / `auth_required` / `timeout` / `response_too_large` /
 /// `dns_error` / `connection_refused` / `connection_error`).
@@ -361,8 +364,13 @@ pub(super) fn max_transport_response_bytes() -> usize {
 ///
 /// A command that is not installed is a `connection_error` whatever its name:
 /// the text that reports it is left out, so a server called `oauth-proxy` or
-/// `token-server` does not read as an authentication failure.
+/// `token-server` does not read as an authentication failure. The gateway's own
+/// discovery timeout ends in the server's address, and is a `timeout` whatever
+/// that address holds.
 pub(crate) fn classify_upstream_error(error: &str) -> &'static str {
+    if error.starts_with(DISCOVERY_TIMED_OUT) {
+        return "timeout";
+    }
     let lower = without_missing_command_reports(&error.to_ascii_lowercase());
     if lower.contains("auth required")
         || lower.contains("unauthorized")
@@ -829,6 +837,16 @@ mod tests {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("labby-test-missing-oauth-token"));
         assert_eq!(classify_upstream_error(&stderr), "connection_error");
+    }
+
+    #[test]
+    fn a_discovery_timeout_is_a_timeout_whatever_the_address() {
+        for target in ["oauth-proxy", "https://oauth.example/mcp?token=[redacted]"] {
+            let error = format!(
+                "{DISCOVERY_TIMED_OUT}15s waiting for http MCP list_tools response from {target}"
+            );
+            assert_eq!(classify_upstream_error(&error), "timeout", "{error}");
+        }
     }
 
     #[test]
