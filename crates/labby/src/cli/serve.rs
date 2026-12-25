@@ -497,6 +497,8 @@ async fn run_server(
     let _installation_lifecycle =
         crate::installation::InstallationLifecycleLock::acquire_daemon(&installation_paths)
             .context("acquire Labby daemon lifecycle lock")?;
+    // Only the owner of the installation may write to it.
+    remember_last_good_config(&config_path);
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
         .context("reconcile access-bootstrap prepare journal before serving")?;

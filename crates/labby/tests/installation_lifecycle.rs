@@ -103,3 +103,26 @@ fn rejects_group_writable_existing_root() {
 
     assert!(InstallationLifecycleLock::acquire_daemon(&paths).is_err());
 }
+
+/// Files are half old, half restored until an interrupted restore is settled,
+/// so nothing may start on them or change them.
+#[test]
+fn an_unfinished_restore_refuses_every_owner_until_it_is_settled() {
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let paths = InstallationPaths::from_root(temp.path().join("labby")).expect("absolute root");
+    paths.prepare_root().expect("root");
+    let journal = paths.root().join("restore.journal.json");
+    for unfinished in [r#"{"committed":false,"entries":[]}"#, "", "not json"] {
+        std::fs::write(&journal, unfinished).expect("journal");
+        let daemon = InstallationLifecycleLock::acquire_daemon(&paths);
+        let error = daemon.expect_err("daemon must not start").to_string();
+        assert!(error.contains("labby state restore"), "{error}");
+        assert!(InstallationLifecycleLock::acquire_offline(&paths).is_err());
+    }
+
+    // Only cleaning up is left after the commit, and the state is whole.
+    std::fs::write(&journal, r#"{"committed":true,"entries":[]}"#).expect("journal");
+    drop(InstallationLifecycleLock::acquire_daemon(&paths).expect("committed restore"));
+    std::fs::remove_file(&journal).expect("remove journal");
+    drop(InstallationLifecycleLock::acquire_daemon(&paths).expect("no restore"));
+}

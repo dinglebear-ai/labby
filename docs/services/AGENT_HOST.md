@@ -494,7 +494,7 @@ Everything lives under `<root>/agent-host/`:
 | `usage.sqlite3` | what each turn used and how it went, see [Token use](#token-use) and [Session activity](#session-activity) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
-| `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
+| `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself; its `tmp/` is not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 
 The first three limits are the defaults of `max_running_sessions`,
