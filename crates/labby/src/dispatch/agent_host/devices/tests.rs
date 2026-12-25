@@ -222,10 +222,12 @@ async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
         .until("ana", |list| list[0]["state"] == "failed")
         .await;
     assert_eq!(list[0]["error"]["kind"], "device_missing_tool");
+    assert_eq!(list[0]["step"], "node", "where it stopped");
     let message = list[0]["error"]["message"].as_str().unwrap();
     assert!(message.starts_with("curl is missing 0"), "{message}");
     assert_eq!(message.len(), MAX_MESSAGE);
-    fixture.add("ana").await.unwrap();
+    let again = fixture.add("ana").await.unwrap();
+    assert_eq!(again["step"], serde_json::Value::Null);
 }
 
 #[tokio::test]

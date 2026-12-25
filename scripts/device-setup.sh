@@ -124,7 +124,7 @@ one_at_a_time() {
     for left in "${DIR:?}"/.setup.*; do
         [ -d "$left" ] || continue
         case "$(ps -o args= -p "${left##*.}" 2>/dev/null)" in
-            *" install "*) stop "service_failed an earlier setup is still running on this machine; try again in a few minutes" ;;
+            *" install "*) stop "service_failed an earlier setup is still running on the device; try again in a few minutes" ;;
         esac
         rm -rf "$left"
     done
@@ -155,14 +155,14 @@ check_machine() {
         *) stop "unsupported Labby has no build for $OS on $(uname -m)" ;;
     esac
     for tool in curl tar gzip awk; do
-        command -v "$tool" >/dev/null 2>&1 || stop "missing_tool $tool is not installed on this machine; an administrator has to install it"
+        command -v "$tool" >/dev/null 2>&1 || stop "missing_tool $tool is not installed on the device; an administrator has to install it"
     done
     if [ "$OS" = Darwin ]; then
         launchctl print "gui/$(id -u)" >/dev/null 2>&1 ||
             stop "service_failed macOS runs a user's service only while that user is logged in on the Mac itself; log in there as $(id -un) and add the device again"
         return
     fi
-    [ -d /run/systemd/system ] || stop "unsupported this machine does not run systemd, which keeps Labby running"
+    [ -d /run/systemd/system ] || stop "unsupported the device does not run systemd, which keeps Labby running"
     stay_after_logout
 }
 
@@ -172,7 +172,7 @@ stay_after_logout() {
     user=$(id -un)
     if [ ! -e "/var/lib/systemd/linger/$user" ]; then
         loginctl --no-ask-password enable-linger ||
-            stop "service_failed this machine does not let $user keep a service running after logout; an administrator has to run: sudo loginctl enable-linger $user"
+            stop "service_failed the device does not let $user keep a service running after logout; an administrator has to run: sudo loginctl enable-linger $user"
     fi
     tries=0
     until systemctl --user show-environment >/dev/null 2>&1; do
@@ -189,8 +189,8 @@ install_labby() {
     # It checks what it downloads against the provenance GitHub signed.
     labby_installer >"$installer" || stop "download_failed the installer of Labby did not arrive"
     LABBY_INSTALL_DIR="$DIR/bin" LABBY_INSTALL_VERSION="v${1#v}" LABBY_INSTALL_CHANNEL="$2" LABBY_INSTALL_NO_SETUP=1 sh "$installer" ||
-        stop "download_failed Labby ${1#v} could not be installed; the log says why"
-    "$LABBY" --version >/dev/null || stop "unsupported Labby ${1#v} does not run on this machine; its system libraries may be too old"
+        stop "download_failed Labby ${1#v} could not be installed. Check that the device reaches github.com and has 1.3 GB of free space, then try again; the log of the Labby you are adding it from says more"
+    "$LABBY" --version >/dev/null || stop "unsupported Labby ${1#v} does not run on the device; its system libraries may be too old"
 }
 
 install_node() {
@@ -198,12 +198,12 @@ install_node() {
     : >"$PENDING"
     archive="node-$NODE_VERSION-$platform"
     fetch "https://nodejs.org/dist/$NODE_VERSION/$archive.tar.gz" "$TMP/node.tar.gz" ||
-        stop "download_failed Node.js $NODE_VERSION could not be downloaded from nodejs.org"
+        stop "download_failed Node.js $NODE_VERSION could not be downloaded. Check that the device reaches nodejs.org and has 1.3 GB of free space, then try again"
     digest_is "$TMP/node.tar.gz" "$node_digest" || stop "download_failed Node.js $NODE_VERSION does not match its checksum"
-    tar -xzf "$TMP/node.tar.gz" -C "$TMP" || stop "download_failed Node.js $NODE_VERSION could not be unpacked"
+    tar -xzf "$TMP/node.tar.gz" -C "$TMP" || stop "download_failed Node.js $NODE_VERSION could not be unpacked. Check that the device has 1.3 GB of free space, then try again"
     rm -rf "${DIR:?}/node"
     mv "$TMP/$archive" "$DIR/node"
-    "$NODE" --version >/dev/null || stop "unsupported Node.js $NODE_VERSION does not run on this machine; its system libraries may be too old"
+    "$NODE" --version >/dev/null || stop "unsupported Node.js $NODE_VERSION does not run on the device; its system libraries may be too old"
 }
 
 install_adapters() {
@@ -212,13 +212,13 @@ install_adapters() {
         : >"$PENDING"
         PATH="$DIR/node/bin:$PATH" npm_config_cache="$TMP/npm" "$DIR/node/bin/npm" install --prefix "$DIR/adapters" \
             --engine-strict --ignore-scripts --no-audit --no-fund --no-update-notifier --before "$NPM_BEFORE" "$CLAUDE_ACP" "$CODEX_ACP" ||
-            stop "download_failed the Claude and Codex adapters could not be installed from npm; the log says why"
+            stop "download_failed the Claude and Codex adapters could not be installed. Check that the device reaches registry.npmjs.org and has 1.3 GB of free space, then try again; the log of the Labby you are adding it from says more"
         # Signing in runs `claude` and `codex` from the service's PATH.
         ln -sf "$ADAPTERS/@anthropic-ai/claude-agent-sdk-$platform/claude" "$DIR/bin/claude"
         ln -sf "$ADAPTERS/.bin/codex" "$DIR/bin/codex"
         ln -sf "$NODE" "$DIR/bin/node"
         { "$DIR/bin/claude" --version && PATH="$DIR/bin:$PATH" "$DIR/bin/codex" --version; } ||
-            stop "unsupported the Claude and Codex programs do not run on this machine; the log says why"
+            stop "unsupported the Claude and Codex programs do not run on the device; the log of the Labby you are adding it from says why"
         printf '%s\n' "$wanted" >"$DIR/adapters/.installed"
     fi
     for agent in claude:claude-agent-acp codex:codex-acp; do
@@ -280,15 +280,15 @@ start_service() {
         tell step starting
         PATH="$service_path" LABBY_LAUNCHD_LABEL="$LABEL" "$LABBY" setup --role server --deployment native \
             --no-input --no-browser --auth bearer --oauth none --port "$port" ||
-            stop "service_failed the macOS service could not be installed; the log says why"
+            stop "service_failed the macOS service could not be installed; the log of the Labby you are adding it from says why"
         return
     fi
     { systemctl --user daemon-reload && systemctl --user stop "$NAME.service" &&
         "$LABBY" setup --role server --config-only --no-input --auth bearer --oauth none --port "$port" &&
         "$LABBY" setup --bootstrap-static-owner && systemctl --user enable "$NAME.service"; } ||
-        stop "service_failed the systemd user service could not be set up; the log says why"
+        stop "service_failed the systemd user service could not be set up; the log of the Labby you are adding it from says why"
     tell step starting
-    systemctl --user start "$NAME.service" || stop "service_failed the systemd user service did not start; the log says why"
+    systemctl --user start "$NAME.service" || stop "service_failed the systemd user service did not start; the log of the Labby you are adding it from says why"
 }
 
 install() {
@@ -316,8 +316,8 @@ install() {
     until answers "$DIR"; do
         tries=$((tries + 1))
         if [ "$tries" -ge 60 ]; then
-            [ "$OS" = Darwin ] || journalctl --user -u "$NAME.service" -n 30 --no-pager || :
-            stop "not_ready Labby is installed but did not answer within a minute; the log says why"
+            if [ "$OS" = Darwin ]; then tail -n 30 "$DIR/serve.error.log"; else journalctl --user -u "$NAME.service" -n 30 --no-pager; fi || :
+            stop "not_ready Labby is installed but did not answer within a minute; the log of the Labby you are adding it from says why"
         fi
         sleep 1
     done
@@ -327,7 +327,7 @@ install() {
 
 # token HOME PORT: the token of the Labby there, for one connection to it.
 token() {
-    mine "$2" || stop "not_ready Labby does not listen on port $2 of this machine; it may be restarting"
+    mine "$2" || stop "not_ready Labby does not listen on port $2 of the device; it may be restarting"
     tell "token $(env_value "$1" LABBY_MCP_HTTP_TOKEN)"
 }
 

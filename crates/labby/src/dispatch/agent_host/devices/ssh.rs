@@ -169,7 +169,10 @@ impl Ssh {
             Ok((_, errors)) => Err(refusal(host, &errors)),
             Err(_) => Err(failed(
                 UNREACHABLE,
-                format!("`{host}` did not finish within {} seconds", limit.as_secs()),
+                format!(
+                    "`{host}` did not finish within {} seconds. It can still be at work there: try again in a few minutes",
+                    limit.as_secs()
+                ),
             )),
         }
     }
@@ -306,7 +309,12 @@ fn refusal(host: &str, errors: &str) -> ToolError {
         failed(
             HOST_KEY_CHANGED,
             format!(
-                "`{host}` has another host key than before: it was reinstalled, or something else answers in its place. If you know why, remove its old key where this Labby runs, from `agent-host/device_known_hosts` in Labby's home or from `~/.ssh/known_hosts`"
+                "`{host}` has another host key than before: it was reinstalled, or something else answers in its place. If you know why, delete its old key where this Labby runs ({}), then try again",
+                // `Offending ED25519 key in FILE:LINE`
+                errors
+                    .lines()
+                    .find_map(|line| line.split_once("Offending ")?.1.split_once(" in "))
+                    .map_or("`~/.ssh/known_hosts`", |(_, place)| place.trim())
             ),
         )
     } else if errors.contains("Host key verification failed") {
@@ -318,13 +326,15 @@ fn refusal(host: &str, errors: &str) -> ToolError {
         failed(
             SIGN_IN_REFUSED,
             format!(
-                "`{host}` does not accept this Labby's SSH key: add the key to `~/.ssh/authorized_keys` there"
+                "`{host}` does not accept this Labby's SSH key. On the machine this Labby runs on, as its user, run `ssh-copy-id {host}`, then try again"
             ),
         )
     } else if last_line(errors) == "stdio forwarding failed" {
         failed(
             "device_not_ready",
-            format!("`{host}` answers over SSH, but its Labby does not: check its service there"),
+            format!(
+                "SSH to `{host}` works, but its Labby does not answer. It can be restarting; if this stays, remove the device and add it again"
+            ),
         )
     } else {
         failed(
@@ -425,5 +435,15 @@ mod tests {
         ] {
             assert_eq!(refusal("dev", said).kind(), kind, "{said}");
         }
+        let changed = refusal(
+            "dev",
+            "REMOTE HOST IDENTIFICATION HAS CHANGED!\nOffending ED25519 key in /home/me/.ssh/known_hosts:3\r\n",
+        );
+        assert!(
+            changed
+                .user_message()
+                .contains("(/home/me/.ssh/known_hosts:3)"),
+            "{changed}"
+        );
     }
 }
