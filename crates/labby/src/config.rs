@@ -840,7 +840,7 @@ impl LabConfig {
                         .map_err(|_| ConfigError::InvalidProtectedRoute {
                             name: route.name.clone(),
                             field: "backend_url",
-                            value: route.backend_url.clone(),
+                            value: labby_runtime::redact::redact_url(&route.backend_url),
                         })?;
             }
             route.backend_mcp_path = default_mcp_path();
@@ -3730,6 +3730,23 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         // Only the top-level key is the schema version.
         parse_snapshot("[vendor]\nconfig_version = 2\n").unwrap();
         parse_snapshot("config_version = 1\n[mcp]\nport = 9876\n").unwrap();
+    }
+
+    #[test]
+    fn a_rejected_route_address_is_shown_without_its_credentials() {
+        let mut config: LabConfig = toml::from_str(
+            "[[protected_mcp_routes]]\nname = \"r\"\npublic_host = \"mcp.example.com\"\n\
+             public_path = \"/r\"\n\
+             backend_url = \"https://user:unique-pass@h.example/mcp?token=unique-token\"\n",
+        )
+        .unwrap();
+        let error = config
+            .normalize_protected_mcp_routes()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("'r' has invalid backend_url"), "{error}");
+        assert!(error.contains("h.example/mcp"), "{error}");
+        assert!(!error.contains("unique-"), "{error}");
     }
 
     #[test]

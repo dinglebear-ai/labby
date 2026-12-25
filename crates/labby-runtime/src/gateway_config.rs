@@ -2744,7 +2744,7 @@ impl GatewayConfig {
                         .map_err(|_| ConfigError::InvalidProtectedRoute {
                             name: route.name.clone(),
                             field: "backend_url",
-                            value: route.backend_url.clone(),
+                            value: crate::redact::redact_url(&route.backend_url),
                         })?;
             }
             route.backend_mcp_path = default_mcp_path();
@@ -2773,6 +2773,23 @@ fn normalize_string_list(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rejected_route_address_is_shown_without_its_credentials() {
+        let mut config: GatewayConfig = toml::from_str(
+            "[[protected_mcp_routes]]\nname = \"r\"\npublic_host = \"mcp.example.com\"\n\
+             public_path = \"/r\"\n\
+             backend_url = \"https://user:unique-pass@h.example/mcp?token=unique-token\"\n",
+        )
+        .unwrap();
+        let error = config
+            .normalize_protected_mcp_routes()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("'r' has invalid backend_url"), "{error}");
+        assert!(error.contains("h.example/mcp"), "{error}");
+        assert!(!error.contains("unique-"), "{error}");
+    }
+
     #[test]
     fn public_host_port_normalizes_host_and_keeps_non_default_ports() {
         use super::normalize_public_host_port as norm;
