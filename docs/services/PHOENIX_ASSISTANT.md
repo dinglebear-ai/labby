@@ -87,9 +87,11 @@ own. The names and choices are the agent's; Phoenix lists none itself.
   the next message.
 
 Access in Phoenix settings is the agent's `mode` setting, by the agent's own name for
-it: the open chat's mode, or the one a new chat starts with. It follows changes, also
-those the agent makes. It reads "Not reported" when the host gives no value, and the
-row is left out when the agent has no `mode` setting or the host has not told of one yet.
+it: the open chat's mode, or, while the next message starts a new chat, the mode that
+one starts with. It follows changes, also those the agent makes. It reads "Agent's
+default" when nothing is picked for a new chat and "Not reported" when the host gives
+no value for the open one. The row is left out when the agent has no `mode` setting or
+the host has not told of one yet.
 
 ## Commands while typing
 
