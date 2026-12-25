@@ -22,6 +22,13 @@
 //! good checkout live, and a restart serves the cached checkout before the
 //! first fetch finishes, so a git host outage never removes skills.
 //!
+//! Sources share the first-party limits with the operator's skills, active
+//! Artifacts, and each other, and are admitted in configured order. One that
+//! does not fit is refused whole: a new commit that breaks a limit is not
+//! published and the source stays on its previous commit; a commit that no
+//! longer fits because something before it grew serves nothing until it fits
+//! again. Either way the reason is in the source's `last_error`.
+//!
 //! Credentials come from the host's git configuration (credential helpers, SSH
 //! agent). Git never prompts, never runs hooks, and never uses the `ext`
 //! remote helper. Logged errors have userinfo stripped from URLs.
@@ -531,7 +538,8 @@ pub(crate) struct SourceStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
     pub(crate) interval_secs: u64,
-    /// Commit being served, if any.
+    /// Commit in use, if any. Its skills are not served while the whole source
+    /// is refused; `last_error` then says why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) commit: Option<String>,
     /// Skills in the served checkout, with whether each one is served.
@@ -581,6 +589,18 @@ fn skill_description(dir: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Why the current generation left out a whole source, if it did.
+fn source_refusal<'a>(
+    source: &str,
+    rejected: &'a [super::local::LocalSkillRejection],
+) -> Option<&'a str> {
+    let key = super::local::source_rejection_key(source);
+    rejected
+        .iter()
+        .find(|rejection| rejection.skill == key)
+        .map(|rejection| rejection.reason.as_str())
+}
+
 /// Skills in one root, marked against names earlier roots already serve and
 /// the current generation's rejections. Adds the served names to `taken`.
 fn source_skills(
@@ -589,6 +609,7 @@ fn source_skills(
     taken: &mut std::collections::BTreeSet<String>,
     rejected: &[super::local::LocalSkillRejection],
 ) -> Vec<SourceSkill> {
+    let refusal = source_refusal(source, rejected);
     skill_dirs(root)
         .into_iter()
         .map(|name| {
@@ -606,7 +627,8 @@ fn source_skills(
                             None => rejection.reason == "active_skill_collision",
                         }
                 })
-                .map(|rejection| rejection.reason.clone());
+                .map(|rejection| rejection.reason.clone())
+                .or_else(|| refusal.map(str::to_string));
             let (status, reason) = if taken.contains(&name) {
                 (
                     "shadowed",
@@ -666,6 +688,14 @@ fn skill_files(dir: &Path) -> Vec<String> {
     walk(dir, dir, &mut out);
     out.sort();
     out
+}
+
+/// A source's last sync error together with the reason none of it is served.
+fn with_refusal(last_error: Option<String>, refusal: Option<&str>) -> Option<String> {
+    match (last_error, refusal) {
+        (Some(error), Some(refusal)) => Some(format!("{error}; {refusal}")),
+        (error, refusal) => error.or_else(|| refusal.map(str::to_string)),
+    }
 }
 
 /// Times and errors of the most recent syncs, by source name.
@@ -736,7 +766,12 @@ impl Runtime {
         Arc::clone(lock(&self.gates).entry(name.to_string()).or_default())
     }
 
-    fn status(&self, source: &GitSkillSourceConfig, skills: Vec<SourceSkill>) -> SourceStatus {
+    fn status(
+        &self,
+        source: &GitSkillSourceConfig,
+        skills: Vec<SourceSkill>,
+        refusal: Option<&str>,
+    ) -> SourceStatus {
         let state = lock(&self.state)
             .get(&source.name)
             .cloned()
@@ -757,7 +792,7 @@ impl Runtime {
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,
-            last_error: state.last_error,
+            last_error: with_refusal(state.last_error, refusal),
         }
     }
 
@@ -793,19 +828,30 @@ impl Runtime {
                 let skills = cached_root(&self.home, source)
                     .map(|root| source_skills(&source.name, &root.path, &mut taken, &rejected))
                     .unwrap_or_default();
-                self.status(source, skills)
+                self.status(source, skills, source_refusal(&source.name, &rejected))
             })
             .collect()
     }
 
     /// Point the skill registry at the current checkouts and rescan.
     /// Serialized, so a slower call never installs roots older than a faster one.
-    /// Returns `false` when the registry refused the new skill set.
-    async fn republish(&self) -> bool {
+    async fn republish(&self) -> Result<(), String> {
         let _held = self.publish.lock().await;
         let roots = cached_roots(&self.home, &self.prefs());
         first_party_generation_manager().set_source_roots(roots);
         super::watch::rescan(self.on_change.as_ref()).await
+    }
+
+    /// Like `republish`, for a new commit of the source `name`: when that
+    /// source is refused, nothing changes and the reason is returned.
+    async fn publish_update(&self, name: &str) -> Result<(), String> {
+        let _held = self.publish.lock().await;
+        let roots = cached_roots(&self.home, &self.prefs());
+        let name = name.to_string();
+        super::watch::publish(self.on_change.as_ref(), move || {
+            first_party_generation_manager().publish_source_update(roots, &name)
+        })
+        .await
     }
 
     /// Sync one source now, publish any change, and record the outcome.
@@ -822,7 +868,7 @@ impl Runtime {
         });
         let mut result = sync_source(&self.home, &source).await;
         if let Ok(SyncOutcome::Updated { commit, previous }) = &result
-            && !self.republish().await
+            && let Err(reason) = self.publish_update(name).await
         {
             // The registry refused the new skill set (for example, it breaks a
             // size limit) and kept the previous skills live. Point `current`
@@ -844,9 +890,14 @@ impl Runtime {
                     "could not restore the previous skill source checkout"
                 );
             }
-            let _published = self.republish().await;
+            let _reported = self.republish().await;
+            let kept = if cached_root(&self.home, &source).is_some() {
+                "the source stays on its previous commit"
+            } else {
+                "the source has no earlier commit to serve"
+            };
             result = Err(format!(
-                "commit {commit} was fetched but its skills were not published (a skill limit was exceeded); the previous skills stay live"
+                "commit {commit} was fetched but not published ({reason}); {kept}"
             ));
         }
         match &result {
@@ -873,7 +924,7 @@ impl Runtime {
                     action = "skills.git_sync",
                     source = %name,
                     error = %error,
-                    "git skill source sync failed; its last fetched skills stay live"
+                    "git skill source sync failed; it stays on its previous commit"
                 );
             }
         }
@@ -1077,7 +1128,7 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
     );
     tokio::spawn(async move {
         runtime.prune_removed().await;
-        runtime.republish().await;
+        let _reported = runtime.republish().await;
     });
 }
 
@@ -1437,6 +1488,43 @@ mod tests {
         assert_eq!(by_name("broken").status, "invalid");
         assert_eq!(by_name("gamma").status, "served");
         assert!(taken.contains("alpha"));
+
+        // A refused source serves none of its skills and claims no names.
+        let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
+        let mut loaded = super::super::local::LocalSkillLoad::default();
+        loaded.refuse_source(
+            "team",
+            super::super::local::LocalLoadLimit {
+                kind: "aggregate_bytes",
+                limit: 10,
+                actual: 11,
+                counters: super::super::local::LocalLoadCounters::default(),
+            },
+        );
+        let refused = source_skills("team", root.path(), &mut taken, &loaded.rejections);
+        assert_eq!(refused.len(), 4);
+        for skill in &refused {
+            let expected = if skill.name == "taken" {
+                "shadowed"
+            } else {
+                "invalid"
+            };
+            assert_eq!(skill.status, expected, "{}", skill.name);
+        }
+        assert_eq!(taken.len(), 1);
+        let refusal = source_refusal("team", &loaded.rejections);
+        assert!(
+            refusal
+                .unwrap()
+                .contains("aggregate_bytes limit (10 allowed")
+        );
+        assert_eq!(source_refusal("other", &loaded.rejections), None);
+        assert_eq!(with_refusal(None, None), None);
+        assert_eq!(with_refusal(None, refusal).as_deref(), refusal);
+        assert_eq!(
+            with_refusal(Some("fetch failed".into()), Some("too big")).as_deref(),
+            Some("fetch failed; too big")
+        );
         assert_eq!(
             skill_files(&root.path().join("alpha")),
             ["SKILL.md", "references/notes.md"]

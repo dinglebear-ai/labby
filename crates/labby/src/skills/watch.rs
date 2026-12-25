@@ -8,8 +8,9 @@
 //! Artifact activations and then calls `on_change`, which tells connected MCP
 //! clients that the resource list moved.
 //!
-//! A rescan that breaks a Skill limit keeps the previous skills live and logs
-//! the limit. Platforms without a native file watcher rescan on a short poll.
+//! When the operator's own skills break a Skill limit, the rescan keeps the
+//! previous skills live and logs the limit; a git skill source that breaks one
+//! is left out. Platforms without a native file watcher rescan on a short poll.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ pub(crate) fn spawn(on_change: impl Fn() + Send + Sync + 'static) {
         Box::new(move || {
             let on_change = Arc::clone(&on_change);
             Box::pin(async move {
-                let _admitted = rescan(on_change.as_ref()).await;
+                let _reported = rescan(on_change.as_ref()).await;
             })
         }),
     );
@@ -58,13 +59,22 @@ fn event_roots(home: &Path, root: &Path) -> Vec<PathBuf> {
     roots
 }
 
-/// Rescan off the async runtime and report what changed.
-/// Rescan and publish. Returns `false` when the new skill set was refused
-/// and the previous one stays live.
-pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> bool {
-    let outcome =
-        tokio::task::spawn_blocking(|| first_party_generation_manager().rescan_local_skills())
-            .await;
+/// Rescan off the async runtime, publish, and report what changed. Returns
+/// the reason when the new skill set was refused and the previous one stays
+/// live.
+pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> Result<(), String> {
+    publish(on_change, || {
+        first_party_generation_manager().rescan_local_skills()
+    })
+    .await
+}
+
+/// [`rescan`] with another way to scan and publish.
+pub(super) async fn publish(
+    on_change: &(dyn Fn() + Send + Sync),
+    scan: impl FnOnce() -> LocalRescanOutcome + Send + 'static,
+) -> Result<(), String> {
+    let outcome = tokio::task::spawn_blocking(scan).await;
     match outcome {
         Ok(LocalRescanOutcome::Published { skills, rejected }) => {
             tracing::info!(
@@ -75,7 +85,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> bool {
                 "skills directory changed; published the new skill set"
             );
             on_change();
-            true
+            Ok(())
         }
         Ok(LocalRescanOutcome::Unchanged) => {
             tracing::debug!(
@@ -83,7 +93,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> bool {
                 action = "skills.watch",
                 "skills directory event left the skill set unchanged"
             );
-            true
+            Ok(())
         }
         Ok(LocalRescanOutcome::Rejected(reason)) => {
             tracing::warn!(
@@ -92,7 +102,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> bool {
                 reason = ?reason,
                 "skills directory change was not applied; the previous skills stay live"
             );
-            false
+            Err(reason.to_string())
         }
         Err(error) => {
             tracing::warn!(
@@ -101,7 +111,7 @@ pub(super) async fn rescan(on_change: &(dyn Fn() + Send + Sync)) -> bool {
                 error = %error,
                 "skills directory rescan failed"
             );
-            false
+            Err("the skills could not be rescanned".to_string())
         }
     }
 }

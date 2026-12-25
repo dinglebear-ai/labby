@@ -23,6 +23,11 @@
 //! the per-file cap, skills over the manifest cap, and any skill whose
 //! directory name does not match its frontmatter `name`. A rejected skill is
 //! skipped with a logged reason; it never degrades the rest of the tree.
+//!
+//! The shared limits are spent in root order. A git skill source that breaks
+//! one is refused whole and gives its room back, so a source never costs the
+//! operator directory, or a source listed before it, anything. The operator
+//! directory itself loads completely or not at all.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -60,6 +65,32 @@ pub(crate) struct LocalSkillLoad {
     pub(crate) skills: BTreeMap<String, LocalSkill>,
     pub(crate) rejections: Vec<LocalSkillRejection>,
     pub(crate) counters: LocalLoadCounters,
+    /// The git skill source each skill came from; operator skills are absent.
+    pub(crate) skill_sources: BTreeMap<String, String>,
+    /// Git skill sources that broke a limit, none of whose skills are loaded.
+    pub(crate) refused: BTreeMap<String, LocalLoadLimit>,
+}
+
+/// The rejection key of a git skill source as a whole. Not a skill name.
+pub(crate) fn source_rejection_key(source: &str) -> String {
+    format!("<source:{source}>")
+}
+
+impl LocalSkillLoad {
+    /// Record that a whole git skill source was refused for breaking `limit`.
+    pub(crate) fn refuse_source(&mut self, source: &str, limit: LocalLoadLimit) {
+        let reason = format!(
+            "none of this source's skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
+            limit.kind, limit.limit, limit.actual
+        );
+        tracing::warn!(source = %source, reason = %reason, "refused a git skill source");
+        self.rejections.push(LocalSkillRejection {
+            skill: source_rejection_key(source),
+            reason,
+            source: Some(source.to_string()),
+        });
+        self.refused.insert(source.to_string(), limit);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -385,6 +416,9 @@ impl SkillRoot {
 /// Git checkouts are scanned more quietly than the operator directory: a
 /// repository holds more than skills, so hidden directories and directories
 /// without a `SKILL.md` are skipped without a rejection.
+///
+/// A git source that breaks a limit is refused whole and reported in
+/// `refused`; `Err` means the operator directory itself broke one.
 pub(crate) fn load_skill_roots_bounded(
     roots: &[SkillRoot],
     limits: Option<LocalLoadLimits>,
@@ -420,10 +454,13 @@ fn load_skill_roots_with_hook(
     let mut loaded = LocalSkillLoad::default();
     let mut local_bytes = 0;
     let mut local_resources = 0;
-    for skill_root in roots {
+    'roots: for skill_root in roots {
         let root = skill_root.path.as_path();
         let source = skill_root.source.as_deref();
         let before = loaded.skills.len();
+        let bytes_before = local_bytes;
+        let resources_before = local_resources;
+        let rejections_before = loaded.rejections.len();
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -435,7 +472,7 @@ fn load_skill_roots_with_hook(
                     "operator skill root is unavailable"
                 );
                 loaded.rejections.push(LocalSkillRejection {
-                    skill: source.map_or_else(|| "<root>".to_string(), |s| format!("<source:{s}>")),
+                    skill: source.map_or_else(|| "<root>".to_string(), source_rejection_key),
                     reason,
                     source: source.map(str::to_string),
                 });
@@ -505,10 +542,29 @@ fn load_skill_roots_with_hook(
                     local_bytes += skill.byte_len();
                     local_resources += skill.resource_len();
                     loaded.skills.insert(name.to_string(), skill);
+                    if let Some(source) = source {
+                        loaded
+                            .skill_sources
+                            .insert(name.to_string(), source.to_string());
+                    }
                 }
                 Err(SkillLoadError::Limit(mut limit)) => {
                     limit.counters = loaded.counters;
-                    return Err(limit);
+                    let Some(source) = source else {
+                        return Err(limit);
+                    };
+                    // Undo everything this source added, so later sources can
+                    // use its names and its share of the limits.
+                    let owners = &mut loaded.skill_sources;
+                    loaded
+                        .skills
+                        .retain(|name, _| owners.get(name).is_none_or(|owner| owner != source));
+                    owners.retain(|_, owner| owner != source);
+                    local_bytes = bytes_before;
+                    local_resources = resources_before;
+                    loaded.rejections.truncate(rejections_before);
+                    loaded.refuse_source(source, limit);
+                    continue 'roots;
                 }
                 Err(SkillLoadError::Invalid(reason)) => {
                     tracing::warn!(
@@ -809,5 +865,96 @@ mod tests {
             let rejection = load_local_skills_bounded(temp.path(), Some(limits)).unwrap_err();
             assert_eq!(rejection.kind, kind);
         }
+    }
+
+    fn source_root(path: PathBuf, name: &str) -> SkillRoot {
+        SkillRoot {
+            path,
+            source: Some(name.into()),
+        }
+    }
+
+    fn unlimited() -> LocalLoadLimits {
+        LocalLoadLimits {
+            active_skills: usize::MAX,
+            aggregate_bytes: usize::MAX,
+            per_skill_bytes: usize::MAX,
+            total_resources: usize::MAX,
+            live_candidate_bytes: usize::MAX,
+            bundled_skills: 0,
+            bundled_bytes: 0,
+            bundled_resources: 0,
+        }
+    }
+
+    #[test]
+    fn a_git_source_over_a_limit_is_refused_whole_and_every_other_root_loads() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let operator = temp.path().join("operator");
+        let (large, small) = (temp.path().join("large"), temp.path().join("small"));
+        write(&operator.join("mine"), "SKILL.md", &valid_skill_md("mine"));
+        // `aaa` and `shared` fit on their own; `big` does not.
+        for name in ["aaa", "big", "shared"] {
+            write(&large.join(name), "SKILL.md", &valid_skill_md(name));
+        }
+        write(&large.join("big"), "data.md", &"x".repeat(4096));
+        write(&small.join("shared"), "SKILL.md", &valid_skill_md("shared"));
+        let roots = [
+            SkillRoot::operator(operator.clone()),
+            source_root(large.clone(), "large"),
+            source_root(small.clone(), "small"),
+        ];
+        let base = unlimited();
+        for limits in [
+            LocalLoadLimits {
+                aggregate_bytes: 1024,
+                ..base
+            },
+            LocalLoadLimits {
+                live_candidate_bytes: 1024,
+                ..base
+            },
+            LocalLoadLimits {
+                per_skill_bytes: 1024,
+                ..base
+            },
+            LocalLoadLimits {
+                active_skills: 2,
+                ..base
+            },
+            LocalLoadLimits {
+                total_resources: 2,
+                ..base
+            },
+        ] {
+            let loaded = load_skill_roots_bounded(&roots, Some(limits)).expect("roots load");
+            assert_eq!(
+                loaded.skills.keys().collect::<Vec<_>>(),
+                ["mine", "shared"],
+                "{limits:?}"
+            );
+            // The later source's copy, not the refused source's.
+            assert!(
+                loaded
+                    .rejections
+                    .iter()
+                    .all(|rejection| rejection.source.as_deref() == Some("large")),
+                "{:?}",
+                loaded.rejections
+            );
+            assert_eq!(loaded.rejections.len(), 1);
+            assert_eq!(loaded.rejections[0].skill, "<source:large>");
+        }
+        // The operator directory itself is still all or nothing.
+        let limits = LocalLoadLimits {
+            aggregate_bytes: 8,
+            ..base
+        };
+        assert_eq!(
+            load_skill_roots_bounded(&roots, Some(limits))
+                .unwrap_err()
+                .kind,
+            "aggregate_bytes"
+        );
     }
 }
