@@ -1123,14 +1123,13 @@ fn open_connection(path: &Path) -> Result<Connection, AuthError> {
         })?;
     }
 
-    let existed = path.exists();
-    if existed {
-        ensure_restrictive_permissions(path)?;
-    } else {
+    if !path.exists() {
         // SQLite would create the file with the umask's mode. Its sidecars
         // copy the mode of the database.
         create_owner_only_file(path)?;
     }
+    // Before SQLite writes anything, also to a file that appeared meanwhile.
+    ensure_restrictive_permissions(path)?;
 
     let conn = Connection::open(path).map_err(sqlite_error)?;
     let current_schema: i64 = conn
@@ -1321,9 +1320,6 @@ fn open_connection(path: &Path) -> Result<Connection, AuthError> {
         "TEXT NOT NULL DEFAULT 'member'",
     )?;
 
-    if !existed {
-        set_restrictive_permissions(path)?;
-    }
     ensure_restrictive_permissions(path)?;
     for suffix in ["-wal", "-shm"] {
         let sidecar = PathBuf::from(format!("{}{suffix}", path.display()));
