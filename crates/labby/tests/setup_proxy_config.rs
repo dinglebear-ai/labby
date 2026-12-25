@@ -368,6 +368,10 @@ fn proxy_oauth_configuration_is_isolated_idempotent_and_service_free() {
         Some("https://node.example.ts.net:8443")
     );
     assert_eq!(vars.get("LABBY_TOKEN_ENCRYPTION_KEY").unwrap().len(), 64);
+    assert!(
+        !state.join("access.db").exists(),
+        "an OAuth server's owner signs in; setup must not make one"
+    );
     assert!(!home.join(".labby").exists(), "setup escaped LABBY_HOME");
     assert!(
         !home.join("Library").exists(),
@@ -380,6 +384,57 @@ fn proxy_oauth_configuration_is_isolated_idempotent_and_service_free() {
         std::fs::read(&env).unwrap(),
         before,
         "repeat setup changed durable OAuth state"
+    );
+}
+
+/// `labby setup --role server --config-only --auth bearer` left the server without an owner,
+/// so every owner feature answered `access_setup_required`, which names this same command.
+#[test]
+fn token_only_configuration_gives_the_server_its_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let state = root.join("state");
+    let run = |dry_run: bool| {
+        // The fixture's OAuth choices are replaced, not added to.
+        let base = setup_command(&root, &state, dry_run);
+        let mut command = Command::new(base.get_program());
+        command.env_clear();
+        for (key, value) in base.get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        command.args([
+            "setup", "--role", "server", "--auth", "bearer", "--yes", "--json",
+        ]);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", setup_failure(&output));
+    };
+    let owner = || -> String {
+        rusqlite::Connection::open(state.join("access.db"))
+            .unwrap()
+            .query_row(
+                "SELECT credential_id FROM principal_links WHERE link_id='bootstrap-owner-link'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    run(true);
+    assert!(!state.exists(), "dry run created durable state");
+    run(false);
+    assert_eq!(owner(), "static-bearer:primary");
+    let env = std::fs::read(state.join(".env")).unwrap();
+    run(false);
+    assert_eq!(owner(), "static-bearer:primary");
+    assert_eq!(
+        std::fs::read(state.join(".env")).unwrap(),
+        env,
+        "repeat setup changed the token or settings"
     );
 }
 

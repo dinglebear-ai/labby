@@ -162,8 +162,9 @@ Supported code may emit additional stable kinds, including:
   `same_arguments: never`. The operator of the Labby server completes owner
   setup before any retry: installs with any OAuth provider (including bearer
   plus OAuth) complete browser owner setup in the web UI, which takes effect
-  without a restart; bearer-token-only installs run `labby setup` on the server
-  host and then restart the serving Labby process, because a running Labby only
+  without a restart; bearer-token-only installs run
+  `labby setup --role server --auth bearer` on the server host, as the
+  account that runs Labby and with its `LABBY_HOME`, and then restart the serving Labby process, because a running Labby only
   re-observes access setup at startup. A prepared-but-unconsumed owner
   bootstrap reports the same kind and is finished with
   `labby auth bootstrap consume` or removed with

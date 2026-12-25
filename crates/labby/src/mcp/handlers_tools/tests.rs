@@ -2910,7 +2910,10 @@ async fn gateway_tool_reports_an_uninitialized_access_store_as_a_setup_gate() {
             .as_str()
             .expect("error message");
         assert!(message.contains("access setup is required"), "{message}");
-        assert!(message.contains("`labby setup`"), "{message}");
+        assert!(
+            message.contains("`labby setup --role server --auth bearer`"),
+            "{message}"
+        );
         assert!(!message.contains("unavailable"), "{message}");
     }
 }

@@ -18,7 +18,7 @@ pub const ACCESS_BOOTSTRAP_CONSUME_COMMAND: &str = "labby auth bootstrap consume
 pub const ACCESS_BOOTSTRAP_CLEANUP_COMMAND: &str = "labby auth bootstrap cleanup";
 
 /// Canonical owner-setup guidance shared by surface-specific setup errors.
-pub const ACCESS_SETUP_OPERATOR_GUIDANCE: &str = "Ask the operator of the Labby server to complete owner setup: installs with any OAuth provider (including bearer plus OAuth) complete browser owner setup in the Labby web UI, which takes effect without a restart; bearer-token-only installs run `labby setup` on the Labby server host and then restart the serving Labby process, because a running Labby only re-reads access setup at startup.";
+pub const ACCESS_SETUP_OPERATOR_GUIDANCE: &str = "Ask the operator of the Labby server to complete owner setup: installs with any OAuth provider (including bearer plus OAuth) complete browser owner setup in the Labby web UI, which takes effect without a restart; bearer-token-only installs run `labby setup --role server --auth bearer` on the Labby server host, as the account that runs Labby and with its LABBY_HOME, and then restart the serving Labby process, because a running Labby only re-reads access setup at startup.";
 
 /// Canonical pending-bootstrap guidance, optionally including surface-specific
 /// arguments such as a known prepare id.
@@ -1057,7 +1057,7 @@ mod tests {
         assert_eq!(value.recovery.retry_after_ms, None);
         for phrase in [
             "Ask the operator of the Labby server",
-            "`labby setup`",
+            "`labby setup --role server --auth bearer`",
             "restart the serving Labby process",
             "OAuth provider",
             "browser owner setup",

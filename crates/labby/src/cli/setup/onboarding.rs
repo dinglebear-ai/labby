@@ -119,7 +119,7 @@ pub(super) async fn run_standard(
         print_banner();
     }
     if args.config_only {
-        let outcome = configure_only(&args, interactive)?;
+        let outcome = configure_only(&args, interactive).await?;
         print(&outcome, format)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -144,8 +144,12 @@ pub(super) async fn run_standard(
     apply(plan, format).await
 }
 
-/// Service-free OAuth/bearer configuration, rendered by the calling adapter.
-pub(super) fn configure_only(args: &SetupArgs, interactive: bool) -> Result<serde_json::Value> {
+/// Service-free OAuth/bearer configuration, rendered by the calling adapter. A bearer-only
+/// server gets its owner here, as with a native install; OAuth owners sign in to become one.
+pub(super) async fn configure_only(
+    args: &SetupArgs,
+    interactive: bool,
+) -> Result<serde_json::Value> {
     if args.role != Some(SetupRoleArg::Server) {
         bail!("--config-only requires --role server");
     }
@@ -164,6 +168,11 @@ pub(super) fn configure_only(args: &SetupArgs, interactive: bool) -> Result<serd
     outcome["dry_run"] = json!(args.dry_run);
     if !args.dry_run {
         configure_server_env(&paths.root().join(".env"), &plan)?;
+        if matches!(resolved_server_auth(&plan), SetupAuthArg::Bearer) {
+            bootstrap_static_owner_at(paths.root())
+                .await
+                .context("the server settings were saved, but this Labby has no owner yet")?;
+        }
     }
     Ok(outcome)
 }
@@ -1128,7 +1137,9 @@ fn configure_client_env(path: &Path, server_url: &str, bearer: Option<&str>) -> 
 }
 
 pub(super) async fn bootstrap_static_owner_at(root: &Path) -> Result<()> {
-    use crate::access::{AccessRuntime, AccessRuntimeStatus, BootstrapOwnerInput};
+    use crate::access::{
+        AccessRuntime, AccessRuntimeStatus, AccessSetupReason, BootstrapOwnerInput,
+    };
 
     let paths = crate::installation::InstallationPaths::from_root(root)?;
     let env = paths.dotenv();
@@ -1144,6 +1155,11 @@ pub(super) async fn bootstrap_static_owner_at(root: &Path) -> Result<()> {
         AccessRuntimeStatus::Ready => Ok(()),
         AccessRuntimeStatus::Blocked(reason) => bail!(
             "owner setup is blocked ({reason:?}); repair the existing access store before retrying setup"
+        ),
+        AccessRuntimeStatus::SetupRequired(AccessSetupReason::ProofPending) => bail!(
+            "an owner access bootstrap was prepared here but not completed; finish it with `{} --prepare-id <id>` or, with Labby stopped, remove it with `{} --prepare-id <id>`, then run setup again",
+            labby_runtime::agent_error::ACCESS_BOOTSTRAP_CONSUME_COMMAND,
+            labby_runtime::agent_error::ACCESS_BOOTSTRAP_CLEANUP_COMMAND
         ),
         AccessRuntimeStatus::SetupRequired(_) => {
             let identity = labby_auth::VerifiedIdentity::local_credential(
@@ -2068,6 +2084,54 @@ mod tests {
         )
         .unwrap();
         assert!(bootstrap_static_owner_at(&root).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn static_owner_setup_names_a_pending_bootstrap_and_leaves_it_alone() {
+        use crate::access::{AccessRuntime, AccessRuntimeStatus, AccessSetupReason, AccessStore};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        configure_server_env(&root.join(".env"), &server_plan(root.clone())).unwrap();
+        let store = AccessStore::open(root.join("access.db")).await.unwrap();
+        store
+            .activate_bootstrap_proof(crate::access::ActivateProofInput {
+                proof_id: "proof".into(),
+                prepare_id: "prepare".into(),
+                installation_id: "installation".into(),
+                installation_generation: 1,
+                proof_digest: [1; 32],
+                manifest_digest: [2; 32],
+                request_digest: [3; 32],
+                idempotency_digest: [4; 32],
+                credential_id: "credential".into(),
+                credential_digest: [5; 32],
+                proof_generation: 1,
+                created_at: 10,
+                expires_at: 100,
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let refused = bootstrap_static_owner_at(&root)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("labby auth bootstrap consume"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("labby auth bootstrap cleanup"),
+            "{refused}"
+        );
+        assert_eq!(
+            AccessRuntime::initialize(root.join("access.db"))
+                .await
+                .status()
+                .await,
+            AccessRuntimeStatus::SetupRequired(AccessSetupReason::ProofPending)
+        );
     }
 
     #[test]
