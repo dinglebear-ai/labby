@@ -1510,12 +1510,28 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   white-space: nowrap;
 }
 
+/* Pills that do not fit scroll: the scrollbar moves them with a mouse, and a side with more
+   pills fades out (components/console/orbit-sheet.tsx marks it). */
 .orbit-pills {
+  --orbit-pills-fade: 24px;
   display: flex;
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scroll-padding-inline: var(--orbit-pills-fade);
+}
+
+.orbit-pills[data-more-before] {
+  mask-image: linear-gradient(90deg, transparent, #000 var(--orbit-pills-fade));
+}
+
+.orbit-pills[data-more-after] {
+  mask-image: linear-gradient(270deg, transparent, #000 var(--orbit-pills-fade));
+}
+
+.orbit-pills[data-more-before][data-more-after] {
+  mask-image: linear-gradient(90deg, transparent, #000 var(--orbit-pills-fade), #000 calc(100% - var(--orbit-pills-fade)), transparent);
 }
 
 .orbit-pill {
