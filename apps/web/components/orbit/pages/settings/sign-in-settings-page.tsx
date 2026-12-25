@@ -9,10 +9,12 @@ import { useBrowserSession } from '@/lib/auth/session'
 import { SettingsPageHead } from './settings-nav'
 import { SettingsNotReported } from './settings-empty'
 
-/** Settings › Sign-in providers: how this console is signed in, from the session itself. */
+/** Settings › Sign-in providers: the ways to sign in that the server offers, and the one this console uses. */
 export function SignInSettingsPage(): React.ReactElement {
   const session = useBrowserSession()
   const bearer = isStandaloneBearerAuthMode()
+  // How this session was made says nothing about OAuth: a token signs in too.
+  const browserActive = session.status === 'authenticated' && session.loginAvailable === true
   const bearerActive = bearer || (session.status === 'authenticated' && session.bearerLoginAvailable === true)
   return (
     <>
@@ -24,9 +26,7 @@ export function SignInSettingsPage(): React.ReactElement {
           control={
             session.status === 'loading'
               ? <SettingsValue>Checking…</SettingsValue>
-              : session.status === 'authenticated' && !bearer
-                ? <OrbitBadge tone="success">Active</OrbitBadge>
-                : <OrbitBadge tone="neutral">Off</OrbitBadge>
+              : <OrbitBadge tone={browserActive ? 'success' : 'neutral'}>{browserActive ? 'Active' : 'Off'}</OrbitBadge>
           }
         />
         <SettingsRow
