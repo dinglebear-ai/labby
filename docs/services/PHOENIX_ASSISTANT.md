@@ -1,7 +1,7 @@
 ---
 title: Phoenix Assistant
 created: "2026-09-16"
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 # Phoenix Assistant
@@ -37,6 +37,20 @@ own. The names and choices are the agent's; Phoenix lists none itself.
   there. When the agent refuses a change, the setting goes back to its old value and
   Phoenix shows the agent's reason. Picking another agent starts a new chat with
   the next message.
+
+## Commands while typing
+
+When the word at the cursor starts with `/` or `@`, Phoenix asks the agent host
+what completes it (AHP `completions`, see [Agent host](AGENT_HOST.md)) and lists the
+answer above the composer. It has no commands, files or agents of its own to
+offer. The host answers with the open chat's agent's own commands, for a `/` that starts the
+message, so there is no list for a new chat, for a path later in the message or,
+for now, after `@`. Messages over 16,384 characters are not completed.
+
+- Enter inserts the marked item, in place of the word at the cursor.
+- Once that word is a listed item in full, nothing is marked, and Enter sends the message.
+- Enter also sends when nothing is listed: no match, no answer yet, or no connection.
+- Escape closes the list and keeps the message. Typing opens it again.
 
 ## When Phoenix is not available
 
@@ -96,6 +110,7 @@ The focused suite covers:
 - consecutive identical calls group into one icon-only node;
 - context usage parsing;
 - attachment-only and text-file input conversion;
+- Enter leaves a word alone that is a listed item in full or matches none, and the menu lists only what the host answered;
 - each unavailable reason in the table above.
 
 Browser regression coverage should additionally exercise paste, steering while
