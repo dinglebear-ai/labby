@@ -60,6 +60,8 @@
   --aurora-control-surface-top: rgba(18, 40, 56, 0.96);
   --aurora-border-default: #1d3d4e;
   --aurora-border-strong: #24536c;
+  /* Outline of a control known only by its box (checkbox, radio): at least 3:1 on every surface. */
+  --aurora-control-outline: #5b8ba6;
   --aurora-text-primary: #e6f4fb;
   /* Lightened from #90a9b9 to meet WCAG AA (≥4.5:1) on panel-medium #102330.
      Reference-aligned lift; remains comfortably above WCAG AA on panel-medium. */
@@ -308,6 +310,7 @@
   --aurora-control-surface-top: rgba(215, 232, 239, 0.96);
   --aurora-border-default: #c5dae2;
   --aurora-border-strong: #9fbfcc;
+  --aurora-control-outline: #5f7f8c;
   --aurora-text-primary: #162126;
   --aurora-text-muted: #4a6872;
   --console-chrome-bg: color-mix(in srgb, var(--aurora-panel-medium) 48%, transparent);
@@ -381,6 +384,7 @@
   --aurora-text-muted: #8fb3c7;
   --aurora-border-default: #1d3d4e;
   --aurora-border-strong: #24536c;
+  --aurora-control-outline: #5b8ba6;
   --aurora-panel-strong: #0d2233;
   --aurora-panel-strong-top: #123048;
   --aurora-panel-medium: #0c1f2e;
@@ -457,6 +461,7 @@
   --color-aurora-control-surface: var(--aurora-control-surface);
   --color-aurora-border-default: var(--aurora-border-default);
   --color-aurora-border-strong: var(--aurora-border-strong);
+  --color-aurora-control-outline: var(--aurora-control-outline);
   --color-aurora-text-primary: var(--aurora-text-primary);
   --color-aurora-text-muted: var(--aurora-text-muted);
   --color-aurora-accent-primary: var(--aurora-accent-primary);
