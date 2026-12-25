@@ -581,7 +581,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           <button type="button" className="orbit-icon-btn" aria-label="More server actions" title="More actions"><MoreHorizontal size={16} aria-hidden="true" /></button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-48">
-          <DropdownMenuItem onSelect={() => setActiveTab('logs')} aria-label="View server logs"><AlignLeft />View in Logs</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setActiveTab('logs')}><AlignLeft />View in Logs</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`)} title="Generate SKILL.md from this server's schema" className="text-aurora-accent-pink focus:text-aurora-accent-pink"><Sparkles className="text-aurora-accent-pink" />Generate skill</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setActiveTab('settings')}><Settings />Server settings</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => void handleCopyConfig()}><Copy />Copy client config</DropdownMenuItem>

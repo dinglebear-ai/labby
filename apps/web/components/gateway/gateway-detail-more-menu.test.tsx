@@ -35,11 +35,14 @@ async function click(target: HTMLElement) {
   await settle()
 }
 
+/** Presses a key and says whether the page took it, so the shell leaves it alone. */
 async function key(value: string) {
+  let taken = false
   await act(async () => {
-    document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }))
+    taken = !document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }))
   })
   await settle()
+  return taken
 }
 
 async function openMenu() {
@@ -108,7 +111,7 @@ afterEach(async () => { await view.unmount() })
 test('Escape closes the More menu and puts focus back on its button', async () => {
   for (let round = 0; round < 2; round++) {
     await openMenu()
-    await key('Escape')
+    assert.equal(await key('Escape'), true, 'the shell must not also act on that Escape')
     assertClosed()
     assert.equal(document.activeElement === trigger(), true)
   }
@@ -131,6 +134,11 @@ test('the More menu is worked from the keyboard', async () => {
   await key('Enter')
   assertClosed()
   assert.match(activeTab(), /^Settings/)
+})
+
+test('each More item is announced by the words it shows', async () => {
+  await openMenu()
+  for (const text of ITEMS) assert.ok((item(text)!.getAttribute('aria-label') ?? text).includes(text), text)
 })
 
 test('each More action still does its job and closes the menu', async () => {
