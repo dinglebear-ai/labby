@@ -224,6 +224,19 @@ impl SqliteSessionStore {
         .await
     }
 
+    /// Keep a run's event no longer.
+    pub(crate) async fn forget_event(&self, resource: &str) -> Result<()> {
+        let resource = resource.to_owned();
+        self.transact(move |tx| {
+            tx.execute(
+                "UPDATE agent_automation_runs SET event = NULL WHERE resource = ?1",
+                params![resource],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// The run a client's request made, also one no longer kept.
     pub(crate) async fn requested_run(
         &self,

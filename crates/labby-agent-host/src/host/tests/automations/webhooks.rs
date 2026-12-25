@@ -813,6 +813,35 @@ async fn an_event_no_agent_was_asked_starts_again_after_a_restart() {
     drop(starts);
 }
 
+/// The turn of a conversation that goes on begins before its agent runs again.
+#[tokio::test]
+async fn an_event_waits_for_the_agent_of_its_conversation_also_over_a_restart() {
+    let rig = hooks().await;
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, hooked("go")).await;
+    let to = rig.open("alice").await.unwrap();
+    rig.deliver(&to, &event("1", "x")).await;
+    let entry = rig.entry("alice", runs(1, "completed")).await;
+    let session = entry["runs"][0]["primarySession"].clone();
+    let later = || rig_over(rig.store.clone(), rig.sessions.clone(), Limits::default());
+
+    let second = later().await;
+    let starts = second.provider.hold_starts();
+    second.deliver(&to, &event("2", "x")).await;
+    second.entry("alice", runs(2, "running")).await;
+    let mut client = second.client("alice").await;
+    turn_of(&mut client, &session).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let third = later().await;
+    let entry = third.entry("alice", runs(2, "completed")).await;
+    assert_eq!(entry["runs"][0]["primarySession"], session);
+    let mut client = third.client("alice").await;
+    let said = said(&mut client, &session).await;
+    assert!(said.last().unwrap().contains("event 2"), "{said:?}");
+    drop(starts);
+}
+
 /// A sender that hangs up at any moment leaves no event without its run.
 #[tokio::test]
 async fn a_sender_that_hangs_up_loses_nothing() {

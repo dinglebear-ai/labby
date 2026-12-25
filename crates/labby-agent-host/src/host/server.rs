@@ -2147,6 +2147,9 @@ async fn run_session<S, P, A, M>(
                 {
                     continue;
                 }
+                if let StateAction::ChatTurnStarted(start) = &*action {
+                    automations::asking(&inner, &channel, &start.turn_id).await;
+                }
                 let context = MapContext {
                     provider: &inner.provider,
                     dispatcher: &inner.dispatcher,

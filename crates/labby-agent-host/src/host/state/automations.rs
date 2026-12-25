@@ -35,14 +35,7 @@ pub(in crate::host) enum RunEnd {
 #[derive(Debug)]
 pub(in crate::host) enum Signal {
     Wake,
-    /// The turn of a run that an event made has begun.
-    Asked {
-        run: String,
-    },
-    Ended {
-        run: String,
-        end: RunEnd,
-    },
+    Ended { run: String, end: RunEnd },
 }
 
 /// Where an event's conversation is.
@@ -754,6 +747,17 @@ impl Core {
         })
     }
 
+    /// The run whose message a turn of `chat` sends its agent.
+    pub(in crate::host) fn run_of_turn(&self, chat: &str, turn: &str) -> Option<String> {
+        let session = self.session_of(chat)?;
+        let waits = self.automations.waiting.get(&session)?;
+        let now = self.chats.get(chat)?.state.active_turn.as_ref();
+        let its = !self.is_queued(&session)
+            && self.default_chat(&session).as_deref() == Some(chat)
+            && now.is_some_and(|now| now.id == turn);
+        its.then(|| waits.run.clone())
+    }
+
     pub(super) fn run_ended(&mut self, session: &str, end: RunEnd) {
         if let Some(Waiting { run, .. }) = self.automations.waiting.remove(session) {
             self.signal(Signal::Ended { run, end });
@@ -794,12 +798,6 @@ impl Core {
                 let steered = chat.is_some_and(|chat| chat.state.steering_message.is_some());
                 if let Some(waits) = self.automations.waiting.get_mut(&session) {
                     waits.joined |= steered;
-                    let run = waits.run.clone();
-                    let made = self.automations.runs.get(&run);
-                    let made = made.and_then(|entry| entry.run.trigger());
-                    if made.is_some_and(|origin| origin.event.is_some()) {
-                        self.signal(Signal::Asked { run });
-                    }
                 }
                 return;
             }

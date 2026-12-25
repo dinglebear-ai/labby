@@ -312,14 +312,6 @@ where
                 match tokio::time::timeout(next, woken.recv()).await {
                     Err(_) | Ok(Some(Signal::Wake)) => {}
                     Ok(None) => return,
-                    Ok(Some(Signal::Asked { run })) => {
-                        if let Some(inner) = weak.upgrade()
-                            && let Some(automations) = inner.automations.get()
-                        {
-                            let _changing = automations.changes.lock().await;
-                            forget_event(&inner, automations, &run).await;
-                        }
-                    }
                     Ok(Some(Signal::Ended { run, end })) => {
                         if let Some(inner) = weak.upgrade()
                             && let Some(automations) = inner.automations.get()
@@ -664,25 +656,22 @@ async fn start<S, P, A, M>(
     tokio::spawn(run_session(Arc::downgrade(inner), session, jobs));
 }
 
-/// The agent has the event of a run now, so a restart must not ask it again.
-async fn forget_event<S, P, A, M>(
-    inner: &Arc<Inner<S, P, A, M>>,
-    automations: &Automations,
-    uri: &str,
-) {
-    // Its end does the same.
-    let run = inner.dispatcher.lock().run(uri);
-    let Some(run) = run.filter(|run| !run.is_over()) else {
+/// A turn is about to go to its agent. If it is an event's, a restart must not
+/// send that again.
+pub(super) async fn asking<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, chat: &str, turn: &str) {
+    let Some(automations) = inner.automations.get() else {
         return;
     };
-    if let Err(error) = automations.store.put_run(&run).await {
+    let Some(run) = inner.dispatcher.lock().run_of_turn(chat, turn) else {
+        return;
+    };
+    if let Err(error) = automations.store.forget_event(&run).await {
         tracing::warn!(
             surface = "agent_host",
             action = "automation.start",
-            automation = last_part(&run.state.automation),
-            run = last_part(uri),
+            run = last_part(&run),
             kind = error.kind(),
-            "could not store that a run's agent was asked; if Labby restarts before the run ends, it is asked again"
+            "could not store that a run's agent is asked; if Labby restarts before the run's end is stored, it is asked again"
         );
     }
 }
@@ -710,14 +699,14 @@ async fn settle<S, P, A, M>(
         if before.state.sessions.is_empty() {
             return Err(error);
         }
-        // It has ended all the same. After a restart it shows as failed.
+        // It has ended all the same.
         tracing::warn!(
             surface = "agent_host",
             action = "automation.settle",
             automation = last_part(&run.state.automation),
             run = last_part(uri),
             kind = error.kind(),
-            "could not store how a run ended; after a restart it shows as failed"
+            "could not store how a run ended; after a restart it shows as failed, or starts again if its event was still stored"
         );
     }
     automations.waits_no_more(uri);
