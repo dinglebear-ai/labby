@@ -259,6 +259,47 @@ fn server_setup_never_shares_a_token_with_a_connected_gateway() {
     }
 }
 
+#[test]
+fn bearer_server_setup_validates_the_public_url_before_writing() {
+    for invalid in [
+        "labby.example.com",
+        "ht tp://junk",
+        "ftp://labby.example.com",
+        "https://user:secret@labby.example.com",
+        "",
+    ] {
+        let home = Home::new();
+        let refused = home.configure_server(&["--public-url", invalid]);
+        assert!(!refused.status.success(), "{invalid:?}: {}", text(&refused));
+        assert!(home.env_bytes().is_none(), "{invalid:?}");
+    }
+
+    // A bearer server on a private network may use plain HTTP, and a later run
+    // accepts what this one saved.
+    let home = Home::new();
+    let accepted = home.configure_server(&["--public-url", "http://labby.internal:8765/"]);
+    assert!(accepted.status.success(), "{}", text(&accepted));
+    assert_eq!(
+        home.saved("LABBY_PUBLIC_URL").as_deref(),
+        Some("http://labby.internal:8765")
+    );
+    let again = home.configure_server(&[]);
+    assert!(again.status.success(), "{}", text(&again));
+}
+
+#[test]
+fn an_invalid_saved_public_url_is_reported_with_its_key_and_file() {
+    let home = Home::with_env("LABBY_PUBLIC_URL=labby.example.com\n");
+    let refused = home.configure_server(&[]);
+    let message = text(&refused);
+    assert!(!refused.status.success(), "{message}");
+    assert!(message.contains("LABBY_PUBLIC_URL"), "{message}");
+    assert!(
+        message.contains(home.env_path().to_str().unwrap()),
+        "{message}"
+    );
+}
+
 #[tokio::test]
 async fn serve_generates_a_token_when_the_existing_env_has_none() {
     for body in [
