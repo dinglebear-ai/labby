@@ -738,8 +738,11 @@ async fn callback(
                 if link.and_then(|config| config.url) != filed.url {
                     return ApiError::new(ToolError::Sdk {
                         sdk_kind: "auth_failed".into(),
-                        message: "The link's address changed after this sign-in started. Start it again".into(),
-                    }).into_response();
+                        message:
+                            "The link's address changed after this sign-in started. Start it again"
+                                .into(),
+                    })
+                    .into_response();
                 }
                 callback_identity(&state, &headers).await == Some((filed.issuer, filed.subject))
             }
@@ -947,7 +950,7 @@ mod tests {
     use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
     use super::{
-        browser_routes, callback_subject, gateway_routes, log_google_revoke_failure,
+        Filed, browser_routes, callback_subject, gateway_routes, log_google_revoke_failure,
         log_google_revoke_success,
     };
     use crate::{
@@ -1350,6 +1353,85 @@ mod tests {
                         .is_some()
                 );
             }
+        }
+    }
+
+    /// A sign-in to a linked Labby is finished by the person who started it,
+    /// at the same login, while the link is where it was.
+    #[tokio::test]
+    async fn a_linked_labby_sign_in_names_its_login_and_address() {
+        let (_dir, store, state) = callback_test_state().await;
+        let (_auth_dir, auth_state) = test_auth_state().await;
+        let session = labby_auth::types::BrowserSessionRow {
+            session_id: "anas-session".into(),
+            subject: "ana".into(),
+            email: Some("ana@example.com".into()),
+            csrf_token: "browser-csrf".into(),
+            created_at: now_seconds(),
+            expires_at: now_seconds() + 3600,
+            project_binding: None,
+        };
+        let binding = auth_state.inbound_provider_binding();
+        let login = binding.identity_issuer.clone();
+        auth_state
+            .store
+            .upsert_bound_browser_session(session, binding)
+            .await
+            .unwrap();
+        let cookie = format!("{}=anas-session", auth_state.config.session_cookie_name);
+        let link = "https://den.example/mcp";
+        let config = serde_json::from_value(serde_json::json!({
+            "name": "fixture", "enabled": true, "url": link
+        }))
+        .unwrap();
+        let manager = state.gateway_manager.clone().unwrap();
+        manager.replace_config_for_tests(vec![config]).await;
+        let state = state.with_oauth_state(auth_state);
+        for (issuer, subject, url, finishes) in [
+            (login.as_str(), "ana", link, true),
+            (login.as_str(), "ben", link, false),
+            ("https://login.example", "ana", link, false),
+            (login.as_str(), "ana", "https://old.example/mcp", false),
+        ] {
+            let filed = Filed {
+                issuer: issuer.into(),
+                subject: subject.into(),
+                url: Some(url.into()),
+            };
+            let csrf = format!("state-{}", labby_auth::util::fingerprint(&filed.key()));
+            store
+                .save_upstream_oauth_state(labby_auth::types::UpstreamOauthStateRow {
+                    upstream_name: "fixture".into(),
+                    subject: filed.key(),
+                    csrf_token: csrf.clone(),
+                    pkce_verifier: "verifier".into(),
+                    expected_issuer: None,
+                    require_issuer: false,
+                    requested_scopes: vec![],
+                    created_at: now_seconds(),
+                    expires_at: now_seconds() + 300,
+                })
+                .await
+                .unwrap();
+            let response = browser_routes(state.clone())
+                .router
+                .with_state(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/auth/upstream/callback?state={csrf}&error=access_denied"
+                        ))
+                        .header(header::COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status() == StatusCode::SEE_OTHER,
+                finishes,
+                "{filed:?}"
+            );
         }
     }
 

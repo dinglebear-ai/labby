@@ -54,7 +54,7 @@ pub(crate) struct Filed {
 }
 
 impl Filed {
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         json!([FILED_AS, self.issuer, self.subject, self.url]).to_string()
     }
 
@@ -473,13 +473,15 @@ mod tests {
                 "den".to_string(),
                 UpstreamOauthManager::new(store.clone(), key(), config.clone(), callback.into()),
             );
+            let cache = labby_auth::upstream::cache::OauthClientCache::new(Arc::clone(&managers));
             let manager = Arc::new(
                 test_gateway_manager(
                     directory.path().join("gateway.toml"),
                     GatewayRuntimeHandle::default(),
                 )
                 .with_oauth_resources(store.clone(), key(), callback.into())
-                .with_upstream_oauth_managers(managers),
+                .with_upstream_oauth_managers(managers)
+                .with_oauth_client_cache(cache),
             );
             manager.replace_config_for_tests(vec![config.clone()]).await;
             Self {
@@ -773,6 +775,45 @@ mod tests {
         tokio::time::timeout(SIGNED_IN_CHECK * 2, before.unwrap().ended())
             .await
             .expect("the relay ends");
+    }
+
+    #[tokio::test]
+    async fn signing_out_holds_while_a_sign_in_is_completing() {
+        let fixture = Fixture::new().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(1500))
+                    .set_body_json(json!({
+                        "access_token": "anas-token", "token_type": "Bearer", "expires_in": 3600
+                    })),
+            )
+            .mount(&fixture._peer)
+            .await;
+        let anas = filed("ana", fixture.config.url.as_deref());
+        for signs_out in [false, true] {
+            let begun = fixture.person("ana").sign_in("den").await.unwrap();
+            let link = url::Url::parse(begun["authorization_url"].as_str().unwrap()).unwrap();
+            let query: HashMap<_, _> = link.query_pairs().into_owned().collect();
+            let (manager, owner) = (Arc::clone(&fixture.manager), anas.clone());
+            let completing = tokio::spawn(async move {
+                crate::dispatch::gateway::oauth::complete_authorization_callback(
+                    &manager,
+                    "den",
+                    &owner,
+                    "code",
+                    &query["state"],
+                )
+                .await
+            });
+            if signs_out {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                fixture.person("ana").sign_out("den").await.unwrap();
+            }
+            let completed = completing.await.unwrap();
+            assert_eq!(completed.is_err(), signs_out, "{completed:?}");
+            assert_eq!(fixture.has("den", &anas).await, !signs_out);
+        }
     }
 
     #[tokio::test]
