@@ -1243,7 +1243,7 @@
     "master_only": true,
     "cache_posture": "private, no-store",
     "failure_disclosure": "standard",
-    "side_effects": "adds, signs in, removes or checks the caller's Claude and Codex accounts",
+    "side_effects": "adds, signs in, removes or checks the caller's Claude and Codex accounts; installs or removes Labby on the caller's devices over SSH",
     "notes": "agent host call"
   },
   {
@@ -1264,8 +1264,29 @@
     "master_only": true,
     "cache_posture": "private, no-store",
     "failure_disclosure": "standard",
-    "side_effects": "AHP WebSocket relayed to a linked Labby's agent host as the caller",
+    "side_effects": "AHP WebSocket relayed to a linked Labby's agent host as the caller, or to the caller's device over SSH",
     "notes": "agent host peer socket"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/agent-host/peers/{name}",
+    "aliases": [],
+    "surface": "api",
+    "handler_group": "agent_host",
+    "handler_identity": "agent_host_device_call",
+    "feature": null,
+    "runtime_condition": "mounted only when API authentication is configured on a standalone host",
+    "auth_required": true,
+    "bearer_only": false,
+    "bootstrap_proof": false,
+    "session_cookie_allowed": true,
+    "csrf_required": true,
+    "host_validation": false,
+    "master_only": true,
+    "cache_posture": "private, no-store",
+    "failure_disclosure": "standard",
+    "side_effects": "adds, signs in, removes or checks Claude and Codex accounts on the caller's device",
+    "notes": "agent host device call"
   },
   {
     "method": "GET",
