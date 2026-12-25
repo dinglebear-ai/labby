@@ -570,6 +570,38 @@ async fn a_copy_that_does_not_start_leaves_the_whole_history() {
     }
 }
 
+/// The first message after a cut of the whole chat can fail and be edited too.
+#[tokio::test]
+async fn a_message_whose_new_session_failed_can_be_cut() {
+    let files = Signals::new();
+    let plain = |n: usize| {
+        let mut steps = exchange(n, &[]);
+        steps.as_array_mut().unwrap().remove(3);
+        steps
+    };
+    let profile = json!({"prompts": [plain(1)]});
+    let failing = files.path("fail");
+    let script = MOCK_V2_AGENT.replace(
+        "    elif method == \"session/new\":\n",
+        &format!(
+            "    elif method == \"session/new\" and os.path.exists({failing:?}):\n        \
+             send({{\"id\": request_id, \"error\": {{\"code\": -32603, \"message\": \"busy\"}}}})\n    \
+             elif method == \"session/new\":\n"
+        ),
+    );
+    let agent = CustomAgent::start_as(&script, profile, true).await;
+    let mut agent = answered(agent, 1).await;
+    files.give("fail");
+    for id in ["t2", "t3"] {
+        assert_eq!(act(&mut agent, cut(None)).await, None);
+        assert_eq!(act(&mut agent, turn(id)).await, None);
+        eventually(|| shown(&agent) == [id]).await;
+        assert!(turn_text(&agent, id).contains("busy"));
+        let over = agent.dispatcher.clone();
+        eventually(|| !over.is_rewinding(CustomAgent::SESSION)).await;
+    }
+}
+
 /// No agent has a cursor before its first message, which all of them can start
 /// from anew.
 #[tokio::test]
@@ -816,6 +848,44 @@ async fn a_copy_has_only_the_cursors_it_announced() {
         eventually(|| offered(&agent) == points).await;
         assert!(act(&mut agent, cut(Some("t1"))).await.is_some());
     }
+}
+
+/// The session it was copied from goes on, and has other points by those ids.
+#[tokio::test]
+async fn a_copy_that_did_not_last_leaves_no_cursor() {
+    let end = |id: &str, message: &str| {
+        json!(["update", {"sessionUpdate": "cursor_update", "cursorId": id,
+            "capabilities": {"fork": {}},
+            "anchor": {"type": "agent_message", "messageId": message, "position": "after"}}])
+    };
+    let said = |n: usize| {
+        let mut steps = exchange(n, &[end(&format!("c{n}"), &format!("m{n}"))]);
+        steps.as_array_mut().unwrap().remove(3);
+        steps
+    };
+    let over = json!(["update", {"sessionUpdate": "replay_complete"}]);
+    let told = json!([
+        user("u1"),
+        says("m1"),
+        user("u2"),
+        says("m2"),
+        end("c1", "m2"),
+        over,
+        ["exit"]
+    ]);
+    let profile = json!({
+        "capabilities": {"session": {"fork": {}}},
+        "prompts": [said(1), said(2), said(3)],
+        "resumed": {"s-2": told},
+        "on": {"session/fork": {"result": {"sessionId": "s-2"}}},
+    });
+    let mut agent = after(3, profile).await;
+    let known = offered(&agent);
+    assert_eq!(act(&mut agent, cut(Some("t2"))).await, None);
+    eventually(|| agent.sent("session/resume").len() == 1).await;
+    eventually(|| shown(&agent) == ["t1", "t2", "t3"]).await;
+    let left = offered(&agent);
+    assert!(left.iter().all(|cursor| known.contains(cursor)), "{left:?}");
 }
 
 /// Nor does the host go by the old ones when the agent cannot tell what is in

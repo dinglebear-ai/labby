@@ -121,6 +121,16 @@ impl Dispatcher {
     }
 
     /// Whether a client's title for the session has yet to reach its agent.
+    /// The chat shows all that its agent has.
+    pub(crate) fn shows_all(&self, uri: &str) {
+        self.lock().set_partial(uri, false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_rewinding(&self, uri: &str) -> bool {
+        self.lock().is_rewinding(uri)
+    }
+
     #[cfg(test)]
     pub(crate) fn is_renaming(&self, uri: &str) -> bool {
         self.lock().is_renaming(uri)
@@ -1334,6 +1344,9 @@ async fn run_session<S, P, A, M>(
                 fork,
                 config,
             } => {
+                if resume.is_some() || fork.is_some() {
+                    inner.dispatcher.lock().set_partial(&uri, true);
+                }
                 let outcome = attach(&inner, &uri, account, resume, fork, false).await;
                 let outcome = outcome.map(|(record, _)| record);
                 if outcome.is_ok() {
@@ -1463,6 +1476,14 @@ async fn run_session<S, P, A, M>(
             }
             // The agent hears of it through its own job.
             Job::Action { action, .. } if matches!(*action, StateAction::ChatTruncated(_)) => {}
+            // Without an agent session yet, the next message starts one, with
+            // these. A session started for them alone may not be there again.
+            Job::Action { ref action, .. }
+                if let StateAction::SessionConfigChanged(change) = &**action
+                    && inner.dispatcher.lock().starts_anew(&uri) =>
+            {
+                inner.dispatcher.lock().keep_settings(&uri, &change.config);
+            }
             Job::Action { channel, action } => {
                 if ensure_attached(&inner, &uri, &channel, &action)
                     .await
@@ -2092,7 +2113,8 @@ where
         return Err("the session has not started yet".to_owned());
     };
     let Some(provider_session_id) = record.provider_session_id.take() else {
-        return Err("the session has not started yet".to_owned());
+        // Cut as a whole before, and nothing has started since.
+        return Ok(());
     };
     let session = SessionId::new(session_id_of(uri).unwrap_or(uri));
     let reason = "the session went back to an earlier point";
@@ -2100,51 +2122,56 @@ where
     // What it said until then goes with it, and must not end up in the copy.
     inner.mapper.caught_up(&session).await;
     inner.mapper.session_detached(&inner.dispatcher, &session);
-    inner.dispatcher.lock().end_own_work(uri);
-    // The agent session it was resumed from is free again.
-    let free = |core: &mut Core| core.resumed.retain(|_, (held, _)| held != uri);
-    if rewind.how == GoBack::New {
-        if let Err(error) = inner.store.put_session(&record).await {
-            inner.dispatcher.lock().settle_archive(uri);
-            return Err(error.to_string());
-        }
-        let mut core = inner.dispatcher.lock();
-        core.start_anew(uri);
-        free(&mut core);
-        return Ok(());
-    }
-    // Kept before the copy is, so that a Labby that stops in between does not
-    // leave it without its instructions.
+    // Kept before the index names another session, so that a Labby that stops
+    // in between does not leave that one without its instructions.
     let removed = rewind.removed_ids();
     let instructed = inner.provider.instructed_in(&session);
-    let stay = instructed.is_some_and(|turn| !removed.contains(&turn));
-    let told = {
+    let stay =
+        rewind.how == GoBack::Fork && instructed.is_some_and(|turn| !removed.contains(&turn));
+    let due = {
         let mut core = inner.dispatcher.lock();
-        let entry = core.sessions.get(uri);
-        let told = entry.is_some_and(|entry| entry.extras.instructions_delivered);
-        if !stay {
-            core.instructions_due(uri);
-        }
-        told && !stay
+        core.end_own_work(uri);
+        let entry = core.sessions.get_mut(uri).filter(|_| !stay);
+        entry.and_then(|entry| {
+            let told = std::mem::take(&mut entry.extras.instructions_delivered);
+            told.then(|| entry.extras.clone())
+        })
     };
-    let fork = ForkPoint {
-        provider_session_id,
-        cursor_id: Some(rewind.cursor_id.clone()),
-    };
-    match attach(inner, uri, record.account, None, Some(fork), false).await {
-        Ok((_, asked)) => {
-            free(&mut inner.dispatcher.lock());
-            restore_settings(inner, uri, asked).await;
-            Ok(())
-        }
-        Err(NotStarted { message, .. }) => {
-            if told {
-                instructions_delivered(inner, uri, &session).await;
-            }
-            inner.dispatcher.lock().settle_archive(uri);
-            Err(message)
-        }
+    if let Some(extras) = &due {
+        keep_extras(inner, &session, extras).await;
     }
+    let started = if rewind.how == GoBack::New {
+        let stored = inner.store.put_session(&record).await;
+        stored.map_err(|error| error.to_string())
+    } else {
+        let fork = ForkPoint {
+            provider_session_id,
+            cursor_id: Some(rewind.cursor_id.clone()),
+        };
+        match attach(inner, uri, record.account, None, Some(fork), false).await {
+            Ok((_, asked)) => {
+                restore_settings(inner, uri, asked).await;
+                Ok(())
+            }
+            Err(NotStarted { message, .. }) => Err(message),
+        }
+    };
+    if started.is_err() {
+        // What a copy that did not last told goes before its cursors do.
+        inner.mapper.caught_up(&session).await;
+        if due.is_some() {
+            instructions_delivered(inner, uri, &session).await;
+        }
+        inner.dispatcher.lock().settle_archive(uri);
+        return started;
+    }
+    let mut core = inner.dispatcher.lock();
+    if rewind.how == GoBack::New {
+        core.start_anew(uri);
+    }
+    // The agent session it was resumed from is free again.
+    core.resumed.retain(|_, (held, _)| held != uri);
+    Ok(())
 }
 
 /// A message ended before it got to its agent.

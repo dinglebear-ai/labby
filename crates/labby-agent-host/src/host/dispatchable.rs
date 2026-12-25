@@ -188,6 +188,8 @@ pub(super) struct Env<'a> {
     pub(super) cancellable: bool,
     /// The session's agent is still going back to an earlier point.
     pub(super) rewinding: bool,
+    /// The chat lacks history that its agent has.
+    pub(super) partial: bool,
     pub(super) cuts: Option<&'a Cuts>,
 }
 
@@ -442,7 +444,15 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
             Some("a turn is in progress; stop it first".to_owned())
         }
         StateAction::ChatTruncated(_) if env.rewinding => {
-            Some("the agent is still going back to an earlier point".to_owned())
+            Some("the agent is still going back to an earlier point, or deletes the session".to_owned())
+        }
+        // The agent would lose what nobody has seen.
+        StateAction::ChatTruncated(cut)
+            if env.partial
+                && cut.turn_id.is_none()
+                && env.cuts.is_none_or(|cuts| !cuts.contains_key(&None)) =>
+        {
+            Some("the chat does not show its whole history, so it cannot be cut as a whole".to_owned())
         }
         StateAction::ChatTruncated(cut) => env
             .session
@@ -589,6 +599,7 @@ mod tests {
             chat: None,
             cancellable: false,
             rewinding: false,
+            partial: false,
             cuts: None,
         };
         let action: StateAction = serde_json::from_value(
@@ -633,6 +644,7 @@ mod tests {
             chat: Some(&chat),
             cancellable: false,
             rewinding: false,
+            partial: false,
             cuts: None,
         };
         for truncate in [

@@ -111,6 +111,8 @@ pub(super) struct SessionEntry {
     agent_title: Option<String>,
     /// Its agent is going back to where a client cut the history.
     rewinding: bool,
+    /// The agent's session has history from before that the chat does not show.
+    partial: bool,
     /// Its agent is deleting it for a client.
     deleting: bool,
     /// Where its agent can go back to.
@@ -780,6 +782,7 @@ impl Core {
                 renaming: false,
                 agent_title: None,
                 rewinding: false,
+                partial: false,
                 deleting: false,
                 cuts: Cuts::default(),
                 lost: BTreeMap::new(),
@@ -915,6 +918,7 @@ impl Core {
                     .record
                     .as_ref()
                     .is_some_and(|record| record.provider_session_id.is_some());
+                entry.partial = entry.unread;
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 entry.state.config = extras.config.clone().map(|mut config| {
@@ -1097,7 +1101,21 @@ impl Core {
         {
             record.provider_session_id = None;
         }
-        self.instructions_due(uri);
+    }
+
+    /// Whether a stored session has no session of its agent, after a cut of all
+    /// of it.
+    pub(super) fn starts_anew(&self, uri: &str) -> bool {
+        let entry = self.sessions.get(uri).filter(|entry| !entry.attached);
+        let record = entry.and_then(|entry| entry.record.as_ref());
+        record.is_some_and(|record| record.provider_session_id.is_none())
+    }
+
+    /// Whether the chat lacks history that the agent's session has.
+    pub(super) fn set_partial(&mut self, uri: &str, partial: bool) {
+        if let Some(entry) = self.sessions.get_mut(uri) {
+            entry.partial = partial;
+        }
     }
 
     /// The agent deleted the session: remove it here too, also when the client
@@ -1174,6 +1192,11 @@ impl Core {
             *replaced = None;
             self.enqueue(uri, Job::PersistExtras);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_rewinding(&self, uri: &str) -> bool {
+        self.sessions.get(uri).is_some_and(|entry| entry.rewinding)
     }
 
     /// Whether a client's title for the session is on its way to the agent, or
@@ -1499,6 +1522,10 @@ impl Core {
                     .session_of(channel)
                     .and_then(|uri| self.sessions.get(&uri))
                     .is_some_and(|entry| entry.rewinding || entry.deleting),
+                partial: self
+                    .session_of(channel)
+                    .and_then(|uri| self.sessions.get(&uri))
+                    .is_some_and(|entry| entry.partial),
                 cuts: self
                     .session_of(channel)
                     .and_then(|uri| self.sessions.get(&uri))
