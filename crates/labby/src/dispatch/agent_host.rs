@@ -352,7 +352,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
-        name: usage::REPORT,
+        name: "agent_host.usage.report",
         description: "Show how many tokens agent chats used: input, cached input and output, with the cost where the agent gives one, in total, over time and split by person, machine, account, pool, agent, model or chat. A count nobody knows is null, and never zero",
         destructive: false,
         requires_admin: false,
@@ -729,8 +729,8 @@ async fn installation_sessions() -> Result<SqliteSessionStore, ToolError> {
         .get_or_try_init(|| async {
             let sealer = installation_sealer().await?;
             tokio::task::spawn_blocking(|| {
-                let paths = crate::installation::InstallationPaths::resolve()
-                    .map_err(host_failed)?;
+                let paths =
+                    crate::installation::InstallationPaths::resolve().map_err(host_failed)?;
                 let database = paths.root().join("agent-host").join("sessions.sqlite3");
                 #[cfg(unix)]
                 crate::dispatch::helpers::create_db_file_0600(&database);
@@ -755,8 +755,8 @@ async fn installation_usage(preferences: &AgentHostPreferences) -> Result<Usage,
             let (folder, machine) = tokio::task::spawn_blocking(|| {
                 let paths =
                     crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
-                let machine = crate::dispatch::setup::access_bootstrap::installation_id(&paths)
-                    .map_err(open_failed)?;
+                let machine =
+                    crate::installation::identity::installation_id(&paths).map_err(open_failed)?;
                 Ok::<_, ToolError>((paths.root().join("agent-host"), machine))
             })
             .await
@@ -1141,7 +1141,11 @@ mod tests {
         let opened = keep_trying(|| {
             tries.set(tries.get() + 1);
             let works = tries.get() == 4;
-            async move { works.then_some("opened").ok_or_else(|| host_failed("closed")) }
+            async move {
+                works
+                    .then_some("opened")
+                    .ok_or_else(|| host_failed("closed"))
+            }
         });
         assert_eq!(opened.await, "opened");
         assert_eq!(tries.get(), 4);
