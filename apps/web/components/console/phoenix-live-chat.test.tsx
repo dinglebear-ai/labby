@@ -157,6 +157,26 @@ test('a turn another client starts shows in the open chat, with its approval, an
   assert.equal(chat.composer().value, 'my draft')
 })
 
+test('each question about one call is answered with the id its own option has', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Release'), ...command('t1', 'npm test'))
+  await chat.settle()
+  // Another client answered, and the agent asked again: this one has yet to hear of either.
+  await chat.press('Allow')
+  await chat.settle(20)
+  const { channel, action } = chat.dispatched.at(-1)!
+  assert.equal(action.selectedOptionId, 'yes')
+  chat.notify('action', { channel, serverSeq: 90, action, rejectionReason: 'the agent offers no such answer "yes"' })
+  const [, again] = command('t1', 'npm publish')
+  chat.tell({ ...action }, { ...again, options: [{ id: '2#yes', label: 'Allow', kind: 'approve' }, { id: '2#no', label: 'Deny', kind: 'deny' }], _meta: { labby: { needsOption: true } } })
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['npm publish'])
+  assert.equal(document.querySelector('[aria-label="Approval request"]')?.textContent?.includes('2#'), false)
+  await chat.press('Allow')
+  await chat.settle(20)
+  assert.deepEqual([chat.dispatched.at(-1)!.action.toolCallId, chat.dispatched.at(-1)!.action.selectedOptionId], ['t1-c', '2#yes'])
+})
+
 test('a question another client raises shows, and goes when that client answers it', async (t) => {
   const chat = await openChat(t)
   const questions = [{ id: 'c', message: 'Which color?', kind: 'text' }]
