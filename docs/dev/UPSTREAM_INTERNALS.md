@@ -40,7 +40,7 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `pool/connect_stdio.rs` | `connect_stdio_upstream` (child-process spawn + process-group guard) + `connect_in_process_service_peer`. |
 | `pool/connect_stdio_tests.rs` | Unix-only regressions for the stdio connect path: a child that exits before answering the handshake is spawned exactly once and is never remembered as a legacy-lifecycle command, even when its stderr tail resembles a lifecycle rejection, and a **live** child's stderr never drives that classification either. |
 | `pool/connection.rs` | `UpstreamConnection` `Debug`/`Drop`/`shutdown` + `UpstreamPool::acquire_peer`. |
-| `pool/lifecycle.rs` | `drain_for_swap`. |
+| `pool/lifecycle.rs` | `drain_for_swap` (pool replacement) and `drain_for_exit` (process exit: bounded, then drops the remaining connections, which kills their process groups). |
 | `pool/discover.rs` | `discover_all_inner` + `discover_all*` variants + `routable_upstream_peers`. |
 | `pool/ensure.rs` | Lazy seeding + on-demand tool discovery; `replace_catalog_tools` shared mutator. |
 | `pool/capability.rs` | `discover_capability_counts`. |
