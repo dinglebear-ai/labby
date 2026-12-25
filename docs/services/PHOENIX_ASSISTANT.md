@@ -98,7 +98,7 @@ Phoenix never hides why it cannot run. The panel shows one of these reasons:
 | --- | --- |
 | Labby does not run the agent host | Configure API authentication, and use a build with the `gateway` feature |
 | The sign-in lacks `lab:admin` | Sign in as a Labby administrator |
-| The caller has no Claude or Codex account, and no other agent is configured | Add an account under Settings, Agent accounts, or configure an agent that brings its own login |
+| The caller has no Claude or Codex account, and no other agent is configured | Follow the panel's **Open Agent accounts** link, add an account there and reopen Phoenix, or configure an agent that brings its own login |
 | The caller's accounts could not be read | The panel shows the server's error |
 | The host has no agents | Install `claude-agent-acp` or `codex-acp` for the user that runs Labby |
 | The WebSocket was refused while ordinary requests work | Let the proxy in front of Labby pass WebSocket connections |

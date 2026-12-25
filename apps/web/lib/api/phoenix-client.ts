@@ -7,6 +7,8 @@ export interface PhoenixStatus {
   available: boolean
   /** Why Phoenix is not available, and what the operator can do about it. */
   reason?: string
+  /** An agent account of the caller's own is what is missing. */
+  needsAccount?: true
   capabilities?: {
     session_lifecycle: string[]
     turn_lifecycle: string[]

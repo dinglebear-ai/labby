@@ -166,10 +166,10 @@ export class PhoenixAgentHost {
     return this.mirror.root.agents.filter((agent) => !ACCOUNT_PROVIDERS.has(agent.provider) || providers.includes(agent.provider))
   }
 
-  private noAgentReason(): string {
-    if (this.accountsFailure) return `Phoenix could not read your agent accounts: ${this.accountsFailure.message}`
-    if (this.mirror.root.agents.length === 0) return "This Labby's agent host has no agents to run. Install claude-agent-acp or codex-acp for the user that runs Labby, then restart Labby."
-    return "You have no Claude or Codex account on this Labby's agent host yet. Add one with the agent_host.accounts.add action, then reopen Phoenix."
+  private noAgentReason(): Pick<PhoenixStatus, 'reason' | 'needsAccount'> {
+    if (this.accountsFailure) return { reason: `Phoenix could not read your agent accounts: ${this.accountsFailure.message}` }
+    if (this.mirror.root.agents.length === 0) return { reason: "This Labby's agent host has no agents to run. Install claude-agent-acp or codex-acp for the user that runs Labby, then restart Labby." }
+    return { reason: "You have no Claude or Codex account on this Labby's agent host yet. Add one in Settings, Agent accounts, then reopen Phoenix.", needsAccount: true }
   }
 
   /** Notified after every applied snapshot or action. */
@@ -461,7 +461,7 @@ export class PhoenixAgentHost {
     const agents = await this.usableAgents()
     return {
       available: agents.length > 0,
-      ...(agents.length ? {} : { reason: this.noAgentReason() }),
+      ...(agents.length ? {} : this.noAgentReason()),
       capabilities: {
         session_lifecycle: ['start', 'read', 'list', 'rename', 'close'],
         turn_lifecycle: ['send', 'interrupt', 'steer'],
