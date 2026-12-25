@@ -563,6 +563,7 @@ Rules:
 
 - these states must feel like part of the same product, not separate illustration cards
 - empty states should stay concise and operational
+- a list is called empty, and a count shows zero, only after its source was read. Until then the page says that it is loading or that it could not be read, and shows no count. A page built from several sources, such as Needs attention, says that all is clear only once every one of them was read
 - loading states should be understated
 - success/warning/error states should communicate clearly without breaking palette discipline
 - backend-unavailable or environment-unavailable states should render as calm Aurora support panels with direct explanatory copy; do not surface raw transport or HTTP error strings as the primary UI copy on product pages
