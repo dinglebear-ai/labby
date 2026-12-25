@@ -809,7 +809,7 @@ fn log_size_finding(
         },
         Err(error) => (
             Severity::Warn,
-            format!("log sizes could not be read: {error}"),
+            format!("log sizes could not be read: {}", error.user_message()),
         ),
     };
     Finding {
@@ -906,6 +906,7 @@ mod subsystem_finding_tests {
             matches!(unreadable.severity, Severity::Warn),
             "unknown is not healthy"
         );
+        assert_eq!(unreadable.message, "log sizes could not be read: fixture");
     }
 
     #[test]

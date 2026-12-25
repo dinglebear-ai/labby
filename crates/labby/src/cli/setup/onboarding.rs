@@ -1058,14 +1058,14 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
         }
         crate::dispatch::setup::provision::ensure_lab_user()
             .await
-            .map_err(|e| anyhow::anyhow!("create Labby service account: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("create Labby service account: {}", e.user_message()))?;
         let env_path = Path::new(SERVER_ENV);
         let token = configure_server_env(env_path, plan)?;
         chown_tree(Path::new("/home/labby/.labby"), "labby")?;
         let executable = std::env::current_exe().context("resolve current Labby executable")?;
         let outcome = crate::dispatch::setup::host_service::install_self_transaction(&executable)
             .await
-            .map_err(|e| anyhow::anyhow!("install Labby system service: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("install Labby system service: {}", e.user_message()))?;
         if matches!(resolved_server_auth(plan), SetupAuthArg::Bearer) {
             // Access stores enforce same-user ownership, including during health
             // inspection. Bootstrap with the installed executable as the service
@@ -1086,7 +1086,9 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
             )?;
             crate::dispatch::setup::host_service::restart()
                 .await
-                .map_err(|e| anyhow::anyhow!("refresh native owner admission: {e}"))?;
+                .map_err(|e| {
+                    anyhow::anyhow!("refresh native owner admission: {}", e.user_message())
+                })?;
         }
         configure_local_client(plan, token.as_deref())?;
         return Ok(json!({
@@ -1450,7 +1452,7 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
     }
     merge_env(path, entries)?;
     crate::dispatch::setup::ensure_oauth_encryption_key_at(path)
-        .map_err(|e| anyhow::anyhow!("provision OAuth encryption key: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("provision OAuth encryption key: {}", e.user_message()))?;
     Ok(token)
 }
 
@@ -1966,6 +1968,27 @@ mod tests {
         assert_eq!(
             read_env(&root.join(".env"), "LABBY_AUTH_MODE").as_deref(),
             Some("oauth")
+        );
+    }
+
+    #[test]
+    fn a_malformed_oauth_encryption_key_is_reported_in_plain_words() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let env = root.join(".env");
+        std::fs::write(&env, "LABBY_TOKEN_ENCRYPTION_KEY=short\n").unwrap();
+        let mut plan = server_plan(root);
+        plan.server_auth = Some(SetupAuthArg::OAuth);
+        plan.public_url = Some("https://labby.example.com".into());
+        plan.oauth = Some(OAuthConfig::Google {
+            client_id: "google-client-id".into(),
+            client_secret: "google-client-secret".into(),
+            admin_email: "google-admin@example.com".into(),
+        });
+        assert_eq!(
+            configure_server_env(&env, &plan).unwrap_err().to_string(),
+            "provision OAuth encryption key: LABBY_TOKEN_ENCRYPTION_KEY is invalid; \
+             refusing to restart OAuth service"
         );
     }
 
