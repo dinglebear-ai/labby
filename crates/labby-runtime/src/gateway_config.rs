@@ -670,11 +670,24 @@ const TOP_LEVEL_ONLY_KEYS: &[&str] = &[
     "gateway_import_mode",
 ];
 
+/// Former Labby sections that can still be present in an upgraded config. A
+/// name Labby reads again must leave this list.
+const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
+    "dev_containers",
+    "phoenix",
+    "quarantined_virtual_servers",
+    "tailcat",
+    "virtual_servers",
+    "workspace",
+];
+
 /// Dotted paths of keys in a `config.toml` document that `T` does not read.
 ///
-/// Only keys under a top-level name in `owned` are reported, so foreign
-/// extension tables stay quiet. Unparseable input yields nothing; the loader
-/// owns that error.
+/// Reports keys under a top-level name in `owned`, and retired top-level
+/// sections. Foreign extension tables stay quiet, and so does an empty retired
+/// array: older releases wrote `virtual_servers = []` on every gateway write, so
+/// it holds no setting that stopped applying. Unparseable input yields nothing;
+/// the loader owns that error.
 #[must_use]
 pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     raw: &str,
@@ -691,14 +704,27 @@ pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     if parsed.is_err() {
         return Vec::new();
     }
-    ignored.retain(|path| owned.contains(&path.split('.').next().unwrap_or_default()));
+    let table = raw.parse::<toml::Table>().unwrap_or_default();
+    let is_empty_array = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
+    ignored.retain(|path| {
+        (RETIRED_TOP_LEVEL_KEYS.contains(&path.as_str()) && !is_empty_array(path))
+            || owned.contains(&path.split('.').next().unwrap_or_default())
+    });
     ignored
 }
 
-/// Operator-facing explanation for one path [`ignored_config_keys`] returned,
-/// naming the fix when a top-level setting was written inside a table.
+/// Operator-facing explanation for one path [`ignored_config_keys`] returned.
+/// Identifies retired sections and names the fix for misplaced settings.
 #[must_use]
 pub fn ignored_config_key_message(key: &str) -> String {
+    if RETIRED_TOP_LEVEL_KEYS.contains(&key) {
+        return format!("config.toml section `{key}` was removed and is ignored");
+    }
     let leaf = key.rsplit('.').next().unwrap_or(key);
     if key.contains('.') && TOP_LEVEL_ONLY_KEYS.contains(&leaf) {
         format!(
@@ -2834,6 +2860,74 @@ anything = "goes"
         assert_eq!(
             ignored_config_keys::<GatewayConfig>("not = [toml", owned),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn retired_config_sections_are_reported_once_by_name() {
+        let raw = r#"
+[phoenix.provider]
+enabled = true
+
+[workspace]
+enabled = true
+
+[tailcat]
+enabled = true
+
+[dev_containers]
+
+[[virtual_servers]]
+id = "retired"
+
+[[virtual_servers]]
+id = "also-retired"
+
+[[quarantined_virtual_servers]]
+id = "quarantined"
+
+[vendor.phoenix]
+enabled = true
+
+["phoenix.extension"]
+enabled = true
+"#;
+        let mut ignored = ignored_config_keys::<GatewayConfig>(raw, &[]);
+        ignored.sort_unstable();
+        assert_eq!(
+            ignored,
+            [
+                "dev_containers",
+                "phoenix",
+                "quarantined_virtual_servers",
+                "tailcat",
+                "virtual_servers",
+                "workspace",
+            ],
+            "each retired section should be warned about once and extension tables should stay quiet"
+        );
+        assert_eq!(
+            ignored_config_key_message("virtual_servers"),
+            "config.toml section `virtual_servers` was removed and is ignored"
+        );
+        assert_eq!(
+            ignored_config_key_message("gateway.workspace"),
+            "config.toml key `gateway.workspace` is not a Labby setting and is ignored"
+        );
+    }
+
+    /// Older releases wrote both arrays on every gateway write, so an upgraded
+    /// config holds them even when nobody configured a virtual server.
+    #[test]
+    fn empty_retired_arrays_are_not_reported() {
+        let ignored = |raw: &str| ignored_config_keys::<GatewayConfig>(raw, &[]);
+        assert_eq!(
+            ignored("virtual_servers = []\nquarantined_virtual_servers = []\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ignored("virtual_servers = []\n\n[[quarantined_virtual_servers]]\nid = \"radarr\"\n"),
+            ["quarantined_virtual_servers"]
         );
     }
 

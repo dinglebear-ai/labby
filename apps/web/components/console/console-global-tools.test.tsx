@@ -1404,3 +1404,36 @@ test('a message counts as copied only when the browser copied it', async () => {
     await chat.close()
   }
 })
+
+test('outside interaction dismisses only Phoenix thread and settings menus', async (t) => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => { throw new Error('unexpected network request') }
+  t.after(() => { globalThis.fetch = originalFetch })
+  const outside = document.body.appendChild(document.createElement('button'))
+  t.after(() => outside.remove())
+  const { toggle, panel, press } = await openedPhoenix(t)
+  await toggle()
+  const pointer = async (element: Element) => act(async () => {
+    element.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }) as unknown as Event)
+  })
+  for (const [trigger, region] of [['Switch Phoenix thread', 'Phoenix threads'], ['Phoenix settings', 'Phoenix settings menu']]) {
+    await press(trigger)
+    const menu = panel()!.querySelector('[aria-label="' + region + '"]')!
+    assert.ok(menu)
+    await pointer(menu)
+    assert.ok(panel()!.querySelector('[aria-label="' + region + '"]'))
+    await pointer(panel()!.querySelector('header')!)
+    assert.ok(!panel()!.querySelector('[aria-label="' + region + '"]'), 'outside closes ' + region)
+    await press(trigger)
+    await pointer(panel()!.querySelector('[aria-label="' + trigger + '"]')!)
+    assert.ok(panel()!.querySelector('[aria-label="' + region + '"]'))
+    await pointer(outside)
+    assert.ok(!panel()!.querySelector('[aria-label="' + region + '"]'), 'outside closes ' + region)
+    assert.ok(panel(), 'only the menu is dismissed')
+    await press(trigger)
+    await act(async () => panel()!.querySelector<HTMLElement>('[aria-label="' + trigger + '"]')!.focus())
+    await act(async () => outside.focus())
+    assert.ok(!panel()!.querySelector('[aria-label="' + region + '"]'), 'outside closes ' + region)
+    assert.ok(document.activeElement === outside, 'no focus stealing')
+  }
+})

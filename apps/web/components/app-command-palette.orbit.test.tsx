@@ -6,7 +6,7 @@ import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { SWRConfig } from 'swr'
 
-import { OPEN_PHOENIX_EVENT } from '../lib/command-palette-events'
+import { OPEN_COMMAND_PALETTE_EVENT, OPEN_PHOENIX_EVENT } from '../lib/command-palette-events'
 import { __setBrowserSessionStateForTests } from '../lib/auth/session-store.ts'
 import { installTestDom } from '../lib/testing/dom-install.ts'
 import type { Gateway } from '../lib/types/gateway'
@@ -14,7 +14,8 @@ import type { Gateway } from '../lib/types/gateway'
 // The DOM must exist before react-dom, Radix and cmdk load (see
 // app-command-palette.authority.test.tsx), so those modules are imported
 // inside each test.
-installTestDom()
+const testWindow = installTestDom()
+for (const key of ["NodeFilter", "HTMLInputElement", "CSS"] as const) Object.defineProperty(globalThis, key, { configurable: true, value: testWindow[key] })
 Object.defineProperty(globalThis, 'ResizeObserver', {
   configurable: true,
   value: class { observe() {} unobserve() {} disconnect() {} },
@@ -106,8 +107,9 @@ async function click(element: Element | null) {
  * SWR's cache. Revalidation is paused, so no request leaves the test except
  * the action dispatch it records.
  */
-async function renderPalette({ withShell = false, services = catalog, servers = [gateway], respond }: {
+async function renderPalette({ withShell = false, services = catalog, servers = [gateway], respond, focusFixture = false }: {
   withShell?: boolean
+  focusFixture?: boolean
   servers?: Gateway[]
   services?: typeof catalog
   /** Answers a POST; without one every action returns `{}`. */
@@ -115,9 +117,11 @@ async function renderPalette({ withShell = false, services = catalog, servers = 
 } = {}) {
   document.body.replaceChildren()
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true, authority })
+  const blockedMethods: string[] = []
   const writes: Array<{ url: string; body: unknown }> = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (focusFixture) { blockedMethods.push(init?.method ?? "GET"); return Response.json({}, { status: 404 }) }
     if (init?.method === 'POST' && typeof init.body === 'string') {
       const body = JSON.parse(init.body)
       writes.push({ url, body })
@@ -138,26 +142,30 @@ async function renderPalette({ withShell = false, services = catalog, servers = 
   ])
   function ShellProbe() {
     const shell = useConsoleShell()
-    return <div data-shell-probe data-logs={String(shell.logsOpen)} data-shortcuts={String(shell.shortcutsOpen)} />
+    return <><div data-shell-probe data-logs={String(shell.logsOpen)} data-shortcuts={String(shell.shortcutsOpen)} />{focusFixture && <button data-direct-shortcuts onClick={() => shell.setShortcutsOpen(true)}>Direct shortcuts</button>}</>
   }
   const cache = () => new Map<string, unknown>([
     [GATEWAYS_KEY, { data: servers }],
     [COMMAND_CATALOG_KEY, { data: services }],
   ])
-  const paletteElement = <AppCommandPalette initialOpen />
+  const { OrbitShortcutsDialog } = await import("./console/orbit-shortcuts-dialog")
+  const paletteElement = <AppCommandPalette initialOpen={!focusFixture} />
   const swr = { provider: cache as never, isPaused: () => true }
   const at = (pathname: string) => (
     <AppRouterContext.Provider value={router as never}>
       <PathnameContext.Provider value={pathname}>
         <SWRConfig value={swr}>
-          {withShell ? <ConsoleShellProvider><ShellProbe />{paletteElement}</ConsoleShellProvider> : paletteElement}
+          {withShell ? <ConsoleShellProvider><ShellProbe />{focusFixture && <><button data-focus-opener onClick={() => window.dispatchEvent(new Event(OPEN_COMMAND_PALETTE_EVENT))}>Search</button><OrbitShortcutsDialog /></>}{paletteElement}</ConsoleShellProvider> : paletteElement}
         </SWRConfig>
       </PathnameContext.Provider>
     </AppRouterContext.Provider>
   )
   const view = await renderClient(at('/gateways'))
+  if (focusFixture) {
+    await act(async () => { const opener = document.querySelector<HTMLElement>('[data-focus-opener]')!; opener.focus(); opener.click() })
+  }
   await waitFor(() => assert.ok(row('server:gw/http'), 'the server row renders'))
-  return { view, pushes, writes, navigate: (pathname: string) => view.rerender(at(pathname)) }
+  return { view, pushes, writes, blockedMethods, navigate: (pathname: string) => view.rerender(at(pathname)) }
 }
 
 test('groups follow the prototype order, cap at four rows, and > narrows to Actions and Commands', async () => {
@@ -739,4 +747,31 @@ test('a failed request keeps its form open for another try, and after Back only 
     Object.assign(toast, originals)
     await view.unmount()
   }
+})
+
+test('keyboard shortcuts returns focus to the original command palette opener', async () => {
+  const { view, writes, pushes, blockedMethods } = await renderPalette({ withShell: true, focusFixture: true, services: [], servers: [gateway] })
+  try {
+    await type(input(), 'shortcuts')
+    await waitFor(() => assert.ok(row('command:shortcuts')))
+    await click(row('command:shortcuts'))
+    await waitFor(() => assert.equal(palette() === null, true))
+    await waitFor(() => assert.ok(document.querySelector('[role="dialog"]')))
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await waitFor(() => assert.equal(document.querySelector('[role="dialog"]') === null, true))
+    await waitFor(() => assert.equal(document.activeElement === document.querySelector('[data-focus-opener]'), true))
+    const direct = document.querySelector<HTMLElement>('[data-direct-shortcuts]')!
+    await act(async () => { direct.focus(); direct.click() })
+    await waitFor(() => assert.ok(document.querySelector('[role="dialog"]')))
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await waitFor(() => assert.equal(document.querySelector('[role="dialog"]') === null, true))
+    await waitFor(() => assert.equal(document.activeElement === direct, true))
+    assert.deepEqual(writes, [])
+    assert.deepEqual(pushes, [])
+    assert.ok(blockedMethods.every(method => method === "GET"))
+  } finally { await view.unmount() }
 })

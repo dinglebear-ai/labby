@@ -706,8 +706,8 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
         meta: 'Console',
         icon: Keyboard,
         run: () => {
+          shell.setShortcutsOpen(true, openerRef.current)
           closePalette(false)
-          shell.setShortcutsOpen(true)
         },
       })
     }

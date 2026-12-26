@@ -78,6 +78,12 @@
   --aurora-accent-deep: #1c7fac;
   --aurora-warn: #c6a36b;
   --aurora-error: #c78490;
+  /* Phoenix activity keeps its distinct hues legible on tinted event nodes. */
+  --phoenix-event-subagent: #c99cff;
+  --phoenix-event-hook: #72dcc5;
+  --phoenix-event-web: #63bff8;
+  --phoenix-event-skill: #e8c66b;
+  --phoenix-event-error: #e2a0ae;
   /* Success token — muted teal. No existing Aurora token carries success semantics.
      Matches accent family; reads calm, not neon. Added for eixf.3 primitive variants. */
   --aurora-success: #7dd3c7;
@@ -357,6 +363,11 @@
   --aurora-accent-deep: #01579b;
   --aurora-warn: #775a11;
   --aurora-error: #9c3545;
+  --phoenix-event-subagent: #6845a0;
+  --phoenix-event-hook: #28675c;
+  --phoenix-event-web: #155e8e;
+  --phoenix-event-skill: #765909;
+  --phoenix-event-error: var(--aurora-error);
   --aurora-success: #256a5c;
   /* Light accents and status colours are dark, so what sits on them is white. */
   --primary-foreground: #ffffff;
@@ -2624,7 +2635,8 @@ html:not(.light) .orbit-sheet {
 
 .orbit-th + .orbit-tr { border-top: 0; }
 .orbit-tr:hover, .orbit-tr:focus-visible { background: var(--aurora-hover-bg); outline: none; }
-.orbit-tr:focus-visible::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--aurora-accent-primary); }
+.orbit-tr[aria-selected='true'] { background: var(--aurora-selected-bg); }
+.orbit-tr[aria-selected='true']::before, .orbit-tr:focus-visible::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--aurora-accent-primary); }
 .orbit-td { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .orbit-td-trail { position: relative; z-index: 1; display: flex; justify-content: flex-end; overflow: visible; }
 .orbit-tr-link { position: absolute; inset: 0; z-index: 0; border-radius: inherit; }

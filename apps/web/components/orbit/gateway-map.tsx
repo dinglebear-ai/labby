@@ -239,7 +239,7 @@ export function GatewayMap({
   )
   const reads = data.reads ?? ALL_READ
   const callsKnown = reads.servers === 'ready' && reads.calls === 'ready'
-  const total = data.servers.reduce((sum, server) => sum + server.calls, 0)
+  const total = data.totalCalls ?? data.servers.reduce((sum, server) => sum + server.calls, 0)
   const maxCalls = data.servers.reduce((max, server) => Math.max(max, server.calls), 0)
   const healthy = data.servers.filter((server) => serverTone(server) === 'ok').length
   const scale = layout.scale
