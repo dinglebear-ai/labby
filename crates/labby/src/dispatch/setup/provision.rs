@@ -17,6 +17,8 @@ use tokio::process::Command;
 
 use crate::dispatch::error::ToolError;
 
+mod host;
+
 const COMMAND_TIMEOUT: Duration = Duration::from_mins(10);
 const CAPTURE_BYTES: usize = 16 * 1024;
 const STALE_LOCK_AFTER: Duration = Duration::from_hours(1);
@@ -50,9 +52,12 @@ pub(crate) struct ProvisionOptions {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct ProvisionOutcome {
+    /// False for a preview on a machine that provisioning refuses.
     pub ok: bool,
     pub dry_run: bool,
     pub changed: bool,
+    /// Why provisioning refuses this machine; empty when it does not.
+    pub problems: Vec<String>,
     pub plan: String,
     pub executed: Vec<String>,
     pub skipped: Vec<String>,
@@ -144,13 +149,41 @@ pub(crate) async fn ensure_lab_user() -> Result<bool, ToolError> {
 }
 
 pub(crate) async fn provision(options: ProvisionOptions) -> Result<ProvisionOutcome, ToolError> {
+    provision_on(&host::Host::current(), options).await
+}
+
+/// Refuse a machine that provisioning cannot finish on, before it asks for a
+/// confirmation or changes anything.
+pub(crate) fn ensure_supported_host(skip_deps: bool) -> Result<(), ToolError> {
+    refuse_problems(&host::Host::current().problems(skip_deps))
+}
+
+fn refuse_problems(problems: &[String]) -> Result<(), ToolError> {
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(ToolError::Sdk {
+        sdk_kind: "validation_failed".into(),
+        message: format!(
+            "setup --provision cannot set up this machine: {}; nothing was changed",
+            problems.join("; ")
+        ),
+    })
+}
+
+async fn provision_on(
+    host: &host::Host,
+    options: ProvisionOptions,
+) -> Result<ProvisionOutcome, ToolError> {
     let plan = build_plan(options.skip_deps);
     let rendered = render_plan(&plan);
+    let problems = host.problems(options.skip_deps);
     if options.dry_run {
         return Ok(ProvisionOutcome {
-            ok: true,
+            ok: problems.is_empty(),
             dry_run: true,
             changed: false,
+            problems,
             plan: rendered,
             executed: Vec::new(),
             skipped: Vec::new(),
@@ -162,6 +195,7 @@ pub(crate) async fn provision(options: ProvisionOptions) -> Result<ProvisionOutc
         });
     }
 
+    refuse_problems(&problems)?;
     let lock = acquire_lock()?;
     let mut executed = Vec::new();
     let mut skipped = Vec::new();
@@ -179,6 +213,7 @@ pub(crate) async fn provision(options: ProvisionOptions) -> Result<ProvisionOutc
         ok: true,
         dry_run: false,
         changed: !executed.is_empty(),
+        problems,
         plan: rendered,
         executed,
         skipped,
@@ -1056,13 +1091,14 @@ files:
 
     #[tokio::test]
     async fn dry_run_does_not_require_confirmation_or_lock() {
-        let outcome = provision(ProvisionOptions {
+        let options = ProvisionOptions {
             dry_run: true,
             yes: false,
             skip_deps: false,
-        })
-        .await
-        .unwrap();
+        };
+        let outcome = provision_on(&host::tests::supported(), options)
+            .await
+            .unwrap();
 
         assert!(outcome.ok);
         assert!(outcome.dry_run);

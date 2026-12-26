@@ -459,6 +459,9 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
     if !format.is_json() {
         println!("{plan}");
     }
+    if !args.dry_run {
+        crate::dispatch::setup::provision::ensure_supported_host(args.skip_deps)?;
+    }
     if !args.dry_run && !yes {
         if !crate::cli::helpers::interactive_allowed() {
             return Err(crate::dispatch::error::ToolError::Sdk {
@@ -486,6 +489,9 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
     if format.is_json() {
         print(&serde_json::to_value(outcome)?, format)?;
     } else if outcome.dry_run {
+        for problem in &outcome.problems {
+            println!("cannot provision this machine: {problem}");
+        }
         println!("dry-run complete; no changes made");
     } else {
         println!(
