@@ -4838,6 +4838,7 @@ fn journal_runtime(dir: &std::path::Path, upstream_name: &str, pid: u32) {
         .and_then(|(_, fields)| fields.split_whitespace().nth(19))
         .and_then(|ticks| ticks.parse().ok())
         .expect("start ticks");
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").expect("boot id");
     std::fs::write(
         dir.join("config.runtime.json"),
         json!({"entries": [{
@@ -4846,6 +4847,7 @@ fn journal_runtime(dir: &std::path::Path, upstream_name: &str, pid: u32) {
             "pgid": pid,
             "process_start_ticks": ticks,
             "gateway_pid": std::process::id(),
+            "boot_id": boot_id.trim(),
         }]})
         .to_string(),
     )

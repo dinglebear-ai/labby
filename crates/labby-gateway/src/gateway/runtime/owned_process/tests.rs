@@ -36,6 +36,7 @@ fn persisted_runtime_rejects_pid_reuse_by_process_start_identity() {
         process_start_ticks: Some(identity.start_ticks),
         observed_at_epoch_secs: 0,
         gateway_pid: None,
+        boot_id: None,
         origin: None,
         owner: None,
         transport: Some("stdio".to_string()),
@@ -76,6 +77,10 @@ fn only_a_child_of_this_gateway_gets_a_recorded_identity() {
             .expect("minimal journal row");
     entry.process_start_ticks = Some(7);
     entry.gateway_pid = Some(7);
+    entry.boot_id = Some("another boot".to_string());
     record_process_identity(&mut entry);
-    assert_eq!((entry.process_start_ticks, entry.gateway_pid), (None, None));
+    assert_eq!(
+        (entry.process_start_ticks, entry.gateway_pid, entry.boot_id),
+        (None, None, None)
+    );
 }

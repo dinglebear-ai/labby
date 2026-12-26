@@ -135,6 +135,13 @@ mod ownership {
         panic!("{what}");
     }
 
+    fn boot_id() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .expect("boot id")
+            .trim()
+            .to_owned()
+    }
+
     /// A process that outlived the parent that started it.
     struct Leftover {
         pid: u32,
@@ -176,6 +183,7 @@ mod ownership {
                 "pgid": self.pid,
                 "process_start_ticks": ticks,
                 "gateway_pid": self.parent,
+                "boot_id": boot_id(),
             })
         }
     }
@@ -297,6 +305,36 @@ mod ownership {
     }
 
     #[tokio::test]
+    async fn the_result_names_the_server_command_without_its_credentials() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let leftover = Leftover::spawn(SLEEP).await;
+        let manager = manager(dir.path(), vec![leftover.row(NAME)]).await;
+        manager
+            .replace_config_for_tests(vec![stdio_upstream(
+                NAME,
+                "python3",
+                vec![
+                    "server.py",
+                    "postgres://reader:unique-login@db.invalid/app",
+                    "--password",
+                    "unique split password",
+                ],
+            )])
+            .await;
+        let view = manager
+            .cleanup_upstream_processes(NAME, true, true)
+            .await
+            .expect("preview");
+        assert_eq!(view.gateway_matches[0].pids, vec![leftover.pid]);
+        assert_eq!(
+            view.gateway_matches[0].pattern,
+            "python3 server.py [REDACTED]db.invalid/app --password [redacted]"
+        );
+        let serialized = serde_json::to_string(&view).expect("serialize");
+        assert!(!serialized.contains("unique"), "{serialized}");
+    }
+
+    #[tokio::test]
     async fn detached_descendants_are_reaped_only_when_aggressive() {
         let dir = tempfile::tempdir().expect("tempdir");
         let detached = dir.path().join("detached");
@@ -350,6 +388,8 @@ mod ownership {
                 "no recorded gateway",
                 with("gateway_pid", serde_json::Value::Null),
             ),
+            ("another boot", with("boot_id", "another boot".into())),
+            ("no recorded boot", with("boot_id", serde_json::Value::Null)),
             ("its gateway still runs", with("gateway_pid", parent.into())),
             ("another upstream's row", with("upstream", "web".into())),
         ] {
@@ -368,6 +408,7 @@ mod ownership {
             dir.path(),
             vec![serde_json::json!({
                 "upstream": NAME, "pid": own, "pgid": own, "gateway_pid": 1,
+                "boot_id": boot_id(),
                 "process_start_ticks": fields[19].parse::<u64>().expect("ticks"),
             })],
         )

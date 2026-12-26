@@ -1,8 +1,8 @@
 //! Identity of the runtime processes a gateway started, and their reaping.
 //!
 //! A process belongs to the gateway only when the runtime journal proves it:
-//! the PID still has the recorded start ticks and still leads the process group
-//! the gateway created for it. Command lines are never consulted. Only Linux
+//! the PID still has the start ticks recorded during this boot and still leads the
+//! process group the gateway created for it. Command lines are never consulted. Only Linux
 //! exposes that identity, so nothing is signalled elsewhere.
 
 use super::PersistedGatewayRuntimeEntry;
@@ -23,6 +23,7 @@ impl OwnedProcess {
 }
 
 /// One coherent read of the identity fields in `/proc/<pid>/stat`.
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ProcessIdentity {
     parent: u32,
@@ -50,6 +51,15 @@ fn process_identity(pid: u32) -> Option<ProcessIdentity> {
     parse_process_identity(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
+/// The running boot. PIDs and start ticks both begin again after a reboot, so an
+/// identity recorded in another boot says nothing about today's processes.
+#[cfg(target_os = "linux")]
+fn boot_id() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
 /// Record who ENTRY's process is while this gateway is still its parent.
 ///
 /// A registered runtime whose child already exited can leave a PID that now
@@ -61,6 +71,7 @@ pub(super) fn record_process_identity(entry: &mut PersistedGatewayRuntimeEntry) 
     let identity = process_identity(entry.pid).filter(|identity| identity.parent == gateway);
     entry.process_start_ticks = identity.map(|identity| identity.start_ticks);
     entry.gateway_pid = identity.map(|_| gateway);
+    entry.boot_id = identity.and_then(|_| boot_id());
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -75,6 +86,10 @@ pub(super) fn persisted_runtime_process_still_matches(
             .process_start_ticks
             .is_none_or(|ticks| ticks == identity.start_ticks)
             && entry.pgid.is_none_or(|group| group == identity.group)
+            && entry
+                .boot_id
+                .as_ref()
+                .is_none_or(|boot| boot_id().as_ref() == Some(boot))
     })
 }
 
@@ -114,6 +129,9 @@ impl OwnedProcess {
         let this = std::process::id();
         let gateway = entry.gateway_pid?;
         let start_ticks = entry.process_start_ticks?;
+        if entry.boot_id.is_none() || entry.boot_id != boot_id() {
+            return None;
+        }
         let identity = process_identity(entry.pid)?;
         let ours = identity.start_ticks == start_ticks && identity.group == entry.pid;
         let in_use = identity.parent == gateway && gateway != this;

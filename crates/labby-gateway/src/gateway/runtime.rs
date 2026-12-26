@@ -189,6 +189,9 @@ pub(super) struct PersistedGatewayRuntimeEntry {
     /// cleanup signals nothing without both.
     #[serde(default)]
     gateway_pid: Option<u32>,
+    /// Boot in which the identity above was recorded.
+    #[serde(default)]
+    boot_id: Option<String>,
     #[serde(default)]
     origin: Option<String>,
     #[serde(default)]
@@ -1010,6 +1013,7 @@ fn live_runtime_entry(
         process_start_ticks: None,
         observed_at_epoch_secs: epoch_now_secs(),
         gateway_pid: None,
+        boot_id: None,
         origin: runtime.origin.clone(),
         owner: runtime.owner.as_ref().map(runtime_owner_view),
         transport: Some(

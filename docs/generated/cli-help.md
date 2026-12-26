@@ -3767,7 +3767,7 @@ Options:
           Include diagnostic events on stderr. Repeat for trace-level detail
 
       --aggressive
-          Use broader process cleanup matching; requires --cleanup
+          Also stop processes that a leftover runtime started outside its own process group; requires --cleanup
 
   -q, --quiet
           Suppress console logs, but always report command errors
@@ -3822,7 +3822,7 @@ Options:
           Include diagnostic events on stderr. Repeat for trace-level detail
 
       --aggressive
-          Use broader process cleanup matching; requires --cleanup
+          Also stop processes that a leftover runtime started outside its own process group; requires --cleanup
 
   -q, --quiet
           Suppress console logs, but always report command errors
@@ -3885,7 +3885,7 @@ Options:
           Suppress console logs, but always report command errors
 
       --aggressive
-          Use broader host-wide matching when cleaning up the old runtime
+          Also stop processes that a leftover runtime started outside its own process group
 
       --no-input
           Never prompt for missing input or confirmation

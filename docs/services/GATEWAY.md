@@ -199,15 +199,16 @@ nothing is stopped), or the process cleanup failed.
 `gateway.mcp.restart`, `gateway.mcp.cleanup`, and `gateway.mcp.disable` with
 `cleanup` signal only processes Labby can prove it started. The proof is the
 runtime journal (`config.runtime.json` beside the configuration), which records
-each registered stdio runtime's PID, process group, start ticks, and the gateway
-process that started it whenever a reload, restart, cleanup, or
+each registered stdio runtime's PID, process group, start ticks, boot, and the
+gateway process that started it whenever a reload, restart, cleanup, or
 `gateway.mcp.list` observes it. Command lines and server names are never
 matched, so another program is out of reach even when it runs the same command.
 
 A recorded process is stopped, with the process group Labby created for it, when
 all of these hold:
 
-- its PID still has the recorded start ticks and still leads its own group;
+- its PID still has the start ticks recorded during this boot and still leads its
+  own group;
 - the gateway that started it is this one or has exited (another running Labby
   that shares the configuration keeps its children);
 - it is not registered to another upstream.
