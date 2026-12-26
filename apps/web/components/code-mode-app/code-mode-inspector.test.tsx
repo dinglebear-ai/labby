@@ -1399,3 +1399,26 @@ test('an explicit clear resets the superseded set so a re-sent run renders', asy
     globalThis.window.openai = undefined
   }
 })
+
+test('history menu has overflow room and a bounded list when the inspector is minimized', async () => {
+  installTestDom()
+  globalThis.window.ExtApps = { App: class { connect = async () => ({}) } }
+  const view = await renderClient(<CodeModeInspector initialTrace={{
+    kind: 'code_mode_history', entries: [1, 2, 3].map(seq => ({
+      seq, kind: 'execute', ok: true, elapsed_ms: 2, execution_id: 'made-up-'+seq, calls: [],
+    })),
+  }} />)
+  try {
+    await clickButtonByLabel(view.container, 'Minimize inspector')
+    const summary = view.container.querySelector('summary[aria-label="Run history"]')!
+    assert.ok(summary)
+    const details = summary.closest('details')!
+    details.setAttribute('open', '')
+    const menu = details.querySelector('div')!
+    assert.match(details.closest('section')?.className ?? '', /has-\[details\[data-run-menu\]\[open\]\]:overflow-visible/)
+    assert.match(menu.className, /max-h-56/)
+    assert.match(menu.className, /overflow-y-auto/)
+    assert.match(menu.textContent ?? '', /Run #1.*Run #2.*Run #3/)
+    assert.ok(view.container.querySelector('[aria-label="Restore inspector"]'))
+  } finally { await view.unmount() }
+})

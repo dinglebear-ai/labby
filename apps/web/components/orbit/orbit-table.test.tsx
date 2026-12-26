@@ -16,7 +16,7 @@ const tabStops = (root: Element) => describe([...root.querySelectorAll<HTMLEleme
 const describe = (elements: Iterable<Element>) => [...elements].map((element) => `${element.tagName.toLowerCase()} ${element.getAttribute('aria-label') ?? element.textContent}`)
 const selected = (root: Element) => [...root.querySelectorAll('[aria-selected="true"]')].map((row) => row.getAttribute('data-orbit-row'))
 
-async function mount(withShell: boolean, props: { linked?: boolean; inspect?: false; trailing?: (row: Row) => React.ReactNode; second?: boolean; canOpen?: (row: Row) => boolean } = {}) {
+async function mount(withShell: boolean, props: { linked?: boolean; inspect?: false; trailing?: (row: Row) => React.ReactNode; second?: boolean; canOpen?: (row: Row) => boolean; showInspector?: boolean } = {}) {
   const [{ OrbitTable }, { ConsoleShellProvider, useConsoleShell }, { renderClient }, { ShellRoute }] = await Promise.all([
     import('./orbit-page.tsx'),
     import('@/components/console/console-shell-context.tsx'),
@@ -25,14 +25,14 @@ async function mount(withShell: boolean, props: { linked?: boolean; inspect?: fa
   ])
   const opened: string[] = []
   let shell: ReturnType<typeof useConsoleShell> | undefined
-  function Probe() { shell = useConsoleShell(); return null }
-  const table = (extra: { prefix?: string } = {}) => (
+  function Probe() { shell = useConsoleShell(); return props.showInspector ? <section data-test-inspector>{shell.inspector}</section> : null }
+  const table = (current: Row[], extra: { prefix?: string } = {}) => (
     <OrbitTable<Row>
       columns={[
         { id: 'name', label: 'Name', width: '1fr', render: (row) => row.name },
         { id: 'status', label: 'Status', width: '1fr', render: (row) => row.status },
       ]}
-      rows={rows}
+      rows={current}
       rowKey={(row) => `${extra.prefix ?? ''}${row.id}`}
       rowLabel={(row) => row.name}
       {...(props.linked ? { rowHref: (row: Row) => `#open-${row.id}` } : { onOpen: (row: Row) => { opened.push(row.id) } })}
@@ -41,9 +41,12 @@ async function mount(withShell: boolean, props: { linked?: boolean; inspect?: fa
       trailing={props.trailing}
     />
   )
-  const page = <>{table()}{props.second ? table({ prefix: 'second-' }) : null}</>
+  const tree = (current: Row[]) => {
+    const page = <>{table(current)}{props.second ? table(current, { prefix: 'second-' }) : null}</>
+    return <ShellRoute pathname="/projects">{withShell ? <ConsoleShellProvider><Probe />{page}</ConsoleShellProvider> : page}</ShellRoute>
+  }
   document.body.replaceChildren()
-  const view = await renderClient(<ShellRoute pathname="/projects">{withShell ? <ConsoleShellProvider><Probe />{page}</ConsoleShellProvider> : page}</ShellRoute>)
+  const view = await renderClient(tree(rows))
   // A row link that is followed counts as opening; the browser's own navigation is not wanted here.
   const followed: string[] = []
   view.container.addEventListener('click', (event) => {
@@ -52,7 +55,7 @@ async function mount(withShell: boolean, props: { linked?: boolean; inspect?: fa
   })
   const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-orbit-row="${id}"]`)!
   const link = (id: string) => row(id).querySelector<HTMLAnchorElement>('a.orbit-tr-link')!
-  return { view, row, link, opened, followed, shell: () => shell }
+  return { view, row, link, opened, followed, shell: () => shell, rerender: (current: Row[]) => view.rerender(tree(current)) }
 }
 
 const fire = (element: Element, type: string, init: KeyboardEventInit | MouseEventInit = {}) =>
@@ -67,6 +70,33 @@ test('in the console, a click selects the row and inspects it; a double-click op
   await fire(row('a'), 'dblclick')
   assert.deepEqual(opened, ['a'])
   await view.unmount()
+})
+
+test('an open row inspector displays refreshed values for the same selected identity', async () => {
+  const { view, row, shell, rerender, opened } = await mount(true, { showInspector: true })
+  try {
+    await fire(row('a'), 'click')
+    const inspector = () => view.container.querySelector('[data-test-inspector]')?.textContent ?? ''
+    assert.match(inspector(), /alpha.*OK/)
+    const original = shell()?.inspector
+    await rerender([{ ...rows[1] }, { id: 'a', name: 'alpha updated', status: 'Ready' }])
+    assert.deepEqual(selected(view.container), ['a'])
+    assert.match(inspector(), /alpha updated.*Ready/)
+    assert.doesNotMatch(inspector(), /Failed/)
+    assert.equal(shell()?.inspector, original, 'the same inspector stays open')
+    assert.deepEqual(opened, [])
+    await rerender([rows[1]])
+    assert.match(inspector(), /Not in current list/)
+    assert.match(inspector(), /alpha updated.*Ready/)
+    await rerender([{ ...rows[0], status: 'Back' }, rows[1]])
+    assert.doesNotMatch(inspector(), /Not in current list/)
+    assert.match(inspector(), /alpha.*Back/)
+    assert.deepEqual(selected(view.container), ['a'])
+    await act(async () => { shell()!.setInspector(<p>Other inspector</p>) })
+    await rerender([{ ...rows[0], status: 'Other status' }, rows[1]])
+    assert.equal(inspector(), 'Other inspector')
+    assert.deepEqual(selected(view.container), [])
+  } finally { await view.unmount() }
 })
 
 test('J and K move the selection between rows', async () => {
