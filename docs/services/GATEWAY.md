@@ -1331,6 +1331,13 @@ OAuth credential stored for the shared Gateway subject when proxying to the
 private upstream MCP server. The public Labby token is never passed through to the
 upstream authorization server.
 
+A `401` on the public route is therefore always about the caller's own Labby
+token. When the server behind the route answers `401`, it refused the credential
+that Labby sent, and the caller gets `502` with kind `bad_gateway` and a message
+that names what the operator has to repair. An upstream OAuth account that needs
+to sign in again also gives `502`, with kind `oauth_needs_reauth`. When that server answers `429`, the
+caller gets `429` with kind `rate_limited`, the wait, and the same `Retry-After`.
+
 Stateless server discovery:
 
 ```bash

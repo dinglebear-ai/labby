@@ -17,6 +17,11 @@ use axum::{
     response::IntoResponse,
 };
 use futures::StreamExt;
+use labby_runtime::agent_error::{
+    AgentRecoveryAction, AgentRecoveryAdvice, AgentSameArgumentsRetry, AgentSideEffectRisk,
+    recovery_for_kind,
+};
+use labby_runtime::error::AgentContractPayload;
 use std::time::Instant;
 
 pub(super) async fn proxy_protected_mcp_route(
@@ -34,7 +39,14 @@ pub(super) async fn proxy_protected_mcp_route(
     let (mut upstream, upstream_auth_token, upstream_target, exposure_config) =
         match protected_route_upstream_target(state, &route).await {
             Ok(target) => target,
-            Err(response) => return *response,
+            Err(mut response) => {
+                // The caller has signed in. An upstream account that Labby
+                // cannot use is not a reason to challenge the caller.
+                if response.status() == StatusCode::UNAUTHORIZED {
+                    *response.status_mut() = StatusCode::BAD_GATEWAY;
+                }
+                return *response;
+            }
         };
 
     let mut backend_path = upstream.path().trim_end_matches('/').to_string();
@@ -170,10 +182,18 @@ pub(super) async fn proxy_protected_mcp_route(
         elapsed_ms = started.elapsed().as_millis(),
         "protected MCP route proxy finish"
     );
+    if let Some(refusal) = backend_refusal(
+        status,
+        upstream_response.headers(),
+        exposure_config.as_ref(),
+    ) {
+        return refusal;
+    }
     let mut response = axum::response::Response::builder().status(status);
     for header_name in [
         header::CONTENT_TYPE,
         header::CACHE_CONTROL,
+        header::RETRY_AFTER,
         HeaderName::from_static("mcp-session-id"),
         HeaderName::from_static("mcp-protocol-version"),
     ] {
@@ -403,6 +423,89 @@ pub(super) async fn protected_route_upstream_url(
         format!("upstream:{upstream_name}"),
         Some(upstream_config),
     ))
+}
+
+/// Labby's own answer when the backend refuses it.
+///
+/// The caller has already signed in to Labby, and Labby never forwards that
+/// credential. A backend 401 is therefore about the credential that Labby
+/// holds, and passing it on would send the caller to sign in to Labby again. A
+/// backend 429 keeps its status and says how long to wait.
+fn backend_refusal(
+    status: StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    upstream: Option<&crate::config::UpstreamConfig>,
+) -> Option<axum::response::Response> {
+    let server = upstream.map_or_else(
+        || "the server behind this route".to_owned(),
+        |upstream| format!("upstream `{}`", upstream.name),
+    );
+    match status {
+        StatusCode::UNAUTHORIZED => {
+            let remedy = if upstream.is_some_and(|upstream| upstream.oauth.is_some()) {
+                "reconnect its OAuth account in the gateway"
+            } else {
+                "check the credential that Labby is configured to send it"
+            };
+            let guidance = format!(
+                "Your sign-in to Labby is fine; signing in again does not help. Ask the operator of this Labby server to {remedy}, and retry after that."
+            );
+            Some(
+                ApiError::new(ToolError::Contract {
+                    kind: "bad_gateway".into(),
+                    payload: Box::new(AgentContractPayload {
+                        message: format!(
+                            "{server} refused the credential Labby sent (HTTP 401). {guidance}"
+                        ),
+                        extra: serde_json::Map::new(),
+                        origin: None,
+                        recovery: Some(AgentRecoveryAdvice {
+                            action: AgentRecoveryAction::InspectAndEscalate,
+                            same_arguments: AgentSameArgumentsRetry::Never,
+                            guidance,
+                            retry_after_ms: None,
+                        }),
+                        side_effects: Some(AgentSideEffectRisk::NoneExpected),
+                    }),
+                })
+                .into_response(),
+            )
+        }
+        StatusCode::TOO_MANY_REQUESTS => {
+            let wait = headers.get(header::RETRY_AFTER);
+            let seconds = wait
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok());
+            let advice = seconds.map_or_else(
+                || "retry later".to_owned(),
+                |seconds| format!("retry after {seconds} s"),
+            );
+            let mut response = ApiError::new(ToolError::Contract {
+                kind: "rate_limited".into(),
+                payload: Box::new(AgentContractPayload {
+                    message: format!(
+                        "{server} is limiting requests (HTTP 429 Too Many Requests); {advice}"
+                    ),
+                    extra: serde_json::Map::new(),
+                    origin: None,
+                    recovery: Some(recovery_for_kind(
+                        "rate_limited",
+                        seconds.map(|seconds| seconds.saturating_mul(1000)),
+                        false,
+                    )),
+                    side_effects: None,
+                }),
+            })
+            .into_response();
+            if let Some(wait) = wait {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, wait.clone());
+            }
+            Some(response)
+        }
+        _ => None,
+    }
 }
 
 pub(super) async fn protected_route_upstream_target(
