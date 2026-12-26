@@ -1,7 +1,7 @@
 ---
 title: "Gateway Management"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-26"
 ---
 
 # Gateway Management
@@ -668,6 +668,9 @@ When `mcp_apps.settings = true`, admin-capable MCP Apps hosts receive a syntheti
 schema and presents section-scoped controls for Code Mode, proxying, surfaces,
 features, and other safe scalar settings. Read-only and advanced values remain
 redacted; restart requirements and effective value sources stay visible.
+Every update entry carries the value it replaces as `previous`, which the server
+requires, so a setting changed elsewhere is refused instead of overwritten. A
+setting that the environment decides is shown but cannot be edited.
 
 The callbacks delegate to the existing `setup` service's `settings.schema`,
 `settings.state`, `settings.config.update`, and `settings.env.update` actions.
