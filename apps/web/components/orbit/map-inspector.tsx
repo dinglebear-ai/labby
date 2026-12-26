@@ -212,7 +212,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
 export function ClientInspector({ clientKey, onClose }: { clientKey: string; onClose: () => void }) {
   const data = useGatewayMapData()
   const client = data.clients.find((candidate) => candidate.key === clientKey)
-  if (!client) return <Gone icon={Bot} title="No longer connected" detail="This client is not in the client registry any more." reads={data.reads} from={['clients']} onClose={onClose} />
+  if (!client) return <Gone icon={Bot} title="No longer connected" detail="This client is not in the client registry any more." reads={data.clientsStale ? { ...(data.reads ?? ALL_READ), clients: 'failed' } : data.reads} from={['clients']} onClose={onClose} />
   const sessions = client.sessions ?? 1
   const target = client.raw ? setupTargetFor(client.raw) : undefined
   const command = target ? externalClientCommand([target], 'saved-cli') : undefined
@@ -230,8 +230,8 @@ export function ClientInspector({ clientKey, onClose }: { clientKey: string; onC
       icon={Bot}
       tone="pink"
       title={client.name}
-      meta={`${sessions} ${sessions === 1 ? 'session' : 'sessions'}`}
-      badges={[{ tone: 'accent', label: 'Connected' }]}
+      meta={`${sessions} ${sessions === 1 ? 'session' : 'sessions'}${data.clientsStale ? ' at last read' : ''}`}
+      badges={[data.clientsStale ? { tone: 'warn', label: 'Last read' } : { tone: 'accent', label: 'Connected' }]}
       fields={[
         { label: 'Sessions', value: String(sessions) },
         ...(client.raw?.client_version ? [{ label: 'Version', value: client.raw.client_version, mono: true }] : []),
@@ -249,10 +249,10 @@ export function ClientInspector({ clientKey, onClose }: { clientKey: string; onC
 
 /** A network origin and the agents seen from it. */
 export function DeviceInspector({ id, onClose }: { id: string; onClose: () => void }) {
-  const { model, reads = ALL_READ } = useFleetMapData()
+  const { model, reads = ALL_READ, clientsStale } = useFleetMapData()
   const callsKnown = reads.calls === 'ready'
   const device = model.devices.find((candidate) => candidate.id === id)
-  if (!device) return <Gone icon={MonitorSmartphone} title="No longer seen" detail="No client from this origin is in the last hour or the client registry." reads={reads} from={['clients', 'calls']} onClose={onClose} />
+  if (!device) return <Gone icon={MonitorSmartphone} title="No longer seen" detail="No client from this origin is in the last hour or the client registry." reads={clientsStale ? { ...reads, clients: 'failed' } : reads} from={['clients', 'calls']} onClose={onClose} />
   const agents = model.agents.filter((agent) => agent.deviceId === device.id)
   const reaching = [...new Set(agents.flatMap((agent) => agent.servers.map((server) => server.upstream)))]
   const oauth = [...new Set(agents.map((agent) => agent.authorizedClientId).filter(Boolean))]
@@ -269,7 +269,7 @@ export function DeviceInspector({ id, onClose }: { id: string; onClose: () => vo
       icon={MonitorSmartphone}
       title={device.label}
       meta={[device.userAgents[0], 'seen in the last hour'].filter(Boolean).join(' · ')}
-      badges={[{ tone: 'success', label: 'Connected' }]}
+      badges={[clientsStale ? { tone: 'warn', label: 'Last read' } : { tone: 'success', label: 'Connected' }]}
       big={callsKnown ? device.calls.toLocaleString() : '—'}
       bigLabel="calls this hour"
       fields={[
@@ -287,10 +287,10 @@ export function DeviceInspector({ id, onClose }: { id: string; onClose: () => vo
 
 /** One client identity on one origin and the servers it calls. */
 export function AgentInspector({ id, onClose }: { id: string; onClose: () => void }) {
-  const { model, reads = ALL_READ } = useFleetMapData()
+  const { model, reads = ALL_READ, clientsStale } = useFleetMapData()
   const callsKnown = reads.calls === 'ready'
   const agent = model.agents.find((candidate) => candidate.id === id)
-  if (!agent) return <Gone icon={Bot} title="No longer seen" detail="This client is not in the last hour or the client registry." reads={reads} from={['clients', 'calls']} onClose={onClose} />
+  if (!agent) return <Gone icon={Bot} title="No longer seen" detail="This client is not in the last hour or the client registry." reads={clientsStale ? { ...reads, clients: 'failed' } : reads} from={['clients', 'calls']} onClose={onClose} />
   const device = model.devices.find((candidate) => candidate.id === agent.deviceId)
   const live = agent.lastSeenAt ? Date.now() - Date.parse(agent.lastSeenAt) < 5 * 60_000 : agent.calls > 0
   return (
@@ -299,7 +299,7 @@ export function AgentInspector({ id, onClose }: { id: string; onClose: () => voi
       tone="pink"
       title={agent.label}
       meta={`on ${device?.label ?? agent.deviceId}${agent.version ? ` · ${agent.version}` : ''}`}
-      badges={[{ tone: live ? 'accent' : 'neutral', label: live ? 'Live' : 'Idle' }]}
+      badges={[clientsStale ? { tone: 'warn', label: 'Last read' } : { tone: live ? 'accent' : 'neutral', label: live ? 'Live' : 'Idle' }]}
       big={callsKnown ? agent.calls.toLocaleString() : '—'}
       bigLabel="calls this hour"
       fields={[

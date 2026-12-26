@@ -229,13 +229,41 @@ pub fn estimate_tokens_args(arguments: &serde_json::Map<String, Value>) -> usize
 
 /// Extract a required string parameter from a JSON object.
 pub fn require_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::MissingParam {
+    match params.get(key) {
+        None => Err(ToolError::MissingParam {
             message: format!("missing required parameter `{key}`"),
             param: key.to_string(),
-        })
+        }),
+        Some(value) => value.as_str().ok_or_else(|| ToolError::InvalidParam {
+            message: format!("parameter `{key}` must be a string"),
+            param: key.to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn required_string_reports_absent_or_wrong_type() {
+    let missing = require_str(&serde_json::json!({}), "title").unwrap_err();
+    assert_eq!(missing.kind(), "missing_param");
+    assert_eq!(missing.user_message(), "missing required parameter `title`");
+
+    for value in [
+        serde_json::json!(null),
+        serde_json::json!(12),
+        serde_json::json!(false),
+        serde_json::json!([]),
+        serde_json::json!({}),
+    ] {
+        let params = serde_json::json!({"title": value});
+        let invalid = require_str(&params, "title").unwrap_err();
+        assert_eq!(invalid.kind(), "invalid_param");
+        assert_eq!(invalid.user_message(), "parameter `title` must be a string");
+    }
+    for value in ["example", ""] {
+        let params = serde_json::json!({"title": value});
+        assert_eq!(require_str(&params, "title").unwrap(), value);
+    }
 }
 
 /// Extract an optional boolean parameter; `null` counts as absent.
