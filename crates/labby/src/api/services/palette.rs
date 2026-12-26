@@ -670,8 +670,8 @@ fn has_admin_scope(auth: &AuthContext) -> bool {
 
 fn validate_labby_action_params(action: &ActionSpec, params: &Value) -> Result<(), ToolError> {
     let Some(map) = params.as_object() else {
-        return Err(ToolError::Sdk {
-            sdk_kind: "invalid_params".to_string(),
+        return Err(ToolError::InvalidParam {
+            param: "params".to_string(),
             message: "params must be a JSON object".to_string(),
         });
     };
@@ -687,8 +687,8 @@ fn validate_labby_action_params(action: &ActionSpec, params: &Value) -> Result<(
             continue;
         };
         if !param_value_matches(param.ty, value) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "invalid_params".to_string(),
+            return Err(ToolError::InvalidParam {
+                param: param.name.to_string(),
                 message: format!("param `{}` must be {}", param.name, param.ty),
             });
         }
@@ -817,6 +817,10 @@ fn hex_digest(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "palette_invalid_input_tests.rs"]
+mod invalid_input_tests;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
