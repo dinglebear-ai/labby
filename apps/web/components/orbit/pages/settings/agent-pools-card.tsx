@@ -77,7 +77,7 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
     opener.current = null
   }, [draft, busy])
 
-  const nameOf = (id: string): string => accounts.find((account) => account.id === id)?.label ?? 'an account that was removed'
+  const nameOf = (id: string): string => accounts.find((account) => account.id === id)?.label ?? 'an account not in this list'
   const named = (pool: AgentPool): string => `${providerNames[pool.provider]} pool ${pool.label}`
 
   async function run(work: () => Promise<unknown>): Promise<void> {
@@ -125,11 +125,12 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
     if (draft?.of?.id === pool.id) setDraft(undefined)
   }
 
-  if (accounts.length === 0 && !pools?.length) return null
+  if (accounts.length === 0 && pools?.length === 0 && !loadError) return null
 
   return (
     <SettingsCard title="Pools">
       <p className="hs-card-desc" style={{ paddingBottom: 14 }}>A pool groups accounts of one agent. Pick the pool instead of an account when you start a session, and it runs under the pool’s active account. Sessions that already run keep their account. A pool can also move a chat to its next account when one reaches its limit: edit the pool to turn that on.</p>
+      {!pools && !loadError ? <p role="status" className="hs-card-desc">Loading your pools…</p> : null}
       {pools?.map((pool) => (
         <SettingsRow
           key={pool.id}

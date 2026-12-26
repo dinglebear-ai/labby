@@ -51,6 +51,8 @@ just docs-check                    # generated freshness and documentation gates
 just rustdoc-check                 # strict Rustdoc and workspace doctests
 ```
 
+All tests must live in sibling sidecar test files, not as inline test bodies or modules in production source. Rust may declare `#[cfg(test)] mod tests;` in production source to reach the sidecar; the test body belongs in that separate file. Dedicated integration and browser tests remain separate files in their owning test layer.
+
 Focused gateway tests: `cargo nextest run -p labby-gateway --all-features`. Nextest excludes doctests. Feature changes need `bash scripts/check-feature-slices.sh`; all-features can hide broken slices. `proxy-testkit` is test-only. `just module-reachability` catches orphan Rust files.
 
 `just build` builds web assets first, then the all-feature `release-fast` binary. Raw Cargo builds do not refresh the static export. `just build-release` and `just install` install a binary; `just host-sync` restarts a service. These are not interchangeable compile checks. `just chat-local` disables browser auth and binds all interfaces, so it is not the default isolated preview.

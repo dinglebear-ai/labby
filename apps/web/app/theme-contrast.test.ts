@@ -375,3 +375,33 @@ test('custom connection placeholders retain the readable muted color', () => {
     assert.ok(!/placeholder:text-aurora-text-muted\/[0-9]+/.test(read(path)), path)
   }
 })
+
+test('packaged inspector light accent and status text remains readable on its own surfaces', () => {
+  const asset = read('../../../crates/labby/src/mcp/assets/code_mode_app.html')
+  // Read just the static CSS; the packaged application's script is never run.
+  const css = asset.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? ''
+  const scheme = css.match(/html\.light\{([^}]+)\}/)?.[1] ?? ''
+  const theme = Object.fromEntries([...scheme.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6})(?:;|$)/gi)].map(([, name, value]) => [name, value]))
+  const roles = [
+    ['--aurora-accent-primary', '.info{color:var(--aurora-accent-primary)}', 0.05],
+    ['--aurora-accent-strong', '.action-label{', 0.05],
+    ['--aurora-success', '.ok{color:var(--aurora-success)}', 0.10],
+    ['--aurora-warn', '.trunc{', 0.09],
+  ] as const
+  const surfaces = ['--aurora-page-bg', '--aurora-panel-strong', '--aurora-panel-strong-top', '--aurora-control-surface', '--aurora-hover-bg']
+  const failures: string[] = []
+  for (const [token, selector, alpha] of roles) {
+    const role = css.slice(css.indexOf(selector), css.indexOf('}', css.indexOf(selector)) + 1)
+    assert.ok(role.includes('color:var(' + token + ')'), selector + ' keeps its text color')
+    const text = hex(theme, token)
+    for (const surface of surfaces) {
+      const base = hex(theme, surface)
+      for (const [place, behind] of [['plain', base], ['own tint', over(text, alpha, base)]] as const) {
+        const ratio = contrast(text, behind)
+        if (ratio < 4.5) failures.push(token + ' on ' + surface + ' (' + place + '): ' + ratio.toFixed(2))
+      }
+    }
+  }
+  assert.deepEqual(failures, [], 'all packaged light text is at least 4.5:1')
+  for (const [token] of roles) assert.equal(theme[token], light[token], token + ' uses the reviewed web palette')
+})

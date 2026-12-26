@@ -21,7 +21,7 @@ export function AgentUsageLines({ name, usage }: { name: string; usage: AgentAcc
           {usage.windows.map((window, index) => (
             <li key={`${window.name}-${index}`} className={window.limit_reached ? 'text-aurora-error' : undefined}>{windowText(window)}</li>
           ))}
-          {usage.message ? <li>Plan use: {usage.message}</li> : null}
+          {usage.message ? <li>Plan use: {usage.message}</li> : usage.windows.length === 0 ? <li>Plan use: not known</li> : null}
         </ul>
       ) : <p className="text-xs text-aurora-text-muted">Reading plan use…</p>}
     </>

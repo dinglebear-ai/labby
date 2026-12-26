@@ -760,6 +760,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
 
   // ⌘↵ / Ctrl+↵ inspects the highlighted server on the map instead of running the row.
   function handleCommandKeyDown(event: React.KeyboardEvent) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
     const row = visibleRows.find((candidate) => candidate.id === activeItemId)
     if (!row?.gateway) return

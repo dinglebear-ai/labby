@@ -46,12 +46,15 @@ test('Logs page has the prototype head, level chips, follow toggle and mono rows
     // Every cell has a column of its own, so no line or header wraps onto a second row; phones hide the source.
     const css = readFileSync(new URL('../../../../app/orbit/observe.css', import.meta.url), 'utf8')
     const columns = [...css.matchAll(/\.observe-log-row \{[^}]*?grid-template-columns: ([^;!]+)/g)].map(([, tracks]) => tracks.trim().replace(/\([^)]*\)/g, '').split(/\s+/).length)
-    for (const cells of [stream.querySelector('[data-log-header="1"]')!, row]) assert.deepEqual(columns, [cells.children.length, cells.children.length - 1])
+    const header = stream.querySelector('[data-log-header="1"]')!
+    assert.deepEqual(columns, [header.children.length, header.children.length - 1])
+    assert.deepEqual(columns, [row.children.length + 1, row.children.length])
+    assert.equal(row.parentElement!.children.length, 2, 'expand and copy occupy the same grid with separate native controls')
     await click(row)
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.match(stream.querySelector('[data-log-detail="1"]')?.textContent ?? '', /<script>not executable<\/script>/)
     assert.equal(stream.querySelector('script'), null)
-    const copy = row.querySelector('button[aria-label="Copy log line"]'); assert.ok(copy)
+    const copy = row.parentElement!.querySelector('button[aria-label="Copy log line"]'); assert.ok(copy)
     await click(copy)
     assert.match(copiedText, /2026-09-09T12:00:00Z ERROR gateway Request timed out/)
     assert.equal(row.getAttribute('aria-expanded'), 'true')

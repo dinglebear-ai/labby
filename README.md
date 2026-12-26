@@ -463,10 +463,6 @@ MCP call shapes:
 { "code": "async () => callTool(\"github::search_issues\", {\"query\":\"repo:dinglebear-ai/labby gateway\"})" }
 ```
 
-```json
-{ "code": "async () => codemode.run(\"gateway-summary\", {\"includeHealth\": true})" }
-```
-
 Code Mode can call exposed upstream tools and eligible catalog-admitted
 in-process Labby actions. Route, Loadout, caller, and action policy still
 apply; sandbox access does not grant unrestricted administration.
@@ -475,12 +471,15 @@ apply; sandbox access does not grant unrestricted administration.
 
 ```bash
 labby snippet list
-labby snippet get gateway-summary
 labby snippet add my-snippet --file ./my-snippet.js
+labby snippet get my-snippet
 labby snippet validate my-snippet
 labby snippet run my-snippet
 labby snippet test my-snippet
 ```
+
+Use your own snippet source for `my-snippet.js`. The [example snippets](docs/snippets/)
+depend on deployment-specific upstreams, not built-in Labby connections.
 
 Snippets are stored per-user under `$LABBY_HOME` and executed through the
 gateway Code Mode runner, so they can reach exposed upstream tools and eligible

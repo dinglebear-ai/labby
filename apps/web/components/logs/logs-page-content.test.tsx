@@ -59,7 +59,7 @@ test('log stream retains pause and filter controls with accessible literal row d
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.match(stream.querySelector('[data-log-detail="1"]')?.textContent ?? '', /<script>not executable<\/script>/)
     assert.equal(stream.querySelector('script'), null)
-    const copy = row.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]'); assert.ok(copy)
+    const copy = row.parentElement!.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]'); assert.ok(copy)
     await act(async () => { copy.dispatchEvent((new window.MouseEvent('click', { bubbles: true }) as unknown as Event)); await Promise.resolve() })
     assert.match(copiedText, /2026-09-09T12:00:00Z ERROR gateway Request timed out/)
     assert.equal(row.getAttribute('aria-expanded'), 'true')

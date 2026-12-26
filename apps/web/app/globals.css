@@ -1320,7 +1320,7 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   /* The desktop log stream is intentionally column-dense. Phones keep the
      useful scanning fields in-view instead of forcing a 760px horizontal pan. */
   [data-log-header],
-  [data-log-line] {
+  [data-log-grid] {
     min-width: 0 !important;
     grid-template-columns: 64px 46px minmax(0, 1fr) 28px !important;
     gap: 7px !important;
@@ -1334,6 +1334,23 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
     margin-inline: 10px !important;
     grid-template-columns: minmax(0, 1fr) !important;
   }
+}
+
+/* The expansion button inherits every non-copy track from its parent, at every width. */
+[data-log-line] {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -2;
+  align-items: inherit;
+  align-self: stretch;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {
