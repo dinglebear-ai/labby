@@ -212,7 +212,12 @@ mod tests {
             wait: true,
             wait_timeout_secs: 1,
         };
-        let error = run_gateway_oauth_start(&manager, &config, args, OutputFormat::Json)
+        let format = OutputFormat::from_json_flag(
+            true,
+            crate::output::ColorPolicy::Plain,
+            crate::output::RenderEnv::stdout(),
+        );
+        let error = run_gateway_oauth_start(&manager, &config, args, format)
             .await
             .expect_err("the wait fails");
         let error = error
