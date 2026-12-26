@@ -19,6 +19,8 @@ export type FleetMapData = {
   error?: Error
   /** Which sources have answered; `calls` are the agents' calls. Omitted means all of them. */
   reads?: MapReads
+  /** Connected client figures are from an earlier successful read. */
+  clientsStale?: boolean
   /** Calls per server come from the gateway's own totals; omitted means they are known. */
   serverCalls?: MapRead
   /** Why the agents shown come from an earlier read: the latest one failed. */
@@ -48,6 +50,7 @@ export function useFleetMapData(): FleetMapData {
     loading: Boolean((edges.isLoading && !edges.data) || (clients.isLoading && !clients.data)),
     error: readError(edges, clients, gateways, metrics),
     reads: { servers: mapRead(gateways), calls: mapRead(edges), clients: mapRead(clients) },
+    clientsStale: Boolean(clients.error && clients.data !== undefined),
     serverCalls: mapRead(metrics),
     stale: [edges, clients].find((source) => source.error && source.data)?.error as Error | undefined,
     retry: () => {

@@ -854,7 +854,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[13px] font-medium transition-colors',
                           inventoryFilter === value
-                            ? 'border-aurora-accent-primary/28 bg-[linear-gradient(180deg,rgba(16,35,48,0.96),rgba(11,25,35,0.98))] text-aurora-text-primary shadow-[var(--aurora-active-glow)]'
+                            ? 'border-aurora-accent-primary/45 bg-aurora-accent-primary/14 text-aurora-accent-strong shadow-[var(--aurora-active-glow)]'
                             : 'border-aurora-border-strong bg-aurora-page-bg text-aurora-text-muted',
                         )}
                         aria-pressed={inventoryFilter === value}
@@ -874,7 +874,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                         className={cn(
                           'size-8 rounded-full',
                           manageToolsMode
-                            ? 'border-aurora-accent-primary/28 bg-[linear-gradient(180deg,rgba(16,35,48,0.96),rgba(11,25,35,0.98))] text-aurora-text-primary shadow-[var(--aurora-active-glow)]'
+                            ? 'border-aurora-accent-primary/45 bg-aurora-accent-primary/14 text-aurora-accent-strong shadow-[var(--aurora-active-glow)]'
                             : 'border-aurora-border-strong bg-aurora-page-bg text-aurora-text-muted',
                         )}
                         aria-pressed={manageToolsMode}

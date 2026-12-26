@@ -56,6 +56,8 @@ export type GatewayMapData = {
   error?: Error
   /** Which sources have answered; omitted means all of them. */
   reads?: MapReads
+  /** Connected client figures are from an earlier successful read. */
+  clientsStale?: boolean
   /** Reads the sources that failed again. */
   retry?: () => void
 }
@@ -142,6 +144,7 @@ export function useGatewayMapData(): GatewayMapData {
     loading: Boolean(gateways.isLoading && !gateways.data),
     error: readError(gateways, clients, metrics),
     reads: { servers: mapRead(gateways), calls: mapRead(metrics), clients: mapRead(clients) },
+    clientsStale: Boolean(clients.error && clients.data !== undefined),
     retry: () => {
       if (gateways.error) void gateways.mutate()
       if (metrics.error) void metrics.refresh().catch(() => {})

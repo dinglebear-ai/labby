@@ -318,6 +318,43 @@ test('draft controls support tag keyboard editing, editor indentation, and truth
   }
 })
 
+test('Shift+Tab leaves the content editor for the control before it, and Tab still indents', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} } })
+  window.localStorage.clear()
+  const view = await renderClient(<ArtifactComposer />)
+  try {
+    const content = view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')!
+    // The test document moves no focus on Tab, so do what a browser does with a key the page left alone.
+    const press = async (shiftKey: boolean) => {
+      const event = new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      await act(async () => {
+        content.dispatchEvent(event as unknown as Event)
+        if (!event.defaultPrevented) {
+          const stops = Array.from(view.container.querySelectorAll<HTMLElement>('button:not([disabled]), input, textarea, a[href]')).filter(node => node.tabIndex >= 0 && !node.closest('[hidden]'))
+          stops[stops.indexOf(content) + (shiftKey ? -1 : 1)]!.focus()
+        }
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      })
+    }
+    const focused = () => document.activeElement?.getAttribute('aria-label')
+    const before = content.value
+    const status = view.container.querySelector('[aria-label="Draft save status"]')!.textContent
+    await act(async () => { content.focus(); content.setSelectionRange(3, 7) })
+
+    await press(true)
+    assert.equal(content.value, before)
+    assert.equal(focused(), 'Insert a section')
+    assert.equal(view.container.querySelector('[aria-label="Draft save status"]')!.textContent, status)
+
+    await act(async () => { content.focus(); content.setSelectionRange(0, 0) })
+    await press(false)
+    assert.equal(content.value, `  ${before}`)
+    assert.equal(focused(), 'Artifact content')
+  } finally { await view.unmount(); window.localStorage.clear() }
+})
+
 test('a validation row opens the part of the draft it is about and focuses the field', async () => {
   const window = installTestDom()
   Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
