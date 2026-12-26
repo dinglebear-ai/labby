@@ -140,7 +140,10 @@ pub fn read_config_snapshot(path: &Path) -> Result<String, HostWriteError> {
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(_) => return Err(HostWriteError::Io),
+        Err(_) => {
+            check_regular_or_missing(path)?;
+            return Err(HostWriteError::Io);
+        }
     };
     let metadata = file.metadata().map_err(|_| HostWriteError::Io)?;
     if !metadata.is_file() {

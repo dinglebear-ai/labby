@@ -29,4 +29,8 @@ fn a_linked_config_is_refused_with_its_path_and_the_reason() {
     let shown = format!("{error:#}");
     assert!(shown.contains(&path.display().to_string()), "{shown}");
     assert!(shown.contains("config.toml is a symbolic link"), "{shown}");
+
+    // `labby config check` reads without the lock.
+    let error = super::host_write::read_config_snapshot(&path).unwrap_err();
+    assert!(matches!(error, HostWriteError::SymbolicLink(_)), "{error}");
 }
