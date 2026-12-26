@@ -259,7 +259,9 @@ struct StderrRedactor {
 }
 
 impl StderrRedactor {
-    fn redact(&mut self, line: &str) -> String {
+    /// Whether LINE is part of a private key. Every line has to pass here in
+    /// order, also one that is dropped, because it can open or close a block.
+    fn is_key_material(&mut self, line: &str) -> bool {
         if self.in_private_key {
             // The body is base64 lines plus the legacy encryption headers.
             // Anything else means the block was cut short.
@@ -274,14 +276,14 @@ impl StderrRedactor {
                     .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
             {
                 self.in_private_key = !closing;
-                return "[REDACTED]".to_string();
+                return true;
             }
             self.in_private_key = false;
         }
         if let Some((_, after)) = line.rsplit_once("-----BEGIN") {
             self.in_private_key = after.contains("PRIVATE KEY") && !after.contains("-----END");
         }
-        labby_runtime::redact::redact_log_line(line)
+        false
     }
 }
 
@@ -314,9 +316,8 @@ pub(super) fn forward_upstream_stderr(
                     if line.trim().is_empty() {
                         continue;
                     }
-                    // Before the rate cap: a dropped line can still open or
-                    // close a private-key block.
-                    let redacted = redactor.redact(&line);
+                    let line = labby_runtime::redact::strip_terminal_escapes(&line);
+                    let key_material = redactor.is_key_material(&line);
 
                     if window_start.elapsed().as_secs() >= 1 {
                         if dropped_this_window > 0 {
@@ -338,6 +339,13 @@ pub(super) fn forward_upstream_stderr(
                     }
                     lines_this_window += 1;
 
+                    // After the rate cap: this is the expensive step, and a
+                    // dropped line goes nowhere.
+                    let redacted = if key_material {
+                        "[REDACTED]".to_string()
+                    } else {
+                        labby_runtime::redact::redact_log_line(&line)
+                    };
                     diagnostics.push(redacted.clone()).await;
 
                     let Some(level) = level else {

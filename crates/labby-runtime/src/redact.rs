@@ -8,6 +8,7 @@
 //! `crate::agent_error` re-exports the sanitize/secret helpers for existing
 //! import paths.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -290,6 +291,27 @@ fn snake_case_key(key: &str) -> String {
         });
     }
     output
+}
+
+/// Terminal control sequences: colors and cursor movement, window titles, and
+/// two-character escapes.
+static TERMINAL_ESCAPE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\^_])")
+        .expect("terminal escape regex is valid")
+});
+
+/// Remove terminal control sequences from one line of another program's output.
+///
+/// Many loggers color each field on its own, which puts a sequence between a
+/// name and its value. Call this before [`redact_log_line`], which would not
+/// see the two as an assignment otherwise.
+#[must_use]
+pub fn strip_terminal_escapes(line: &str) -> Cow<'_, str> {
+    if line.contains('\u{1b}') {
+        TERMINAL_ESCAPE_REGEX.replace_all(line, "")
+    } else {
+        Cow::Borrowed(line)
+    }
 }
 
 /// Redact credentials from one free-form line, such as another program's log

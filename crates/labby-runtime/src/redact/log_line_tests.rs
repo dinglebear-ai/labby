@@ -1,4 +1,4 @@
-use super::redact_log_line;
+use super::{redact_log_line, strip_terminal_escapes};
 
 #[test]
 fn log_line_redaction_removes_assigned_credentials_anywhere() {
@@ -75,4 +75,28 @@ fn log_line_redaction_is_bounded_on_adversarial_input() {
         drop(redact_log_line(&unit.repeat(2048)));
     }
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn colored_fields_are_redacted_once_their_escapes_are_removed() {
+    for (line, plain) in [
+        ("plain", "plain"),
+        (
+            "\u{1b}[3mtoken\u{1b}[0m\u{1b}[2m=\u{1b}[0ms3cr3t",
+            "token=s3cr3t",
+        ),
+        (
+            "password:\u{1b}[38;5;3m s3cr3t\u{1b}[0m",
+            "password: s3cr3t",
+        ),
+        (
+            "\u{1b}]0;title\u{7}api_key\u{1b}[m=s3cr3t",
+            "api_key=s3cr3t",
+        ),
+        ("cut short \u{1b}[3", "cut short \u{1b}[3"),
+    ] {
+        let stripped = strip_terminal_escapes(line);
+        assert_eq!(stripped, plain);
+        assert!(!redact_log_line(&stripped).contains("s3cr3t"), "{line:?}");
+    }
 }
