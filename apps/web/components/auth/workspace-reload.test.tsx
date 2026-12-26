@@ -63,6 +63,7 @@ async function openPage() {
   await settle()
   return {
     label: () => switcher()?.textContent,
+    focused: () => document.activeElement === switcher(),
     page: () => document.body.textContent ?? '',
     choose: async (name: string) => {
       await act(async () => { switcher()!.click() })
@@ -95,6 +96,20 @@ test('the chosen workspace is still active after the page is reloaded', async ()
   assert.equal(third.label(), 'Personal')
   assert.doesNotMatch(third.page(), /no longer available/)
   await third.close()
+})
+
+test('choosing a workspace says what is now shown and keeps the keyboard on the switcher', async () => {
+  served = serverSession('ada', ['project-1', 'project-2'])
+  const page = await openPage()
+  assert.equal(page.focused(), false, 'opening the page does not take focus')
+  // The second choice is the workspace already shown, which replaces nothing on the page.
+  for (const name of ['project-1', 'project-1', 'Personal', 'project-2']) {
+    await page.choose(name)
+    assert.equal(page.label(), name)
+    assert.match(page.page(), new RegExp(`Now showing ${name}`))
+    assert.equal(page.focused(), true)
+  }
+  await page.close()
 })
 
 test('a chosen workspace that is gone after a reload is named, once', async () => {
