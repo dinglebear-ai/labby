@@ -601,7 +601,11 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
         }
         SetupCommand::Install => {
             let dest = install_self()?;
-            println!("installed -> {}", dest.display());
+            if format.is_json() {
+                print(&json!({ "path": dest.to_string_lossy() }), format)?;
+            } else {
+                println!("installed -> {}", dest.display());
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
