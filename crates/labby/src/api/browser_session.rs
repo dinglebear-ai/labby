@@ -1189,7 +1189,7 @@ pub async fn auth_session(
         Ok(None) => {
             let response = unauthenticated_session_response(
                 login_available,
-                static_bearer_login_available(&state),
+                bearer_login_advertised(&state, &headers),
             );
             log_auth_dispatch("session.get", request_id.as_deref(), start, None, None);
             response
@@ -2775,3 +2775,7 @@ mod tests {
         assert_eq!(fixture.provision_audit_rows(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "browser_session_login_tests.rs"]
+mod login_tests;
