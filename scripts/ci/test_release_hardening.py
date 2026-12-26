@@ -25,6 +25,8 @@ from scripts.ci.mcp_registry_canonical import manifest_sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX_ASSETS = ("lab-x86_64-unknown-linux-gnu.tar.gz", "lab-x86_64-unknown-linux-gnu.tar.gz.sha256")
+# Ends a hung process test. Not a performance bound: a busy host needs most of it.
+LOADED_HOST_SECONDS = 90
 
 
 def release_row(tag: str, *, draft: bool = False, prerelease: bool = False,
@@ -454,7 +456,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             (old_proc / "stat").write_text(f"{old.pid} (labby) S {'0 ' * 18}12345\n")
             (old_proc / "exe").symlink_to(install / "labby")
             identity_ready.touch()
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + LOADED_HOST_SECONDS
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertTrue(ready.exists(), "old daemon did not install its TERM handler")
@@ -487,7 +489,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                     [str(ROOT / "scripts/ci/n-minus-one/unix"), "restart"],
                     check=True,
                     env=env,
-                    timeout=15,
+                    timeout=LOADED_HOST_SECONDS,
                 )
                 self.assertTrue(stopped.exists())
             finally:
@@ -571,6 +573,48 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             self.assertEqual(2, partial.returncode)
             self.assertIn("cannot read process executable", partial.stderr)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "pidfd is Linux-specific")
+    def test_verified_stop_waits_while_an_exiting_process_has_no_executable_link(self) -> None:
+        helper = ROOT / "scripts/ci/verified-process.py"
+        for exits, timeout, expected in ((True, 60, 0), (False, 1, 2)):
+            with self.subTest(exits=exits), tempfile.TemporaryDirectory() as tmp:
+                proc_root = Path(tmp)
+                # On TERM the link goes first; the rest of the entry follows if the process exits.
+                victim = subprocess.Popen(
+                    [
+                        sys.executable, "-c",
+                        "import os,pathlib,shutil,signal,time\n"
+                        f"proc=pathlib.Path({str(proc_root)!r})/str(os.getpid())\n"
+                        "def stop(*_):\n"
+                        "    (proc/'exe').unlink()\n"
+                        "    time.sleep(.5)\n"
+                        f"    if {exits}:\n"
+                        "        shutil.rmtree(proc)\n"
+                        "        os._exit(0)\n"
+                        "signal.signal(signal.SIGTERM, stop)\n"
+                        "proc.mkdir()\n"
+                        "(proc/'exe').symlink_to('/tmp/labby')\n"
+                        "(proc/'stat').write_text(f\"{os.getpid()} (labby) S {'0 ' * 18}12345\\n\")\n"
+                        "print('ready', flush=True)\n"
+                        "while True: time.sleep(30)\n",
+                    ],
+                    stdout=subprocess.PIPE, text=True,
+                )
+                try:
+                    self.assertEqual("ready\n", victim.stdout.readline())
+                    stopped = subprocess.run(
+                        [str(helper), "stop", "--pid", str(victim.pid), "--proc-root", str(proc_root),
+                         "--start", "12345", "--executable", "/tmp/labby", "--timeout", str(timeout)],
+                        capture_output=True, text=True, timeout=LOADED_HOST_SECONDS,
+                    )
+                    self.assertEqual(expected, stopped.returncode, stopped.stderr)
+                    if not exits:
+                        self.assertIn("did not stop", stopped.stderr)
+                finally:
+                    victim.kill()
+                    victim.wait(timeout=LOADED_HOST_SECONDS)
+                    victim.stdout.close()
+
     def test_initial_identity_failure_exits_before_daemon_launch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             runner_temp = Path(tmp)
@@ -653,7 +697,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 },
                 capture_output=True,
                 text=True,
-                timeout=15,
+                timeout=LOADED_HOST_SECONDS,
             )
             self.assertNotEqual(0, result.returncode)
             pid = int(launched.read_text())
