@@ -701,7 +701,7 @@ fn collect_client_plan(
             .interact_text()?,
         None => bail!("client setup requires --server-url in non-interactive mode"),
     };
-    let server = crate::oauth::cli_session::server_url(&raw_url)?;
+    let server = crate::oauth::cli_session::setup_server_url(&raw_url)?;
     let server_url = server.as_str().trim_end_matches('/').to_string();
     let saved_env = installation_root(&invoking_home, std::env::var_os("LABBY_HOME"))?.join(".env");
     let saved = SavedToken::read(&saved_env)?;
