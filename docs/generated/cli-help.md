@@ -8066,7 +8066,7 @@ Options:
           Select a saved destination for a daemon-backed command. Never falls back locally
 
       --dry-run
-          Print what would happen without installing
+          Look up the release and print what would be installed, without installing
 
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
