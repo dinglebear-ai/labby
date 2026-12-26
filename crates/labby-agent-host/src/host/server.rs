@@ -19,7 +19,7 @@ use ahp_types::state::{
     SessionConfigPropertySchema, SessionState,
 };
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 pub(super) mod automations;
@@ -36,6 +36,7 @@ use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
+    WaitingInput,
 };
 
 /// One client's socket, as the host sees it: send each text frame the client
@@ -207,9 +208,19 @@ impl Dispatcher {
         self.lock().is_renaming(uri)
     }
 
+    #[cfg(test)]
+    pub(crate) fn continue_run_for_test(&self, uri: &str, text: &str) {
+        self.lock().continue_run_for_test(uri, text);
+    }
+
     /// The session's agent is sent a message.
     pub(crate) fn prompted(&self, uri: &str) {
         self.lock().prompted(uri);
+    }
+
+    /// The message of the turn `turn_id` goes to the session's agent.
+    pub(crate) fn message_sent(&self, uri: &str, turn_id: &str) {
+        self.lock().message_sent(uri, turn_id);
     }
 
     /// The comments clients left on files in the session that shows what the
@@ -226,6 +237,20 @@ impl Dispatcher {
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
+    }
+
+    /// The steering message for the turn that just started in `chat`, and whether
+    /// the agent has it already.
+    pub(crate) fn waiting_steer(
+        &self,
+        chat: &str,
+    ) -> Option<(ahp_types::state::PendingMessage, bool)> {
+        self.lock().waiting_steer(chat)
+    }
+
+    /// The agent has the steering message `id` that `chat` still shows.
+    pub(crate) fn steer_taken(&self, chat: &str, id: &str) {
+        self.lock().steer_taken(chat, id);
     }
 
     /// Labby is stopping: end every running reply, saying so. Call it before
@@ -1686,6 +1711,9 @@ where
 /// How long a resume waits for a session disposed just before it to go.
 const DISPOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long what a client types is gathered before it is written down.
+const DRAFT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Refuse to resume an agent session that a host session already runs. The
 /// index holds every owner's sessions, so another owner's is refused as not
 /// found, and the caller's own is to be opened, not copied. An agent session
@@ -1887,10 +1915,10 @@ where
             %session,
             kind = error.kind(),
             %error,
-            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state, annotations and cut off replies"
+            "could not keep a session's MCP servers, instructions, settings, offered choices, archive state, annotations, cut off replies and waiting messages"
         );
         let why = format!(
-            "this session's MCP servers, instructions, settings, archive state, annotations and cut off replies could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
+            "this session's MCP servers, instructions, settings, archive state, annotations, cut off replies and waiting messages could not be saved. Labby keeps trying; until it can, a restart loses them. {}",
             error.with_advice()
         );
         crate::map::pass_through(
@@ -2219,6 +2247,15 @@ async fn run_session<S, P, A, M>(
                     let _gone = kept.send(written);
                 }
             }
+            Job::PersistDraft => {
+                let (weak, uri) = (weak.clone(), uri.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(DRAFT_WAIT).await;
+                    if let Some(inner) = weak.upgrade() {
+                        inner.dispatcher.lock().write_draft(&uri);
+                    }
+                });
+            }
             Job::EndHold => inner.dispatcher.lock().end_hold(&uri),
             Job::Detach => {
                 if !inner.dispatcher.lock().begin_detach(&uri) {
@@ -2529,12 +2566,8 @@ async fn read_history<S, P, A, M>(
                     if inner.dispatcher.lock().let_go(uri) {
                         stop_adapter(inner, uri, session).await;
                     }
-                    let core = inner.dispatcher.lock();
-                    let state = core.session_state(uri);
-                    let chat = state.and_then(|state| state.default_chat);
-                    chat.and_then(|chat| core.chat_state(&chat))
-                        .is_some_and(|chat| chat.turns.is_empty())
-                        .then(|| "the agent gave no earlier messages".to_owned())
+                    let empty = inner.dispatcher.lock().shows_no_history(uri);
+                    empty.then(|| "the agent gave no earlier messages".to_owned())
                 }
                 Err(NotStarted { message, .. }) => {
                     inner.dispatcher.lock().settle_archive(uri);
@@ -2645,6 +2678,11 @@ async fn rename<S, P, A, M>(
 /// How long a client that disposes a session with `_meta.acp.wait` waits for
 /// its agent, which may first have to finish starting.
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the agent of a session that was removed may go on starting, so that
+/// it can still close the session. Longer than [`CLOSE_WAIT`]: a client that
+/// waits is told that the agent may have the session, not that it closed it.
+const LATE_START: std::time::Duration = std::time::Duration::from_secs(35);
 
 /// Remove a session and answer once its agent has closed it, so that something
 /// else can go on with the agent's session.
@@ -3876,7 +3914,18 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let (id, owner, provider, (directories, agents), title, created_at, updated_at, exits, extras) = {
+    let (
+        id,
+        owner,
+        provider,
+        (directories, agents),
+        title,
+        created_at,
+        updated_at,
+        exits,
+        extras,
+        here,
+    ) = {
         let core = inner.dispatcher.lock();
         let Some(entry) = core.sessions.get(uri) else {
             if has_slot {
@@ -3917,6 +3966,7 @@ where
             updated_at.filter(|_| reading),
             exits,
             entry.extras.clone(),
+            entry.here.subscribe(),
         )
     };
     let mut extras = extras;
@@ -3934,6 +3984,8 @@ where
     let kept = (!extras.is_empty() || created_at.is_none()).then(|| extras.clone());
     // Nothing to do with its agent.
     extras.replies.clear();
+    extras.waiting = WaitingInput::default();
+    extras.chat = None;
     // The folder this start makes. Without an index row nothing else would
     // remove it after a restart, so a failed start does.
     let new_folder = (created_at.is_none() && directories.is_empty())
@@ -3949,7 +4001,7 @@ where
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
     let asked_for = resume.clone();
-    let outcome = launch(
+    let launching = launch(
         inner,
         &id,
         &owner,
@@ -3960,8 +4012,15 @@ where
         fork,
         extras,
         created_at.is_none(),
-    )
-    .await;
+    );
+    let outcome = tokio::select! {
+        biased;
+        outcome = launching => outcome,
+        () = removed_for(here, LATE_START) => {
+            inner.revoke_mcp(&id);
+            Err("the session was removed while its agent started".into())
+        }
+    };
     let (account_id, picked, started) = match outcome {
         Ok(started) => started,
         Err(message) => {
@@ -4035,6 +4094,12 @@ where
         entry.extras.unprompted = true;
     }
     Ok((record, asked))
+}
+
+/// Wait until a session has been gone for this long.
+async fn removed_for(mut here: watch::Receiver<()>, long: std::time::Duration) {
+    while here.changed().await.is_ok() {}
+    tokio::time::sleep(long).await;
 }
 
 /// Most turns of a chat whose use is shown again.

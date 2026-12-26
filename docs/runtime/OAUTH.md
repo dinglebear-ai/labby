@@ -1,7 +1,7 @@
 ---
 title: "HTTP Auth Modes"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # HTTP Auth Modes
@@ -88,7 +88,8 @@ It uses Linear's authenticated `viewer` to verify membership in the configured
 workspace, and rejects inactive accounts, guests and apps. The workspace UUID
 and viewer UUID form the stable external subject. Workspace membership does
 not grant Labby access by itself: explicitly allow each user in Labby. Admins
-remain explicitly configured; ordinary allowlisted users cannot request an administrative scope.
+remain explicitly configured; ordinary allowlisted users cannot request an
+[administrative scope](#admin-scope-of-oauth-clients).
 Linear roles and email domains do not grant Labby roles.
 
 #### Linear through an MCP upstream
@@ -164,9 +165,9 @@ there proves nothing by itself. Labby admits a person only when the login says
 their email address is verified and the address is an administrator, is on the
 allowlist, or has a domain in `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS`. An empty
 policy, an unverified address and an address that is not one plain
-`name@domain` are all refused. Only administrators can be granted the `:admin`
-scope; a client that asks for it on behalf of anybody else is refused, so have
-clients ask for `lab:read lab`.
+`name@domain` are all refused. Only configured administrators can be granted the
+[`:admin` scope](#admin-scope-of-oauth-clients); a client that asks for it on
+behalf of anybody else is refused, so have clients ask for `lab:read lab`.
 
 Somebody suspended in Labby is refused as well, also when they come back with a
 second account at the login that has the same address or a `name+tag` form of it.
@@ -370,7 +371,8 @@ TOML, command lines, logs, or support bundles.
 flow for the operator account. Configure `LABBY_SERVER_URL=https://lab.example`
 for subsequent commands. Login does not create an identity grant or bypass
 platform authorization: the authenticated account must already have authority
-for the requested operation.
+for the requested operation. It asks for `lab:admin`, so the server refuses an
+account that is [no administrator](#admin-scope-of-oauth-clients).
 
 Client registration is selected from server metadata. Automatic login prefers
 Labby's server-hosted callback when the server advertises the complete native
@@ -528,6 +530,39 @@ from the access store (`crates/labby/src/api/platform_admin_elevation.rs`).
 Elevation needs a Ready access runtime; if the store is unavailable, the
 session keeps its lowered scopes. Elevation does not apply to MCP routes,
 OAuth JWTs, or the static bearer.
+
+### Admin scope of OAuth clients
+
+An MCP client gets the scopes it asks for, except that an `:admin` scope is
+only for administrators:
+
+| Inbound login | Who can be granted an `:admin` scope |
+|---|---|
+| Google, Authelia | an address in `LABBY_AUTH_ADMIN_EMAIL`, or a Principal that holds durable `platform.manage` in the access store |
+| Linear, `oidc` | an address in `LABBY_AUTH_ADMIN_EMAIL` |
+
+A sign-in that asks for it on behalf of anybody else is refused with
+`access_denied` and issues nothing, so have the clients of other people ask for
+`lab:read lab`. This includes `labby auth login`, which asks for `lab:admin`
+and so works only for administrators. A client can also start with the scope in
+the `401` challenge, `lab:read`. Somebody allowed with the `admin` role holds
+durable `platform.manage` from their first sign-in to the web UI on, not from
+their first MCP client.
+
+The rule is checked again when a code is redeemed and at every refresh. When
+the person is no longer an administrator, or the token is older than this rule,
+the refresh is refused and the client has to sign in again. With Google that
+ends this one token; with the other providers it ends all sign-ins of the
+person. If the access store cannot be read, durable administrators get a
+retryable server error and keep their tokens; configured administrators do not
+depend on it. An access token that was already issued lasts until it expires
+(`LABBY_AUTH_ACCESS_TOKEN_TTL_SECS`, one hour by default); replacing the signing
+key ends all of them at once.
+
+Machine clients and enterprise issuers are not people who sign in. A trusted
+issuer decides the scopes in its assertions. A machine client can ask for the
+scopes in its `scopes` list; without that list it can ask for every supported
+scope, `lab:admin` included, so always set one.
 
 Consequences for operators:
 
@@ -1128,6 +1163,9 @@ Browser-session introspection semantics:
   logged-out outcome
 - the same payload includes `login_available` so browser clients can suppress
   the hosted-login CTA when OAuth browser login is not configured
+- **Settings > Sign-in providers** shows **Browser sign-in** as Active only when
+  `login_available` is `true`. A server that offers only the bearer token shows
+  it as Off, also to an operator who signed in to the console with that token
 - a request that carries `Authorization: Bearer <LABBY_MCP_HTTP_TOKEN>` gets
   `authenticated: true` with `sub: "static-bearer"` and an empty `csrf_token`
   (CSRF is unnecessary for bearer-authenticated requests). Its authority is
@@ -1200,6 +1238,8 @@ They must also:
 
 - capture response `x-request-id` values on failures
 - avoid showing a hosted-login CTA unless hosted login is actually available
+- keep the sign-in methods the server last advertised when a session check is
+  refused (`401` or `403`) or fails, because those answers do not state them
 - invalidate or refresh cached session state when later requests fail with
   `auth_failed` or a CSRF-style `validation_failed` response
 - not treat unrelated validation failures as implicit logout/session-expiry events

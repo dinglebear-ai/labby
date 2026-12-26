@@ -1,7 +1,7 @@
 ---
 title: "Gateway Management"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Gateway Management
@@ -217,9 +217,46 @@ failure `kind` while redacting the filesystem socket path from the target.
 When `auto_reconnect` is enabled, normal reprobe scheduling/backoff performs the
 recovery; there is no socket-specific recovery loop.
 
+The web UI turns that error into product copy wherever it shows a server's
+state, such as the Home cards, notifications, and capability tooltips. A
+request that never got through reads "Could not connect to" with the configured
+address, and any other transport failure keeps its cause without the internal
+type name. A Home card shows at most eight lines of the reason; the map
+inspector and the server page show all of it. Source:
+[gateway adapter](../../apps/web/lib/server/gateway-adapter.ts).
+
 Configuration mutations wait at most two minutes for the shared mutation lease
 and then fail with `service_unavailable`; retry once the running change
 finishes.
+
+### Servers In The Web Console
+
+The Servers page (`/gateways/`) opens on **All**: every configured server,
+disabled ones included, so a server that was just disabled stays in the list as
+Disabled and can be enabled again from its row menu. Each status chip opens
+exactly the servers that its number counts:
+
+| Chip | Servers |
+| --- | --- |
+| All | every configured server, enabled or not |
+| Connected | connected, with nothing that needs attention |
+| Degraded | connected, but a warning, failed discovery or health check needs attention |
+| Offline | enabled and not connected |
+
+A server that is still discovering its catalog, is idle or is disabled is
+counted under All only. The filter finds a server by its identifier, by that
+identifier spelled out ("Github MCP" for `github-mcp`), by its display name, and
+by its address, command, source and transport. **Reload all** restarts the
+enabled servers that are on screen; a disabled server has no connection to
+restart. The note that capability totals are incomplete counts enabled servers
+only. `/` moves to the filter field.
+
+A server's page turns its last error into advice: check the credentials, the
+account permissions, the server's availability or, for any other failure, the
+connection settings. Only the cause counts. Addresses, file paths, the name
+of a missing credential and the server's own name, host, command and arguments are left
+out, so a missing command named `srv-403` is not reported as denied access.
+**Technical diagnostics** shows the full message.
 
 ### Stdio Gateways
 
@@ -243,6 +280,11 @@ the command that starts its MCP stdio server. The form builds the SSH launch
 command, while the command-line field remains available for custom stdio
 setups. This list reflects the gateway host or container, not the operator
 browser's filesystem. Missing SSH config yields an empty device list.
+
+A save that has started cannot be cancelled, because the gateway finishes it
+either way: Cancel, Escape and the close button wait for the result, and the
+form takes no edits until then. Leaving the page during a save still reports
+its result. Closing a form with unsaved changes asks before discarding them.
 
 ```toml
 [[upstream]]
@@ -948,6 +990,14 @@ resolves the target URL and auth mode from the named `[[upstream]]` entry. For
 OAuth upstreams, Labby uses the upstream OAuth credential stored for the shared
 Gateway subject `gateway`.
 
+The Protected route field of the Add Server and Edit Server forms creates such
+a route on the host of the public MCP address: `LABBY_MCP_GATEWAY_URL` or
+`[public_urls].mcp_gateway`, otherwise the public app URL. It needs an HTTPS
+address. Changing the path keeps the route's scopes and health path. The field
+manages only the enabled route that publishes this server on that host. When
+another route already has the server's name, the save is refused; edit that
+route on the Protected routes page.
+
 On the first `tools/list` for a protected route, Labby resolves the route's
 finite allowlist of enabled, non-OAuth upstreams before building the raw tool
 contract. This prevents a cold protected route from advertising an empty
@@ -1046,7 +1096,7 @@ Route testing has two layers:
 
 - `labby route test ...` validates the route config and
   backend health path before saving or updating the Labby config.
-- `just protected-mcp-smoke -- --app-url https://lab.example.com --mcp-url
+- `labby doctor proxy --app-url https://lab.example.com --mcp-url
   https://mcp.example.com --route /syslog` verifies the deployed public flow:
   Labby app health, route-specific protected-resource metadata, and the
   unauthenticated OAuth bearer challenge through the reverse proxy.

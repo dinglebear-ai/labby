@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use ahp_types::state::{ActiveTurn, ResponsePart};
 use serde_json::{Map, Value, json};
 
+use super::{prompt, proposed};
 use crate::client_tools;
 use crate::provider::MARK;
 
@@ -125,16 +126,19 @@ struct Call {
     input: Option<String>,
     readied: bool,
     asked: bool,
-    /// The person was asked about it, whatever came of that.
-    put: bool,
     /// Its client can have run it with an input from before a newer question.
     ran_before: bool,
+    /// How many questions about it the person was asked, whatever came of them.
+    questions: u32,
     /// The host answered its question, as a client had asked for.
     by_setting: bool,
     finished: bool,
     started_at: Option<i64>,
     ended_at: Option<i64>,
     content: Vec<Value>,
+    /// What describes the call in the content as the agent sent it, for a
+    /// question that does not repeat it.
+    told: Vec<Value>,
     /// The latest `rawOutput`, for a completion that omits it.
     raw_output: Option<Value>,
     terminal_output: Option<String>,
@@ -152,7 +156,7 @@ impl Call {
     /// A client's tool runs with the input that the person or the client was
     /// shown, so what the agent reports later is not the call's input.
     fn input_is_fixed(&self) -> bool {
-        self.client.is_some() && (self.put || self.readied || self.called)
+        self.client.is_some() && (self.questions > 0 || self.readied || self.called)
     }
 }
 
@@ -1048,6 +1052,7 @@ impl ChatMapper {
             "rawInput",
             input.and_then(|raw| serde_json::from_str(raw).ok()),
         );
+        fill("content", Some(json!(call.told)));
         described
     }
 
@@ -1187,21 +1192,18 @@ impl ChatMapper {
         Some(tool_complete(&turn.id, call, None))
     }
 
-    /// Puts the call in pending confirmation with the offered options,
-    /// starting it first if no update named it yet.
+    /// Puts the call in pending confirmation with the agent's options, starting
+    /// it first if no update named it yet. Also returns the question's number
+    /// among those about the call.
     pub(super) fn confirmation_ready(
         &mut self,
         tool_call: &Value,
-        options: Vec<Value>,
+        options: &[Value],
         asked: Asked<'_>,
-    ) -> Vec<Value> {
-        let Some(tool_call_id) = text(tool_call, "toolCallId") else {
-            return Vec::new();
-        };
-        let Some(turn) = self.turn.as_mut() else {
-            return Vec::new();
-        };
+    ) -> Option<(u32, Vec<Value>)> {
         let lent = self.lent.take();
+        let tool_call_id = text(tool_call, "toolCallId")?;
+        let turn = self.turn.as_mut()?;
         let mut actions = Vec::new();
         let turn_id = turn.id.clone();
         let known = turn.calls.contains_key(tool_call_id);
@@ -1220,34 +1222,54 @@ impl ChatMapper {
         if !runs && let Some(input) = told_input(call, tool_call) {
             call.input = Some(input);
         }
+        if let Some(content) = proposed::content_of(tool_call) {
+            call.told.clone_from(content);
+        }
         call.asked = true;
-        call.put = true;
+        call.questions += 1;
+        let question = call.questions;
         call.by_setting = false;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
-        let invocation = match asked.description.filter(|more| !more.trim().is_empty()) {
-            Some(more) => format!("{}\n\n{more}", call.display_name),
-            None => call.display_name.clone(),
-        };
+        let described = asked.description.filter(|more| !more.trim().is_empty());
+        let mut invocation = call.display_name.clone();
+        let shown = [call.display_name.as_str(), described.unwrap_or_default()];
+        let texts = proposed::texts(&call.told, &shown, parsed_input(call).as_ref());
+        for more in described
+            .into_iter()
+            .chain(texts.iter().map(String::as_str))
+        {
+            invocation.push_str("\n\n");
+            invocation.push_str(more);
+        }
         let mut ready = json!({
             "type": "chat/toolCallReady",
             "turnId": turn_id,
             "toolCallId": tool_call_id,
             "invocationMessage": invocation,
         });
-        if let Some(title) = asked.title.or_else(|| text(tool_call, "title")) {
+        // Without a title of its own a client can take the message for one.
+        let own = (!texts.is_empty()).then_some(call.display_name.as_str());
+        let title = asked.title.or_else(|| text(tool_call, "title")).or(own);
+        if let Some(title) = title {
             ready["confirmationTitle"] = json!(title);
         }
         if let Some(input) = &call.input {
             ready["toolInput"] = json!(input);
         }
         extend(&mut ready, intention_of(call));
-        if !options.is_empty() {
-            ready["options"] = Value::Array(options);
+        let edits = proposed::edits(&call.told);
+        if !edits.is_empty() {
+            ready["edits"] = json!({"items": edits});
+        }
+        let shown = prompt::confirmation_options(question, options);
+        if !shown.is_empty() {
+            ready["options"] = Value::Array(shown);
         }
         extend(&mut ready, call_meta(call));
+        prompt::mark_needs_option(&mut ready, question, options);
         actions.push(ready);
-        actions
+        Some((question, actions))
     }
 
     /// The agent withdrew its question about a call, so it goes on without a
@@ -1639,9 +1661,14 @@ impl ChatMapper {
                 None => self.unmapped = true,
             }
         }
-        if update.get("content").is_some_and(Value::is_array) {
+        if let Some(content) = proposed::content_of(update) {
             // But a chat's origin names its call for good, so the link stays.
             let adds = field(update, MARK)["adds"] == true;
+            if !adds {
+                call.told.clear();
+            }
+            let runs = call.readied || call.status.as_deref() != Some("pending");
+            call.told.extend(proposed::describing(content, runs));
             let mut kept = std::mem::take(&mut call.content);
             kept.retain(|block| adds || text(block, "type") == Some("subagent"));
             kept.retain(|link| {
@@ -2300,7 +2327,7 @@ fn diff_text(path: &str, old_text: &str, new_text: &str) -> String {
     lines.join("\n")
 }
 
-fn count_lines(value: &str) -> usize {
+pub(super) fn count_lines(value: &str) -> usize {
     if value.is_empty() {
         return 0;
     }
@@ -2308,7 +2335,7 @@ fn count_lines(value: &str) -> usize {
 }
 
 /// A local path as a `file://` URI.
-fn file_uri(path: &str) -> String {
+pub(super) fn file_uri(path: &str) -> String {
     if path.starts_with("file:") {
         path.to_owned()
     } else {

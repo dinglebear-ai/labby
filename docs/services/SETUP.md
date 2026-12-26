@@ -1,7 +1,7 @@
 ---
 title: "Setup Service"
 created: "2026-08-18"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Setup Service
@@ -157,6 +157,9 @@ its rollback receipt under `<install-dir>/.labby-install/`. Manual, automatic,
 and direct installer entry points share one process-level transaction lock. The
 installer flushes each activation boundary before advancing the journal and
 retains only the current and immediately previous verified executable artifacts.
+If a write fails, for example on a full disk, the installer exits with an error
+and keeps the installed version and its rollback copy. If it is stopped by Ctrl-C,
+a hangup or `SIGTERM`, it removes its temporary files and releases the lock first.
 
 To disable automatic updates while keeping the server:
 
@@ -287,6 +290,12 @@ TLS-terminating proxy fronts Labby, set `LABBY_PUBLIC_URL=https://labby.example.
 so the exchange is accepted behind it. Bearer tokens presented directly in the
 `Authorization` header by CLI and MCP clients are unaffected.
 
+When local setup opens the browser, its link signs in without the bearer. The
+link lasts 60 seconds and works once. It also works in a tab that already shows
+the sign-in screen. That screen removes the link's secret from the address bar
+before it redeems the link. A refused link shows an error; run setup again for a
+new one.
+
 Run setup as your ordinary user. Native Linux setup requests elevation for the
 service portion.
 OAuth client setup requires a browser; `--no-browser` rejects that combination
@@ -314,6 +323,15 @@ The legacy `labby setup wizard` command, `--mode` and `--smoke` flags, and
 `labby setup state --json` for its read-only snapshot, and the operator UI's
 Settings pages for ongoing configuration. `--no-setup` and `LABBY_SKIP_SETUP=1`
 still skip onboarding; `--no-browser` remains supported for bearer clients.
+
+Edits on the Core, Surfaces, Features, Authentication and Advanced Settings
+pages that are not saved yet stay in the browser tab when you open another page,
+and are marked **Unsaved changes** when you come back. A setting that changed on
+the server meanwhile names its new value beside your edit. Unsaved edits are
+kept only in the tab's memory, for the signed-in person, and never in browser
+storage, so closing or reloading the tab loses them. The browser asks first
+while the page with the edits is open, not when you are on another page. A typed
+secret is not kept when you leave the page.
 
 The desktop app has been removed, along with `--desktop` and the
 `/auth/desktop/*` sign-in routes that only it used. Setup still accepts

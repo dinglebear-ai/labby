@@ -21,6 +21,7 @@ import {
   detectPaletteAddTransport,
   type PaletteAddAuth,
 } from '@/lib/app-command-palette'
+import { isComposing } from '@/lib/composing'
 import type { CreateGatewayInput } from '@/lib/types/gateway'
 
 const AUTH_PILLS: Array<{ key: PaletteAddAuth; label: string }> = [
@@ -73,7 +74,7 @@ export function PaletteAddServer({
           value={target}
           onChange={(event) => setTarget(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') {
+            if (event.key === 'Enter' && !isComposing(event)) {
               event.preventDefault()
               submit()
             }

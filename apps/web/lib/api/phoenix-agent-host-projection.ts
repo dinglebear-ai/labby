@@ -14,9 +14,11 @@ type ToolCall = {
   invocationMessage?: unknown
   toolInput?: unknown
   confirmationTitle?: unknown
+  edits?: { items?: unknown }
   options?: Array<{ id: string; label: string; kind: string }>
   [key: string]: unknown
 }
+type InputRequest = { id: string; message?: string; url?: string; questions?: PhoenixQuestion[]; answers?: PhoenixAnswers }
 type TurnLike = {
   id: string
   startedAt?: string
@@ -34,17 +36,38 @@ export type AgentHostChat = {
   _meta?: Record<string, unknown>
 }
 
+/** What Phoenix reads of an AHP session: its chats, and what each of them waits for. */
+export type AgentHostSession = {
+  defaultChat?: string
+  chats?: Array<{ resource: string; title?: string; interactivity?: string }>
+  inputNeeded?: Array<{ kind: string; chat: string; turnId?: string; toolCall?: ToolCall; request?: InputRequest }>
+}
+
+/** Another chat of the session, such as a subagent's, that asks and gets the answer. */
+export type PhoenixAsker = { chat: string; name?: string; subagent?: boolean }
+
+/** An answer the operator can give to an approval. One without an id is a plain yes or no, not an option of the host's. */
+export type PhoenixApprovalOption = { id?: string; label: string; kind: 'approve' | 'deny' }
+
 /** A tool call that waits for the operator's approval. */
 export type PhoenixPendingApproval = {
+  /** Missing when the open chat itself asks. */
+  asker?: PhoenixAsker
   turnId: string
   toolCallId: string
   title: string
   detail?: string
-  options: Array<{ id: string; label: string; kind: 'approve' | 'deny' }>
+  /** All that the call was given, as the host sent it. */
+  input?: string
+  /** The file changes the host announced for the call, as JSON. */
+  edits?: string
+  options: PhoenixApprovalOption[]
 }
 
 /** A question the agent asked that waits for an answer, or a link it wants opened. */
 export type PhoenixPendingInput = {
+  /** Missing when the open chat itself asks. */
+  asker?: PhoenixAsker
   requestId: string
   /** What is asked as a whole. Empty when the questions say it all. */
   message: string
@@ -145,14 +168,70 @@ function userText(turn: TurnLike): string {
   return labels.length ? `Attached: ${labels.join(', ')}` : ''
 }
 
+const TEXT_URI = 'data:text/plain;charset=utf-8;base64,'
+
+/** Puts the text in place of a content reference whose address holds it. */
+function withText(_key: string, value: unknown) {
+  const uri = value && typeof value === 'object' ? (value as { uri?: unknown }).uri : undefined
+  if (typeof uri !== 'string' || !uri.startsWith(TEXT_URI)) return value
+  try {
+    const raw = atob(uri.slice(TEXT_URI.length))
+    // Whole files come this way, and a loop reads them many times faster than Uint8Array.from.
+    const bytes = new Uint8Array(raw.length)
+    for (let at = 0; at < raw.length; at++) bytes[at] = raw.charCodeAt(at)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    return value
+  }
+}
+
+/**
+ * The answers to an approval: the host's options, and a plain one where they
+ * leave no way to say yes or no. A denial never has to name an option. An
+ * approval does when the host offers options or says that it has to.
+ */
+function answersOf(call: ToolCall): PhoenixApprovalOption[] {
+  const options = call.options ?? []
+  const answers = options
+    .filter((option) => option.kind === 'approve' || option.kind === 'deny')
+    .map((option): PhoenixApprovalOption => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' }))
+  const needsOption = (call._meta as { labby?: { needsOption?: unknown } } | undefined)?.labby?.needsOption === true
+  if (!options.length && !needsOption) answers.push({ label: 'Approve', kind: 'approve' })
+  if (!answers.some((answer) => answer.kind === 'deny')) answers.push({ label: 'Deny', kind: 'deny' })
+  return answers
+}
+
+function pendingApproval(turnId: string, call: ToolCall): PhoenixPendingApproval {
+  return {
+    turnId,
+    toolCallId: call.toolCallId,
+    title: text(call.confirmationTitle) ?? text(call.invocationMessage) ?? call.displayName ?? call.toolName,
+    detail: text(call.invocationMessage),
+    // Input that is no text names where the host keeps it.
+    input: typeof call.toolInput === 'string' || !call.toolInput ? call.toolInput as string | undefined : JSON.stringify({ toolInput: call.toolInput }),
+    edits: call.edits?.items ? JSON.stringify({ edits: call.edits.items }, withText) : undefined,
+    options: answersOf(call),
+  }
+}
+
+function inputText(request: InputRequest): string {
+  return request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? (request.url ? 'The agent asks you to open a link' : 'The agent asked a question')
+}
+
+function pendingInput(request: InputRequest): PhoenixPendingInput {
+  const questions = request.questions?.length ? { message: request.message ?? '', questions: request.questions, ...(request.answers ? { answers: request.answers } : {}) } : { message: inputText(request) }
+  return { requestId: request.id, ...questions, ...(request.url ? { link: agentLink(request.url) } : {}) }
+}
+
 function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
   const started = Date.parse(turn.startedAt ?? '')
   const timed = Number.isFinite(started)
-  // A turn from before Labby restarted has no start time, and stays behind the one above it.
   const above = Math.max(view.messages.at(-1)?.created_at_ms ?? 0, view.events.at(-1)?.received_at_ms ?? 0)
-  // One millisecond per part keeps the server's order when start times tie.
-  const base = timed ? started : above + 1
-  const time = timed ? {} : { time_unknown: true as const }
+  // The host's order counts, so every turn stays below the one above it. Start times come from the
+  // sender's clock, which can be behind, and a turn from before Labby restarted has none.
+  const base = timed && started > above ? started : above + 1
+  const time = !timed ? { time_unknown: true as const } : base === started ? {} : { sent_at_ms: started }
+  // One millisecond per part keeps the order within the turn.
   let tick = 0
   const at = () => base + ++tick
   view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id })
@@ -185,24 +264,12 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
         push('error', { message: text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
       }
       if (call.status === 'pending-confirmation' && !finished) {
-        view.approvals.push({
-          turnId: turn.id,
-          toolCallId: call.toolCallId,
-          title: text(call.confirmationTitle) ?? text(call.invocationMessage) ?? call.displayName ?? call.toolName,
-          detail: text(call.invocationMessage),
-          options: (call.options ?? [])
-            .filter((option) => option.kind === 'approve' || option.kind === 'deny')
-            .map((option) => ({ id: option.id, label: option.label, kind: option.kind as 'approve' | 'deny' })),
-        })
+        view.approvals.push(pendingApproval(turn.id, call))
       }
     } else if (part.kind === 'inputRequest') {
-      const request = part.request as { id: string; message?: string; url?: string; questions?: PhoenixQuestion[]; answers?: PhoenixAnswers }
-      const message = request.message ?? request.questions?.map((question) => question.message).filter(Boolean).join('\n') ?? (request.url ? 'The agent asks you to open a link' : 'The agent asked a question')
-      push('item/completed', { item: { type: 'inputRequest', id: request.id, text: message } })
-      if (part.response === undefined && !finished) {
-        const questions = request.questions?.length ? { message: request.message ?? '', questions: request.questions, ...(request.answers ? { answers: request.answers } : {}) } : { message }
-        view.inputs.push({ requestId: request.id, ...questions, ...(request.url ? { link: agentLink(request.url) } : {}) })
-      }
+      const request = part.request as InputRequest
+      push('item/completed', { item: { type: 'inputRequest', id: request.id, text: inputText(request) } })
+      if (part.response === undefined && !finished) view.inputs.push(pendingInput(request))
     } else if (part.kind === 'error') {
       push('error', { message: errorText(part) })
     } else if (part.kind === 'systemNotification') {
@@ -243,4 +310,38 @@ export function projectAgentHostChat(chat: AgentHostChat | undefined): PhoenixCh
     view.error = failure ? errorText(failure) : 'The agent turn failed'
   }
   return view
+}
+
+/** What the agent host calls a subagent that has no title. */
+const UNTITLED = 'Subagent'
+
+function askerOf(session: AgentHostSession, chat: string): PhoenixAsker {
+  const summary = session.chats?.find((each) => each.resource === chat)
+  const name = summary?.title?.trim()
+  // The host makes the chats of subagents, and only those, read-only.
+  const subagent = summary?.interactivity !== undefined && summary.interactivity !== 'full'
+  return { chat, ...(name && !(subagent && name === UNTITLED) ? { name } : {}), ...(subagent ? { subagent } : {}) }
+}
+
+/**
+ * What the whole session waits for: what its default chat does, as `own` has
+ * it, and what the session lists for its other chats, in the order it came.
+ */
+export function projectAgentHostWaits(session: AgentHostSession, own: Pick<PhoenixChatView, 'approvals' | 'inputs'>): Pick<PhoenixChatView, 'approvals' | 'inputs'> {
+  const needed = session.inputNeeded ?? []
+  const approvals = [...own.approvals]
+  const inputs = [...own.inputs]
+  const places = new Map<string, number>()
+  needed.forEach(({ kind, chat, turnId, toolCall, request }, place) => {
+    places.set(`${chat} ${toolCall?.toolCallId ?? request?.id}`, place)
+    if (chat === session.defaultChat) return
+    if (kind === 'toolConfirmation' && turnId && toolCall?.status === 'pending-confirmation') approvals.push({ asker: askerOf(session, chat), ...pendingApproval(turnId, toolCall) })
+    else if (kind === 'chatInput' && request) inputs.push({ asker: askerOf(session, chat), ...pendingInput(request) })
+  })
+  // The chat can tell of its own a moment before the session lists it.
+  const placeOf = (asker: PhoenixAsker | undefined, id: string) => places.get(`${asker?.chat ?? session.defaultChat} ${id}`) ?? needed.length
+  return {
+    approvals: approvals.sort((left, right) => placeOf(left.asker, left.toolCallId) - placeOf(right.asker, right.toolCallId)),
+    inputs: inputs.sort((left, right) => placeOf(left.asker, left.requestId) - placeOf(right.asker, right.requestId)),
+  }
 }

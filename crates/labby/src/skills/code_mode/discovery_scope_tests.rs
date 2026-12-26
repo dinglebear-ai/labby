@@ -126,3 +126,14 @@ async fn discovery_scope_does_not_contact_an_excluded_skill_upstream() {
         "the excluded upstream must receive zero TCP connections"
     );
 }
+
+#[test]
+fn an_invalid_uri_is_reported_in_one_readable_sentence() {
+    let error = uri_allowed("nope", &ToolScope::default()).unwrap_err();
+    assert_eq!(error.kind(), "invalid_param");
+    assert_eq!(
+        error.user_message(),
+        "invalid skill URI `nope`: expected a `<scheme>://` prefix"
+    );
+    assert_eq!(error.to_agent_value()["param"], "uri");
+}

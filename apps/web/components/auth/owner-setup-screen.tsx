@@ -114,6 +114,7 @@ export function OwnerSetupScreen({
 
   return (
     <div className={cn(AURORA_PAGE_SHELL, 'flex min-h-screen items-center justify-center px-6')}>
+      <title>{`${heading} - Labby`}</title>
       <div className={cn(AURORA_STRONG_PANEL, 'w-full max-w-md p-8')}>
         <div className="mb-6 flex items-center gap-3">
           <LabbyIcon size={40} />

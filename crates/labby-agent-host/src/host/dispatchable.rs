@@ -18,6 +18,8 @@ use ahp_types::state::{
 };
 
 use super::state::plugins;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 
 const SESSION_PREFIX: &str = "ahp-session:/";
@@ -224,6 +226,20 @@ pub(crate) fn file_uri(path: &std::path::Path) -> String {
         }
     }
     uri
+}
+
+/// The start of an address that [`text_uri`] makes.
+const TEXT_PREFIX: &str = "data:text/plain;charset=utf-8;base64,";
+
+/// An address that holds `text` itself, for a content reference to text that no
+/// file has.
+pub(crate) fn text_uri(text: &str) -> String {
+    format!("{TEXT_PREFIX}{}", STANDARD.encode(text))
+}
+
+/// The text's bytes in an address that [`text_uri`] made.
+pub(super) fn text_in(uri: &str) -> Option<Vec<u8>> {
+    STANDARD.decode(uri.strip_prefix(TEXT_PREFIX)?).ok()
 }
 
 /// The local path a working-directory URI names: a `file:` URI with an
@@ -755,7 +771,11 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                     } else {
                         ConfirmationOptionKind::Deny
                     };
-                    let picked = confirm.selected_option_id.as_ref()?;
+                    let Some(picked) = &confirm.selected_option_id else {
+                        return (confirm.approved && crate::map::needs_option(call)).then(|| {
+                            "an approval of this call has to name the option it picks in selectedOptionId".to_owned()
+                        });
+                    };
                     let mut offered = call.options.iter().flatten();
                     (!offered.any(|option| option.id == *picked && option.kind == wanted))
                         .then(|| format!("the agent offers no such answer {picked:?}"))

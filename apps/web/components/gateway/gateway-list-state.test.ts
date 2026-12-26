@@ -6,6 +6,7 @@ import {
   aggregateToolsFromGateways,
   filterGateways,
   filterTools,
+  gatewayMatchesCodeModeSearch,
   matchesGatewayStatusFacet,
   sortToolRows,
   type ToolInventoryRow,
@@ -150,7 +151,7 @@ test('disconnected primary lens excludes disabled gateways', () => {
   assert.deepEqual(result.map((gateway) => gateway.id), ['gw_http'])
 })
 
-test('enabled primary lens (the default view) hides disabled gateways when no status facet is set', () => {
+test('enabled primary lens hides disabled gateways when no status facet is set', () => {
   const result = filterGateways([configuredHealthyGateway, disconnectedGateway, disabledGateway], {
     primaryLens: 'enabled',
     search: '',
@@ -196,4 +197,24 @@ test('attention lens includes enabled unhealthy, warning, and stale-runtime serv
   assert.equal(matchesGatewayStatusFacet(warning, ['healthy']), false)
   assert.equal(matchesGatewayStatusFacet(staleRuntime, ['healthy']), false)
   assert.equal(matchesGatewayStatusFacet(warming, ['healthy']), false)
+})
+
+test('servers and their tools are found by every name the console shows for the server', () => {
+  const named = buildGateway({ ...configuredHealthyGateway, id: 'named', name: 'github-mcp', display_name: 'Source control' })
+  for (const search of ['github-mcp', 'Github MCP', 'source CONTROL']) {
+    const result = filterGateways([named, disconnectedGateway], { primaryLens: 'configured', search, status: [], transport: [] })
+    assert.deepEqual(result.map((gateway) => gateway.id), ['named'], search)
+    const tools = filterTools(aggregateToolsFromGateways([named, disconnectedGateway]), { search, gatewayIds: [], exposure: 'all', transport: [] })
+    assert.deepEqual(tools.map((row) => row.toolName), ['gateway', 'unifi'], search)
+    assert.equal(gatewayMatchesCodeModeSearch(named, search), true, search)
+    assert.equal(gatewayMatchesCodeModeSearch(disconnectedGateway, search), false, search)
+  }
+})
+
+test('degraded lens holds connected servers that need attention, not offline ones', () => {
+  const degraded = buildGateway({ id: 'degraded', status: { ...configuredHealthyGateway.status, healthy: false } })
+  const result = filterGateways([configuredHealthyGateway, degraded, disconnectedGateway, disabledGateway], {
+    primaryLens: 'degraded', search: '', status: [], transport: [],
+  })
+  assert.deepEqual(result.map((gateway) => gateway.id), ['degraded'])
 })

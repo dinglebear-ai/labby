@@ -2,13 +2,13 @@
 
 import * as React from 'react'
 import dynamic from 'next/dynamic'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 
 import { ConsoleShellProvider, useConsoleShell } from '@/components/console/console-shell-context'
 import { ConsoleTopbar } from '@/components/console/console-topbar'
 import { ORBIT_DOCK_TOOLS, OrbitDock } from '@/components/console/orbit-dock'
-import { OrbitSheet } from '@/components/console/orbit-sheet'
-import { consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, visibleSpaces } from '@/components/console/nav-model'
+import { OrbitSheet, SHEET_MAIN_ID } from '@/components/console/orbit-sheet'
+import { consoleNavItems, consoleSpaces, isNavItemActive, mapHrefForSpace, spaceForPath, spacelessTitle, visibleSpaces } from '@/components/console/nav-model'
 import Link from 'next/link'
 import { useStashSupported } from '@/components/console/use-stash-supported'
 import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components/console/orbit-shortcuts'
@@ -32,17 +32,6 @@ const ConsoleGlobalTools = dynamic(
   { ssr: false },
 )
 
-/** Sheet titles for routes that belong to no space. */
-const SPACELESS_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> = [
-  ['/settings', 'Settings'],
-  ['/docs', 'Docs'],
-  ['/design-system', 'Design system'],
-]
-
-function spacelessTitle(pathname: string): string {
-  return SPACELESS_TITLES.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1] ?? 'Labby'
-}
-
 /**
  * The Orbit console frame: floating chrome and a bottom dock over the
  * backdrop, with every page rendered inside one glass sheet.
@@ -61,6 +50,21 @@ export function ConsoleShell({
       {overlay}
     </ConsoleShellProvider>
   )
+}
+
+/**
+ * Reports the address that reopens the current page. A page without a pill,
+ * such as one server's, is nothing without its query, so the query is part of
+ * its address. It sits in its own Suspense boundary because the static export
+ * has no query to render.
+ */
+function OpenPageHref({ onChange }: { onChange: (href: string) => void }) {
+  const pathname = usePathname() ?? '/'
+  const query = useSearchParams()?.toString()
+  const listed = consoleNavItems.some((item) => isNavItemActive(item.href, pathname))
+  const href = query && !listed ? `${pathname}?${query}` : pathname
+  React.useEffect(() => onChange(href), [href, onChange])
+  return null
 }
 
 function ConsoleShellFrame({
@@ -84,9 +88,9 @@ function ConsoleShellFrame({
   const activeSpace = consoleSpaces.find((space) => space.id === activeSpaceId) ?? null
   // The dock and ⌘1–5 return to the last page used in each space, as the prototype does.
   const [lastHrefs, setLastHrefs] = React.useState<Partial<Record<string, string>>>({})
-  React.useEffect(() => {
-    if (activeSpaceId) setLastHrefs((current) => (current[activeSpaceId] === pathname ? current : { ...current, [activeSpaceId]: pathname }))
-  }, [activeSpaceId, pathname])
+  const rememberHref = React.useCallback((href: string) => {
+    if (activeSpaceId) setLastHrefs((current) => (current[activeSpaceId] === href ? current : { ...current, [activeSpaceId]: href }))
+  }, [activeSpaceId])
   const settingsPages = settingsPagesFor(session)
   const settingsSpace: ConsoleSpace | null = pathname === '/settings' || pathname.startsWith('/settings/')
     ? {
@@ -124,6 +128,8 @@ function ConsoleShellFrame({
       })
       if (!action) return
       event.preventDefault()
+      // A held key repeats. The repeats belong to the first press, which may have closed something above the page.
+      if (event.repeat) return
       switch (action.kind) {
         case 'space': {
           const href = lastHrefs[action.id] ?? spaces.find((space) => space.id === action.id)?.items[0]?.href
@@ -168,6 +174,21 @@ function ConsoleShellFrame({
       data-screen-label="Gateway Console"
       data-phoenix-docked={phoenixDocked ? 'left' : undefined}
     >
+      <React.Suspense fallback={null}><OpenPageHref onChange={rememberHref} /></React.Suspense>
+      {/* First tab stop: past the chrome and the sheet header to the page. A closed sheet has no page to skip to. */}
+      {sheetOpen ? (
+        <a
+          href={`#${SHEET_MAIN_ID}`}
+          className="sr-only focus:not-sr-only focus:absolute focus:left-6 focus:top-6 focus:z-[calc(var(--z-popover)+2)] focus:rounded-aurora-1 focus:border focus:border-aurora-border-strong focus:bg-aurora-panel-strong focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-aurora-text-primary focus:outline-2 focus:outline-offset-2 focus:outline-aurora-accent-primary"
+          onClick={(event) => {
+            // Move focus only: a fragment would stay in the address and in the history.
+            event.preventDefault()
+            document.getElementById(SHEET_MAIN_ID)?.focus()
+          }}
+        >
+          Skip to content
+        </a>
+      ) : null}
       <OrbitBackdrop />
       {mapKind ? <MapHost kind={mapKind} activity={pathname === '/usage' || pathname.startsWith('/usage/')} /> : null}
       {mapKind && !sheetOpen && !phoenixDocked && sheetSpace ? (

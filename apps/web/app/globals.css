@@ -60,6 +60,11 @@
   --aurora-control-surface-top: rgba(18, 40, 56, 0.96);
   --aurora-border-default: #1d3d4e;
   --aurora-border-strong: #24536c;
+  /* Hairline inside a panel, quieter than its outer border. Follows the theme. */
+  --aurora-border-subtle: color-mix(in srgb, var(--aurora-border-default) 70%, transparent);
+  /* Outline of a control known only by its box (checkbox, radio): at least 3:1 on every surface,
+     on an accent-tinted or hovered row, and in a row faded to 70%. */
+  --aurora-control-outline: #73a5c1;
   --aurora-text-primary: #e6f4fb;
   /* Lightened from #90a9b9 to meet WCAG AA (≥4.5:1) on panel-medium #102330.
      Reference-aligned lift; remains comfortably above WCAG AA on panel-medium. */
@@ -78,12 +83,15 @@
   --aurora-success: #7dd3c7;
   /* Catalog identities: stable type colors shared by Discovery and Library. */
   --aurora-focus-ring: rgba(41, 182, 246, 0.34);
+  --aurora-focus-ring-strong: color-mix(in srgb, var(--aurora-accent-primary) 52%, transparent);
   --aurora-active-glow: 0 0 0 1px rgba(41, 182, 246, 0.18), 0 0 16px rgba(41, 182, 246, 0.08);
   --aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.18);
   --aurora-shadow-strong: 0 20px 38px rgba(0, 0, 0, 0.26);
   --aurora-highlight-medium: inset 0 1px 0 rgba(255, 255, 255, 0.035);
   --aurora-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --aurora-hover-bg: #17364b;
+  /* The chosen row, tab, option or view. */
+  --aurora-selected-bg: color-mix(in srgb, var(--aurora-accent-primary) 14%, transparent);
 
   /* Live-preview palette — intentionally brighter than Aurora muted tones.
      Used only by exposure-policy-editor to signal allowed/unmatched/highlight
@@ -135,6 +143,8 @@
   --axon-orange-strong: #ffb474;
   --axon-orange-deep: #c96a1c;
 
+  --aurora-chart-grid: var(--aurora-border-subtle);
+
   --aurora-shadow-subtle: 0 8px 16px rgba(0, 0, 0, 0.16);
   --aurora-pressed-bg: color-mix(in srgb, var(--aurora-accent-primary) 16%, transparent);
 
@@ -143,6 +153,20 @@
   --aurora-tint-soft: 18%;
   --aurora-tint-medium: 30%;
   --aurora-tint-strong: 40%;
+
+  /* Text on a faint accent fill (primary actions in the palette and the server page). */
+  --aurora-accent-text: #bfe7fb;
+
+  /* Lifted fills of shared controls, stat tiles and table rows (components/aurora/tokens.ts,
+     components/gateway/gateway-theme.ts). `.light` remaps each one, so the text on it stays readable. */
+  --aurora-fill-control: linear-gradient(180deg, rgba(18, 40, 56, 0.96), rgba(14, 31, 44, 0.98));
+  --aurora-fill-selected: linear-gradient(180deg, rgba(16, 35, 48, 0.96), rgba(11, 25, 35, 0.98));
+  --aurora-fill-recessed: linear-gradient(180deg, rgba(10, 23, 32, 0.92), rgba(9, 20, 28, 0.98));
+  --aurora-fill-stat: linear-gradient(180deg, rgba(18, 40, 56, 0.96), rgba(12, 27, 38, 0.98));
+  --aurora-fill-toolbar: linear-gradient(180deg, rgba(18, 40, 56, 0.86), rgba(12, 27, 38, 0.96));
+  --aurora-fill-row: linear-gradient(180deg, rgba(14, 31, 44, 0.72), rgba(10, 22, 31, 0.88));
+  --aurora-fill-row-hover: linear-gradient(180deg, rgba(17, 38, 54, 0.9), rgba(12, 27, 38, 0.96));
+  --aurora-fill-row-disabled: linear-gradient(180deg, rgba(8, 19, 27, 0.9), rgba(7, 16, 24, 0.96));
 
   /* Spacing */
   --space-1: 4px;
@@ -186,6 +210,7 @@
   --gw0-0_42: rgba(7, 17, 26, 0.42);
   --gw0-0_44: rgba(7, 17, 26, 0.44);
   --gw0-0_45: rgba(7, 17, 26, 0.45);
+  --gw0-0_46: rgba(7, 17, 26, 0.46);
   --gw0-0_48: rgba(7, 17, 26, 0.48);
   --gw0-0_50: rgba(7, 17, 26, 0.5);
   --gw0-0_55: rgba(7, 17, 26, 0.55);
@@ -318,32 +343,51 @@
   --aurora-control-surface-top: rgba(215, 232, 239, 0.96);
   --aurora-border-default: #c5dae2;
   --aurora-border-strong: #9fbfcc;
+  --aurora-control-outline: #3f5c68;
   --aurora-text-primary: #162126;
   --aurora-text-muted: #4a6872;
   --console-chrome-bg: color-mix(in srgb, var(--aurora-panel-medium) 48%, transparent);
   --console-section-label: #4a6872;
   --console-workspace-label: #4a6872;
   --console-context-text: #4a6872;
-  --aurora-accent-primary: #0288d1;
-  --aurora-accent-strong: #0277bd;
+  /* Accent and status text reads at 4.5:1 or more on page, panel, control and hovered surfaces,
+     and on a badge tinted with 15% of its own colour. */
+  --aurora-accent-primary: #026398;
+  --aurora-accent-strong: #015a8d;
   --aurora-accent-deep: #01579b;
-  --aurora-warn: #8a6914;
+  --aurora-warn: #775a11;
   --aurora-error: #9c3545;
-  --aurora-success: #2d7d6e;
-  --aurora-focus-ring: rgba(2, 136, 209, 0.34);
-  --aurora-active-glow: 0 0 0 1px rgba(2, 136, 209, 0.18), 0 0 16px rgba(2, 136, 209, 0.08);
+  --aurora-success: #256a5c;
+  /* Light accents and status colours are dark, so what sits on them is white. */
+  --primary-foreground: #ffffff;
+  --sidebar-primary-foreground: #ffffff;
+  --info-foreground: #ffffff;
+  --success-foreground: #ffffff;
+  --destructive-foreground: #ffffff;
+  --aurora-focus-ring: rgba(2, 99, 152, 0.34);
+  --aurora-active-glow: 0 0 0 1px rgba(2, 99, 152, 0.18), 0 0 16px rgba(2, 99, 152, 0.08);
   --aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.08);
   --aurora-shadow-strong: 0 20px 38px rgba(0, 0, 0, 0.12);
   --aurora-highlight-medium: inset 0 1px 0 rgba(255, 255, 255, 0.7);
   --aurora-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --aurora-hover-bg: #dcedf2;
+  --aurora-selected-bg: color-mix(in srgb, var(--aurora-accent-primary) 10%, transparent);
+  --aurora-accent-text: var(--aurora-accent-strong);
+  --aurora-fill-control: linear-gradient(180deg, var(--aurora-panel-medium), var(--aurora-control-surface));
+  --aurora-fill-selected: linear-gradient(180deg, var(--aurora-control-surface), var(--aurora-hover-bg));
+  --aurora-fill-recessed: linear-gradient(180deg, var(--aurora-page-bg), var(--aurora-control-surface));
+  --aurora-fill-stat: linear-gradient(180deg, var(--aurora-panel-medium), var(--aurora-panel-strong));
+  --aurora-fill-toolbar: linear-gradient(180deg, var(--aurora-panel-medium), var(--aurora-panel-strong));
+  --aurora-fill-row: linear-gradient(180deg, var(--aurora-panel-medium), var(--aurora-page-bg));
+  --aurora-fill-row-hover: linear-gradient(180deg, var(--aurora-control-surface), var(--aurora-hover-bg));
+  --aurora-fill-row-disabled: linear-gradient(180deg, var(--aurora-page-bg), var(--aurora-control-surface));
 
   /* Light remaps for the accent extensions and console scrim ramp. */
-  --aurora-accent-pink: #b84372;
-  --aurora-accent-pink-strong: #a13a64;
+  --aurora-accent-pink: #9e3a62;
+  --aurora-accent-pink-strong: #99375f;
   --aurora-accent-pink-deep: #9c3560;
-  --aurora-protocol: #a8540e;
-  --aurora-protocol-strong: #934908;
+  --aurora-protocol: #944a0c;
+  --aurora-protocol-strong: #8c4608;
   --usage-input: #c25f10;
   --usage-cached: #0288d1;
   --usage-output: #b84372;
@@ -370,6 +414,7 @@
   --gw0-0_42: rgba(13, 35, 52, 0.076);
   --gw0-0_44: rgba(13, 35, 52, 0.079);
   --gw0-0_45: rgba(13, 35, 52, 0.081);
+  --gw0-0_46: rgba(13, 35, 52, 0.083);
   --gw0-0_48: rgba(13, 35, 52, 0.086);
   --gw0-0_50: rgba(13, 35, 52, 0.09);
   --gw0-0_55: rgba(13, 35, 52, 0.099);
@@ -397,16 +442,28 @@
   --aurora-text-muted: #8fb3c7;
   --aurora-border-default: #1d3d4e;
   --aurora-border-strong: #24536c;
+  --aurora-control-outline: #73a5c1;
+  --aurora-accent-primary: #29b6f6;
+  --aurora-accent-strong: #67cbfa;
+  --aurora-warn: #c6a36b;
+  --aurora-error: #c78490;
+  --aurora-success: #7dd3c7;
   --aurora-panel-strong: #0d2233;
   --aurora-panel-strong-top: #123048;
   --aurora-panel-medium: #0c1f2e;
   --aurora-panel-medium-top: #112a3e;
   --aurora-control-surface: #0e2536;
   --aurora-hover-bg: rgba(41, 182, 246, 0.1);
+  /* A token mixed from another is resolved where it is declared, so an island declares it again. */
+  --aurora-border-subtle: color-mix(in srgb, var(--aurora-border-default) 70%, transparent);
+  --aurora-chart-grid: var(--aurora-border-subtle);
+  --aurora-focus-ring-strong: color-mix(in srgb, var(--aurora-accent-primary) 52%, transparent);
+  --aurora-selected-bg: color-mix(in srgb, var(--aurora-accent-primary) 14%, transparent);
   --gw0-0_30: rgba(7, 17, 26, 0.3);
   --gw0-0_38: rgba(7, 17, 26, 0.38);
   --gw0-0_40: rgba(7, 17, 26, 0.4);
   --gw0-0_44: rgba(7, 17, 26, 0.44);
+  --gw0-0_46: rgba(7, 17, 26, 0.46);
   --gw0-0_48: rgba(7, 17, 26, 0.48);
   --gw0-0_6: rgba(7, 17, 26, 0.6);
   --gw1-0_62: rgba(15, 33, 46, 0.62);
@@ -473,6 +530,8 @@
   --color-aurora-control-surface: var(--aurora-control-surface);
   --color-aurora-border-default: var(--aurora-border-default);
   --color-aurora-border-strong: var(--aurora-border-strong);
+  --color-aurora-border-subtle: var(--aurora-border-subtle);
+  --color-aurora-control-outline: var(--aurora-control-outline);
   --color-aurora-text-primary: var(--aurora-text-primary);
   --color-aurora-text-muted: var(--aurora-text-muted);
   --color-aurora-accent-primary: var(--aurora-accent-primary);
@@ -482,6 +541,8 @@
   --color-aurora-error: var(--aurora-error);
   --color-aurora-success: var(--aurora-success);
   --color-aurora-hover-bg: var(--aurora-hover-bg);
+  --color-aurora-selected-bg: var(--aurora-selected-bg);
+  --color-aurora-focus-ring: var(--aurora-focus-ring);
   --color-aurora-accent-pink: var(--aurora-accent-pink);
   --color-aurora-accent-pink-strong: var(--aurora-accent-pink-strong);
   --color-aurora-accent-pink-deep: var(--aurora-accent-pink-deep);
@@ -492,12 +553,30 @@
   --color-aurora-preview-unmatched: var(--aurora-preview-unmatched);
   --color-aurora-preview-highlight: var(--aurora-preview-highlight);
 
+  /* Names by role for the tokens above, so each follows the theme with no value of its own.
+     app/theme-names.test.ts fails on a name the UI uses that is missing here. */
+  --color-aurora-status-error: var(--aurora-error);
+  --color-aurora-status-success: var(--aurora-success);
+  --color-aurora-error-surface: color-mix(in srgb, var(--aurora-error) 12%, var(--aurora-panel-medium));
+  --color-aurora-success-surface: color-mix(in srgb, var(--aurora-success) 12%, var(--aurora-panel-medium));
+  --color-aurora-accent: var(--aurora-accent-primary);
+  --color-aurora-accent-soft: var(--aurora-selected-bg);
+  --color-aurora-border: var(--aurora-border-default);
+  --color-aurora-panel: var(--aurora-panel-medium);
+  --color-aurora-panel-low: var(--aurora-control-surface);
+  --color-aurora-raised: var(--aurora-panel-strong);
+  --color-aurora-surface-muted: var(--aurora-control-surface);
+  --color-aurora-text-secondary: var(--aurora-text-muted);
+  --color-aurora-text-dim: var(--aurora-text-muted);
+  --color-aurora-text-subtle: var(--aurora-text-muted);
+
   /* Shadow/highlight token forwarding — enables Tailwind utilities:
      shadow-aurora-medium, shadow-aurora-strong, shadow-aurora-active-glow,
      shadow-aurora-highlight-medium, shadow-aurora-highlight-strong */
   --shadow-aurora-subtle: var(--aurora-shadow-subtle);
   --shadow-aurora-medium: var(--aurora-shadow-medium);
   --shadow-aurora-strong: var(--aurora-shadow-strong);
+  --shadow-aurora-panel: var(--aurora-shadow-strong);
   --shadow-aurora-active-glow: var(--aurora-active-glow);
   --shadow-aurora-highlight-medium: var(--aurora-highlight-medium);
   --shadow-aurora-highlight-strong: var(--aurora-highlight-strong);
@@ -991,11 +1070,17 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
     width: auto !important;
     min-width: 0 !important;
   }
+  /* Ends above the sheet, which starts at 64px. The middle column never drops
+     below the 44px search button, so a long workspace name gives way instead. */
   .orbit-chrome {
-    top: calc(10px + env(safe-area-inset-top));
-    left: calc(10px + env(safe-area-inset-left));
-    right: calc(10px + env(safe-area-inset-right));
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    top: calc(10px + env(safe-area-inset-top)) !important;
+    left: calc(10px + env(safe-area-inset-left)) !important;
+    right: calc(10px + env(safe-area-inset-right)) !important;
+    grid-template-columns: auto minmax(44px, 1fr) auto !important;
+  }
+  /* Opens under the name: 10px edge, 32px mark and 12px gap from the left, 10px kept on the right. */
+  .orbit-brand [data-scopemenu] > [role='menu'] {
+    max-width: calc(100vw - 64px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
   .orbit-chrome [data-hide-mobile] {
     display: none !important;
@@ -1013,7 +1098,9 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
     right: 0 !important;
     bottom: 0 !important;
     transform: none !important;
-    justify-content: space-around;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    gap: 0 !important;
     border-radius: 0 !important;
     border-inline: 0 !important;
     border-bottom: 0 !important;
@@ -1021,6 +1108,18 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   }
   .orbit-dock [data-dock-label] {
     display: none;
+  }
+  /* Every button keeps its 44px target; a bar too narrow for all of them scrolls.
+     Auto margins spread the buttons where there is room and never push the first
+     one out of reach, which centring an overflowing row can do. */
+  .orbit-dock .orbit-dock-btn {
+    flex: none;
+    margin: 0 auto;
+    padding: 0;
+  }
+  .orbit-dock .orbit-dock-sep {
+    flex: none;
+    margin: 0 2px;
   }
   .orbit-pills {
     flex: 1 1 auto;
@@ -1415,12 +1514,28 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   white-space: nowrap;
 }
 
+/* Pills that do not fit scroll: the scrollbar moves them with a mouse, and a side with more
+   pills fades out (components/console/orbit-sheet.tsx marks it). */
 .orbit-pills {
+  --orbit-pills-fade: 24px;
   display: flex;
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scroll-padding-inline: var(--orbit-pills-fade);
+}
+
+.orbit-pills[data-more-before] {
+  mask-image: linear-gradient(90deg, transparent, #000 var(--orbit-pills-fade));
+}
+
+.orbit-pills[data-more-after] {
+  mask-image: linear-gradient(270deg, transparent, #000 var(--orbit-pills-fade));
+}
+
+.orbit-pills[data-more-before][data-more-after] {
+  mask-image: linear-gradient(90deg, transparent, #000 var(--orbit-pills-fade), #000 calc(100% - var(--orbit-pills-fade)), transparent);
 }
 
 .orbit-pill {
@@ -1545,6 +1660,7 @@ nav[data-collapsed='1'] [data-navitem]:hover::after {
   top: 84px;
   right: 24px;
   width: 344px;
+  max-width: calc(100% - 48px);
   max-height: min(712px, calc(100% - 180px));
   display: flex;
   flex-direction: column;
@@ -1775,10 +1891,12 @@ html:not(.light) .orbit-sheet {
   transform: translateX(-50%);
   font: 700 9.5px/1 var(--font-sans);
   letter-spacing: 0.14em;
-  color: rgba(103, 203, 250, 0.6);
+  color: rgba(103, 203, 250, 0.7);
   white-space: nowrap;
   pointer-events: none;
 }
+
+.light .orbit-ring-label { color: var(--aurora-text-muted); }
 
 /* Prototype edges: solid, tone-coloured, glowing; packets ride them. */
 .orbit-edge {
@@ -1788,15 +1906,15 @@ html:not(.light) .orbit-sheet {
   transition: stroke-opacity 300ms;
 }
 
-.orbit-edge.client { stroke: #29b6f6; }
-.orbit-edge.ok { stroke: #7dd3c7; }
-.orbit-edge.warn { stroke: #c6a36b; }
-.orbit-edge.off { stroke: #c78490; stroke-dasharray: 1 7; stroke-opacity: 0.45; }
+.orbit-edge.client { stroke: var(--aurora-accent-primary); }
+.orbit-edge.ok { stroke: var(--aurora-success); }
+.orbit-edge.warn { stroke: var(--aurora-warn); }
+.orbit-edge.off { stroke: var(--aurora-error); stroke-dasharray: 1 7; stroke-opacity: 0.45; }
 .orbit-edge[data-dim] { stroke-opacity: 0.2; }
 
-.orbit-particle.client { fill: #67cbfa; }
-.orbit-particle.ok { fill: #7dd3c7; }
-.orbit-particle.warn { fill: #c6a36b; }
+.orbit-particle.client { fill: var(--aurora-accent-strong); }
+.orbit-particle.ok { fill: var(--aurora-success); }
+.orbit-particle.warn { fill: var(--aurora-warn); }
 
 /* The core's rings: a dashed outer ring with a riding dot (60 s), a fainter
    inner ring counter-rotating (90 s), and the traffic donut (140 s). */
@@ -1940,6 +2058,8 @@ html:not(.light) .orbit-sheet {
 
 .orbit-moon small { font: 500 10px/1 var(--font-sans); color: var(--aurora-text-muted); }
 .orbit-moon-title { font: 700 9px/1 var(--font-sans); letter-spacing: 0.16em; color: #67cbfa; }
+.light .orbit-moon { background: color-mix(in srgb, var(--aurora-panel-strong) 94%, transparent); border-color: var(--aurora-border-default); box-shadow: var(--aurora-shadow-medium); }
+.light .orbit-moon-title { color: var(--aurora-accent-strong); }
 .orbit-moon-row { display: flex; justify-content: space-between; gap: 16px; }
 .orbit-idle-servers { color: var(--aurora-text-muted); text-decoration: none; border-style: dashed; }
 .orbit-idle-servers:hover { color: var(--aurora-text-primary); }
@@ -1949,10 +2069,12 @@ html:not(.light) .orbit-sheet {
   flex: none;
   border-radius: 50%;
   background: #0c1a24;
+  /* The disc is dark in both themes, so a one-colour logo on it is light in both. */
+  --orbit-logo-ink: #e6f4fb;
   border: 1px solid rgba(103, 203, 250, 0.35);
   box-shadow: 0 0 12px rgba(41, 182, 246, 0.35);
 }
-.orbit-client-logo .mono { display: block; background: var(--aurora-text-primary); mask-size: contain; mask-repeat: no-repeat; mask-position: center; -webkit-mask-size: contain; -webkit-mask-repeat: no-repeat; -webkit-mask-position: center; }
+.orbit-client-logo .mono { display: block; background: var(--orbit-logo-ink); mask-size: contain; mask-repeat: no-repeat; mask-position: center; -webkit-mask-size: contain; -webkit-mask-repeat: no-repeat; -webkit-mask-position: center; }
 .orbit-moon-ring { fill: none; stroke: #67cbfa; stroke-opacity: 0.4; stroke-dasharray: 2 5; }
 .orbit-spin.moons { animation-duration: 14s; }
 
@@ -1968,6 +2090,11 @@ html:not(.light) .orbit-sheet {
 }
 
 .orbit-map-empty a { color: var(--aurora-accent-strong); }
+.orbit-map-unread { z-index: 3; max-width: 340px; text-align: center; }
+.orbit-map-unread strong { color: var(--aurora-text-primary); }
+.orbit-map-unread span { font-size: 12px; overflow-wrap: anywhere; }
+/* With nodes on the map the notice moves out of their way. */
+.orbit-map-unread.corner { left: auto; right: 28px; top: 92px; transform: none; justify-items: end; text-align: right; }
 
 .orbit-hero {
   position: absolute;
@@ -2022,6 +2149,9 @@ html:not(.light) .orbit-sheet {
   background: rgba(41, 182, 246, 0.14);
 }
 
+.light .orbit-chip { background: color-mix(in srgb, var(--aurora-panel-strong) 92%, transparent); border-color: var(--aurora-border-default); }
+.light .orbit-chip[aria-pressed='true'] { background: var(--aurora-hover-bg); border-color: var(--aurora-accent-primary); }
+
 .orbit-column-label {
   position: absolute;
   transform: translateX(-50%);
@@ -2059,6 +2189,8 @@ html:not(.light) .orbit-sheet {
   color: transparent;
 }
 .orbit-insp-big span.warn { background: linear-gradient(180deg, #f3dcb4, var(--aurora-warn)); -webkit-background-clip: text; background-clip: text; }
+.light .orbit-insp-big span { background: linear-gradient(180deg, var(--aurora-accent-primary), var(--aurora-accent-deep)); -webkit-background-clip: text; background-clip: text; }
+.light .orbit-insp-big span.warn { background: var(--aurora-warn); -webkit-background-clip: text; background-clip: text; }
 .orbit-insp-big small { font-size: 12px; color: var(--aurora-text-muted); }
 .orbit-insp-spark { display: block; width: calc(100% + 36px); margin: -6px -18px 0; height: 60px; }
 .orbit-insp-spark .fill { fill: color-mix(in srgb, var(--aurora-accent-primary) 14%, transparent); }
@@ -2158,13 +2290,13 @@ html:not(.light) .orbit-sheet {
   text-decoration: none;
 }
 .orbit-map-note:hover { border-color: rgba(103, 203, 250, 0.4); }
-.orbit-map-note-dot { width: 8px; height: 8px; margin-top: 5px; flex: none; border-radius: 50%; background: #29b6f6; }
-.orbit-map-note-dot.error { background: #c78490; }
-.orbit-map-note-dot.warn { background: #c6a36b; }
-.orbit-map-note-dot.pink { background: #f9a8c4; box-shadow: 0 0 8px #f9a8c4; }
-.orbit-map-note-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.orbit-map-note-dot { width: 8px; height: 8px; margin-top: 5px; flex: none; border-radius: 50%; background: var(--aurora-accent-primary); }
+.orbit-map-note-dot.error { background: var(--aurora-error); }
+.orbit-map-note-dot.warn { background: var(--aurora-warn); }
+.orbit-map-note-dot.pink { background: var(--aurora-accent-pink); box-shadow: 0 0 8px var(--aurora-accent-pink); }
+.orbit-map-note-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .orbit-map-note-text b { font-size: 13px; }
-.orbit-map-note-text span { font-size: 12px; color: var(--aurora-text-muted); }
+.orbit-map-note-text span { font-size: 12px; color: var(--aurora-text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 
 /* ── Orbit page pattern ─────────────────────────────────────────────────────
    Inside the sheet, every page reads as the prototype's page: an eyebrow, a
@@ -2270,10 +2402,12 @@ html:not(.light) .orbit-sheet {
 
 .orbit-page-titles { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .orbit-page-eyebrow { font: 700 11px/1 var(--font-sans); letter-spacing: 0.18em; text-transform: uppercase; color: var(--console-section-label); }
-.orbit-page-title-row { display: flex; align-items: center; gap: 14px; }
-.orbit-page-title { margin: 0; padding-bottom: 2px; font: 800 36px/1 var(--font-display); letter-spacing: -0.05em; color: var(--aurora-text-primary); }
+.orbit-page-title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.orbit-page-title { margin: 0; padding-bottom: 2px; font: 800 36px/1 var(--font-display); letter-spacing: -0.05em; color: var(--aurora-text-primary); overflow-wrap: anywhere; }
 .orbit-page-sub { margin: 0; max-width: 80ch; font-size: 13px; line-height: 1.5; color: var(--aurora-text-muted); }
-.orbit-page-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; }
+/* The sheet clips sideways, so actions wider than a phone wrap. Wrapped lines end at the right
+   edge, where the menu at the end of the row has room to open leftwards. */
+.orbit-page-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; flex-wrap: wrap; }
 
 .orbit-btn {
   display: inline-flex;
@@ -2380,6 +2514,12 @@ html:not(.light) .orbit-sheet {
 .orbit-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .orbit-toolbar-extra { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
+/* Phones: controls wider than the page wrap, because the sheet clips sideways. They end at the
+   right edge, where a menu opening leftwards has room. */
+@media (max-width: 700px) {
+  .orbit-toolbar-extra { min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+}
+
 .orbit-search {
   position: relative;
   flex: 1 1 260px;
@@ -2432,7 +2572,7 @@ html:not(.light) .orbit-sheet {
   border-color: color-mix(in srgb, var(--aurora-accent-primary) 30%, transparent);
 }
 
-.orbit-chip-count { font-variant-numeric: tabular-nums; opacity: 0.75; }
+.orbit-chip-count { font-variant-numeric: tabular-nums; }
 
 .orbit-card {
   border-radius: var(--radius-3);
@@ -2443,6 +2583,7 @@ html:not(.light) .orbit-sheet {
 }
 
 .orbit-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px 12px; }
+.orbit-card-head:has(> .orbit-page-actions) { flex-wrap: wrap; }
 .orbit-card-title { margin: 0; font: 700 14px/1.2 var(--font-sans); }
 
 .orbit-table-wrap { overflow: auto; }
@@ -2583,12 +2724,14 @@ html:not(.light) .orbit-sheet {
 
 .orbit-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .orbit-brand-mark { display: grid; place-items: center; }
-.orbit-brand-text { display: grid; gap: 3px; min-width: 0; }
+.orbit-brand-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
 /* Brand wordmark (docs/assets/brand): Manrope 800 at -0.042em, ink #e8f4fb with a cyan `by`. */
 .orbit-brand-name { font: 800 20px/1 var(--font-display); letter-spacing: -0.042em; color: #e8f4fb; text-decoration: none; }
 .orbit-brand-name span { color: #29b6f6; }
 .light .orbit-brand-name { color: var(--aurora-text-primary); }
-.orbit-brand-switch { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: var(--aurora-text-muted); font: 500 13px/1.2 var(--font-sans); cursor: pointer; white-space: nowrap; }
+.orbit-brand-switch { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 0; border: 0; background: none; color: var(--aurora-text-muted); font: 500 13px/1.2 var(--font-sans); cursor: pointer; white-space: nowrap; }
+.orbit-brand-switch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.orbit-brand-switch > svg { flex: none; }
 .orbit-brand-switch:hover { color: var(--aurora-text-primary); }
 
 .orbit-pip {

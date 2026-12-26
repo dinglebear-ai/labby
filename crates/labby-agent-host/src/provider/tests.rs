@@ -13,6 +13,9 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::{OwnerId, SecretValue};
 
+#[cfg(unix)]
+mod hang;
+
 fn launch(account: &str, env: &[(&str, &str)]) -> AccountLaunch {
     AccountLaunch {
         account_id: AccountId::new(account),
@@ -533,6 +536,7 @@ fn harness_with_env(env: BTreeMap<String, String>) -> Harness {
         custom: [("mock".to_owned(), spec)].into(),
         initialize_timeout: Duration::from_secs(10),
         open_timeout: Duration::from_secs(60),
+        answer_timeout: Duration::from_secs(5),
         close_timeout: Duration::from_secs(4),
         shutdown_grace: Duration::from_millis(500),
         acp_v2: false,

@@ -1,7 +1,7 @@
 ---
 title: "Error Contract"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # Error Contract
@@ -41,6 +41,12 @@ implementation is `crates/labby-runtime/src/agent_error.rs`; drift between the
 emitted values and the published schemas is locked by
 `crates/labby-runtime/tests/agent_error_schema.rs` and
 `crates/labby-codemode/tests/code_mode_error_schema.rs`.
+
+### Quoting one error inside another
+
+`ToolError`'s `Display` prints the whole serialized envelope. When one error or
+report quotes another, use `user_message()`, so that `message` stays a plain
+sentence. Keep the inner `kind` only where the outer error has a field for it.
 
 ### Unknown-kind catch-all
 

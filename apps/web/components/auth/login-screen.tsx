@@ -1,6 +1,6 @@
 'use client'
 
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useRef, useState } from 'react'
 
 import { Button } from '../ui/button.tsx'
 import { LabbyIcon } from '../labby-icon.tsx'
@@ -12,7 +12,7 @@ import {
 } from '../aurora/tokens.ts'
 import { cn } from '../../lib/utils.ts'
 import { redeemSetupBrowserHandoff } from '../../lib/auth/session-store.ts'
-import { exchangeBearerBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
+import { BearerTokenRefusedError, exchangeBearerBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
 
 type LoginScreenProps = {
   errorMessage?: string
@@ -24,19 +24,41 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   const session = useBrowserSession()
   const [token, setToken] = useState('')
   const [bearerError, setBearerError] = useState<string>()
+  // Only a token the server refused makes the field invalid. A refused setup
+  // link, a conflict or an unreachable server says nothing about the token.
+  const [tokenRefused, setTokenRefused] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  // A setup link can arrive while another sign-in runs; only the newest one reports.
+  const latestAttempt = useRef(0)
   useEffect(() => {
-    const fragment = new URLSearchParams(window.location.hash.slice(1))
-    const handoff = fragment.get('setup_handoff')
-    if (!handoff) return
-    // Remove the capability before any request, telemetry, render, or navigation.
-    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
-    setSubmitting(true)
-    void redeemSetupBrowserHandoff(handoff).then(next => {
-      if (next.status !== 'authenticated') throw new Error('Labby could not establish the setup browser session. Run setup again.')
-    }).catch(error => setBearerError(error instanceof Error ? error.message : 'Local setup handoff could not be verified.'))
-      .finally(() => setSubmitting(false))
+    function redeemSetupLink() {
+      const fragment = new URLSearchParams(window.location.hash.slice(1))
+      const handoff = fragment.get('setup_handoff')
+      if (!handoff) return
+      // Remove the capability before any request, telemetry, render, or navigation.
+      window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
+      const attempt = ++latestAttempt.current
+      setBearerError(undefined)
+      setTokenRefused(false)
+      setSubmitting(true)
+      void redeemSetupBrowserHandoff(handoff).then(next => {
+        // The screen already shows a failed session check through `errorMessage`.
+        if (next.status === 'auth_error') return
+        if (next.status !== 'authenticated') throw new Error('Labby could not establish the setup browser session. Run setup again.')
+      }).catch(error => {
+        if (attempt === latestAttempt.current) setBearerError(error instanceof Error ? error.message : 'Local setup handoff could not be verified.')
+      }).finally(() => {
+        if (attempt === latestAttempt.current) setSubmitting(false)
+      })
+    }
+    redeemSetupLink()
+    // Opening a link to the page this tab already shows changes only the fragment.
+    window.addEventListener('hashchange', redeemSetupLink)
+    return () => window.removeEventListener('hashchange', redeemSetupLink)
   }, [])
+  // The address was read before the handler above removed the setup capability.
+  const [returnPath, returnFragment] = returnTo.split('#')
+  const loginReturnTo = new URLSearchParams(returnFragment).has('setup_handoff') ? returnPath : returnTo
   const loginAvailable = session.status === 'unauthenticated' && session.loginAvailable === true
   const bearerAvailable = session.status === 'unauthenticated' && session.bearerLoginAvailable === true
   const authUnavailable = session.status === 'auth_error'
@@ -49,28 +71,38 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         ? 'Local setup opens this page with a secure sign-in link. For manual operator access, enter your gateway bearer token.'
         : 'Sign in to access your Labby workspace.'
 
+  const bearerMessage = bearerError
+    ? <p id="labby-bearer-error" role="alert" className="mt-2 text-xs text-aurora-warn">{bearerError}</p>
+    : null
+
   async function submitBearer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submitting) return
+    const attempt = ++latestAttempt.current
     setBearerError(undefined)
+    setTokenRefused(false)
     setSubmitting(true)
     try {
       const next = await exchangeBearerBrowserSession(token)
+      if (next.status === 'auth_error') return
       if (next.status !== 'authenticated') {
         throw new Error('Labby accepted the exchange but did not create a browser session.')
       }
     } catch (error) {
+      if (attempt !== latestAttempt.current) return
       setBearerError(error instanceof Error ? error.message : 'Labby rejected that bearer token.')
+      setTokenRefused(error instanceof BearerTokenRefusedError)
     } finally {
       // The setup token is a long-lived operator credential; whether the
       // exchange succeeded or was refused, it must not linger in the form.
       setToken('')
-      setSubmitting(false)
+      if (attempt === latestAttempt.current) setSubmitting(false)
     }
   }
 
   return (
     <div className={cn(AURORA_PAGE_SHELL, 'flex min-h-screen items-center justify-center px-4 py-8 sm:px-6')}>
+      <title>Sign in - Labby</title>
       <div className={cn(AURORA_STRONG_PANEL, 'w-full max-w-sm p-6 sm:p-7')}>
         <div className="mb-5 flex items-center gap-3">
           <LabbyIcon size={34} />
@@ -84,7 +116,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         <p className="mt-2 text-sm leading-[1.5] text-aurora-text-muted">{introCopy}</p>
 
         {errorMessage ? (
-          <div className="mt-4 rounded-aurora-2 border border-aurora-warn/30 bg-aurora-warn/10 px-3 py-2.5 text-sm text-aurora-warn">
+          <div role="alert" className="mt-4 rounded-aurora-2 border border-aurora-warn/30 bg-aurora-warn/10 px-3 py-2.5 text-sm text-aurora-warn">
             <p>{errorMessage}</p>
             {requestId ? <p className="mt-1.5 text-xs text-aurora-warn/80">Request ID: {requestId}</p> : null}
           </div>
@@ -103,14 +135,16 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
               value={token}
               onChange={(event) => setToken(event.currentTarget.value)}
               placeholder="Paste bearer token"
+              aria-invalid={tokenRefused || undefined}
+              aria-describedby={bearerError ? 'labby-bearer-error' : undefined}
               className="mt-2 h-11 w-full rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 font-mono text-sm text-aurora-text-primary outline-none transition focus:border-aurora-accent focus:ring-2 focus:ring-aurora-accent/20"
             />
-            {bearerError ? <p className="mt-2 text-xs text-aurora-warn">{bearerError}</p> : null}
+            {bearerMessage}
             <Button className="mt-3 w-full" size="lg" disabled={submitting || token.trim().length === 0} type="submit">
               {submitting ? 'Signing in…' : 'Continue'}
             </Button>
           </form>
-        ) : null}
+        ) : bearerMessage}
 
         {bearerAvailable && loginAvailable ? (
           <div className="my-4 flex items-center gap-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-aurora-text-muted">
@@ -123,7 +157,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
             size="lg"
             className={cn('w-full', bearerAvailable ? '' : 'mt-6')}
             onClick={() => {
-              window.location.assign(`/auth/login?return_to=${encodeURIComponent(returnTo)}`)
+              window.location.assign(`/auth/login?return_to=${encodeURIComponent(loginReturnTo)}`)
             }}
             type="button"
           >

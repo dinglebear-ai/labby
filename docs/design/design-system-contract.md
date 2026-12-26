@@ -1,7 +1,7 @@
 ---
 title: "Labby Design System Contract"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Labby Design System Contract
@@ -222,6 +222,8 @@ All new page and component styling should use semantic Aurora tokens rather than
 
 - `--aurora-border-default: #1d3d4e`
 - `--aurora-border-strong: #24536c`
+- `--aurora-border-subtle`: 70% of `--aurora-border-default`, for a line inside a panel that is quieter than the panel's own border
+- `--aurora-control-outline: #73a5c1` (light `#3f5c68`): the outline of an unticked checkbox or radio. It keeps at least 3:1 on every page, panel, control and hover surface, on an accent-tinted row, and in a row faded to 70% such as a tool that is not exposed. Use it for any control known only by its box; `--aurora-border-default` and `--aurora-border-strong` stay below 3:1 and only separate surfaces.
 - `--aurora-text-primary: #e6f4fb`
 - `--aurora-text-muted: #a9c6d8` — Labby's current consumer value, lifted from the original `#90a9b9` to clear WCAG AA (≥4.5:1) on `--aurora-panel-medium`. If the canonical Aurora registry carries a different shared value, reconcile that drift upstream-first rather than treating this local snapshot as a second authority.
 
@@ -230,6 +232,11 @@ All new page and component styling should use semantic Aurora tokens rather than
 - `--aurora-accent-primary: #29b6f6`
 - `--aurora-accent-strong: #67cbfa`
 - `--aurora-accent-deep: #1c7fac`
+- `--aurora-accent-text: #bfe7fb` (light: `--aurora-accent-strong`): text and icons on a faint accent fill, such as a primary action in the command palette
+
+In light mode the accent, status, pink and protocol colours are dark enough to read at 4.5:1 on every surface, on `--aurora-hover-bg`, and on a badge tinted with up to 15% of the same colour. `apps/web/app/theme-contrast.test.ts` checks it. Text on a solid accent or status fill takes the matching `*-foreground` token: dark ink in dark mode, white in light mode.
+
+Lifted fills of shared controls, tiles and rows are `--aurora-fill-control`, `-selected`, `-recessed`, `-stat`, `-toolbar`, `-row`, `-row-hover` and `-row-disabled`, each with a light value. Use them (`bg-(image:--aurora-fill-control)`) instead of a gradient with fixed dark stops, which leaves light-mode text unreadable.
 
 ### Opacity Scale
 
@@ -250,6 +257,7 @@ Use these through `color-mix()` against the semantic color token, for example `c
 - `--aurora-error: #c78490`
 - `--aurora-success: #7dd3c7` — muted teal in the accent family; used for success/connected/authorized states. Reads calm, not neon.
 - `--aurora-focus-ring: rgba(41, 182, 246, 0.34)`
+- `--aurora-focus-ring-strong`: 52% of `--aurora-accent-primary`, the ring colour of a field that is being edited. It is a colour, so write it inside a shadow: `shadow-[0_0_0_2px_var(--aurora-focus-ring-strong)]`
 - `--aurora-active-glow: 0 0 0 1px rgba(41, 182, 246, 0.18), 0 0 16px rgba(41, 182, 246, 0.08)`
 
 ### Data Visualization Tokens
@@ -258,7 +266,7 @@ Charts must use chart-specific tokens, not badge/status tokens by habit.
 
 - `--aurora-chart-positive` — positive deltas and up-trends; distinct from `--aurora-success`
 - `--aurora-chart-negative` — negative deltas and down-trends; distinct from `--aurora-error`
-- `--aurora-chart-grid` — grid lines; lighter and quieter than `--aurora-border-default`
+- `--aurora-chart-grid` — grid lines; `--aurora-border-subtle`, quieter than `--aurora-border-default`
 - `--aurora-chart-axis-label` — axis and tick labels; quieter than `--aurora-text-muted` where needed
 
 Sequential chart ramps should use a five-step Aurora ramp from control surface to accent strong:
@@ -271,11 +279,31 @@ Sequential chart ramps should use a five-step Aurora ramp from control surface t
 | `--aurora-chart-ramp-4` | high value |
 | `--aurora-chart-ramp-5` | highest value, near `--aurora-accent-strong` |
 
+Of these names only `--aurora-chart-grid` has a value in `app/globals.css` so far; give the others one, for both themes, before the first chart that uses them.
+
 Do not use `--aurora-success` / `--aurora-error` for chart fills unless the chart is explicitly a status indicator rather than a data visualization.
 
 ### Interaction Helper Tokens
 
 - `--aurora-hover-bg: #17364b` — single source for hover backgrounds on outline/ghost controls. Use the `bg-aurora-hover-bg` utility, never the raw hex.
+- `--aurora-selected-bg`: 14% of `--aurora-accent-primary` in dark mode, 10% in light mode, over whatever is behind it — the chosen row, tab, option or view (`bg-aurora-selected-bg`). Accent-strong, primary and muted text read at 4.5:1 on it.
+
+### Names By Role
+
+These utility names stand for a token above and follow its theme:
+
+| Name | Paints with |
+|---|---|
+| `aurora-status-error`, `aurora-status-success` | `--aurora-error`, `--aurora-success` |
+| `aurora-error-surface`, `aurora-success-surface` | 12% of that status colour over `--aurora-panel-medium` |
+| `aurora-accent`, `aurora-accent-soft` | `--aurora-accent-primary`, `--aurora-selected-bg` |
+| `aurora-border` | `--aurora-border-default` |
+| `aurora-panel`, `aurora-raised` | `--aurora-panel-medium`, `--aurora-panel-strong` |
+| `aurora-panel-low`, `aurora-surface-muted` | `--aurora-control-surface` |
+| `aurora-text-secondary`, `aurora-text-dim`, `aurora-text-subtle` | `--aurora-text-muted` |
+| `shadow-aurora-panel` | `--aurora-shadow-strong` |
+
+A utility or variable that no theme defines paints nothing and raises no build error. `apps/web/app/theme-names.test.ts` compiles every Aurora class used in the web code and checks every variable it reads, so a new name has to be added to `app/globals.css` first. A token mixed from another token is also declared again under `.light [data-dark-island]`, or an island inherits its light colour. Prefer the token's own name in new code.
 
 ### Live-Preview Tokens (restricted scope)
 
@@ -294,8 +322,8 @@ These are the only place in Labby where saturated/neon color and decorative grad
 ### Status Guidance
 
 Artifact protocol identity uses `--aurora-protocol` (`#ff9645` dark,
-`#a8540e` light) for tints and `--aurora-protocol-strong` (`#ffb066` dark,
-`#934908` light) for foregrounds. This is the protocol orange for MCP-family
+`#944a0c` light) for tints and `--aurora-protocol-strong` (`#ffb066` dark,
+`#8c4608` light) for foregrounds. This is the protocol orange for MCP-family
 kinds and must not be substituted for operational warning gold.
 Artifact icon tiles use a 10% identity tint with a 30% border; foreground and
 tint tones are deliberately separate for blue capabilities and rose authored
@@ -526,6 +554,7 @@ Rules:
 - use mono only where value alignment or log readability benefits from it
 - if alternating row tones are used in dense operational tables, keep them restrained, keep them inside the Aurora blue surface family, and derive them from Aurora tokens only; do not ship hardcoded RGB or hex striping in product code
 - tables, lists, and inspectors should expose `data-density="compact | default | comfortable"` when density can vary by page, viewport, or user preference
+- a header that rows scroll under sits on a solid colour such as `--aurora-page-bg`: inside the dark sheet the panel and control tokens are translucent, so a tint goes on top of that colour; its scroll container reserves the header's height with `scroll-padding-top`, so a focused row is never behind it
 - density tiers define row height, vertical padding, and font ramp together; do not tune compactness by guessing independent pixel values per call site
 
 Density tier defaults:
@@ -556,6 +585,7 @@ Rules:
 
 - these states must feel like part of the same product, not separate illustration cards
 - empty states should stay concise and operational
+- a list is called empty, and a count shows zero, only after its source was read. Until then the page says that it is loading or that it could not be read, and shows no count. A page built from several sources, such as Needs attention, says that all is clear only once every one of them was read
 - loading states should be understated
 - success/warning/error states should communicate clearly without breaking palette discipline
 - backend-unavailable or environment-unavailable states should render as calm Aurora support panels with direct explanatory copy; do not surface raw transport or HTTP error strings as the primary UI copy on product pages
@@ -703,6 +733,19 @@ Minimum rules:
 - destructive actions must stay explicit in both label and style
 - dense views must preserve clear hit targets and readable text sizing
 - icon-only buttons require a tooltip and accessible name
+- a text field that acts on a key ignores it while an input method composes text; use `isComposing` from `lib/composing.ts`
+- a list or table row is one Tab stop: do not make both the row and a link stretched over it focusable; `aria-selected`, never `aria-pressed`, marks a selected `role="row"`
+- closing a dialog, alert dialog, or sheet returns keyboard focus to the control that opened it; a dialog opened from a row menu returns it to the menu's button, and one opened from another dialog that has closed returns it to where that dialog was opened
+
+### Application command palette
+
+`components/app-command-palette.tsx` opens with `cmd+k` or `ctrl+k`:
+
+- The search box is a combobox whose `aria-activedescendant` names the highlighted row.
+- Enter presses the focused button or submits the open form. Home, End and the arrows stay in a form field. `cmd+Enter` or `ctrl+Enter` in the list inspects the highlighted server.
+- An action form omits blank optional fields. It parses numbers, booleans, JSON and lists by the type the catalog declares (`string[]` also takes a comma-separated line), and reports malformed JSON or a value over 2,000 characters without sending it.
+- An action that answers with data shows the answer with Copy and Done. One that answers with nothing closes the palette with a notice.
+- Closing the palette, or changing page, stops waiting for a running action, which may still finish. Back leaves it running and a notice reports how it ended.
 
 ## Responsive Rules
 

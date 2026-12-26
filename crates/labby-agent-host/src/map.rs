@@ -31,6 +31,7 @@ mod cursors;
 mod elicitation;
 pub(crate) mod offers;
 mod prompt;
+mod proposed;
 mod rewind;
 mod subagents;
 mod turns;
@@ -62,6 +63,7 @@ use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
 use cursors::Cursors;
 use elicitation::{Folded, FormPlan};
+pub(crate) use prompt::needs_option;
 pub use rewind::REWIND_RESULT_METHOD;
 use rewind::{REWIND_DUE_METHOD, REWIND_TIMEOUT, Rewinding};
 use subagents::{Child, Children, close_lost};
@@ -122,6 +124,8 @@ const MAX_HELD_REQUESTS: usize = 64;
 struct Parked {
     turn_id: String,
     request_id: Value,
+    /// Its number among the questions about the call.
+    question: u32,
     options: Vec<Value>,
     /// The call only stands for the question, so its answer ends it.
     standalone: bool,
@@ -754,6 +758,7 @@ impl AcpMapper {
     {
         self.with(context.session, |live| live.shown = true);
         let uri = context.dispatcher.session_uri(context.session);
+        context.dispatcher.message_sent(&uri, turn_id);
         context.dispatcher.prompted(&uri);
         self.spawn_request(
             context.provider,
@@ -1201,13 +1206,14 @@ impl AcpMapper {
         let running = self.with(context.session, |live| {
             live.mapper().active_origin_id().is_some()
         });
-        let steering = context
-            .dispatcher
-            .chat_state(chat)
-            .and_then(|state| state.steering_message);
-        if let (true, Some(steering)) = (running, steering) {
-            let message = serde_json::to_value(&steering.message).unwrap_or_default();
-            self.steer(context, chat, &steering.id, &message).await;
+        let steering = context.dispatcher.waiting_steer(chat);
+        if let (true, Some((steer, taken))) = (running, steering) {
+            let message = serde_json::to_value(&steer.message).unwrap_or_default();
+            if taken {
+                steer_taken(context.dispatcher, chat, Some(&steer.id), &message);
+            } else {
+                self.steer(context, chat, &steer.id, &message).await;
+            }
         }
     }
 
@@ -1242,6 +1248,10 @@ impl AcpMapper {
         let pending = text(params, "pendingId").filter(|_| current);
         let message = field(params, "message");
         let origin = text(params, "origin");
+        if let (Some(id), Some(chat)) = (pending, self.chat_of(dispatcher, session)) {
+            // It can stay on screen until a question or a tool call is over.
+            dispatcher.steer_taken(&chat, id);
+        }
         if origin.is_some_and(|origin| self.with(session, |live| live.mapper().took_over(origin))) {
             // It went beside the agent's own turn, which a client's took over.
             let noted = self
@@ -2533,14 +2543,13 @@ impl AcpMapper {
             )
         })?;
         let approved = approved.is_some() && same_input;
+        let options = field(params, "options").as_array();
+        let options = options.map(Vec::as_slice).unwrap_or_default();
+        // Where only a lasting approval is offered, the person is asked.
+        let answer = prompt::outcome(1, options, approved, None)?;
         tracing::info!(surface = "agent_host", %session, call = call_id, approved, same_input,
             "an agent asked again about a client's tool that is over, so it got the answer from before");
-        let options = field(params, "options").as_array();
-        let option = options.and_then(|options| prompt::choose_option(options, approved, None));
-        Some(option.map_or_else(
-            || json!({"outcome": {"outcome": "cancelled"}}),
-            |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
-        ))
+        Some(answer)
     }
 
     fn permission(
@@ -2597,21 +2606,22 @@ impl AcpMapper {
                 });
                 return Some(None);
             }
-            let shown = prompt::confirmation_options(&options);
+            lane.mapper().lent = lent;
+            let (question, actions) = lane
+                .mapper()
+                .confirmation_ready(tool_call, &options, asked)?;
             lane.parked.insert(
                 call_id.to_owned(),
                 Parked {
                     turn_id,
                     request_id: request_id.clone(),
+                    question,
                     options,
                     standalone,
                     next: Vec::new(),
                 },
             );
-            lane.mapper().lent = lent;
-            Some(Some(
-                lane.mapper().confirmation_ready(tool_call, shown, asked),
-            ))
+            Some(Some(actions))
         });
         let actions = match actions {
             None => return false,
@@ -2889,6 +2899,16 @@ impl AcpMapper {
                 }
                 return None;
             }
+            // Another question can be open, and the answer to it with the host
+            // already. This one is not for it, and that one follows.
+            let answer = lane
+                .parked
+                .get(tool_call_id)
+                .and_then(|open| prompt::outcome(open.question, &open.options, approved, selected));
+            let Some(answer) = answer else {
+                lane.mapper().answered_too_late(tool_call_id);
+                return None;
+            };
             lane.heard = Some(Instant::now());
             let parked = lane.parked.remove(tool_call_id);
             let mut flushed = Vec::new();
@@ -2896,19 +2916,15 @@ impl AcpMapper {
                 flushed.extend(end_standalone(lane.mapper(), tool_call_id, approved));
             }
             flushed.extend(lane.mapper().note_confirmed(tool_call_id));
-            parked.map(|parked| (Some(parked), flushed))
+            parked.map(|parked| (Some((parked, answer)), flushed))
         });
-        let Some((parked, flushed)) = parked else {
+        let Some((answered, flushed)) = parked else {
             return;
         };
-        let Some(parked) = parked else {
+        let Some((parked, answer)) = answered else {
             self.publish_in(context.dispatcher, context.session, child, flushed);
             return;
         };
-        let answer = prompt::choose_option(&parked.options, approved, selected).map_or_else(
-            || json!({"outcome": {"outcome": "cancelled"}}),
-            |option| json!({"outcome": {"outcome": "selected", "optionId": option}}),
-        );
         // A split the approval held lands before the agent can answer on.
         self.publish_in(context.dispatcher, context.session, child, flushed);
         if let Err(error) = context

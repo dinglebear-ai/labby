@@ -515,6 +515,7 @@ code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
+| Messages waiting in a chat | 8 MiB of queued and steering messages together | the next one is rejected with the reason; one alone always fits |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
 | Forwarded connections | 64 for an owner, over all their clients | a further `createTcpConnection` fails until one is closed |
@@ -533,6 +534,8 @@ code:
 | Index of a repository | 128 MiB | the changeset shows an error |
 | File that a changeset puts back or shows as it was | 64 MiB | the operation or read is refused |
 | Opening a session | 5 minutes in all, with its history | the start fails and says so; an agent that nothing else uses is stopped |
+| Session removed while its agent starts | 35 seconds more | the start is given up and its slot is free; a session that the agent opens all the same is closed |
+| Agent that hangs | silent for 20 seconds while it opens a session, or for the 10 that it has to close one, and then no answer to anything for 5. It is asked with the ACP extension request `_labby/are_you_there`, which an agent may refuse like any method it does not know | the next session or message starts a new process. The sessions that use the old one keep it, in case it goes on, and it is stopped with the last of them |
 | Ending a stopped turn | 30 seconds | an agent that has not ended it hangs: its session is closed as if the agent had exited, and the next message starts it again |
 | Agent that does not start | 3 tries in a row for one agent and account | it is left alone for about 1 second, then longer after each failed try, up to about a minute; until then a message fails at once, with the last reason |
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
@@ -570,10 +573,11 @@ a message again by itself, because the agent may already have acted on it.
 
 | What fails | What happens |
 | --- | --- |
-| An agent exits or hangs | the reply ends with the reason; the next message starts the agent again |
+| An agent exits or hangs | the reply ends with the reason, with an agent that hangs once you stop it; the next message starts the agent again |
 | The disk is full, or the session database refuses a change | running sessions go on, but no agent starts or starts again; Labby saves again after about 1 second, then waits longer each time, up to about a minute. A restart before that loses the change |
 | The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
 | A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
+| Labby stops or is killed | running replies end, and [what waited](#messages-that-wait) in a chat still waits after the restart |
 | One session's row is damaged | that session is left out, and the log names it |
 | The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
 
@@ -582,6 +586,42 @@ turns. The lines have `surface="agent_host"` and most have the session's id, so
 `journalctl -u labby | grep 'session=<id>'` shows what happened to one session.
 Tokens, messages and replies are not logged. An agent's own error message is, cut
 to 300 characters, but not the details it adds: only clients see those.
+
+### Messages that wait
+
+What a client wrote and the agent does not have yet outlives a restart, also
+when Labby was killed. Labby keeps it sealed with the session's extras, in every
+chat of a session:
+
+| In the chat | After the restart |
+| --- | --- |
+| queued and steering messages | the same ones, in their order. None goes out before a client goes on: it sends a message, resumes the last turn, or queues or sets one of them again |
+| the draft | the same |
+| a message that had not gone to the agent yet, because the agent was starting, a settings change was not over or the agent did not start | its turn, as the chat's last one, with the error it ended with. If Labby stopped first, that is `providerUnavailable` and says so. It can be resumed, which sends it |
+
+- One is no longer kept once it goes out, is removed or the turn is stopped, when
+  a client sends another message after one that did not go out, and with the
+  chat or session.
+- A message is written down before it goes to its agent, and struck off right
+  after. Only a kill in the instant between shows one as not sent that the agent
+  has. A steering message is struck off when the agent says it has it, although
+  the chat shows it until its turn starts. If its turn never does, as when the
+  agent stops or a client stops the turn before, the next turn that a client
+  starts says that the agent also got it, and it does not go out again.
+- An [automation](#automations)'s run that goes on in the session sends only its
+  own message. What a person left there waits on, also after a client stopped a
+  turn, and does not hold up the run.
+- The message that an agent is started for is written down first. What changes
+  while it starts is written down once it has, and a kill before that loses the
+  change. A Labby that is stopped waits up to 5 seconds for it.
+- A draft is written down about a second after it changed, so a kill can lose
+  the last words of it.
+- The message of an [automation](#automations)'s run is not kept, as such a run
+  has failed.
+- A chat that a client wrote in keeps its URI, so a client that reconnects finds
+  it.
+- Without a key to seal with, or while the saved extras cannot be read or
+  written, none of this is kept. The log says so.
 
 ## Terminals
 
@@ -842,7 +882,7 @@ OS user can (see [Contract](#contract)).
 
 | Request | Here |
 | --- | --- |
-| `resourceRead` | up to 4 MiB in one answer. A larger file must be read in parts with `position` and `length`. Text comes as `utf-8`, anything else as `base64` whatever was asked; a part that ends inside a character stops before it. `contentType` is left out, except for an [artifact](#artifacts) |
+| `resourceRead` | up to 4 MiB in one answer. A larger file must be read in parts with `position` and `length`. Text comes as `utf-8`, anything else as `base64` whatever was asked; a part that ends inside a character stops before it. `contentType` is left out, except for an [artifact](#artifacts). The `data:` URI of an [approval's edits](#mapping) reads as its text |
 | `resourceWrite` | in place, so links, permissions and open handles stay. A message is at most 4 MiB, so send a larger file in parts. A `position` past the end is refused. `insert`, and `append` with a `position`, move at most 64 MiB. No parent folders are made |
 | `resourceList` | a link counts as a directory when it leads to one inside the folder, else as a file |
 | `resourceCopy` | a file over an existing file replaces its content. A folder is copied only to where nothing is, never merged or replaced. Links are copied as links; pipes, sockets and devices are left out |
@@ -928,8 +968,8 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnStarted` | `session/prompt`; its answer ends the turn (`chat/turnComplete`, `chat/turnCancelled` or `chat/error`) and its token counts become `chat/usage` |
 | `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped, and a turn started meanwhile sends its prompt once the cancelled one settles |
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
-| `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one |
-| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again |
+| `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one. One that the agent has and whose turn never came [does not go out again](#messages-that-wait) |
+| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again. The diffs of the call come as `edits`: those in the question, or else those the call had before. The address of each side's content is a `data:` URI (`text/plain`, UTF-8, base64) that holds the text the agent sent, the whole file or the part it changes, and that `resourceRead` serves too; a diff without an old text has no `before`. Text in the question, such as a patch, follows the title in `invocationMessage`, unless the title, the description or the call's input says it already. So does text the call had before, except what came while the call ran: that is output. See [Answers to a permission question](#answers-to-a-permission-question) |
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
@@ -946,7 +986,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/titleChanged` from the host, so without an `origin` in its envelope | `session_info_update` title, and the title the agent stored when it differs from the one it was given |
 | `session/titleChanged` from a client | `session/set_title`, when the agent offers it, one at a time so that the last title stays. The host keeps the title for every agent. When no agent of that kind has run since Labby started, the host cannot know what it offers, so the title waits for the session's next start. A title that the agent gave before a client's, or that it gives while the client's is on its way, does not come back; a new one after that shows. When the host knew of no title from the agent, one that a replay tells before the agent has the client's counts as given before. A refusal reaches clients under `_meta.acp` with `method` `session/titleChanged` |
 | `disposeSession` with `_meta.acp.delete` `true` | `session/delete`: the agent removes its own history of the session too. A plain `disposeSession` only takes the session out of Labby. If the agent cannot delete, refuses or takes over 10 seconds, for a moved Codex chat with each account, the command fails with that reason and the session stays. Asking again is safe: a session the agent no longer has counts as deleted. A client that disconnects meanwhile does not stop it |
-| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses or does not answer `session/close` within 10 seconds, or all of it takes over 30 seconds, as when the agent is still starting, the command fails and says that the agent may still have the session open |
+| `disposeSession` with `_meta.acp.wait` `true` | `session/close`: a plain `disposeSession` is answered at once, and with this it is answered once the agent has closed the session, so that something else can go on with it. The session leaves Labby either way. If the agent refuses or does not answer `session/close` within 10 seconds, or all of it takes over 30 seconds, as when the agent is still starting (which is given up 35 seconds after the session was removed), the command fails and says that the agent may still have the session open |
 | `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
 | `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
@@ -966,6 +1006,28 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
 | `session/metaChanged` `_meta.acp` | everything else, including any other agent request, which stays open for a client |
+
+### Answers to a permission question
+
+An answer goes only to the question it was given for. An agent can ask several
+times about one tool call, and each question has option ids of its own: the
+first has the agent's, a later one has the agent's behind its number, such as
+`2#allow_once`. The agent gets its own id back. Clients treat the ids as opaque.
+
+- `selectedOptionId` has to be one that the open question offers, for that
+  answer. Any other is refused, such as one of an earlier question, and the
+  question stays open.
+- An approval without `selectedOptionId` stands for the agent's `allow_once`
+  option. When the question has none, or is not the first about its call, the
+  call has `_meta.labby.needsOption`, and such an approval is refused. A lasting
+  approval is only ever given when a client picked it.
+- A denial without `selectedOptionId` is always taken. The agent gets its
+  `reject_once` option, else its `reject_always`, else `cancelled`.
+- An agent can ask again, with the same input, about a client's tool that a
+  person approved and its client is done with. It then gets `allow_once` with
+  no new question. When it offers only a lasting approval, the person is asked.
+- An option of a kind that ACP does not define is not shown and cannot be
+  picked. A question without an option that approves can only be denied.
 
 ### Old turns in pages
 
@@ -1100,7 +1162,7 @@ runs; one known not to fork is refused at once.
   after another, the first chat's last. When one refuses, the session stays with
   the chats that are left. Until the delete ends, no chat can come or go.
 - **After a Labby restart** the chats come back in their session and in their
-  order. This is kept in the sealed `agent_session_extras`; where those cannot be
+  order, with [what waited](#messages-that-wait) in each. This is kept in the sealed `agent_session_extras`; where those cannot be
   read, each chat comes back as a session of its own.
 
 ## ACP v2
@@ -1369,6 +1431,10 @@ each turn and before it goes back in the session:
   session is free, the agent opens it anew and knows what was written
   meanwhile. Those turns are not added to the chat that clients already have;
   a new host session on the same agent session shows them.
+
+The same goes for a Claude Code in an agent process of this host that
+[hangs](#files-and-limits) and still runs for other sessions: its session is
+free once the last of those closes and the process ends.
 
 The host reads this from the records that Claude Code keeps of its running
 processes in `sessions/` under its config folder. It cannot tell when Claude
@@ -1778,6 +1844,7 @@ with `flowControl`.
   | a message whose `model` is not the one the agent is set to, or that names an `agent` | set the model with `session/configChanged` first |
   | `chat/inputCompleted` with `accept` that leaves a required question without an answer, or an answer that does not fit its question | the answer the reason describes; the question stays open |
   | `editedToolInput` or `userSuggestion` in `chat/toolCallConfirmed`, or a `selectedOptionId` that the question does not offer for that answer | deny the call, and send a message |
+  | an approval without `selectedOptionId` where the call has `_meta.labby.needsOption` | pick one of the call's options |
 
   A steering message that the agent already has cannot be taken back; removing
   it says so under `_meta.acp`.

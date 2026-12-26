@@ -46,7 +46,7 @@ pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_ag
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
-pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, tool_call_id_of};
+pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, text_uri, tool_call_id_of};
 pub(crate) use state::WorkerChat;
 #[cfg(test)]
 pub(crate) use state::canvases;
@@ -107,6 +107,9 @@ enum Job {
     /// Write the session's extras beside the index. Who waits hears whether
     /// that worked.
     PersistExtras(Option<tokio::sync::oneshot::Sender<bool>>),
+    /// A client goes on with its draft: write the extras in a moment, not for
+    /// each letter.
+    PersistDraft,
     /// Note that the agent was sent the message of this run.
     Asked(String),
     /// Tell the agent whether the session is archived, if it is stopped.
