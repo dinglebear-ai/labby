@@ -382,6 +382,12 @@ mod host_config {
 
     pub(super) fn load_locked(lock: &HostConfigLock) -> Result<LabConfig, ToolError> {
         let raw = lock.read_raw().map_err(host_error)?;
+        if let Some(problem) = labby_runtime::gateway_config::unsupported_config_version(&raw) {
+            return Err(ToolError::Sdk {
+                sdk_kind: "invalid_configuration".into(),
+                message: format!("{problem}; nothing was changed"),
+            });
+        }
         let mut cfg: LabConfig =
             toml::from_str(&raw).map_err(|_| host_error(HostWriteError::InvalidDocument))?;
         cfg.normalize_protected_mcp_routes()
@@ -417,6 +423,10 @@ mod host_config {
         lock.write(&document.to_string()).map_err(host_error)
     }
 }
+
+#[cfg(test)]
+#[path = "config_store_version_tests.rs"]
+mod version_tests;
 
 #[cfg(test)]
 mod tests {
