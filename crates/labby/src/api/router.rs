@@ -1332,6 +1332,10 @@ pub(crate) fn build_router_with_external_auth(
             request_timeout_state,
             request_timeout,
         ))
+        // Before every reader of the request's host.
+        .layer(axum::middleware::map_request(
+            crate::api::host_validation::fill_host_from_authority,
+        ))
         // This must remain the outermost request layer so the original target
         // is checked before matchit's dot-segment normalization can select a
         // valid route such as `/health`.
@@ -1478,6 +1482,10 @@ async fn service_actions(
     })?;
     Ok(Json(actions))
 }
+
+#[cfg(all(test, feature = "gateway"))]
+#[path = "router_http2_tests.rs"]
+mod http2_tests;
 
 #[cfg(test)]
 mod tests {
@@ -6040,7 +6048,7 @@ mod tests {
         assert!(!auth.set_sign_in_gate(Arc::new(Anyone)), "no gate was set");
     }
 
-    async fn test_lab_auth_state() -> labby_auth::state::AuthState {
+    pub(super) async fn test_lab_auth_state() -> labby_auth::state::AuthState {
         test_lab_auth_state_with_admins(&["browser@example.com"]).await
     }
 
@@ -6080,7 +6088,7 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
-    fn issue_test_route_token(auth_state: &labby_auth::state::AuthState, audience: &str) -> String {
+    pub(super) fn issue_test_route_token(auth_state: &labby_auth::state::AuthState, audience: &str) -> String {
         issue_test_token(auth_state, audience, "mcp:read mcp:write")
     }
 
@@ -6113,7 +6121,7 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
-    fn protected_route_config(
+    pub(super) fn protected_route_config(
         name: &str,
         host: &str,
         path: &str,
@@ -6138,7 +6146,7 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
-    fn protected_named_upstream_config(backend_url: &str) -> crate::config::LabConfig {
+    pub(super) fn protected_named_upstream_config(backend_url: &str) -> crate::config::LabConfig {
         crate::config::LabConfig {
             upstream: vec![crate::config::UpstreamConfig {
                 secret_env: Default::default(),
