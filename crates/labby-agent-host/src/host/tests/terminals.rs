@@ -47,11 +47,14 @@ fn output(client: &Client, uri: &str) -> String {
 
 /// Read until the terminal has shown `text`.
 async fn shows(client: &mut Client, uri: &str, text: &str) -> String {
+    let start = Instant::now();
     loop {
         let shown = output(client, uri);
         if shown.contains(text) {
             return shown;
         }
+        // Other output can go on without end.
+        assert!(start.elapsed() < Duration::from_secs(60), "no {text:?}");
         client.next().await;
     }
 }
@@ -501,6 +504,38 @@ async fn input_nobody_reads_is_bounded() {
 
 /// A client that stops reading holds up a terminal's output for a while, but
 /// neither is it cut off nor are others' chats lost from the replay ring.
+#[tokio::test]
+async fn ctrl_c_stops_a_program() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    alice
+        .dispatch(T1, 1, input("echo sta''rted; sleep 60\r"))
+        .await;
+    shows(&mut alice, T1, "started\r\n").await;
+    alice.dispatch(T1, 2, input("\u{3}")).await;
+    alice.dispatch(T1, 3, input("echo do''ne\r")).await;
+    shows(&mut alice, T1, "done\r\n").await;
+}
+
+/// `nohup`, and a script that starts Labby in the background, have it ignore
+/// signals, and what it starts inherits that.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_stops_a_program_when_labby_ignores_it() {
+    let ran = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap '' HUP INT QUIT TSTP; exec \"$0\" --exact \"$1\"",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .arg("host::tests::terminals::ctrl_c_stops_a_program")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+}
+
 #[tokio::test]
 async fn a_flood_waits_for_a_slow_client() {
     let limits = Limits {
