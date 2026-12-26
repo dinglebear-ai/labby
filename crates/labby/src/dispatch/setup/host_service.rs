@@ -33,6 +33,8 @@ const HOST_SERVICE_PREVIOUS_GARBAGE: &str = "/var/lib/labby/host-service-previou
 const UPGRADE_ACTIVATED_MARKER: &str = "upgrade-activated";
 const SYSTEM_BINARY: &str = "/usr/local/bin/labby";
 const HOST_SERVICE_TRANSACTION_LOCK: &str = "/var/lib/labby/host-service.transaction.lock";
+/// How long a lock without an owner counts as a starting installation.
+const ABANDONED_LOCK_AGE: Duration = Duration::from_mins(10);
 const SYSTEM_INSTALLER_TRANSACTION_LOCK: &str = "/usr/local/bin/.labby-install/transaction-lock";
 
 #[derive(Debug)]
@@ -109,50 +111,10 @@ fn acquire_installer_transaction_lock_with_writer(
         if error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(io_error(error));
         }
-        let owner = std::fs::read_to_string(path.join("pid"))
-            .ok()
-            .and_then(|value| value.trim().parse::<i32>().ok())
-            .filter(|pid| *pid > 0);
-        let Some(owner) = owner else {
-            return Err(installer_lock_busy(
-                path,
-                "another installation is starting",
-            ));
-        };
-        #[cfg(not(any(unix, test)))]
-        {
-            let _owner_state = probe_owner(owner);
-            return Err(installer_lock_busy(
-                path,
-                &format!("owner pid {owner} could not be safely probed"),
-            ));
+        if let Some(holder) = installer_lock_holder(path, &probe_owner) {
+            return Err(installer_lock_busy(path, &holder));
         }
-        #[cfg(any(unix, test))]
-        {
-            match probe_owner(owner) {
-                InstallerOwnerProbe::Dead => {}
-                InstallerOwnerProbe::Alive => {
-                    return Err(installer_lock_busy(
-                        path,
-                        &format!("live owner pid {owner}"),
-                    ));
-                }
-                InstallerOwnerProbe::Unknown => {
-                    return Err(installer_lock_busy(
-                        path,
-                        &format!("owner pid {owner} could not be safely probed"),
-                    ));
-                }
-            }
-            let stale = PathBuf::from(format!("{}.stale.{}", path.display(), std::process::id()));
-            std::fs::rename(path, &stale)
-                .map_err(|_| installer_lock_busy(path, "stale-lock takeover lost a race"))?;
-            sync_parent_directory(parent).map_err(io_error)?;
-            remove_directory_if_present(&stale)?;
-            std::fs::create_dir(path).map_err(|_| {
-                installer_lock_busy(path, "another installation won stale-lock recovery")
-            })?;
-        }
+        replace_abandoned_installer_lock(path, parent, &probe_owner)?;
     }
     let guard = InstallerTransactionLock {
         path: path.to_path_buf(),
@@ -163,6 +125,69 @@ fn acquire_installer_transaction_lock_with_writer(
     )?;
     sync_parent_directory(parent).map_err(io_error)?;
     Ok(guard)
+}
+
+/// Who still uses the lock at `path`; `None` when it is abandoned. An owner
+/// publishes its pid right after creating the directory, so a lock without one
+/// is a starting installation until it is [`ABANDONED_LOCK_AGE`] old.
+fn installer_lock_holder(
+    path: &Path,
+    probe_owner: &impl Fn(i32) -> InstallerOwnerProbe,
+) -> Option<String> {
+    let owner = std::fs::read_to_string(path.join("pid"))
+        .ok()
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 0);
+    let Some(owner) = owner else {
+        return (!is_abandoned_age(path)).then(|| "another installation is starting".to_string());
+    };
+    match probe_owner(owner) {
+        #[cfg(any(unix, test))]
+        InstallerOwnerProbe::Dead => None,
+        #[cfg(any(unix, test))]
+        InstallerOwnerProbe::Alive => Some(format!("live owner pid {owner}")),
+        InstallerOwnerProbe::Unknown => {
+            Some(format!("owner pid {owner} could not be safely probed"))
+        }
+    }
+}
+
+fn is_abandoned_age(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age > ABANDONED_LOCK_AGE)
+}
+
+/// Take the place of an abandoned lock. Only the holder of the `.takeover`
+/// guard removes a lock, and it looks at the lock again first, so a lock that
+/// another installation has just created is never removed.
+fn replace_abandoned_installer_lock(
+    path: &Path,
+    parent: &Path,
+    probe_owner: &impl Fn(i32) -> InstallerOwnerProbe,
+) -> Result<(), ToolError> {
+    let guard = PathBuf::from(format!("{}.takeover", path.display()));
+    if is_abandoned_age(&guard) {
+        drop(std::fs::remove_dir(&guard));
+    }
+    std::fs::create_dir(&guard)
+        .map_err(|_| installer_lock_busy(path, "another installation is recovering the lock"))?;
+    let replaced = (|| {
+        if let Some(holder) = installer_lock_holder(path, probe_owner) {
+            return Err(installer_lock_busy(path, &holder));
+        }
+        let stale = PathBuf::from(format!("{}.stale.{}", path.display(), std::process::id()));
+        std::fs::rename(path, &stale)
+            .map_err(|_| installer_lock_busy(path, "stale-lock takeover lost a race"))?;
+        sync_parent_directory(parent).map_err(io_error)?;
+        remove_directory_if_present(&stale)?;
+        std::fs::create_dir(path)
+            .map_err(|_| installer_lock_busy(path, "another installation won stale-lock recovery"))
+    })();
+    drop(std::fs::remove_dir(&guard));
+    replaced
 }
 
 fn installer_lock_busy(path: &Path, detail: &str) -> ToolError {
@@ -2759,6 +2784,10 @@ fn io_error(err: std::io::Error) -> ToolError {
         message: err.to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "host_service/installer_lock_tests.rs"]
+mod installer_lock_tests;
 
 #[cfg(test)]
 mod tests {
