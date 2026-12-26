@@ -1618,9 +1618,11 @@ mod tests {
                     catalog_fingerprint: "fingerprint".into(),
                     tools: vec![crate::protocol::ToolDescriptor {
                         name: name.into(),
+                        title: String::new(),
                         description: String::new(),
                         input_schema: serde_json::json!({"type":"object"}),
                         annotations: Value::Null,
+                        origin: String::new(),
                     }],
                 },
             )
@@ -1666,9 +1668,11 @@ mod tests {
             catalog_fingerprint: "fingerprint".into(),
             tools: vec![crate::protocol::ToolDescriptor {
                 name: "slow".into(),
+                title: String::new(),
                 description: String::new(),
                 input_schema: serde_json::json!({"type":"object"}),
                 annotations: Value::Null,
+                origin: String::new(),
             }],
         };
         bridge

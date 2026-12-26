@@ -389,7 +389,7 @@ async fn only_an_include_target_gets_the_upstream_credential() {
     let runtime = relay_to(
         &server,
         McpRouteScope::Root,
-        json!({"bearer_token_env": TOKEN_ENV}),
+        json!({"bearer_token_env": TOKEN_ENV, "share_with_members": true}),
     )
     .await;
     let include = json!({"fileId": "file-1", "path": "/storage/k", "credentials": "include"});
@@ -414,6 +414,8 @@ async fn a_configured_credential_labby_cannot_get_stops_the_transfer() {
         json!({"bearer_token_env": "LABBY_TEST_FILES_TOKEN_NEVER_SET"}),
         json!({"headers_env": {"X-Key": "LABBY_TEST_FILES_TOKEN_NEVER_SET"}}),
     ] {
+        let mut upstream = upstream;
+        upstream["share_with_members"] = json!(true);
         let runtime = relay_to(&server, McpRouteScope::Root, upstream).await;
         let include = json!({"fileId": "file-1", "path": "/storage/k", "credentials": "include"});
         let path = upload_path(&McpRouteScope::Root, include);
@@ -421,6 +423,28 @@ async fn a_configured_credential_labby_cannot_get_stops_the_transfer() {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     }
     assert!(received(&server).await.is_empty(), "nothing was sent");
+}
+
+/// `alice` is no administrator. A ticket from when she could use the upstream
+/// ends with its sharing on the main route, not on a route that names it.
+#[tokio::test]
+async fn an_upstream_kept_for_administrators_gets_no_transfer_from_others() {
+    let server = MockServer::start().await;
+    accept_uploads(&server).await;
+    let kept = json!({"headers": {"X-Installation": "yes"}});
+    let route = McpRouteScope::protected_subset("team", ["files"], Vec::<String>::new(), false);
+    for (scope, status) in [
+        (McpRouteScope::Root, StatusCode::NOT_FOUND),
+        (route, StatusCode::NO_CONTENT),
+    ] {
+        let runtime = relay_to(&server, scope.clone(), kept.clone()).await;
+        let path = upload_path(&scope, omit_target());
+        assert_eq!(
+            serve(runtime, put(&path)).await.status(),
+            status,
+            "{scope:?}"
+        );
+    }
 }
 
 #[tokio::test]

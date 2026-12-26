@@ -19,9 +19,12 @@ export interface BrowserPairing {
 
 export interface BrowserToolDescriptor {
   name: string
+  title?: string
   description: string
   input_schema: unknown
   annotations: unknown
+  /** Origin of the document that registered the tool. Absent when the browser did not report it. */
+  origin?: string
 }
 
 export interface BrowserSession {

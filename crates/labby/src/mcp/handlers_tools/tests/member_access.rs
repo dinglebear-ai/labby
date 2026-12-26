@@ -181,21 +181,7 @@ async fn gateway(code_mode: bool, route: McpRouteScope) -> Gateway {
         manager,
         _client: client,
     };
-    // Connect every upstream first, as a gateway in use would have, so that a
-    // missing entry below is never an upstream that was not connected yet.
-    let service = gateway.running.service();
-    service
-        .list_tools(None, gateway.context(None))
-        .await
-        .unwrap();
-    service
-        .list_resources(None, gateway.context(None))
-        .await
-        .unwrap();
-    service
-        .list_prompts(None, gateway.context(None))
-        .await
-        .unwrap();
+    gateway.connect().await;
     gateway
 }
 
@@ -368,12 +354,36 @@ async fn a_protected_route_lends_the_upstreams_it_names() {
     assert!(!answer.contains("lent-answered"), "{answer}");
 }
 
+/// The upstreams stay connected here, so only who may use them changes.
 #[tokio::test]
-async fn sharing_counts_from_the_next_request() {
+async fn sharing_and_ending_it_count_from_the_next_request() {
     let gateway = gateway(false, McpRouteScope::Root).await;
     let member: Option<&[&str]> = Some(&["lab"]);
-    let answer = gateway.call(member, "kept_tool", json!({})).await;
-    assert!(!answer.contains("kept-answered"), "{answer}");
+    let listed = || async {
+        let tools = gateway
+            .running
+            .service()
+            .list_tools(None, gateway.context(member))
+            .await
+            .unwrap();
+        ["kept_tool", "lent_tool"].map(|name| tools.tools.iter().any(|tool| tool.name == name))
+    };
+    assert_eq!(listed().await, [false, true]);
+    let answer = gateway.call(member, "lent_tool", json!({})).await;
+    assert!(answer.contains("lent-answered"), "{answer}");
+
+    // A subscription that this member opened now outlives the change.
+    let view = gateway
+        .running
+        .service()
+        .for_caller(&gateway.context(member).extensions)
+        .await
+        .into_owned();
+    let mut subscription = view.peer_contract();
+    let reaches = |contract: &crate::mcp::peer_contract::PeerContract| {
+        [KEPT, LENT].map(|name| contract.route_scope.allows_upstream(name))
+    };
+    assert_eq!(reaches(&subscription), [false, true]);
 
     let mut config = gateway.manager.current_config().await;
     for upstream in &mut config.upstream {
@@ -384,10 +394,11 @@ async fn sharing_counts_from_the_next_request() {
         .seed_config_unchecked_for_tests(config)
         .await;
 
-    let answer = gateway.call(member, "kept_tool", json!({})).await;
-    assert!(answer.contains("kept-answered"), "{answer}");
+    assert_eq!(listed().await, [true, false]);
     let answer = gateway.call(member, "lent_tool", json!({})).await;
     assert!(!answer.contains("lent-answered"), "{answer}");
+    subscription.refresh_member_scope().await;
+    assert_eq!(reaches(&subscription), [true, false]);
 }
 
 /// Everything a Code Mode run can do with an upstream, tried for each one.
