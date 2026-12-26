@@ -356,6 +356,42 @@ fn unsafe_code_mode_hint_is_not_model_visible() {
 }
 
 #[test]
+fn load_gateway_config_refuses_another_config_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let load = |version: &str| {
+        std::fs::write(
+            &path,
+            format!("{version}\n[[upstream]]\nname = \"a\"\nurl = \"https://a.example.com/mcp\"\n"),
+        )
+        .unwrap();
+        load_gateway_config(&path)
+    };
+    assert_eq!(load("").unwrap().upstream.len(), 1);
+    assert_eq!(load("config_version = 1").unwrap().upstream.len(), 1);
+    for (version, problem) in [
+        (
+            "config_version = 2",
+            "config_version 2 is unsupported; expected 1",
+        ),
+        (
+            "config_version = 0",
+            "config_version 0 is unsupported; expected 1",
+        ),
+        (
+            "config_version = \"1\"",
+            "config_version must be the integer 1",
+        ),
+    ] {
+        let error = load(version).unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+        let message = error.user_message().to_string();
+        assert!(message.contains(problem), "{message}");
+        assert!(message.contains("config.toml"), "{message}");
+    }
+}
+
+#[test]
 fn load_gateway_config_reads_import_tombstones() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");

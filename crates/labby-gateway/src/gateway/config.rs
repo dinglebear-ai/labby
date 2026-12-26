@@ -25,6 +25,13 @@ pub fn load_gateway_config(path: &Path) -> Result<GatewayConfig, ToolError> {
 
 /// Parse, normalize, and validate gateway config text already read from `path`.
 pub(crate) fn parse_gateway_config(raw: &str, path: &Path) -> Result<GatewayConfig, ToolError> {
+    // Before the settings: they can mean something else in another version.
+    if let Some(problem) = labby_runtime::gateway_config::unsupported_config_version(raw) {
+        return Err(ToolError::InvalidParam {
+            message: format!("invalid config {}: {problem}", path.display()),
+            param: "config_version".to_string(),
+        });
+    }
     // The detail names the key and line but never the value: the file can hold
     // secrets, and this message reaches API answers and logs.
     let mut cfg = toml::from_str::<GatewayConfig>(raw).map_err(|_| ToolError::Sdk {

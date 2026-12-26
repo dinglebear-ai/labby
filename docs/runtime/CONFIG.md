@@ -62,8 +62,9 @@ The code-owned proxy key inventory lives in
 [../generated/proxy-config-reference.md](../generated/proxy-config-reference.md).
 
 Persisted TOML uses `config_version = 1`. Legacy files without the key migrate
-to version 1 on their next supported mutation; a future/unsupported version
-fails closed. Unknown keys inside most Labby-owned sections are errors with the
+to version 1 on their next supported mutation. A future/unsupported version
+fails closed at startup, on every gateway reload and on every gateway change,
+with an error that names it. Unknown keys inside most Labby-owned sections are errors with the
 offending field path. Sections that tolerate them, such as `[gateway]` and
 `[[upstream]]`, log one warning per ignored key at startup and on every gateway
 reload. A top-level setting such as `upstream_request_timeout_ms` written below a

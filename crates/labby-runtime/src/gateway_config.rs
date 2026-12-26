@@ -681,6 +681,26 @@ const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
     "workspace",
 ];
 
+/// The `config.toml` schema version that this build reads and writes.
+pub const CONFIG_VERSION: u32 = 1;
+
+/// Why this build must not apply `raw`, the text of a `config.toml`, because of
+/// its `config_version`. `None` when the version is supported or missing, and
+/// for text that is not TOML: the loader owns that error.
+#[must_use]
+pub fn unsupported_config_version(raw: &str) -> Option<String> {
+    let table = raw.parse::<toml::Table>().ok()?;
+    match table.get("config_version")? {
+        toml::Value::Integer(version) if *version == i64::from(CONFIG_VERSION) => None,
+        toml::Value::Integer(version) => Some(format!(
+            "config_version {version} is unsupported; expected {CONFIG_VERSION}"
+        )),
+        _ => Some(format!(
+            "config_version must be the integer {CONFIG_VERSION}"
+        )),
+    }
+}
+
 /// Dotted paths of keys in a `config.toml` document that `T` does not read.
 ///
 /// Reports keys under a top-level name in `owned`, and retired top-level

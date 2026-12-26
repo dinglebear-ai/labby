@@ -56,7 +56,7 @@ use std::{
 // GatewayManager, but they must still hide raw built-in tools when the root
 // server is operating in Code Mode.
 static PROCESS_CODE_MODE_ENABLED: AtomicBool = AtomicBool::new(false);
-pub const CURRENT_CONFIG_VERSION: u32 = 1;
+pub const CURRENT_CONFIG_VERSION: u32 = labby_runtime::gateway_config::CONFIG_VERSION;
 
 const fn current_config_version() -> u32 {
     CURRENT_CONFIG_VERSION
