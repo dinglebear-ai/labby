@@ -18,6 +18,8 @@ The generated [action catalog](../generated/action-catalog.md) is authoritative 
 
 `server_logs.query` supports bounded filtering by fields including log level, tracing target, service, action, error kind, free-text query, file, result limit, and maximum scan bytes.
 
+For HTTP GET query filters, `levels` is a single comma-separated parameter. The singular `level` and plural `levels` filters cannot be combined. POST and the other action surfaces use the existing array for `levels`. Repeating the GET parameter is not supported.
+
 Callers should treat the returned structure as the stable product response and should not parse raw journal output themselves.
 
 Every response also lists `oversized_files`: retained daily files at or over 100 MB, whatever the filters. A non-empty list usually means one event is flooding the log. `labby doctor` reports the same check as `logs:daily-size`.
