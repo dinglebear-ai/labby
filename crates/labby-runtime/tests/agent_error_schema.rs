@@ -22,6 +22,7 @@ const KINDS: &[&str] = &[
     // validation
     "missing_param",
     "invalid_param",
+    "bad_request",
     "validation_failed",
     "invalid_hint",
     "conflict",

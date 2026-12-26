@@ -298,8 +298,9 @@ so the `oauth_needs_reauth` refinement below is preserved.
 `ApiError` is the local axum wrapper around `ToolError`. Broad mapping rules:
 
 - authentication failure, including `oauth_needs_reauth`: 401;
-- `unknown_action`, `unknown_subaction`, `unknown_instance`, and
-  `oauth_state_invalid`: 400;
+- `unknown_action`, `unknown_subaction`, `unknown_instance`,
+  `oauth_state_invalid`, and `bad_request` (a protected MCP route got a body
+  that it cannot read as JSON): 400;
 - forbidden scope/action, including `oauth_scope_upgrade_required`: 403;
 - unknown resource: 404;
 - conflict/restart/stale/setup state, including `oauth_account_ambiguous`,

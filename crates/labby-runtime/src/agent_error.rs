@@ -383,6 +383,7 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         // runtime catch-all.
         "missing_param"
         | "invalid_param"
+        | "bad_request"
         | "validation_failed"
         | "invalid_hint"
         | "conflict"
@@ -527,8 +528,8 @@ pub fn recovery_for_kind(
         AgentSameArgumentsRetry::Discouraged
     };
     match kind {
-        "missing_param" | "invalid_param" | "validation_failed" | "invalid_hint"
-        | "conflict" => AgentRecoveryAdvice {
+        "missing_param" | "invalid_param" | "bad_request" | "validation_failed"
+        | "invalid_hint" | "conflict" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::ReviseAndRetry,
             same_arguments: revised_retry,
             guidance: "Inspect the error details, correct the command or parameters, and retry only after changing the call.".to_string(),

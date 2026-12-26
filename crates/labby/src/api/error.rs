@@ -99,6 +99,8 @@ impl IntoResponse for ApiError {
             "relay_registry_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
             "relay_forwarder_init_failed" => StatusCode::BAD_GATEWAY,
             "confirmation_required" => StatusCode::UNPROCESSABLE_ENTITY,
+            // An MCP request whose bytes are not a JSON message.
+            "bad_request" => StatusCode::BAD_REQUEST,
             "ssrf_blocked" | "no_remote_transport" => StatusCode::UNPROCESSABLE_ENTITY,
             "symlink_rejected" | "path_traversal" | "invalid_encoding" => {
                 StatusCode::UNPROCESSABLE_ENTITY
