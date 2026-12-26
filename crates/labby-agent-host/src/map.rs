@@ -887,6 +887,7 @@ impl AcpMapper {
             return;
         }
         let result = field(params, "result");
+        self.prompt_used(dispatcher, session, turn_id, params);
         // ACP v2 has the reason in an answer that is no error itself.
         let failed = text(result, "stopReason") == Some("error");
         let error = text(params, "error")
@@ -995,9 +996,13 @@ impl AcpMapper {
                         return None;
                     }
                     let turn = live.mapper().active_turn_id().map(str::to_owned);
-                    Some((turn, live.mapper().is_counted()))
+                    let said = turn
+                        .as_deref()
+                        .and_then(|id| live.mapper().last_message(id));
+                    let said = said.map(str::to_owned);
+                    Some((turn, live.mapper().is_counted(), said))
                 });
-                let Some((turn, counted)) = open else {
+                let Some((turn, counted, said)) = open else {
                     return;
                 };
                 // Read without the mapper's lock, which a starting session
@@ -1009,6 +1014,16 @@ impl AcpMapper {
                     && let Some(usage) =
                         prompt_usage(dispatcher, chat.as_deref(), turn, params, counted, stopped)
                 {
+                    if let Some(chat) = chat.as_deref()
+                        && field(params, "usage").is_object()
+                    {
+                        dispatcher.record_usage(chat, Some(turn), |record, at| {
+                            record.answered(at, params, stopped);
+                            if let Some(said) = &said {
+                                record.said(at, said);
+                            }
+                        });
+                    }
                     actions.push(json!({"type": "chat/usage", "turnId": turn, "usage": usage}));
                 }
                 self.with(session, |live| {
@@ -1271,9 +1286,92 @@ impl AcpMapper {
         self.publish(dispatcher, session, actions);
     }
 
+    /// Record what an answered prompt used. Also when a client stopped it or
+    /// its turn is over, since the tokens are spent all the same.
+    fn prompt_used(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        turn_id: &str,
+        params: &Value,
+    ) {
+        let Some(chat) = self.chat_of(dispatcher, session) else {
+            return;
+        };
+        let (turn, message) = self.with(session, |live| {
+            let mapper = live.mapper();
+            // A steered prompt goes on in the turn now on screen.
+            let steered = mapper.active_origin_id() == Some(turn_id);
+            let shown = mapper.active_turn_id().filter(|_| steered);
+            let turn = shown.unwrap_or(turn_id);
+            (
+                turn.to_owned(),
+                mapper.last_message(turn).map(str::to_owned),
+            )
+        });
+        let result = field(params, "result");
+        let stopped = prompt_stopped(params);
+        dispatcher.record_usage(&chat, Some(&turn), |usage, at| {
+            usage.answered(at, result, stopped);
+            if let Some(message) = &message {
+                usage.said(at, message);
+            }
+        });
+    }
+
+    /// Record one model call's tokens, or what the session has cost so far.
+    /// Not what an agent reads out again of a chat's history.
+    fn update_used(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        update: &Value,
+    ) {
+        let kind = text(update, "sessionUpdate");
+        let cost = update.get("cost").filter(|cost| cost.is_object());
+        if kind != Some("token_usage") && (kind != Some("usage_update") || cost.is_none()) {
+            return;
+        }
+        let found = self.with(session, |live| {
+            let lane = live.lane(child)?;
+            if lane.history.is_some() {
+                return None;
+            }
+            let mapper = lane.mapper();
+            let turn = mapper.active_turn_id();
+            let message = turn.and_then(|turn| mapper.last_message(turn));
+            Some((
+                turn.map(str::to_owned),
+                message.map(str::to_owned),
+                child.and_then(|id| Some(live.children.get(id)?.chat.clone())),
+            ))
+        });
+        let Some((turn, message, worker)) = found else {
+            return;
+        };
+        let chat = match child {
+            Some(_) => worker,
+            None => self.chat_of(dispatcher, session),
+        };
+        let Some(chat) = chat else {
+            return;
+        };
+        dispatcher.record_usage(&chat, turn.as_deref(), |usage, at| {
+            match cost {
+                Some(cost) => usage.cost(at, cost),
+                None => usage.call(at, text(update, "model"), field(update, "usage")),
+            }
+            if let Some(message) = &message {
+                usage.said(at, message);
+            }
+        });
+    }
+
     fn session_update(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         let update = field(params, "update");
         let child = self.with(session, |live| live.child_of(params));
+        self.update_used(dispatcher, session, child.as_deref(), update);
         if text(update, "sessionUpdate") == Some("subagent_update") {
             self.subagent_update(dispatcher, session, child.as_deref(), params);
             return;
@@ -1961,6 +2059,7 @@ impl AcpMapper {
             // A load that failed partway shows no half-replayed history.
             let first = self.with(session, |live| !live.shown_before);
             self.load_turns(dispatcher, session, None, chat.turns);
+            dispatcher.forget_use(&dispatcher.session_uri(session));
             if first {
                 dispatcher.shows_all(&dispatcher.session_uri(session));
             }
@@ -2006,6 +2105,15 @@ impl AcpMapper {
             turn.started_at = None;
             turn.duration = None;
         }
+        let said = self.with(session, |live| {
+            let lane = live.lane(child);
+            lane.map(|lane| lane.mapper().messages())
+        });
+        dispatcher.restore_use(
+            &dispatcher.session_uri(session),
+            &mut turns,
+            &said.unwrap_or_default(),
+        );
         if child.is_none() {
             dispatcher.restore_replies(&dispatcher.session_uri(session), &mut turns);
         }
@@ -2968,7 +3076,8 @@ fn keep_newer_steer(dispatcher: &Dispatcher, chat: Option<&str>, started: &mut V
 
 /// `chat/usage` for the token counts and the models in the `answer` that ended
 /// a turn, keeping the context-window report already on it. The counts are of
-/// every model the turn used. `stopped` when it did not end by
+/// every model the turn used, as in the [record](crate::usage), which is where
+/// the turn gets them from after a restart. `stopped` when it did not end by
 /// itself.
 fn prompt_usage(
     dispatcher: &Dispatcher,

@@ -770,6 +770,15 @@ impl Devices {
         }
     }
 
+    /// The devices of OWNER that Labby is installed on.
+    pub fn names(&self, owner: &OwnerId) -> Vec<String> {
+        let devices = self.lock();
+        let theirs = devices.iter().filter(|device| {
+            device.owner == owner.as_str() && device.state == State::Ready && device.place.is_some()
+        });
+        theirs.map(|device| device.name.clone()).collect()
+    }
+
     /// Whether no other device here is the machine of DEVICE, which is being
     /// removed; if one is, only the record of DEVICE goes. The machine says which
     /// one it is: a setup that failed did not learn that, and another SSH name
@@ -922,9 +931,14 @@ impl Devices {
         params: &Value,
     ) -> Result<(axum::http::StatusCode, Value), ToolError> {
         // Its own devices and links are not this Labby's to change.
-        if !action.starts_with("agent_host.accounts.") {
+        if !["agent_host.accounts.", super::activity::PREFIX]
+            .iter()
+            .any(|taken| action.starts_with(taken))
+        {
             return Err(ToolError::InvalidParam {
-                message: "a device takes only the agent_host.accounts actions".into(),
+                message:
+                    "a device takes only the agent_host.accounts and agent_host.activity actions"
+                        .into(),
                 param: "action".into(),
             });
         }

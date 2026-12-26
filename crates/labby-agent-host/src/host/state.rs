@@ -43,8 +43,10 @@ use super::dispatchable::{
 use super::replay::{DedupeWindow, ReplayRing};
 use super::window::{Incoming, Out, Windows};
 use super::{GoBack, Job, Limits, Reopen, Rewind, Unset};
+use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
+mod activity;
 mod annotations;
 pub(crate) mod canvases;
 mod past_use;
@@ -56,6 +58,7 @@ mod telemetry;
 mod waiting;
 mod windows;
 
+pub use activity::{AloneAgent, Live, LiveSession, SessionPhase};
 #[cfg(test)]
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
@@ -207,6 +210,8 @@ pub(super) struct SessionEntry {
     pub(super) rewinding: bool,
     /// The agent's session has history from before that the chat does not show.
     partial: bool,
+    /// What its turns used before this run of its agent.
+    past_use: Vec<UsageRow>,
     /// Its agent is deleting it for a client, so no chat comes or goes.
     deleting: bool,
     /// It may be moving to another account, whose copy a delete would miss.
@@ -378,6 +383,8 @@ pub(super) struct Core {
     next_conn: ConnId,
     /// Sessions disposed whose index row is not deleted yet; restore skips them.
     disposing: HashSet<String>,
+    /// Where turns' token use is recorded, if it is.
+    pub(super) usage: Option<Usage>,
     /// Agent sessions resumed here, with the session and owner that resumed
     /// each. `resume_is_free` reads the index outside this lock, and a
     /// disposed session's adapter runs until its dispose job ends, so each
@@ -468,6 +475,7 @@ impl Core {
             conns: HashMap::new(),
             next_conn: 1,
             disposing: HashSet::new(),
+            usage: None,
             resumed: HashMap::new(),
             settings: None,
             sign_ins: BTreeMap::new(),
@@ -1351,6 +1359,7 @@ impl Core {
                 agent_title: None,
                 rewinding: false,
                 partial: false,
+                past_use: Vec::new(),
                 deleting: false,
                 moving: false,
                 reopening: 0,
@@ -2942,6 +2951,8 @@ impl Core {
             // Written down before the agent gets it, so that no restart has a
             // message wait that the agent already has.
             self.keep_waiting(channel, action, source);
+            self.record_turn(channel, action);
+            self.record_step(channel, action);
         }
         let notify_mapper = source == Source::Client
             || (source == Source::Host
@@ -3152,6 +3163,80 @@ impl Core {
                 self.sync_chat(channel);
             }
         }
+    }
+
+    /// Tell the usage record that a turn of `chat` started or ended.
+    fn record_turn(&self, chat: &str, action: &StateAction) {
+        let (turn, ending) = match action {
+            StateAction::ChatTurnStarted(start) => (&start.turn_id, None),
+            StateAction::ChatTurnResume(resume) => (&resume.turn_id, None),
+            StateAction::ChatTurnComplete(done) => {
+                let how = if is_steered(done.meta.as_ref()) {
+                    Ending::Steered
+                } else {
+                    Ending::Complete
+                };
+                (&done.turn_id, Some(how))
+            }
+            StateAction::ChatTurnCancelled(stop) => (&stop.turn_id, Some(Ending::Cancelled)),
+            StateAction::ChatError(failed) => {
+                let turns = self.chats.get(chat).map(|chat| &chat.state.turns);
+                let ran = turns.into_iter().flatten().rev().find_map(|turn| {
+                    let shown = |part: &ResponsePart| !matches!(part, ResponsePart::Error(_));
+                    (turn.id == failed.turn_id).then(|| turn.response_parts.iter().any(shown))
+                });
+                let how = if ran == Some(false) {
+                    Ending::NeverRan
+                } else {
+                    Ending::Failed
+                };
+                (&failed.turn_id, Some(how))
+            }
+            _ => return,
+        };
+        if turn.starts_with(crate::map::NOTICE_TURN) {
+            // It only shows a message.
+            return;
+        }
+        self.record_usage(chat, Some(turn), |usage, place| match ending {
+            None => usage.started(place),
+            Some(how) => usage.ended(place, how),
+        });
+    }
+
+    /// Let `record` note use in the chat `chat`, if use is recorded.
+    pub(super) fn record_usage(
+        &self,
+        chat: &str,
+        turn: Option<&str>,
+        record: impl FnOnce(&Usage, &Place<'_>),
+    ) {
+        let Some(usage) = &self.usage else {
+            return;
+        };
+        let Some(uri) = self.session_of(chat) else {
+            return;
+        };
+        let Some(entry) = self.sessions.get(&uri) else {
+            return;
+        };
+        let config = entry.state.config.as_ref();
+        let place = Place {
+            owner: &entry.owner,
+            provider: entry.provider,
+            account: entry
+                .record
+                .as_ref()
+                .and_then(|record| record.account.as_ref()),
+            session: entry.id.as_str(),
+            chat,
+            subagent: entry.state.default_chat.as_deref() != Some(chat),
+            turn,
+            model: config
+                .and_then(|config| config.values.get("model"))
+                .and_then(Value::as_str),
+        };
+        record(usage, &place);
     }
 
     pub(super) fn session_of(&self, channel: &str) -> Option<String> {
@@ -4090,6 +4175,12 @@ impl Core {
         };
         entry.attached = false;
         entry.exits += 1;
+        if !self.ending {
+            self.record_event(uri, None, Event::new(EventKind::Exited));
+        }
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
         if self.ending {
             self.end_work(uri, None, HOST_STOPPED.0, HOST_STOPPED.1);
         } else if entry.kept_settings.is_some() {

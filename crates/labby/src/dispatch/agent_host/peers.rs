@@ -262,6 +262,37 @@ impl Links {
         self.manager.upstream_config(name).await.is_some()
     }
 
+    /// The linked Labbys that this person is signed in to.
+    pub async fn signed_in_to(&self) -> Result<Vec<String>, ToolError> {
+        let LinkCaller::Person(person) = &self.caller else {
+            return Ok(Vec::new());
+        };
+        let Some(store) = self.manager.oauth_sqlite() else {
+            return Ok(Vec::new());
+        };
+        let known = store.upstream_oauth_identities().await.map_err(|error| {
+            ToolError::internal_message(format!(
+                "your sign-ins to linked Labbys could not be read: {error}"
+            ))
+        })?;
+        let mut names = Vec::new();
+        for (upstream, key) in known {
+            let theirs = Filed::parse(&key)
+                .filter(|filed| filed.issuer == person.issuer && filed.subject == person.subject);
+            let Some(filed) = theirs else {
+                continue;
+            };
+            // Not one for an address the link no longer has.
+            let config = self.manager.upstream_config(&upstream).await;
+            if config.is_some_and(|config| config.enabled && config.url == filed.url) {
+                names.push(upstream);
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    }
+
     /// The upgrade request for upstream NAME's agent host as this caller,
     /// after checking that NAME is a linked Labby, and what it is open with.
     pub async fn request(&self, name: &str) -> Result<(PeerRequest, OpenLink), ToolError> {

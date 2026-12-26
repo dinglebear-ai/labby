@@ -119,6 +119,23 @@ repeated, so nothing has to be replayed:
 A loan's end stops new agents. An agent that runs keeps the login it started
 with. To cut one off, stop its chat, or sign the account out at the provider.
 
+## Token use
+
+After each good `sync` a machine sends the rows of its own record of
+[token use](../services/AGENT_HOST.md#token-use) that the main Labby does not have,
+200 at a time, with `usage.copy`. It notes how far it got in `usage.sqlite3` once
+an answer came, so a crash on either side sends some rows again and loses none. A
+row has the machine's installation id, its own id and a version, so one sent twice
+counts once. A join for accounts only notes that apart, so a later full join also
+sends the turns it left out. The main Labby files it under the person who let the machine in,
+whatever the row says.
+
+When the main Labby cannot save the rows it says so in a good answer. That keeps
+the breaker for its calls closed, so accounts can still be borrowed. The machine
+tries again after its next `sync`. An older main Labby refuses the call, which
+does no harm either. A row that it refuses is left out and logged, so it does not
+hold up the rest. When it refuses all of them, the machine keeps them for later.
+
 ## When something does not answer
 
 | What happens | What the machine does |

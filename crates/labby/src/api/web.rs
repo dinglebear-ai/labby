@@ -110,6 +110,7 @@ fn is_web_navigation(path: &str) -> bool {
     const EXACT: &[&str] = &[
         "/",
         "/404",
+        "/agent-usage",
         "/agents",
         "/attention",
         "/browsers",

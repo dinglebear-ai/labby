@@ -22,6 +22,7 @@ use labby_agent_host::host::{Connector, Dispatcher, Host};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
+use labby_agent_host::usage::Usage;
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue, SessionId};
 use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
 use labby_primitives::action::{ActionSpec, ParamSpec};
@@ -34,11 +35,13 @@ use crate::dispatch::helpers::{
     action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
 };
 
+pub mod activity;
 pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
 pub mod peers;
 pub mod relay;
+pub mod usage;
 
 use devices::sharing;
 
@@ -85,6 +88,62 @@ const DEVICE_NAME: ParamSpec = ParamSpec {
     ty: "string",
     required: true,
     description: "Your name for the device: lower case letters, digits, - and _",
+};
+
+const SINCE: ParamSpec = ParamSpec {
+    name: "since",
+    ty: "string",
+    required: false,
+    description: "Turns that started at or after this time or day; 7 days before `until` when left out",
+};
+
+const UNTIL: ParamSpec = ParamSpec {
+    name: "until",
+    ty: "string",
+    required: false,
+    description: "Turns that started before this time or day; now when left out",
+};
+
+const TIME_ZONE: ParamSpec = ParamSpec {
+    name: "time_zone",
+    ty: "string",
+    required: false,
+    description: "Where days begin, such as `America/New_York`; UTC when left out",
+};
+
+const EVERYONE: ParamSpec = ParamSpec {
+    name: "everyone",
+    ty: "boolean",
+    required: false,
+    description: "Everyone's sessions and not only yours; needs an administrator",
+};
+
+const LINKED: ParamSpec = ParamSpec {
+    name: "linked",
+    ty: "boolean",
+    required: false,
+    description: "Also your sessions on the linked Labbys and devices you are signed in to, with those that did not answer in `labbys`; needs an administrator",
+};
+
+const LABBY: ParamSpec = ParamSpec {
+    name: "labby",
+    ty: "string",
+    required: false,
+    description: "Only the linked Labby or device of this name; needs an administrator",
+};
+
+const TOOL: ParamSpec = ParamSpec {
+    name: "tool",
+    ty: "string",
+    required: false,
+    description: "Only turns that called this tool",
+};
+
+const ACTIVITY_ONLY: ParamSpec = ParamSpec {
+    name: "only",
+    ty: "object",
+    required: false,
+    description: "Only turns with these values, such as {\"outcome\": \"failed\", \"agent\": \"codex\"}; the keys are `agent`, `account`, `model`, `person`, `session`, `outcome` and `reason`",
 };
 
 /// Action catalog for the agent host's accounts, linked Labbys and devices.
@@ -456,6 +515,58 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.usage.report",
+        description: "Show how many tokens agent chats used: input, cached input and output, with the cost where the agent gives one, in total, over time and split by person, machine, account, pool, agent, model or chat. A count nobody knows is null, and never zero",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "since",
+                ty: "string",
+                required: false,
+                description: "Turns that started at or after this time or day; 7 days before `until` when left out",
+            },
+            ParamSpec {
+                name: "until",
+                ty: "string",
+                required: false,
+                description: "Turns that started before this time or day; now when left out",
+            },
+            ParamSpec {
+                name: "by",
+                ty: "string",
+                required: false,
+                description: "What to split it by: `person`, `machine`, `account`, `pool`, `agent`, `model` (when left out) or `chat`",
+            },
+            ParamSpec {
+                name: "only",
+                ty: "object",
+                required: false,
+                description: "Count only turns with these values, such as {\"agent\": \"codex\", \"pool\": null}; the keys are those of `by`, the values are a group's `key`",
+            },
+            ParamSpec {
+                name: "everyone",
+                ty: "boolean",
+                required: false,
+                description: "Everyone's use and not only yours; needs an administrator",
+            },
+            ParamSpec {
+                name: "time_zone",
+                ty: "string",
+                required: false,
+                description: "Where days begin, such as `America/New_York`; UTC when left out",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "How many groups to list, the largest first; 50 when left out",
+            },
+        ],
+        returns: "UsageReport",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.devices.check",
         description: "Say whether this Labby can sign in to a machine over SSH, or the fingerprint of its host key to confirm first",
         destructive: false,
@@ -515,6 +626,110 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.activity.now",
+        description: "Show the sessions that run now, those that wait for a person or have gone quiet first, and the agents Labby does not start for a while because they kept failing",
+        destructive: false,
+        requires_admin: false,
+        params: &[EVERYONE, LINKED, LABBY],
+        returns: "{ sessions, agents_running, agents_limit, left_alone, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.report",
+        description: "Show how agent chats went: turns, how long they took and why they failed, retries, tool calls, and what happened to agents, in total, over time and split by agent, account, model or person",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            SINCE,
+            UNTIL,
+            ParamSpec {
+                name: "by",
+                ty: "string",
+                required: false,
+                description: "What to split it by: `agent` (when left out), `account`, `model` or `person`",
+            },
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "ActivityReport",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.sessions",
+        description: "List every session, imported ones included, with its turns, failures, times and tool calls. `recorded` is false for one with no turn on record, whose numbers are not known",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "search",
+                ty: "string",
+                required: false,
+                description: "Only sessions with this in their title, or whose id begins with it",
+            },
+            ParamSpec {
+                name: "sort",
+                ty: "string",
+                required: false,
+                description: "The most of this first: `recent` (when left out), `turns`, `failures`, `time`, `waited` or `tools`",
+            },
+            ParamSpec {
+                name: "since",
+                ty: "string",
+                required: false,
+                description: "Only what happened at or after this time or day; everything when left out",
+            },
+            UNTIL,
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            ParamSpec {
+                name: "recorded",
+                ty: "boolean",
+                required: false,
+                description: "Only sessions with turns on record in that time, not those that only changed in it",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "How many to list; 50 when left out, at most 2000",
+            },
+            ParamSpec {
+                name: "offset",
+                ty: "integer",
+                required: false,
+                description: "How many to skip",
+            },
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "{ items, total, recorded, offset, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.session",
+        description: "Show the newest turns of one session, each with its tools, tokens and why it failed, and what happened to its agent",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "Session id from agent_host.activity.sessions",
+            },
+            EVERYONE,
+            LABBY,
+        ],
+        returns: "SessionReport",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.devices.remove",
         description: "Close your connections to a device and remove the Labby installed there. Chats and accounts on it stay",
         destructive: true,
@@ -554,6 +769,8 @@ pub struct AgentHostDispatchContext {
     pub relay: Option<Arc<relay::Relay>>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
+    /// What the caller may see of token use.
+    pub caller: usage::UsageCaller,
     /// The machines this Labby installed itself on.
     pub devices: Result<devices::Devices, ToolError>,
 }
@@ -712,6 +929,8 @@ pub async fn dispatch(
             let name = require_str(&params, "upstream")?;
             context.links.clone()?.sign_out(name).await
         }
+        usage::REPORT => usage::report(context, &params).await,
+        known if activity::is_open(known) => activity::dispatch(context, known, &params).await,
         device if device.starts_with("agent_host.devices.") => {
             let taken = async |name: &str| match &context.links {
                 Ok(links) => links.has(name).await,
@@ -893,6 +1112,41 @@ async fn installation_sessions() -> Result<SqliteSessionStore, ToolError> {
         .cloned()
 }
 
+static USAGE: OnceCell<Usage> = OnceCell::const_new();
+
+/// The record of token use, started once. It goes on when its file fails.
+async fn installation_usage(preferences: &AgentHostPreferences) -> Result<Usage, ToolError> {
+    USAGE
+        .get_or_try_init(|| async {
+            let accounts = installation_accounts(preferences).await?;
+            let (folder, machine) = tokio::task::spawn_blocking(|| {
+                let paths =
+                    crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
+                let machine =
+                    crate::installation::identity::installation_id(&paths).map_err(open_failed)?;
+                Ok::<_, ToolError>((paths.root().join("agent-host"), machine))
+            })
+            .await
+            .map_err(open_failed)??;
+            Ok(Usage::start(&folder, &machine, Some(accounts)).await)
+        })
+        .await
+        .cloned()
+}
+
+/// Call `open` until it works, waiting twice as long after each failure.
+async fn keep_trying<T, F: Future<Output = Result<T, ToolError>>>(open: impl Fn() -> F) -> T {
+    let mut wait = std::time::Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(wait).await;
+        match open().await {
+            Ok(opened) => return opened,
+            Err(error) => tracing::debug!(service = SERVICE, kind = error.kind(), "still failing"),
+        }
+        wait = (wait * 2).min(std::time::Duration::from_mins(10));
+    }
+}
+
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
 /// How long a shutdown waits for the replies it cuts off to be written down.
@@ -955,6 +1209,7 @@ pub async fn installation_host(
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
             preferences.limits(),
             agents,
@@ -969,6 +1224,24 @@ pub async fn installation_host(
             }
         }
         offer_settings(&host, &runtime, preferences.acp_v2);
+        match usage {
+            Ok(usage) => host.set_usage(usage),
+            // Chats do not wait for it.
+            Err(error) => {
+                tracing::error!(
+                    service = SERVICE,
+                    kind = error.kind(),
+                    %error,
+                    "token use is not recorded, because its record could not be opened; Labby keeps trying"
+                );
+                let host = host.clone();
+                let preferences = preferences.clone();
+                drop(tokio::spawn(async move {
+                    host.set_usage(keep_trying(|| installation_usage(&preferences)).await);
+                    tracing::info!(service = SERVICE, "token use is recorded again");
+                }));
+            }
+        }
         // Agents get Labby's tools only where Labby signs its own tokens.
         let tokens = oauth.map(mcp_tokens::installation);
         if let Some(tokens) = &tokens {
@@ -1066,6 +1339,9 @@ pub async fn shutdown_installation_host() {
                 "stopped before every reply that was cut off was written down"
             );
         }
+    }
+    if let Some(usage) = USAGE.get() {
+        usage.flush().await;
     }
 }
 
@@ -1265,8 +1541,25 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
+            caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_that_cannot_be_opened_is_tried_again() {
+        let tries = std::cell::Cell::new(0);
+        let opened = keep_trying(|| {
+            tries.set(tries.get() + 1);
+            let works = tries.get() == 4;
+            async move {
+                works
+                    .then_some("opened")
+                    .ok_or_else(|| host_failed("closed"))
+            }
+        });
+        assert_eq!(opened.await, "opened");
+        assert_eq!(tries.get(), 4);
     }
 
     #[tokio::test]
@@ -1488,6 +1781,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: context.links.clone(),
+            caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
         };
         let error = dispatch(
@@ -1517,11 +1811,12 @@ mod tests {
     }
 
     #[test]
-    fn every_account_action_requires_admin() {
+    fn every_action_but_a_persons_own_usage_requires_admin() {
         for spec in ACTIONS {
             assert_eq!(
                 spec.requires_admin,
-                !matches!(spec.name, "help" | "schema"),
+                !matches!(spec.name, "help" | "schema" | usage::REPORT)
+                    && !activity::is_open(spec.name),
                 "{}",
                 spec.name
             );
@@ -1618,6 +1913,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
+            caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         };
         let params = json!({ "provider": "claude", "label": "here", "machine_login": true });

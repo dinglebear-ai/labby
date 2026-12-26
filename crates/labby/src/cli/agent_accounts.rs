@@ -22,8 +22,10 @@ use crate::dispatch::error::ToolError;
 use crate::live_gateway::{self, LiveGateway};
 use crate::output::OutputFormat;
 
+mod activity;
 mod pools;
 mod relay;
+mod tokens;
 
 /// Largest token read from standard input, above the largest the daemon takes.
 const MAX_TOKEN_INPUT_BYTES: u64 = 16 * 1024;
@@ -77,6 +79,13 @@ pub enum AccountCommand {
     /// Codex is asked now, but not on the machine's own login. Claude reports its limits only while a chat runs,
     /// so for Claude these are the last ones reported.
     Usage(AccountRef),
+    /// Show who used how many tokens in agent chats, by model, account, chat and more.
+    ///
+    /// Counts are what the agents report. A turn whose agent did not say is
+    /// listed as unknown and not as zero.
+    Tokens(tokens::TokensArgs),
+    /// Show how agent chats went: turns, failures, times, tool calls and agent problems, or what runs now.
+    Activity(activity::ActivityArgs),
     /// Group accounts of one provider, and pick the one new sessions run under.
     Pool(pools::PoolArgs),
     /// Use the accounts of one Labby on your other machines.
@@ -143,6 +152,12 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
         .await?
         .ok_or_else(daemon_unavailable)?
         .with_dispatch_timeout(CALL_LIMIT);
+    if let AccountCommand::Tokens(args) = args.command {
+        return tokens::run(args, live, format).await;
+    }
+    if let AccountCommand::Activity(args) = args.command {
+        return activity::run(args, live, format).await;
+    }
     // Asked before any prompt, so nobody types a token for a server that
     // would refuse it.
     let accounts = list_accounts(&live).await?;
@@ -152,6 +167,7 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             let action = "agent_host.accounts.list".to_owned();
             return run_action_command(SERVICE, action, json!({}), format, listed).await;
         }
+        AccountCommand::Tokens(_) | AccountCommand::Activity(_) => unreachable!("handled above"),
         AccountCommand::Pool(args) => {
             return pools::run(args.command, live, &accounts, format).await;
         }
