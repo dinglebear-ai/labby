@@ -1464,8 +1464,8 @@ test_every_staging_step_stops_before_activation() {
         assert_contains "$case_root/err" "install.sh: $message"
         assert_upgraded_home_unchanged "a failed '$pattern'"
     done <<'EOF'
-mktemp -d|0|cannot create a private temporary directory
-mktemp -d */*|0|cannot create a private temporary directory
+mktemp -d */labby.XXXXXX|0|cannot create a private temporary directory
+mktemp -d */XXXXXX|0|cannot create a private temporary directory
 mkdir -p */artifacts|0|cannot create
 chmod 700 */.labby-install */artifacts|0|cannot protect
 sha256sum *.tar.gz|1|cannot read lab-

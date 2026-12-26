@@ -92,7 +92,9 @@ stop_on_signal() {
 
 make_tmp_dir() {
     # Every directory lives under one root, so cleanup never splits a path.
-    [ -n "$TMP_ROOT" ] || TMP_ROOT=$(mktemp -d) || fail "cannot create a private temporary directory"
+    # Without a template, mktemp on macOS ignores TMPDIR.
+    tmp_parent=${TMPDIR:-/tmp}
+    [ -n "$TMP_ROOT" ] || TMP_ROOT=$(mktemp -d "${tmp_parent%/}/labby.XXXXXX") || fail "cannot create a private temporary directory"
     CREATED_TMP_DIR=$(mktemp -d "$TMP_ROOT/XXXXXX") || fail "cannot create a private temporary directory"
 }
 
