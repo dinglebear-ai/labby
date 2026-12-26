@@ -171,6 +171,69 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - Relicense Dinglebear-owned original work under AGPL-3.0-only and document separate commercial licensing; third-party material retains its original terms.
 
+## [3.0.0](https://github.com/dinglebear-ai/labby/compare/v2.11.0...v3.0.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove the features Labby no longer uses ([#1153](https://github.com/dinglebear-ai/labby/issues/1153))
+
+### Added
+
+* **access:** apps can ask Labby who they are signed in as ([#1156](https://github.com/dinglebear-ai/labby/issues/1156)) ([647ebf8](https://github.com/dinglebear-ai/labby/commit/647ebf8482b61843374c432834ebacc75af0a82d))
+* **agent-host:** add Claude and Codex accounts and the session account picker ([#1103](https://github.com/dinglebear-ai/labby/issues/1103)) ([3e451e8](https://github.com/dinglebear-ai/labby/commit/3e451e851e091a9218dff5e98bd5cc687a57f44d))
+* **agent-host:** add the labby-agent-host crate and its contract ([#1092](https://github.com/dinglebear-ai/labby/issues/1092)) ([94d87c1](https://github.com/dinglebear-ai/labby/commit/94d87c1ea7ca5b860b5b82bd16d67aa7782e9fc8))
+* **agent-host:** add the SQLite session index store ([#1100](https://github.com/dinglebear-ai/labby/issues/1100)) ([4d698ab](https://github.com/dinglebear-ai/labby/commit/4d698ab8479c8d850a234b34c99b7ac0a081b565))
+* **agent-host:** agent accounts, session controls and ACP v2 ([#1159](https://github.com/dinglebear-ai/labby/issues/1159)) ([c4d9854](https://github.com/dinglebear-ai/labby/commit/c4d9854a4e4c0a4597a0e3271ebec9172feff0f9))
+* **agent-host:** drive Claude and Codex through their ACP adapters ([#1101](https://github.com/dinglebear-ai/labby/issues/1101)) ([1a039a2](https://github.com/dinglebear-ai/labby/commit/1a039a229fb873422a6a09bf0f64604957e380d9))
+* **agent-host:** give agents a Labby MCP token, serve resolveSessionConfig, keep session extras across restarts ([#1121](https://github.com/dinglebear-ai/labby/issues/1121)) ([8ae0941](https://github.com/dinglebear-ai/labby/commit/8ae094124378b308da8805c078d2e12adcb886dc))
+* **agent-host:** map ACP sessions to AHP chats, with steering, questions and history ([#1105](https://github.com/dinglebear-ai/labby/issues/1105)) ([1b75c9d](https://github.com/dinglebear-ai/labby/commit/1b75c9d514c02afda76e8c49b29df0bad0491b13))
+* **agent-host:** relay a linked Labby's agent host ([#1116](https://github.com/dinglebear-ai/labby/issues/1116)) ([c27df78](https://github.com/dinglebear-ai/labby/commit/c27df786476294b4b09f63199063b10f6b7f16aa))
+* **agent-host:** resume, MCP servers, instructions and starting config at createSession ([#1115](https://github.com/dinglebear-ai/labby/issues/1115)) ([98692ab](https://github.com/dinglebear-ai/labby/commit/98692ab49f9b723da633995494bc9d14c6e9e64b))
+* **agent-host:** run any ACP agent as its own provider ([#1127](https://github.com/dinglebear-ai/labby/issues/1127)) ([90da3ee](https://github.com/dinglebear-ai/labby/commit/90da3ee8df0eb28bb5856490a2ad4ef97ae8b010))
+* **agent-host:** serve AHP root, session and chat channels over /v1/agent-host ([#1102](https://github.com/dinglebear-ai/labby/issues/1102)) ([6af1643](https://github.com/dinglebear-ai/labby/commit/6af16436337b549f9b7adf7d77c9b9a5ce3448f9))
+* **agent-host:** start the agent host on the first /v1/agent-host connection ([#1106](https://github.com/dinglebear-ai/labby/issues/1106)) ([11f7561](https://github.com/dinglebear-ai/labby/commit/11f7561872cdae454a2e18be96f1094c6a6417ca))
+* **auth:** sign in at any OpenID Connect login, and keep accounts when switching logins ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* **codemode:** reach Labby's own services through a labby namespace ([#1112](https://github.com/dinglebear-ai/labby/issues/1112)) ([5afc09c](https://github.com/dinglebear-ai/labby/commit/5afc09ccfa1030a19f9cf676747c40a08ee0554b))
+* **config:** read op:// secret references with the 1Password CLI ([#1118](https://github.com/dinglebear-ai/labby/issues/1118)) ([62db1d9](https://github.com/dinglebear-ai/labby/commit/62db1d9c3480aa84629e67e4edcd88b31acbeac5))
+* **mcp-events:** events on by default, list changes for modern listeners, shared-login reads ([#1109](https://github.com/dinglebear-ai/labby/issues/1109)) ([01f9cfd](https://github.com/dinglebear-ai/labby/commit/01f9cfd2d7506cbb67f68a88e344c9d07ccaf7bd))
+* **mcp:** MCP events, proxy pass-through, files extension and Server Cards ([#1099](https://github.com/dinglebear-ai/labby/issues/1099)) ([6630fc1](https://github.com/dinglebear-ai/labby/commit/6630fc15ae1505efd420e8b1aa8fa25a25cd27e8))
+* **mcp:** relay files-extension transfers, keep the sealing key, and pass files in Code Mode ([#1119](https://github.com/dinglebear-ai/labby/issues/1119)) ([841cb49](https://github.com/dinglebear-ai/labby/commit/841cb494fa8cdee4f99885f4a5b56d7421a59a21))
+* **web:** Phoenix runs Claude and Codex sessions on the agent host over AHP ([#1114](https://github.com/dinglebear-ai/labby/issues/1114)) ([7b4728a](https://github.com/dinglebear-ai/labby/commit/7b4728a1189496569c0f80c5747e0a568777b524))
+
+
+### Fixed
+
+* address full-review findings in the agent host, file relay, Code Mode and gateway ([#1140](https://github.com/dinglebear-ai/labby/issues/1140)) ([ca3f8ea](https://github.com/dinglebear-ai/labby/commit/ca3f8ea18103e248a785e186bf4f8d63b8e4f9ab))
+* **agent-events:** a slow store commit no longer aborts a webhook delivery ([#1087](https://github.com/dinglebear-ai/labby/issues/1087)) ([90621cd](https://github.com/dinglebear-ai/labby/commit/90621cde0c790291a70a1af4068868c34c08d852))
+* **agent-host:** a restarted agent keeps the mode and settings the person chose, and says when one was lost ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* **agent-host:** chats with no folder get their own, and the Codex check runs in the account's home ([#1128](https://github.com/dinglebear-ai/labby/issues/1128)) ([ed92a6d](https://github.com/dinglebear-ai/labby/commit/ed92a6d02ef82299e94100d76c3ca26bbc7643df))
+* **agent-host:** the linked-Labby relay dials through the gateway and keeps the upstream's custom headers ([#1123](https://github.com/dinglebear-ai/labby/issues/1123)) ([5bc8035](https://github.com/dinglebear-ai/labby/commit/5bc803558cd11b9918d64da8182b0c09cd49b69e))
+* **auth:** a Linear sign-in is renewed when Linear refuses a token that has not expired ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* **auth:** keep a Linear sign-in as long as Linear vouches for the user ([#1132](https://github.com/dinglebear-ai/labby/issues/1132)) ([316dc2c](https://github.com/dinglebear-ai/labby/commit/316dc2ca9ea192219c09d6df06a7ea966325d2db))
+* **auth:** people who sign in with Authelia have an account ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* break-it review of the last 48 hours of merges ([#1122](https://github.com/dinglebear-ai/labby/issues/1122)) ([05fc3e1](https://github.com/dinglebear-ai/labby/commit/05fc3e14639ec1e51261931baf5a02a320a41f80))
+* **codemode:** run scripts on QuickJS without the memory-safety bugs in RUSTSEC-2026-0709 ([#1133](https://github.com/dinglebear-ai/labby/issues/1133)) ([ae93888](https://github.com/dinglebear-ai/labby/commit/ae93888b3421b96c2d50fec11d1c246cd5e9c604))
+* **codemode:** scripts can use 80 MiB, and a run that ran out of memory says so ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* **deps:** bump vite to 8.4.4 in the desktop shell (GHSA-p4f5-76q4-ffq7) ([#1089](https://github.com/dinglebear-ai/labby/issues/1089)) ([d2f37f8](https://github.com/dinglebear-ai/labby/commit/d2f37f85610927d216a3ebeca21996e5d605a825))
+* full-review findings for the last 48 hours of merges ([#1126](https://github.com/dinglebear-ai/labby/issues/1126)) ([fc764f8](https://github.com/dinglebear-ai/labby/commit/fc764f8b7c9858db1d0ebc7ec3ac56bbf02fc44d))
+* **gateway:** a failed connection no longer shows the upstream's URL ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* **gateway:** a held connect reports rate_limited; one hold sequence for every connect path ([#1129](https://github.com/dinglebear-ai/labby/issues/1129)) ([299cbd5](https://github.com/dinglebear-ai/labby/commit/299cbd5894c6e5a82bbe0643e28f4210f5f99ef0))
+* **gateway:** an HTTP 429 holds every kind of request, also over a Unix socket ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* **gateway:** an upstream's HTTP 429 keeps its session and holds new connects instead of reconnecting on every call ([#1084](https://github.com/dinglebear-ai/labby/issues/1084)) ([7c73c30](https://github.com/dinglebear-ai/labby/commit/7c73c3018ec207b53de3373fec7ce6a90f0010ab))
+* **gateway:** build the fs, skills and openapi-mcp slices again ([#1125](https://github.com/dinglebear-ai/labby/issues/1125)) ([7e77aee](https://github.com/dinglebear-ai/labby/commit/7e77aeef8d6c45b3a7786869ba87b20575127a4d))
+* **gateway:** every kind of request reconnects after a failed restart ([9d131e2](https://github.com/dinglebear-ai/labby/commit/9d131e29fbb715be1df70d2059d0168721b8e237))
+* **mcp:** files extension advertises per route, reports unknown retry outcomes, and stays out of Code Mode ([#1108](https://github.com/dinglebear-ai/labby/issues/1108)) ([cdaac6d](https://github.com/dinglebear-ai/labby/commit/cdaac6d7f326736554b3b147ad24d14b02c9ddee))
+* **serve:** a restart no longer refuses requests ([#1162](https://github.com/dinglebear-ai/labby/issues/1162)) ([1de955e](https://github.com/dinglebear-ai/labby/commit/1de955ee09180239745dc765393062b56c01342c))
+* **snippets:** check who creates or runs a snippet on every way in ([#1166](https://github.com/dinglebear-ai/labby/issues/1166)) ([b7550cf](https://github.com/dinglebear-ai/labby/commit/b7550cfdec32bc663bad86b9d44fd0e37f817c58))
+* **web:** update parse5 and es-toolkit past two high-severity advisories ([#1135](https://github.com/dinglebear-ai/labby/issues/1135)) ([62201ba](https://github.com/dinglebear-ai/labby/commit/62201bae201d40c64f8eabaf0dcbc762b29be4bd))
+
+
+### Changed
+
+* remove the features Labby no longer uses ([#1153](https://github.com/dinglebear-ai/labby/issues/1153)) ([a8da5f2](https://github.com/dinglebear-ai/labby/commit/a8da5f2042a1b8828d9f16605d4887d327080015))
+* share the skills and file-transfer code that was written twice ([#1150](https://github.com/dinglebear-ai/labby/issues/1150)) ([1ea572d](https://github.com/dinglebear-ai/labby/commit/1ea572ded627d7d2dec1e164cdd996516d13c331))
+
 ## [2.11.0](https://github.com/dinglebear-ai/labby/compare/v2.10.0...v2.11.0) (2026-12-18)
 
 
