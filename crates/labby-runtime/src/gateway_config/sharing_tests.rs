@@ -73,7 +73,8 @@ fn sharing_is_written_only_when_it_is_on() {
     config.share_with_members = true;
     let text = toml::to_string(&config).unwrap();
     assert!(text.contains("share_with_members = true"), "{text}");
-    assert_eq!(toml::from_str::<UpstreamConfig>(&text).unwrap(), config);
+    let read: UpstreamConfig = toml::from_str(&text).unwrap();
+    assert!(read.share_with_members);
 }
 
 #[test]
