@@ -239,9 +239,10 @@ out only the trusted base revision, and queries the pull request file list
 through the read-only GitHub token. Any change below `docs/sessions/` or
 `docs/superpowers/` fails `Protected docs guard` unless a maintainer explicitly
 applies the `protected-docs-approved` label. Label and unlabel events rerun the
-guard. The guard is a separate required branch-protection context because it
-must remain anchored to the base workflow rather than the pull request's
-branch-controlled `ci.yml`.
+guard, and so does a changed base branch, title or description: another base can
+change which files the pull request touches. The guard is a separate required
+branch-protection context because it must remain anchored to the base workflow
+rather than the pull request's branch-controlled `ci.yml`.
 
 If you add another normal CI job that must block merges, wire it into `ci-gate`
 rather than adding another required context. Separate required contexts are
