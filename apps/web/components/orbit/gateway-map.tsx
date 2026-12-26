@@ -64,14 +64,16 @@ export function callsPerMinute(callsInHour: number): string {
  * Names what the map could not read and offers a retry. It takes the empty
  * state's place while the server list is missing, else a corner of the map.
  */
-export function MapReadNotice({ reads, error, onRetry, corner }: { reads: MapReads; error?: Error; onRetry?: () => void; corner: boolean }) {
+export function MapReadNotice({ reads, error, onRetry, corner, clientsStale }: { reads: MapReads; error?: Error; onRetry?: () => void; corner: boolean; clientsStale?: boolean }) {
   const title = unreadTitle(reads)
-  if (!title) return null
+  if (!title && !clientsStale) return null
+  const staleTitle = 'Connected clients are from the last successful read.'
   return (
     <div className={`orbit-map-empty orbit-map-unread${corner ? ' corner' : ''}`} role="alert">
-      <strong>{title}</strong>
-      {error?.message ? <span>{error.message}</span> : null}
-      {onRetry ? <button type="button" data-visible-label className="orbit-btn orbit-btn-sm orbit-btn-outline" onClick={onRetry}>Retry</button> : null}
+      <strong>{title ?? staleTitle}</strong>
+      {title && clientsStale ? <span>{staleTitle}</span> : null}
+      {title && error?.message ? <span>{error.message}</span> : null}
+      {title && onRetry ? <button type="button" data-visible-label className="orbit-btn orbit-btn-sm orbit-btn-outline" onClick={onRetry}>Retry</button> : null}
     </div>
   )
 }
@@ -379,7 +381,7 @@ export function GatewayMap({
           >
             {clientLogoSlug(client.name) ? <ClientLogo name={client.name} /> : <span className="orbit-orb agent" style={{ width: size, height: size }} aria-hidden="true" />}
             {client.name}
-            <small>{clientCounts ? (reads.calls === 'ready' ? clientCounts.get(client.name) ?? 0 : '—') : client.sessions ?? 1}</small>
+            <small>{clientCounts ? (reads.calls === 'ready' ? clientCounts.get(client.name) ?? 0 : '—') : client.sessions ?? 1}{!clientCounts && data.clientsStale ? ' last read' : ''}</small>
           </button>
         )
       })}
@@ -466,7 +468,7 @@ export function GatewayMap({
         </div>
       ) : null}
 
-      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} corner={reads.servers !== 'failed'} />
+      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} clientsStale={data.clientsStale} corner={reads.servers !== 'failed'} />
       {!data.loading && reads.servers === 'ready' && data.servers.length === 0 ? (
         <div className="orbit-map-empty">
           <strong>No servers configured</strong>

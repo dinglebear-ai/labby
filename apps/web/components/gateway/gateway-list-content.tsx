@@ -38,7 +38,7 @@ import {
   type ToolsExposureFilter,
 } from './gateway-list-state'
 import { EmptyState } from './empty-state'
-import { GatewayFilters } from './gateway-filters'
+import { GatewayFilters, gatewayFacetLabel } from './gateway-filters'
 import { ServersOrbitTable, type ServerStatusChip } from './servers-orbit-table'
 import { OrbitBanner, OrbitButton, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
 import type { GatewaySaveRollback } from './gateway-form-dialog'
@@ -857,6 +857,15 @@ export function GatewayListView({
             </DropdownMenu>
           </OrbitToolbar>
         )}
+
+        {!showToolsView && !showToolbar && !mobileSheetOpen && (gatewayFilters.status.length > 0 || gatewayFilters.transport.length > 0) ? (
+          <p role="status" aria-label="Active server filters" className="orbit-muted m-0 text-xs">
+            Active filters: {[
+              ...gatewayFilters.status.map(value => gatewayFacetLabel('status', value)),
+              ...gatewayFilters.transport.map(value => gatewayFacetLabel('transport', value)),
+            ].join(', ')}
+          </p>
+        ) : null}
 
         <div className="grid gap-4">
             {showToolsView || showToolbar || mobileSheetOpen ? (

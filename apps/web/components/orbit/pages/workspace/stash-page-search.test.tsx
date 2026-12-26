@@ -166,3 +166,29 @@ test('the manage dialog says there are no grants only after reading them', async
   assert.doesNotMatch(failed, /No active grants/)
   assert.doesNotMatch(await open(() => new Promise(() => {})), /No active grants/)
 })
+
+test('long manage-file details have a keyboard-reachable bounded scroll region', async () => {
+  installDomBeforeReactDom()
+  const [{ ManageDialog }, { renderClient }] = await Promise.all([
+    import('./stash-page.tsx'), import('@/lib/testing/dom-test-utils.tsx'),
+  ])
+  document.body.replaceChildren()
+  const previousFetch = globalThis.fetch
+  const rows = Array.from({ length: 80 }, (_, i) => ({ grant_id: 'made-up-'+i, grantee_principal_id: 'reader-'+i }))
+  globalThis.fetch = async (input, init) => {
+    assert.equal(init?.method ?? 'GET', 'GET')
+    assert.match(String(input), /\/grants/)
+    return Response.json({ grants: rows, next_cursor: 'made-up-next' })
+  }
+  const view = await renderClient(<ManageDialog file={file('managed')} onClose={() => {}} onChanged={async () => { throw new Error('unexpected change') }} onError={() => {}} />)
+  try {
+    await waitFor(() => assert.match(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /reader-79/))
+    const body = document.querySelector<HTMLElement>('[role="region"][aria-label="File details"]')
+    assert.ok(body)
+    assert.equal(body.tabIndex, 0)
+    assert.match(body.className, /min-h-0/)
+    assert.match(body.className, /overflow-y-auto/)
+    assert.match(body.textContent ?? '', /reader-0.*reader-79.*Load more grants/)
+    assert.ok(!body.querySelector('[data-slot="dialog-close"]'))
+  } finally { await view.unmount(); globalThis.fetch = previousFetch }
+})

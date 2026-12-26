@@ -324,3 +324,29 @@ test('a log line reached from below stops under the column header, not behind it
     assert.equal(reserved, height, name)
   }
 })
+
+test('default form controls retain a visible outline and switch thumb in light mode', () => {
+  for (const component of ['input', 'textarea', 'select', 'toggle', 'switch']) {
+    const source = read('../components/ui/' + component + '.tsx')
+    assert.match(source, /border-aurora-control-outline/, component)
+  }
+  for (const surface of SURFACES) assert.ok(contrast(hex(light, '--aurora-control-outline'), hex(light, surface)) >= 3, surface)
+  const source = read('../components/ui/switch.tsx')
+  assert.match(source, /data-\[state=unchecked\]:bg-aurora-control-outline/)
+  assert.match(source, /data-\[state=checked\]:bg-primary-foreground/)
+  for (const theme of [dark, light]) {
+    assert.ok(contrast(hex(theme, '--aurora-control-outline'), hex(theme, '--aurora-control-surface')) >= 3)
+    assert.ok(contrast(hex(theme, '--primary-foreground'), hex(theme, '--aurora-accent-primary')) >= 3)
+  }
+})
+
+test('server inventory selected category has theme-relative readable fill', () => {
+  const source = read('../components/orbit/pages/gateway/server-detail-page.tsx')
+  const selected = source.match(/inventoryFilter === value\s*\? '([^']+)'/)?.[1] ?? ''
+  assert.match(selected, /bg-aurora-accent-primary\/14/)
+  assert.match(selected, /text-aurora-accent-strong/)
+  for (const theme of [dark, light]) for (const surface of SURFACES) {
+    const fill = over(hex(theme, '--aurora-accent-primary'), 0.14, hex(theme, surface))
+    assert.ok(contrast(hex(theme, '--aurora-accent-strong'), fill) >= 4.5, surface)
+  }
+})

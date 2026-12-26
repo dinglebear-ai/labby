@@ -278,3 +278,68 @@ test('a dropped connection is unknown too', async () => {
     assert.doesNotMatch(page.text(), /No servers configured|No clients in the last hour|\b0 (of|servers|agents|calls)/)
   }
 })
+
+test('client counts show their last-read status on both maps after a failed refresh', async () => {
+  const stale: Respond = (action, params) => action === 'gateway.clients.list' ? new Error('made-up clients refresh failed') : allUp(action, params)
+  const gateway = await mount(homeMap, allUp)
+  await gateway.refresh(stale)
+  assert.match(gateway.query('.orbit-map-unread')?.textContent ?? '', /Connected clients are from the last successful read/)
+  assert.match(gateway.query('[data-client] small')?.textContent ?? '', /last read/)
+  await gateway.refresh(allUp)
+  assert.doesNotMatch(gateway.text(), /last successful read|last read/i)
+  const fleet = await mount(devicesMap, allUp)
+  await fleet.refresh(stale)
+  assert.match(fleet.query('.orbit-map-unread')?.textContent ?? '', /Connected clients are from the last successful read/)
+  assert.match(fleet.query('.orbit-hero')?.textContent ?? '', /1 agent.*last read/)
+  await fleet.refresh(allUp)
+  assert.doesNotMatch(fleet.text(), /last successful read|last read/i)
+})
+
+test('the Clients page does not call old sessions live or unknown sessions disconnected', async () => {
+  const clientsPage = async () => { const { ClientsPage } = await import('./pages/gateway/clients-page.tsx'); return <ClientsPage /> }
+  const page = await mount(clientsPage, allUp)
+  assert.match(page.text(), /1 live/)
+  const down: Respond = (action, params) => action === 'gateway.clients.list' ? new Error('made-up clients refresh failed') : allUp(action, params)
+  await page.refresh(down)
+  assert.match(page.text(), /1 last read/)
+  assert.match(page.text(), /1 session at last read/)
+  assert.doesNotMatch(page.text(), /1 live/)
+  await page.refresh(allUp)
+  assert.match(page.text(), /1 live/)
+  const unknown = await mount(clientsPage, down)
+  assert.match(unknown.text(), /Client count unknown/)
+  assert.doesNotMatch(unknown.text(), /Not connected/)
+})
+
+test('a long skill-source list stays in a focusable scroll region', async () => {
+  for (const name of ['NodeFilter', 'HTMLInputElement'] as const) Object.defineProperty(globalThis, name, { configurable: true, value: window[name] })
+  const source = { name: 'made-up-catalog', url: 'https://example.invalid/skills.git', commit: 'made-up', interval_secs: 300, syncing: false,
+    skills: Array.from({ length: 70 }, (_, i) => ({ name: 'made-up-skill-'+i, uri: 'skill://labby/made-up-skill-'+i+'/SKILL.md', status: 'served' })) }
+  const page = await mount(async () => {
+    const { SkillSourcesPage } = await import('./pages/gateway/skill-sources-page.tsx')
+    return <SkillSourcesPage />
+  }, (action, params) => action === 'skill_sources.list' ? { sources: [source] } : allUp(action, params))
+  const row = page.query('[aria-label="made-up-catalog, Synced"]')
+  assert.ok(row)
+  await act(async () => { row.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  const body = document.querySelector<HTMLElement>('[role="region"][aria-label="Repository details"]')
+  assert.ok(body)
+  assert.equal(body.tabIndex, 0)
+  assert.match(body.className, /min-h-0/)
+  assert.match(body.className, /overflow-y-auto/)
+  assert.match(body.textContent ?? '', /made-up-skill-0.*made-up-skill-69/)
+})
+
+test('a connected-client inspector labels retained session numbers as last read', async () => {
+  const page = await mount(async () => {
+    const { ClientInspector } = await import('./map-inspector.tsx')
+    return <ClientInspector clientKey="name:Claude Code" onClose={() => {}} />
+  }, allUp)
+  assert.match(page.text(), /Connected/)
+  await page.refresh((action, params) => action === 'gateway.clients.list' ? new Error('made-up clients refresh failed') : allUp(action, params))
+  assert.match(page.text(), /1 session at last read/)
+  assert.match(page.text(), /Last read/)
+  assert.doesNotMatch(page.text(), /Connected/)
+  await page.refresh(allUp)
+  assert.doesNotMatch(page.text(), /at last read/)
+})
