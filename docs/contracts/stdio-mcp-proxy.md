@@ -250,7 +250,9 @@ after verifying ownership in `tailscale serve status --json`.
 
 `labby config proxy set` owns comment-preserving preference writes and secret-safe
 `.env` storage. On Unix the Labby home and secret file are mode `0700` and
-`0600`. `labby doctor proxy` with no route parameters runs local proxy
+`0600`. Its answer lists every changed setting and file mode under `changes`, with
+the value before and after; a secret reads `<redacted>`. `--dry-run` gives the
+same list and writes nothing. `labby doctor proxy` with no route parameters runs local proxy
 preflight. Supplying app/MCP URLs and a route retains the routed public
 reverse-proxy doctor contract.
 
