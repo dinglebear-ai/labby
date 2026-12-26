@@ -225,6 +225,40 @@ fn installer_command(
     command
 }
 
+/// The published release that `tag` installs on this host, without installing it.
+pub(crate) async fn published_release(tag: &str, channel: UpdateChannel) -> Result<String> {
+    validate_requested_release(tag, channel)?;
+    let asset = host_release_asset()?;
+    let releases = fetch_releases()
+        .await
+        .context("cannot read the published Labby releases")?;
+    find_requested_release(&releases, tag, channel, asset).map(ToOwned::to_owned)
+}
+
+fn find_requested_release<'a>(
+    releases: &'a [Release],
+    tag: &str,
+    channel: UpdateChannel,
+    asset: &str,
+) -> Result<&'a str> {
+    let channel_name = channel.as_str();
+    if tag == "latest" {
+        return select_release_for_asset(releases, None, channel, asset).with_context(|| {
+            format!("No {channel_name} release containing {asset} and its checksum")
+        });
+    }
+    let requested = releases.iter().find(|release| release.tag_name == tag);
+    let requested =
+        requested.with_context(|| format!("There is no published Labby release {tag}"))?;
+    select_release_for_asset(std::slice::from_ref(requested), None, channel, asset).with_context(
+        || {
+            format!(
+                "Release {tag} is not a {channel_name} release containing {asset} and its checksum"
+            )
+        },
+    )
+}
+
 /// Run the same pinned, sanitized and mutually-exclusive installer used by
 /// automatic updates for an operator-requested release.
 pub(crate) async fn install_requested_release(

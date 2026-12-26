@@ -25,7 +25,7 @@ pub struct UpdateArgs {
     /// Install directory for the host binary.
     #[arg(long)]
     pub install_dir: Option<PathBuf>,
-    /// Print what would happen without installing.
+    /// Look up the release and print what would be installed, without installing.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -34,6 +34,9 @@ pub struct UpdateArgs {
 struct UpdateOutcome {
     channel: crate::self_update::UpdateChannel,
     version: String,
+    /// The published release that a preview found for `version`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
     install_dir: PathBuf,
     binary: PathBuf,
     dry_run: bool,
@@ -64,9 +67,11 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
     let binary = install_dir.join("labby");
 
     if args.dry_run {
+        let release = crate::self_update::published_release(&args.version, channel).await?;
         let outcome = UpdateOutcome {
             channel,
             version: args.version,
+            release: Some(release),
             install_dir,
             binary,
             dry_run: true,
@@ -81,6 +86,7 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
     let outcome = UpdateOutcome {
         channel,
         version: args.version,
+        release: None,
         install_dir,
         binary,
         dry_run: false,
@@ -106,8 +112,11 @@ fn render_outcome(outcome: UpdateOutcome, format: OutputFormat) -> Result<()> {
         print(&serde_json::to_value(outcome)?, format)?;
         return Ok(());
     }
-    if outcome.dry_run {
-        println!("dry-run: validated the requested Labby installation update");
+    if let Some(release) = &outcome.release {
+        println!(
+            "dry-run: would install labby {release} as {}; its download is verified during the installation",
+            outcome.binary.display()
+        );
     } else {
         println!("updated labby: {}", outcome.binary.display());
     }

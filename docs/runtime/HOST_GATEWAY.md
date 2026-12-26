@@ -248,8 +248,10 @@ tailscale ip -4
 ## Update The Service
 
 `labby host update` installs a verified release into `~/.local/bin` (or
-`--install-dir`). It does not replace the `/usr/local/bin/labby` that the system
-service runs. Update the service in two steps on the gateway host:
+`--install-dir`). `--dry-run` looks the release up and names it with the path,
+and fails when it is not published for this host. The command does not replace
+the `/usr/local/bin/labby` that the system service runs. Update the service in
+two steps on the gateway host:
 
 ```bash
 labby host update
