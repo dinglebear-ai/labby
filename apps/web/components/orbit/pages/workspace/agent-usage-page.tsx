@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CircleAlert, RefreshCw, X } from 'lucide-react'
+import { RefreshCw, X } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
 import { OrbitBanner, OrbitButton, OrbitCard, OrbitMeter, OrbitPageHead, OrbitTable, type OrbitColumn } from '@/components/orbit/orbit-page'
@@ -11,9 +11,10 @@ import { readUsageReport, type TokenUse, type UsageDimension, type UsageGroup, t
 import { isAbortError } from '@/lib/api/service-action-client'
 import { useBrowserSession } from '@/lib/auth/session'
 import { getErrorMessage } from '@/lib/utils'
-import { bucketLabel, costText, dayBefore, fullCount, gaps, shortCount, TOKEN_KINDS, tokensOf, type TokenKind } from './agent-usage-numbers'
+import { costText, dayBefore, fullCount, gaps, shortCount, TOKEN_KINDS, tokensOf, type TokenKind } from './agent-usage-numbers'
+import { FailedRead } from './agent-activity-notes'
 import { AgentPlanUseCard } from './agent-plan-use-card'
-import { Choices, FRESH_MS, PERIODS, Tile } from './agent-usage-parts'
+import { Choices, FRESH_MS, PERIODS, ReportNumbers, Tile } from './agent-usage-parts'
 
 const AgentUsageChart = dynamic(() => import('./agent-usage-chart').then((module) => module.AgentUsageChart), {
   loading: () => <div className="h-[240px]" />,
@@ -193,13 +194,8 @@ export function AgentUsagePage({ views }: { views?: React.ReactNode }): React.Re
           ) : null}
         </div>
 
-        {error ? (
-          <div role="alert" className="orbit-banner">
-            <CircleAlert size={16} aria-hidden="true" className="shrink-0 text-aurora-error" />
-            <span className="orbit-banner-text"><b>{error}</b>{report ? <> <span className="orbit-muted">The numbers below are from before and may not match what you picked.</span></> : null}</span>
-            <span className="orbit-banner-action"><OrbitButton disabled={loading} onClick={() => void load()}>Try again</OrbitButton></span>
-          </div>
-        ) : null}
+        {error ? <FailedRead message={error} old={report !== undefined} loading={loading} onRetry={load}
+          staleMessage="The numbers below are from before and may not match what you picked." /> : null}
         {report && !report.recording.ok ? (
           <OrbitBanner title="Labby cannot save token use right now.">
             {report.recording.message ? `${report.recording.message} ` : null}
@@ -232,22 +228,8 @@ export function AgentUsagePage({ views }: { views?: React.ReactNode }): React.Re
                 {totals.turns === 0 ? (
                   <p className="orbit-muted m-0 py-10 text-center text-sm">{filters.length ? 'No turn in this period matches.' : 'No agent chat ran in this period.'}</p>
                 ) : asTable ? (
-                  <div className="max-h-[300px] overflow-auto">
-                    <table className="w-full text-right text-xs tabular-nums">
-                      <thead className="text-aurora-text-muted"><tr>
-                        <th scope="col" className="py-1.5 text-left font-medium">{report.bucket === 'day' ? 'Day' : 'Hour'}</th>
-                        {TOKEN_KINDS.map((kind) => <th key={kind.id} scope="col" className="font-medium">{kind.label}</th>)}
-                        <th scope="col" className="font-medium">Turns</th>
-                      </tr></thead>
-                      <tbody>{report.series.filter((bucket) => bucket.turns > 0).map((bucket) => (
-                        <tr key={bucket.start} className="border-t border-aurora-border-default">
-                          <th scope="row" className="py-1.5 text-left font-medium">{bucketLabel(bucket, report.bucket, true)}</th>
-                          {TOKEN_KINDS.map((kind) => <td key={kind.id}>{fullCount(tokensOf(bucket, kind.id))}</td>)}
-                          <td>{bucket.turns.toLocaleString()}</td>
-                        </tr>
-                      ))}</tbody>
-                    </table>
-                  </div>
+                  <ReportNumbers series={report.series} size={report.bucket} kinds={TOKEN_KINDS}
+                    value={(bucket, kind) => fullCount(tokensOf(bucket, kind))} lastLabel="Turns" lastValue={(bucket) => bucket.turns.toLocaleString()} />
                 ) : <AgentUsageChart series={report.series} size={report.bucket} shown={shown} />}
               </div>
             </OrbitCard>

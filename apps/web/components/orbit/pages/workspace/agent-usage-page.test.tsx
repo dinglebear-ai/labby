@@ -172,3 +172,29 @@ test('a gateway without agent chats says so', async () => {
     await page.unmount()
   }
 })
+
+test("the numbers table keeps unknown apart from zero and lists hidden chart series", async () => {
+  const start = "2026-12-24T00:00:00Z"
+  const series = [
+    { ...NOTHING, start: "2026-12-23T00:00:00Z" },
+    { ...NOTHING, start, turns: 1, turns_unknown: 1 },
+    { ...NOTHING, start: "2026-12-25T00:00:00Z", turns: 1, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
+  ]
+  const page = await open(() => Response.json(report("model", [], { series })))
+  try {
+    await page.click(page.button("Show numbers"))
+    const table = document.querySelector("table")
+    assert.ok(table)
+    assert.deepEqual([...table.querySelectorAll("thead th")].map((cell) => cell.textContent), ["Day", "New input", "Cached input", "Output", "Turns"])
+    const rows = [...table.querySelectorAll("tbody tr")]
+    assert.equal(rows.length, 2)
+    assert.deepEqual([...rows[0].querySelectorAll("td")].map((cell) => cell.textContent), ["unknown", "unknown", "unknown", "1"])
+    assert.deepEqual([...rows[1].querySelectorAll("td")].map((cell) => cell.textContent), ["0", "0", "0", "1"])
+    await page.click(page.button("Cached input"))
+    assert.equal(page.button("Cached input")?.getAttribute("aria-pressed"), "false")
+    assert.match(table.textContent ?? "", /Cached input/)
+    assert.equal(table.querySelectorAll("tbody tr").length, 2)
+  } finally {
+    await page.unmount()
+  }
+})
