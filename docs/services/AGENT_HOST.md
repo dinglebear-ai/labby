@@ -644,6 +644,8 @@ runs on Linux or macOS.
   What is typed is confirmed only to the client that typed it, and Labby
   neither logs nor keeps it. What the program prints, everybody subscribed
   sees. A client that reconnects and missed output gets a snapshot.
+- **Its keys.** Ctrl-C and Ctrl-Z reach programs also on Linux when Labby was started
+  to ignore those signals, as `nohup` or a script's `&` can do.
 - **When it ends.** When its shell exits, when a client sends
   `disposeTerminal`, when the chat that claims it is disposed, when nobody has
   watched it for a while (see [Files and limits](#files-and-limits)), and when
