@@ -1,7 +1,7 @@
 ---
 title: "Labby Aurora Design System"
 created: "2026-08-18"
-updated: "2026-09-20"
+updated: "2026-12-25"
 version: alpha
 name: Labby Aurora
 description: "Dark-first, operator-focused design system for Labby's Gateway Admin control plane and its thin native shells."
@@ -27,6 +27,7 @@ colors:
   hover-bg: "#17364B"
   border-default: "#1D3D4E"
   border-strong: "#24536C"
+  control-outline: "#73A5C1"
   text-primary: "#E6F4FB"
   text-muted: "#A9C6D8"
   success: "#7DD3C7"
@@ -41,14 +42,14 @@ colors:
   chart-3: "#C6A36B"
   chart-4: "#C78490"
   chart-5: "#1C7FAC"
-  light-primary: "#0288D1"
-  light-primary-strong: "#0277BD"
+  light-primary: "#026398"
+  light-primary-strong: "#015A8D"
   light-primary-deep: "#01579B"
-  light-secondary: "#B84372"
-  light-secondary-strong: "#A13A64"
+  light-secondary: "#9E3A62"
+  light-secondary-strong: "#99375F"
   light-secondary-deep: "#9C3560"
-  light-tertiary: "#A8540E"
-  light-tertiary-strong: "#934908"
+  light-tertiary: "#944A0C"
+  light-tertiary-strong: "#8C4608"
   light-page-bg: "#F0F6F8"
   light-nav-bg: "#E4EFF3"
   light-panel-medium: "#FFFFFF"
@@ -57,10 +58,11 @@ colors:
   light-hover-bg: "#DCEDF2"
   light-border-default: "#C5DAE2"
   light-border-strong: "#9FBFCC"
+  light-control-outline: "#3F5C68"
   light-text-primary: "#162126"
   light-text-muted: "#4A6872"
-  light-success: "#2D7D6E"
-  light-warning: "#8A6914"
+  light-success: "#256A5C"
+  light-warning: "#775A11"
   light-error: "#9C3545"
   light-marketplace: "#337A3D"
 typography:
@@ -323,11 +325,11 @@ The shell owns the global content measure and page padding. Product pages should
 
 The console shell is Orbit: floating chrome and a bottom dock over an animated backdrop, with every page in one glass sheet.
 
-- **Top chrome:** the brand mark (wordmark and realm badge) on the left, the command pill centred (440×46, `--radius-1`), and status, notifications, workspace and account on the right.
-- **Dock:** centred 24px above the bottom, `--radius-2`, 44px buttons. It holds the five spaces — Home, Gateway, Catalog, Workspace, Observe, bound to ⌘/Ctrl+1–5 — then Logs, Settings and Shortcuts. Only the active space shows its label.
-- **Sheet:** top 84px, bottom 96px, 24px from each side, `--radius-3`. Its header carries the space, the space's page pills, and the AppHeader breadcrumb and action slots; its body is the single scroll container and `main` landmark. While Phoenix is docked on the right, the sheet's right edge moves to `calc(min(420px, 36vw) + 24px)`.
-- **Home map:** on desktop, for admins, Home opens with the sheet closed over a live map. Gateway mode shows clients, the gateway core and servers; fleet mode (`?map=fleet`) shows devices (network origins), agents (client identities) and servers. A server's orbit radius encodes latency (150px at 30ms to 360px at 2s, 372px when offline) and its orb size encodes traffic. Selecting a node opens the floating inspector on the right.
-- **Mobile (≤900px):** the dock becomes a full-width bottom bar of icons, the sheet fills between the chrome and the dock, and no map is mounted.
+- **Top chrome:** the brand mark with the wordmark over the workspace switcher on the left, the command pill centred (up to 440px wide, 46px tall, `--radius-1`), and notifications and account on the right. The workspace and account menus work alike: Tab or the arrow keys, Home and End move between rows; Escape closes only the menu and returns focus to its button, and the page behind stays as it was. Moving focus elsewhere or going to another page also closes the menu. The shell's other keys, such as ⌘/Ctrl+, for Settings, keep working inside the account menu. A shell key that is held down acts once: a held Escape closes one thing and does not go on to leave the page. The chosen workspace belongs to the browser tab: it stays through reloads and session refreshes, other tabs keep their own, and signing out or signing in as someone else ends it. A new tab starts in the workspace the server gives, which is Personal for a normal sign-in. When the server no longer offers the chosen workspace, a notice names it, says which workspace the tab now shows, and has no time limit: it stays until it is closed, or until the workspace or the session's access changes again.
+- **Dock:** centred 24px above the bottom, `--radius-2`, 44px buttons. It holds the five spaces — Home, Gateway, Catalog, Workspace, Observe, bound to ⌘/Ctrl+1–5 — then Phoenix, Logs, Settings and Shortcuts. Only the active space shows its label. A space opens on the page last used in it, one server's page included.
+- **Sheet:** top 84px, bottom 96px, left `clamp(24px, 15vw, 240px)`, right 24px, `--radius-3`. Its header carries the space, the space's page pills, and the AppHeader breadcrumb and action slots; its body is the single scroll container and `main` landmark. Pills that do not fit scroll sideways in one line under a thin scrollbar: a side with more pills fades out, and the open page's pill is kept in view. While the sheet is open, the first Tab stop is a "Skip to content" link, hidden until focused, that moves focus past the chrome and the header to `main`. While Phoenix is docked on the left, the sheet starts at 484px; while an inspector is open, its right edge moves to 384px.
+- **Home map:** on desktop, for admins, Home opens with the sheet closed over a live map. It shows clients, the gateway core and servers; the fleet map behind Devices (`/devices`) shows devices (network origins), agents (client identities) and servers. A server's orbit radius encodes latency (150px at 30ms to 360px at 2s, 372px when offline) and its orb size encodes traffic. Selecting a node opens the floating inspector on the right; closing it, with Escape too, lets the node go. What a map has not read is shown as unknown (`—`), never as zero, and the "nothing here" text appears only for a list that was read and is empty. A source that could not be read is named in a notice with its reason and a Retry button; the notice sits in the top right corner, or in the empty state's place while nothing there would be covered.
+- **Mobile (≤900px):** the dock becomes a full-width bottom bar of icons, the sheet fills between the chrome and the dock, and no map is mounted. Its buttons keep 44px targets, and the bar scrolls sideways where they do not all fit. The search pill becomes a 44px button at 520px and below, and a long workspace name is cut before it reaches it.
 
 Glass (`.orbit-glass`) belongs to this shell chrome — dock, command pill, sheet and inspector. It is not a card treatment; content inside the sheet keeps the panel tokens.
 
@@ -365,6 +367,7 @@ Labby is desktop-first, not desktop-only.
 - Search-driven lists should use one full-width search field with embedded filter/sort actions on narrow screens.
 - Move secondary controls into attached sheets, popovers, or inline panels rather than clipping rows or compressing the main input.
 - Prefer operational readability over preserving desktop density pixel-for-pixel.
+- Keep every control reachable down to 320px, which is also 1280px at 400% zoom. The sheet clips sideways, so page actions and the controls beside a search field wrap onto more lines, aligned right, and a status badge drops below a long title. The workspace menu and the notifications panel narrow to the screen when their full width does not fit, and scroll when the screen is too short for them. The account menu scrolls the same way, and an open workspace or account menu lies above the dock, the logs drawer and Phoenix.
 
 ## Elevation & Depth
 
@@ -520,6 +523,8 @@ Operational data favors scanability:
 - a coherent density tier for text and padding together;
 - Aurora-styled scrollbars on every scrollable product surface.
 
+`OrbitTable` rows are one Tab stop each, plus the controls in the row. In a table whose rows link somewhere the stop is the link, which carries the row's name. Where a click selects, Enter opens the inspector and a second press of Enter opens the row (holding it does not), J/K and the up and down arrows move between rows, and the row carries `aria-selected`. A row is let go when its inspector closes, with Escape too, or when something else takes the inspector.
+
 ### Feedback
 
 Use the smallest feedback surface that matches the scope:
@@ -566,6 +571,8 @@ Login, re-authentication, and auth-error screens are part of the application, no
 ### Accessibility
 
 Every interactive element requires a visible focus treatment. Do not rely on color alone for selected, warning, destructive, or status meaning. Maintain WCAG AA contrast in both modes on the real panel/control combinations where a token is used.
+
+Every page has its own browser title: the page, its space, then Labby (`Servers - Gateway - Labby`), in the words the navigation uses. The server page and Docs are titled with the server or document their query selects once it has loaded (`<server> - Gateway - Labby`, `<document> - Docs - Labby`), and the sign-in and owner setup screens with their own heading. The admin layout sets it through `components/console/page-title.tsx`: a new page gets its title from its navigation entry, renders `<PageTitle name>` only to add a name, and exports no `metadata` title. A route outside the admin layout exports its own.
 
 ## Do's and Don'ts
 

@@ -5,6 +5,7 @@ use ahp_types::commands::CompletionItem;
 use serde_json::{Value, json};
 
 use super::turns::{field, text};
+use crate::SessionId;
 
 /// Most commands kept for a session.
 const MAX_COMMANDS: usize = 1_024;
@@ -22,7 +23,7 @@ pub(crate) const SUGGESTIONS_KEY: &str = "acpSuggestions";
 
 /// The named commands of an `available_commands_update`, which replace the
 /// session's list.
-pub(super) fn commands(update: &Value) -> Vec<Value> {
+pub(super) fn commands(session: &SessionId, update: &Value) -> Vec<Value> {
     let listed = field(update, "availableCommands").as_array();
     let named: Vec<Value> = listed
         .into_iter()
@@ -33,6 +34,7 @@ pub(super) fn commands(update: &Value) -> Vec<Value> {
     if named.len() > MAX_COMMANDS {
         tracing::warn!(
             surface = "agent_host",
+            %session,
             commands = named.len(),
             limit = MAX_COMMANDS,
             "the agent lists more commands than the host keeps"
@@ -43,7 +45,7 @@ pub(super) fn commands(update: &Value) -> Vec<Value> {
 
 /// The suggestions of a `prompt_suggestions_update`, likeliest first, which
 /// replace the session's list. An empty list withdraws them.
-pub(super) fn suggestions(update: &Value) -> Vec<Value> {
+pub(super) fn suggestions(session: &SessionId, update: &Value) -> Vec<Value> {
     let listed = field(update, "suggestions").as_array();
     let usable: Vec<Value> = listed
         .into_iter()
@@ -61,6 +63,7 @@ pub(super) fn suggestions(update: &Value) -> Vec<Value> {
     if left_out > 0 {
         tracing::warn!(
             surface = "agent_host",
+            %session,
             left_out,
             "prompt suggestions left out: empty, too long or too many"
         );

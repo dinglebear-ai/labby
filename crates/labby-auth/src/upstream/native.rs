@@ -44,6 +44,9 @@ fn protocol(message: &str) -> OauthError {
         message: message.into(),
     }
 }
+fn refused(asked: &str, status: StatusCode) -> OauthError {
+    protocol(&format!("asked to {asked}, the server answered {status}"))
+}
 fn safe_url(value: &str) -> Result<Url, OauthError> {
     let url = Url::parse(value).map_err(|_| invalid("invalid native OAuth URL"))?;
     let loopback = match url.host() {
@@ -144,7 +147,7 @@ impl NativeAuthorization {
             .map_err(|_| invalid("invalid native OAuth request"))?;
         let response = self.execute(request).await?;
         if response.status() != StatusCode::OK {
-            return Err(protocol("native OAuth start returned unexpected status"));
+            return Err(refused("start a sign-in", response.status()));
         }
         #[derive(Deserialize)]
         struct Start {
@@ -171,9 +174,10 @@ impl NativeAuthorization {
             .await
             .map_err(|_| OauthError::Egress {
                 kind: OAuthEgressKind::Timeout,
-                message: "native OAuth request timed out".into(),
+                message: "the server did not answer in time".into(),
             })?
-            .map_err(|_| protocol("native OAuth HTTP request failed"))
+            // The client leaves the address, and so the state in it, out.
+            .map_err(|error| protocol(&format!("the server could not be asked: {error}")))
     }
 }
 
@@ -216,7 +220,7 @@ impl NativeAuthorizationSession {
         let response = self.native.execute(request).await?;
         let status = response.status();
         if status != StatusCode::OK && status != StatusCode::ACCEPTED {
-            return Err(protocol("native OAuth poll returned unexpected status"));
+            return Err(refused("say whether the sign-in was approved", status));
         }
         #[derive(Deserialize)]
         struct Poll {
@@ -374,6 +378,10 @@ mod tests {
             let native = NativeAuthorization::discover(&origin, &m).unwrap().unwrap();
             let session = native.start(&format!("{origin}/authorize")).await.unwrap();
             let error = session.poll().await.unwrap_err();
+            assert_eq!(
+                error.to_string().contains("answered 400"),
+                path == "expired"
+            );
             assert!(!error.to_string().contains("private-poll-secret"));
         }
         let mut m = metadata(&origin);

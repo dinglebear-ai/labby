@@ -7,6 +7,7 @@ import { installTestDom } from '@/lib/testing/dom-install'
 installTestDom()
 Object.defineProperty(globalThis, 'HTMLInputElement', { configurable: true, value: window.HTMLInputElement })
 Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 const originalFetch = globalThis.fetch
 test.afterEach(() => {
@@ -153,6 +154,7 @@ test('a dropped wait keeps the sign-in and its code on the page', async () => {
   const waits: Array<() => Response> = [
     () => { throw new TypeError('Load failed') },
     () => new Response('<html>', { status: 504 }),
+    () => Response.json({ kind: 'device_unreachable', message: 'dev cannot be reached' }, { status: 500 }),
     () => Response.json({ status: 'done', account: codex }),
   ]
   const page = await open((call) => {
@@ -166,6 +168,7 @@ test('a dropped wait keeps the sign-in and its code on the page', async () => {
     await pass()
     assert.match(page.container.textContent ?? '', /WXYZ-98765/)
     assert.equal(page.container.querySelector('[role=alert]'), null)
+    await pass()
     await pass()
     assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
   } finally { await page.unmount() }
@@ -249,5 +252,40 @@ test('a gateway without agent sessions says so and offers no form', async () => 
   try {
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /does not run agent sessions/)
     assert.equal(document.querySelector('form'), null)
+  } finally { await page.unmount() }
+})
+
+test('the machine’s own login is added by name, without a token or a sign-in', async () => {
+  const machine = { ...codex, id: 'machine-1', label: 'this mac', machine_login: true }
+  let listed: unknown[] = []
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    listed = [machine]
+    return Response.json({ account: machine })
+  })
+  try {
+    await page.click('Use the machine’s login')
+    assert.equal(page.token(), null)
+    await page.type('agent-account-label', 'this mac')
+    await page.submit()
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.add')?.params, { provider: 'claude', label: 'this mac', machine_login: true })
+    assert.match(page.container.textContent ?? '', /the machine’s own login/)
+    assert.equal(page.button('Sign in to Codex this mac again'), undefined)
+    await page.click('Remove Codex this mac')
+    assert.match(document.body.textContent ?? '', /machine itself stays signed in/)
+  } finally { await page.unmount() }
+})
+
+
+test('existing borrowed records remain identified and their controls are not replaced by native login controls', async () => {
+  const borrowed = { ...claude, id: 'borrowed-test', label: 'borrowed', borrowed: { name: 'other machine', labby: 'other', withdrawn: false }, shared: true }
+  const page = await open(() => Response.json([borrowed]))
+  try {
+    assert.match(page.container.textContent ?? '', /borrowed from other machine/)
+    assert.ok(page.button('Check Claude borrowed'))
+    assert.equal(page.button('Sign in to Claude borrowed again'), undefined)
+    assert.equal(page.button('Remove Claude borrowed'), undefined)
+    assert.equal(page.button('Stop sharing Claude borrowed'), undefined)
+    assert.equal(page.calls.some((call) => /agent_host\.(?:pools|relay|devices)\.|agent_host\.accounts\.usage/.test(call.action)), false)
   } finally { await page.unmount() }
 })

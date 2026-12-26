@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/command'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
+import { isComposing } from '@/lib/composing'
 import { cn } from '@/lib/utils'
 import {
   AURORA_MUTED_LABEL,
@@ -76,6 +77,7 @@ export function CommandPaletteDemo() {
   }
 
   function handleListKeyDown(event: React.KeyboardEvent) {
+    if (isComposing(event)) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setActiveItemId((current) => getNextActiveItemId(current, state.items, 'next'))

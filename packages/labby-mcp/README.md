@@ -101,7 +101,8 @@ get the skills and the MCP registration in one step:
 apm install -g dinglebear-ai/labby
 ```
 
-That deploys `install-labby`, `using-labby`, `using-codemode`, and `using-snippets` into
+That deploys `install-labby`, `using-labby`, `using-codemode`, `using-snippets`,
+and `implement-in-microsandbox` into
 `~/.claude/skills` and `~/.agents/skills` and registers the `labby` stdio MCP
 server (`npx -y @dinglebear/labby mcp`) for Claude Code and Codex; `apm.yml` at
 the repository root is the manifest and `apm outdated -g` reports new
@@ -139,6 +140,11 @@ MCP clients that prefer npm launchers can run Labby through the Node wrapper:
 ```bash
 npx -y @dinglebear/labby mcp
 ```
+
+The launcher passes `TERM`, `INT`, `HUP`, and `QUIT` signals on to Labby, waits
+for it to shut down, and exits with the same status or signal. `npx` itself does
+not pass `TERM` on, so a process supervisor should start an installed `labby`
+command instead of `npx`.
 
 The npm launcher is a weaker trust path than the installer scripts. It
 downloads the release archive for the current platform and verifies only the
@@ -199,7 +205,8 @@ installer stops and retains the journal for diagnosis.
 All Unix installer entry points share a process-level transaction lock and
 flush journal boundaries before advancing them. Successful activation retains
 only the current artifact and the immediately previous artifact required for
-offline rollback.
+offline rollback. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
+its own temporary files and staging first; no other directory is touched.
 
 ### Automatic updates on macOS
 

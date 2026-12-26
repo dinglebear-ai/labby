@@ -89,6 +89,19 @@ test('the core reads calls per minute and the gateway p50', async () => {
   await view.unmount()
 })
 
+test('the home count uses the full measured window independently of visible server nodes', async () => {
+  const { view, rerender } = await mount(data({ totalCalls: 120 }))
+  try {
+    assert.equal(view.container.querySelector('.orbit-hero-num')?.textContent, '120')
+    assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '2 calls/min')
+    assert.match(view.container.querySelector('[data-server="gh"]')?.getAttribute('aria-label') ?? '', /41 calls/)
+    await rerender(data({ totalCalls: 0, servers: [] }))
+    assert.equal(view.container.querySelector('.orbit-hero-num')?.textContent, '0')
+    await rerender(data({ totalCalls: 120, reads: { servers: 'ready', calls: 'failed', clients: 'ready' } }))
+    assert.equal(view.container.querySelector('.orbit-hero-num')?.textContent, '—')
+  } finally { await view.unmount() }
+})
+
 test('attention notes stack on the map and link to their page', async () => {
   const { GatewayMap } = await import('./gateway-map.tsx')
   const { renderClient } = await import('@/lib/testing/dom-test-utils.tsx')
@@ -109,6 +122,21 @@ test('clicking a server opens the inspector and clicking again closes it', async
   assert.equal(github.getAttribute('aria-pressed'), 'true')
   await act(async () => { github.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
   assert.equal(shell()?.inspector, null)
+  await view.unmount()
+})
+
+test('a server let go with Escape opens again on the next click', async () => {
+  const { view, shell } = await mount(data())
+  const github = view.container.querySelector('[data-server="gh"]')
+  const click = () => act(async () => { github?.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  await click()
+  assert.equal(github?.getAttribute('aria-pressed'), 'true')
+  // The shell closes the inspector on Escape without asking the map.
+  await act(async () => { shell()?.setInspector(null) })
+  assert.equal(github?.getAttribute('aria-pressed'), 'false')
+  await click()
+  assert.equal(github?.getAttribute('aria-pressed'), 'true')
+  assert.ok(shell()?.inspector)
   await view.unmount()
 })
 

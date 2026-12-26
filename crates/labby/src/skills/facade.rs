@@ -667,10 +667,9 @@ impl NativeCatalogSnapshot {
             .transpose()?
             .unwrap_or(0);
         if offset >= self.entry_count || !offset.is_multiple_of(NATIVE_SKILLS_LIST_PAGE_SIZE) {
-            return Err(ToolError::InvalidParam {
-                param: "cursor".into(),
-                message: "skills/list cursor is outside the current catalog".into(),
-            });
+            return Err(invalid_cursor(
+                "skills/list cursor is outside the current catalog",
+            ));
         }
         let mut page = self.listing.clone();
         page.skills = Self::unpack(&self.packed_pages[offset / NATIVE_SKILLS_LIST_PAGE_SIZE])?;
@@ -922,10 +921,9 @@ fn paginate_visible_skills_with_digest(
         Some(cursor) => decode_list_cursor(context, digest, cursor)?,
     };
     if offset > listing.skills.len() {
-        return Err(ToolError::InvalidParam {
-            message: "skills/list cursor is outside the current catalog".to_owned(),
-            param: "cursor".to_owned(),
-        });
+        return Err(invalid_cursor(
+            "skills/list cursor is outside the current catalog",
+        ));
     }
     let end = offset
         .saturating_add(NATIVE_SKILLS_LIST_PAGE_SIZE)
@@ -977,10 +975,15 @@ fn decode_list_cursor(
             }
         }
     }
-    Err(ToolError::InvalidParam {
-        message: "skills/list cursor is invalid or stale".to_owned(),
-        param: "cursor".to_owned(),
-    })
+    Err(invalid_cursor("skills/list cursor is invalid or stale"))
+}
+
+/// Match the error classification used by the other MCP list methods.
+fn invalid_cursor(message: &str) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "invalid_cursor".to_owned(),
+        message: message.to_owned(),
+    }
 }
 
 pub(crate) async fn get_visible_skill(
@@ -1104,7 +1107,7 @@ async fn resolve_visible_skill_unrecorded(
     // is not compiled in. Keep standalone Skills builds aligned with gateway
     // builds instead of treating malformed identifiers as missing resources.
     let parsed = parse_skill_uri(uri).map_err(|error| ToolError::InvalidParam {
-        message: error.to_string(),
+        message: error.user_message().to_string(),
         param: "uri".to_string(),
     })?;
 
@@ -1292,7 +1295,7 @@ async fn read_visible_skill_file_unrecorded(
         // proxied file must depend only on its owning upstream, never on the
         // health or latency of unrelated upstreams in the gateway.
         let parsed = parse_skill_uri(uri).map_err(|error| ToolError::InvalidParam {
-            message: error.to_string(),
+            message: error.user_message().to_string(),
             param: "uri".to_string(),
         })?;
         let origin = parsed.origin().to_string();
@@ -1367,7 +1370,7 @@ async fn read_visible_skill_file_unrecorded(
         if owners.is_empty() {
             let upstream_skill_uri = labby_runtime::skills::parse_skill_resource_uri(&upstream_uri)
                 .map_err(|error| ToolError::InvalidParam {
-                    message: error.to_string(),
+                    message: error.user_message().to_string(),
                     param: "uri".to_string(),
                 })?;
             if upstream_skill_uri.skill_md_parts().is_some() {
@@ -1738,6 +1741,18 @@ mod tests {
     use labby_runtime::skills::wire::SkillResource;
 
     #[test]
+    fn invalid_cursor_keeps_the_list_error_kind_and_message() {
+        for message in [
+            "skills/list cursor is invalid or stale",
+            "skills/list cursor is outside the current catalog",
+        ] {
+            let error = invalid_cursor(message);
+            assert_eq!(error.kind(), "invalid_cursor");
+            assert_eq!(error.user_message(), message);
+        }
+    }
+
+    #[test]
     fn emitted_provider_errors_have_registered_origins() {
         use SkillProviderError as E;
         use labby_runtime::agent_error::{AgentErrorOrigin, origin_for_kind};
@@ -2071,9 +2086,10 @@ mod tests {
             std::collections::HashMap::new(),
         )
         .await;
-        assert!(
-            matches!(list_visible_skills_page(&context, Some(&cursor)).await, Err(ToolError::InvalidParam { param, .. }) if param == "cursor")
-        );
+        let stale = list_visible_skills_page(&context, Some(&cursor))
+            .await
+            .unwrap_err();
+        assert_eq!(stale.kind(), "invalid_cursor");
         assert_eq!(context.generation_id(), generation.id);
     }
 
@@ -2109,10 +2125,8 @@ mod tests {
 
         let mut changed = listing;
         changed.skills.insert(0, entry(999));
-        assert!(matches!(
-            paginate_visible_skills(&context, changed, Some(&cursor)),
-            Err(ToolError::InvalidParam { param, .. }) if param == "cursor"
-        ));
+        let stale = paginate_visible_skills(&context, changed, Some(&cursor)).unwrap_err();
+        assert_eq!(stale.kind(), "invalid_cursor");
     }
 
     #[test]
@@ -2159,6 +2173,25 @@ mod tests {
             .await
             .expect_err("malformed identifiers are not reported as absence");
         assert!(matches!(invalid, ToolError::InvalidParam { .. }));
+        assert_eq!(
+            invalid.user_message(),
+            "invalid skill URI `not a skill uri`: expected a `<scheme>://` prefix"
+        );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn reading_an_invalid_uri_reports_one_readable_sentence() {
+        let context = SkillRegistryContext::first_party_only();
+        let Err(invalid) = read_visible_skill_file(&context, "other://labby/x/SKILL.md").await
+        else {
+            panic!("a URI of another scheme names no visible skill file");
+        };
+        assert!(matches!(invalid, ToolError::InvalidParam { .. }));
+        assert_eq!(
+            invalid.user_message(),
+            "invalid skill URI `other://labby/x/SKILL.md`: expected the `skill://` scheme"
+        );
     }
 
     #[cfg(feature = "gateway")]

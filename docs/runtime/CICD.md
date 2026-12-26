@@ -105,10 +105,18 @@ shard to pass.
 Independent policy, repository-contract, protected-docs and unconditional
 verification workflows also run.
 That classifier maps the changed file list into stable routing categories:
-`all`, `docs`, `docs_check`, `workflow`, `rust_compile`, `rust_test`, `web`,
-`browser_extension`, `npm`, `security`,
-`javascript_advisories`, `release`, `unraid`, and `verification`. Scheduled and manual runs enable every category so periodic/manual
-validation stays broad.
+`all`, `docs`, `docs_check`, `native_plugins`, `workflow`, `rust_compile`,
+`rust_test`, `web`, `browser_extension`, `npm`, `security`,
+`javascript_advisories`, `release`, `unraid`, `verification`, `rust_api`,
+`rust_features`, `codemode`, `mcp_conformance`, `lifecycle_conformance`,
+`installer`, and `extended`. Scheduled and manual runs enable every category so
+periodic/manual validation stays broad. So does a run whose changed-file list
+cannot be read or is empty.
+
+The list holds every path the change adds, edits, or removes, spelled exactly as
+Git stores it. A moved file counts under both its old and its new path, so moving
+a file out of a routed tree runs that tree's jobs just as deleting it does. Names
+with non-ASCII or special characters route like any other name.
 
 The independent `tools/verification/` Cargo workspace has its own build, lint, test,
 and dependency-audit job. Changes under that tree enable `verification` without
@@ -150,9 +158,10 @@ missing components, still fail. The job runs the adapter regression suite
 before validation, and the `Repository Contract` aggregate still requires the
 contract job to succeed.
 
-That window: `ci.yml` always comes from the merge ref, so a pull request that
-adds a routing key gates on a key the trusted classifier cannot emit, and every
-already-open pull request against an older base hits it too.
+Pinning the classifier to the base commit leaves a window: `ci.yml` always comes
+from the merge ref, so a pull request that adds a routing key gates on a key the
+trusted classifier cannot emit, and every already-open pull request against an
+older base hits it too.
 
 That window must fail **open**. An unknown output evaluates to the empty
 string, and `'' == 'true'` is false — so without reconciliation the gated job
@@ -599,17 +608,26 @@ the installed binary.
 
 ### Stable release qualification
 
-1. Release Please prepares the version/changelog PR after green main CI. If
+1. Release Please prepares the version/changelog PR after green CI for a push to
+   main. Scheduled, manual, and pull request CI runs do not start it. If
    another trigger sees an open release PR built from the same main commit, it
    preserves that branch and its running checks instead of rewriting identical
    commits. Manual dispatch can still force a refresh.
 2. Merging that PR creates the stable `vX.Y.Z` tag plus a draft GitHub release.
 3. The immutable tag triggers candidate work; no maintainer manually publishes
-   the draft. Preflight requires canonical stable or dev SemVer, verified source ancestry, and
-   exact Cargo/npm/MCP/release-manifest version lockstep. It also checks the
+   the draft. Preflight requires canonical stable or dev SemVer, verified source
+   ancestry, a successful latest main push CI run for the exact tagged commit
+   (for a dev tag, its main parent), and exact Cargo/npm/MCP/release-manifest
+   version lockstep. It also checks the
    required MCP publisher credential, asserts OIDC publication readiness, and
    resolves the published x86_64/macOS N-1 baselines and the ARM64 published
    or source-bootstrap baseline before starting frontend or native builds.
+   The green run that starts the tagging can belong to a later main commit, so
+   the tagged commit's own CI may have failed, or a newer merge may have
+   cancelled it. Rerun that CI run while no newer main run is in progress (they
+   share one concurrency group, so a rerun cancels the newer one), then rerun
+   the failed release. If the tagged commit cannot pass, its release stays a
+   draft: fix main and merge the next release PR.
 4. Each platform archive is built, smoke-tested, and attested in its build job.
    The N-1 matrix verifies that exact archive attestation before extraction,
    checks the archive sidecar, and records an archive-to-extracted-binary digest

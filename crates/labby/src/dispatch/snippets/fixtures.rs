@@ -360,7 +360,7 @@ fn build_draft(
                     times: 1,
                 });
             }
-            Err(error) => failures.push(format!("{tool}: {error}")),
+            Err(error) => failures.push(format!("{tool}: {}", error.user_message())),
         }
     }
     fixture.budgets.tool_calls = fixture.calls.len();

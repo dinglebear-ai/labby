@@ -465,7 +465,7 @@ test('user snippets can be removed after confirmation; built-ins offer no Remove
     'built-in snippets must not offer a Remove button',
   )
 
-  const betaRow = Array.from(view.container.querySelectorAll('[role="button"]')).find((row) =>
+  const betaRow = Array.from(view.container.querySelectorAll('.orbit-tr button[aria-pressed]')).find((row) =>
     row.textContent?.includes('beta-sweep'),
   )
   assert.ok(betaRow, 'expected a beta-sweep row to select it')
@@ -834,7 +834,7 @@ test('guided edit waits for the newly selected workflow body', async () => {
   }) as typeof fetch)
   try {
     await waitFor(() => assert.ok(buttonNamed('Edit workflow')))
-    const row = Array.from(view.container.querySelectorAll('[role="button"]')).find(row => row.textContent?.includes('beta'))!
+    const row = Array.from(view.container.querySelectorAll('.orbit-tr button[aria-pressed]')).find(row => row.textContent?.includes('beta'))!
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })))
     const edit = Array.from(document.body.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Edit workflow')
     assert.ok(!edit || edit.disabled, 'old workflow must not remain editable under beta selection')
@@ -871,6 +871,100 @@ test('start from code saves a zero-tool custom snippet without guided generation
     await waitFor(() => assert.ok(saved))
     assert.equal(saved?.body, 'async () => ({ ok: true, custom: 42 })')
     assert.equal(saved?.name, 'custom-workflow')
+  } finally { await view.unmount() }
+})
+
+test('every field in the snippet builder has an accessible name', async () => {
+  const view = await remediationPage((async (_input, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    return jsonResponse(action === 'snippets.list' ? { snippets: [] } : { receipts: [] })
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click() })
+  const fieldNames = () => Array.from(document.body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[role="dialog"] input, [role="dialog"] textarea'))
+    .map((field) => [field.id, field.getAttribute('aria-label') ?? document.body.querySelector(`label[for="${field.id}"]`)?.textContent])
+  try {
+    await waitFor(() => assert.ok(buttonNamed('New snippet')))
+    await click('New snippet')
+    const custom = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!
+    await act(async () => custom.click())
+    await click('Use this pattern')
+    assert.deepEqual(fieldNames(), [['snippet-name', 'Workflow name'], ['snippet-description', 'What should it accomplish?'], ['snippet-inputs', 'Example inputs']])
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'named-fields'))
+    await click('Review code')
+    assert.deepEqual(fieldNames(), [['snippet-body', 'Snippet source']])
+    await click('Guided view')
+    assert.deepEqual(fieldNames(), [])
+    await click('Edit code')
+    assert.deepEqual(fieldNames(), [['snippet-body', 'Snippet source']])
+  } finally { await view.unmount() }
+})
+
+test('starting from code ignores parameter JSON left broken in the guided steps', async () => {
+  const view = await remediationPage((async (url, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (String(url).includes('/tools/search')) return jsonResponse({ results: [{ path: 'host.read', id: 'host::read', kind: 'tool', namespace: 'host', name: 'read', description: 'Read', signature: '()', tags: [], score: 1 }], total: 1, truncated: false })
+    if (String(url).includes('/tools/describe')) return jsonResponse({ path: 'host.read', id: 'host::read', namespace: 'host', name: 'read', description: 'Read', helper: 'host.read', signature: '()', tags: [], input_schema: { type: 'object', oneOf: [] } })
+    return jsonResponse(action === 'snippets.list' ? { snippets: [] } : { receipts: [] })
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click() })
+  const clickText = async (text: string) => act(async () => { Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes(text))!.click() })
+  try {
+    await waitFor(() => assert.ok(buttonNamed('New snippet')))
+    await click('New snippet')
+    await click('Use this pattern')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'from-code'))
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#workflow-tool-search')!, 'host::read'))
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Add host::read/))
+    await clickText('Add host::read')
+    await waitFor(() => assert.ok(document.body.querySelector('#tool-mapping-0')))
+    await act(async () => reactChange(document.body.querySelector<HTMLTextAreaElement>('#tool-mapping-0')!, '{'))
+    await click('Build draft')
+    assert.match(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /step-1: repair parameter JSON before building/)
+    await click('Back')
+    await clickText('Start from code')
+    await click('Use this pattern')
+    await click('Review code')
+    assert.ok(document.body.querySelector('#snippet-body'), 'the source editor opens')
+    assert.doesNotMatch(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /repair parameter JSON/)
+  } finally { await view.unmount() }
+})
+
+test('the snippet dialogs expose the current step, real labels and their errors', async () => {
+  const snippet = { name: 'mine', description: 'Mine', tags: [], inputs: {}, source: 'user', path: '/mine.md', shadowed: false }
+  const view = await remediationPage((async (_input, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse({ ...snippet, body: 'async () => 1', content_digest: 'digest' })
+    return jsonResponse({ receipts: [] })
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click() })
+  const currentStep = () => Array.from(document.body.querySelectorAll('ol[aria-label="Builder progress"] > li[aria-current="step"]')).map((step) => step.textContent)
+  const danglingLabels = () => Array.from(document.body.querySelectorAll<HTMLLabelElement>('[role="dialog"] label[for]')).filter((label) => !document.getElementById(label.htmlFor)).map((label) => label.textContent)
+  const alerts = () => Array.from(document.body.querySelectorAll('[role="dialog"] [role="alert"]')).map((alert) => alert.textContent)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    await click('New snippet')
+    assert.deepEqual(currentStep(), ['1Choose a pattern'])
+    await act(async () => { Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!.click() })
+    await click('Use this pattern')
+    assert.deepEqual(currentStep(), ['2Name and tools'])
+    assert.deepEqual(danglingLabels(), [])
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
+    await click('Review code')
+    assert.deepEqual(alerts(), ['Workflow name must contain lowercase letters, digits, underscores, or hyphens and start with a letter or digit.'])
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'a-name'))
+    await click('Review code')
+    assert.deepEqual(currentStep(), ['3Review and run'])
+    assert.deepEqual(alerts(), [])
+    await click('Back')
+    await click('Back')
+    await click('Cancel')
+
+    await click('Edit')
+    assert.deepEqual(danglingLabels(), [])
+    await act(async () => reactChange(document.body.querySelector<HTMLTextAreaElement>('#snippet-edit-body')!, ' '))
+    await click('Validate and save')
+    assert.deepEqual(alerts(), ['Snippet body is required.'])
   } finally { await view.unmount() }
 })
 
@@ -969,4 +1063,721 @@ test('snippet run stats summarize the latest receipt per snippet', async () => {
   assert.deepEqual(stats.get('alpha'), { runs: 2, calls: 4, lastRunMs: 30, status: 'failed' })
   assert.deepEqual(stats.get('beta'), { runs: 1, calls: 1, lastRunMs: 20, status: 'ok' })
   assert.equal(stats.get('gamma'), undefined)
+  // `started` means completion was not recorded, so it is neither a success nor a failure.
+  assert.equal(snippetRunStats([receipt('alpha', 40, 'started', 0), receipt('alpha', 30, 'succeeded', 1)]).get('alpha')?.status, 'unfinished')
+})
+
+/** A history endpoint with the server's contract: `limit` 1-50, newest first, an opaque cursor. */
+function historyServer(receipts: Array<Record<string, unknown>>, overrides: Record<string, unknown> = {}) {
+  const requests: Array<Record<string, unknown>> = []
+  const fetcher = (async (_input, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: ['hello-snip', 'broken-snip', 'old-snip'].map((name) => ({ name, description: name, source: 'user', path: `/${name}.md`, shadowed: false, tags: [], inputs: {} })) })
+    if (action === 'snippets.history' && !params.name) {
+      requests.push(params)
+      const limit = params.limit ?? 20
+      if (limit < 1 || limit > 50) return new Response(JSON.stringify({ kind: 'invalid_param', message: 'limit must be between 1 and 50' }), { status: 422, headers: { 'content-type': 'application/json' } })
+      const from = Number(params.cursor ?? 0)
+      const next = from + limit
+      return jsonResponse({ receipts: receipts.slice(from, next), next_cursor: next < receipts.length ? String(next) : null, receipt_status: 'persisted', ...overrides })
+    }
+    return jsonResponse({ name: 'hello-snip', body: 'async () => ({ok:true})', receipts: [] })
+  }) as typeof fetch
+  return { fetcher, requests }
+}
+
+const receiptOf = (snippet_name: string, at: number, failed = false) => ({
+  execution_id: `run-${snippet_name}-${at}`, snippet_name, status: failed ? 'failed' : 'succeeded', error_kind: failed ? 'runtime_error' : null,
+  tool_calls: 2, created_at_ms: at, elapsed_ms: 62, artifacts: [], surface: 'api',
+})
+
+const snippetRow = (name: string) => [...document.body.querySelectorAll<HTMLElement>('.orbit-tr')].find((row) => row.textContent?.includes(name))!
+const snippetToggle = (name: string) => snippetRow(name).querySelector<HTMLButtonElement>('button[aria-pressed]')!
+const filterChip = (label: string) => [...document.body.querySelectorAll<HTMLElement>('[aria-label="Filter"] button')].find((button) => button.textContent?.startsWith(label))!
+
+test('the run columns come from recent receipts read in pages the server allows', async () => {
+  const now = Date.now()
+  const receipts = [receiptOf('broken-snip', now, true), ...Array.from({ length: 119 }, (_, index) => receiptOf('hello-snip', now - 1_000 - index))]
+  const server = historyServer(receipts)
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /119.*OK/))
+    assert.match(snippetRow('broken-snip').textContent ?? '', /Failed/)
+    assert.match(snippetRow('old-snip').textContent ?? '', /Not run/)
+    assert.equal(filterChip('OK').textContent, 'OK1')
+    assert.equal(filterChip('Failed').textContent, 'Failed1')
+    assert.ok(server.requests.every((request) => Number(request.limit) <= 50))
+    assert.equal(server.requests.length, 3)
+  } finally { await view.unmount() }
+})
+
+test('the run columns read a bounded number of receipts', async () => {
+  const server = historyServer(Array.from({ length: 900 }, (_, index) => receiptOf('hello-snip', 10_000 - index)))
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /200.*OK/))
+    assert.equal(server.requests.length, 4)
+  } finally { await view.unmount() }
+})
+
+test('unreadable run history is reported instead of shown as never run', async () => {
+  const server = historyServer([])
+  const fetcher = server.fetcher
+  let failing = true
+  const view = await remediationPage((async (input, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (failing && action === 'snippets.history' && !params.name) return new Response(JSON.stringify({ kind: 'internal_error', message: 'journal is locked' }), { status: 500, headers: { 'content-type': 'application/json' } })
+    return fetcher(input, init)
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Run history could not be read.*journal is locked/))
+    assert.doesNotMatch(snippetRow('hello-snip').textContent ?? '', /Not run/)
+    assert.equal(filterChip('OK').textContent, 'OK')
+    await act(async () => filterChip('Failed').click())
+    assert.match(document.body.textContent ?? '', /Run history could not be read, so snippets cannot be filtered by status/)
+    await act(async () => filterChip('All').click())
+    failing = false
+    await act(async () => buttonNamed('Retry').click())
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /Not run/))
+    assert.doesNotMatch(document.body.textContent ?? '', /could not be read/)
+  } finally { await view.unmount() }
+})
+
+test('disabled receipts leave the run status unknown', async () => {
+  const view = await remediationPage(historyServer([], { receipt_status: 'disabled' }).fetcher)
+  try {
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Run receipts are disabled on this gateway/))
+    assert.doesNotMatch(snippetRow('hello-snip').textContent ?? '', /Not run/)
+  } finally { await view.unmount() }
+})
+
+test('a run without a recorded completion is not counted as failed', async () => {
+  const now = Date.now()
+  const server = historyServer([{ ...receiptOf('hello-snip', now), status: 'started', tool_calls: 0 }, receiptOf('hello-snip', now - 1_000)])
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /—2just nowUnfinished/))
+    assert.equal(filterChip('OK').textContent, 'OK0')
+    assert.equal(filterChip('Failed').textContent, 'Failed0')
+  } finally { await view.unmount() }
+})
+
+test('a finished run refreshes the run columns', async () => {
+  const receipts: Array<Record<string, unknown>> = []
+  const server = historyServer(receipts)
+  const view = await remediationPage(server.fetcher)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /Not run/))
+    receipts.push(receiptOf('hello-snip', Date.now(), true))
+    await act(async () => buttonNamed('Test live').click())
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /21just nowFailed/))
+  } finally { await view.unmount() }
+})
+
+test('run columns of the previous authority are dropped when the browser authority changes', async () => {
+  const { __setBrowserSessionStateForTests, loadBrowserSession } = await import('@/lib/auth/session-store')
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'first' }, expiresAt: 9999, csrfToken: 'csrf' })
+  const server = historyServer([receiptOf('hello-snip', Date.now())])
+  let answer: (() => void) | undefined
+  let hold = false
+  const view = await remediationPage((async (input, init) => {
+    if (String(input) === '/auth/session') return jsonResponse({ authenticated: false })
+    const { action, params } = JSON.parse(String(init?.body))
+    if (hold && action === 'snippets.history' && !params.name) {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return jsonResponse({ receipts: [], next_cursor: null, receipt_status: 'persisted' })
+    }
+    return server.fetcher(input, init)
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /21just nowOK/))
+    hold = true
+    await act(async () => { await loadBrowserSession() })
+    assert.match(snippetRow('hello-snip').textContent ?? '', /————$/)
+    assert.equal(filterChip('OK').textContent, 'OK')
+    await waitFor(() => assert.ok(answer))
+    await act(async () => answer!())
+    await waitFor(() => assert.match(snippetRow('hello-snip').textContent ?? '', /Not run/))
+  } finally {
+    await view.unmount()
+    __setBrowserSessionStateForTests({ status: 'loading' })
+  }
+})
+
+test('a changed snippet draft asks before it is discarded, in the builder and in the editor', async () => {
+  const snippet = { name: 'mine', description: 'Mine', tags: [], inputs: {}, source: 'user', path: '/snippets/mine.md', shadowed: false }
+  const body = '---\nname: mine\n---\n\nasync () => ({ ok: true })'
+  const { unmount } = await remediationPage((async (_input, init) => {
+    const { action } = JSON.parse(String(init?.body ?? '{}')) as { action?: string }
+    if (action === 'snippets.list') return Response.json({ snippets: [snippet] })
+    if (action === 'snippets.get') return Response.json({ ...snippet, body, content_digest: 'sha256:1' })
+    return Response.json([])
+  }) as typeof fetch)
+  const click = async (name: string) => act(async () => { buttonNamed(name).click(); await new Promise((resolve) => setTimeout(resolve, 10)) })
+  const dialogs = () => document.querySelectorAll('[role="dialog"]').length
+  const confirmation = () => document.querySelector('[role="alertdialog"]')
+  const field = <T extends HTMLInputElement | HTMLTextAreaElement>(id: string) => document.querySelector<T>(`#${id}`)!
+  const escape = async () => act(async () => {
+    (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  try {
+    await waitFor(() => assert.match(document.body.textContent ?? '', /mine/))
+    await click('New snippet')
+    await escape()
+    assert.equal(dialogs(), 0, 'an untouched builder closes at once')
+
+    await click('New snippet')
+    await click('Use this pattern')
+    await act(async () => { reactChange(field<HTMLInputElement>('snippet-name'), 'draft-one') })
+    await escape()
+    assert.ok(confirmation())
+    await click('Keep editing')
+    assert.equal(field<HTMLInputElement>('snippet-name').value, 'draft-one')
+    await click('Back')
+    await click('Cancel')
+    assert.ok(confirmation())
+    await click('Discard changes')
+    assert.equal(dialogs(), 0)
+    await click('New snippet')
+    await click('Use this pattern')
+    assert.equal(field<HTMLInputElement>('snippet-name').value, '', 'a discarded draft does not come back')
+    await escape()
+    assert.equal(dialogs(), 0)
+
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    await click('Edit')
+    await click('Cancel')
+    assert.equal(dialogs(), 0)
+    await click('Edit')
+    await act(async () => { reactChange(field<HTMLTextAreaElement>('snippet-edit-body'), 'async () => 1') })
+    await escape()
+    assert.ok(confirmation())
+    await click('Discard changes')
+    assert.equal(dialogs(), 0)
+  } finally { await unmount() }
+})
+
+const draftSnippet = async () => {
+  const { generateWorkflowCode } = await import('./workflow-model')
+  const steps = [{ id: 'read', tool: 'host::read', mapping: {}, dependsOn: [] }]
+  return {
+    name: 'flow', description: 'Flow', tags: [], inputs: {}, source: 'user', path: '/flow.md', shadowed: false, content_digest: 'flow',
+    body: `---\nname: flow\ndescription: Flow\n---\n\n\`\`\`js\n${generateWorkflowCode({ version: 1, steps })}\n\`\`\``,
+  }
+}
+const pressEscape = async () => act(async () => {
+  (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+})
+const press = async (name: string) => act(async () => { buttonNamed(name).click(); await new Promise((resolve) => setTimeout(resolve, 10)) })
+const draftDialogs = () => document.querySelectorAll('[role="dialog"]').length
+const discardQuestion = () => document.querySelector('[role="alertdialog"]')
+
+test('unfinished text in a workflow step asks before it is discarded, and an opened workflow does not', async () => {
+  const snippet = await draftSnippet()
+  const view = await remediationPage((async (url, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (String(url).includes('/tools/describe')) return jsonResponse({ path: 'host.read', id: 'host::read', namespace: 'host', name: 'read', description: 'Read', helper: 'host.read', signature: '()', tags: [], input_schema: { type: 'object', oneOf: [] } })
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    return jsonResponse({ receipts: [] })
+  }) as typeof fetch)
+  const field = (id: string) => document.body.querySelector<HTMLInputElement>(`#${id}`)!
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await waitFor(() => assert.ok(field('tool-mapping-0')))
+    await pressEscape()
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(draftDialogs(), 0, 'loading the tool schema is not a change')
+
+    for (const [id, value] of [['tool-mapping-0', '{'], ['step-name-0', 'renamed'], ['dependencies-read', 'other']] as const) {
+      await press('Edit workflow')
+      await waitFor(() => assert.ok(field('tool-mapping-0')))
+      await act(async () => reactChange(field(id), value))
+      await pressEscape()
+      assert.ok(discardQuestion(), id)
+      await press('Keep editing')
+      assert.equal(field(id).value, value)
+      await pressEscape()
+      await press('Discard changes')
+      assert.equal(draftDialogs(), 0)
+      await press('New snippet')
+      await pressEscape()
+      assert.equal(draftDialogs(), 0, 'the discarded text does not count in the next draft')
+    }
+  } finally { await view.unmount() }
+})
+
+for (const kind of ['new', 'edited'] as const) test(`the save of a ${kind} snippet is waited for and takes no more typing`, async () => {
+  const snippet = await draftSnippet()
+  let finish: () => void = () => {}
+  const commit = new Promise<void>((resolve) => { finish = resolve })
+  let writes = 0
+  const view = await remediationPage((async (_url, init) => {
+    const { action } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    if (action === 'snippets.create') { writes += 1; await commit; return jsonResponse(snippet) }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    if (kind === 'new') {
+      await press('New snippet')
+      const custom = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!
+      await act(async () => custom.click())
+      await press('Use this pattern')
+      await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'flow'))
+      await press('Review code')
+      await press('Validate and save')
+    } else {
+      await press('Edit')
+      await act(async () => reactChange(document.body.querySelector<HTMLTextAreaElement>('#snippet-edit-body')!, 'async () => 1'))
+      await press('Validate and save')
+    }
+    await waitFor(() => assert.equal(writes, 1))
+    await pressEscape()
+    assert.equal(draftDialogs(), 1)
+    assert.equal(discardQuestion() === null, true)
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    assert.equal([...dialog.querySelectorAll('button')].some((button) => button.textContent === 'Close'), false)
+    assert.deepEqual([...dialog.querySelectorAll<HTMLInputElement>('input, textarea')].map((control) => control.disabled).filter((disabled) => !disabled), [])
+    await act(async () => { finish() })
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+  } finally { finish(); await view.unmount() }
+})
+
+async function editedWorkflow(body: (code: string) => string, change: () => Promise<void>) {
+  const { generateWorkflowCode } = await import('./workflow-model')
+  const code = generateWorkflowCode({ version: 1, steps: [{ id: 'read', tool: 'host::read', mapping: {}, dependsOn: [] }] })
+  const snippet = { ...await draftSnippet(), tags: ['builder', 'fanout', 'prod'], body: body(code) }
+  let saved: string | undefined
+  const view = await remediationPage((async (_url, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    if (action === 'snippets.create') { saved = params.body; return jsonResponse(snippet) }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await change()
+    await press('Validate and save')
+    await waitFor(() => assert.ok(saved))
+    return { saved: saved!, code }
+  } finally { await view.unmount() }
+}
+const setField = (id: string, value: string) => act(async () => reactChange(document.body.querySelector<HTMLInputElement>(`#${id}`)!, value))
+
+test('a guided edit keeps the saved tags, metadata and notes', async () => {
+  const body = (code: string) => `---\nname: flow\ndescription: "Flow"\ntags: [builder, fanout, prod]\nowner: ops\ntools:\n  - "host::read"\n---\n\n# Flow\n\nMy notes cost $& here.\n\n\`\`\`js\n${code}\n\`\`\`\n\nAfter the code.\n`
+  const { saved, code } = await editedWorkflow(body, () => press('Build draft'))
+  assert.equal(saved, body(code))
+})
+
+test('a guided edit changes only the generated parts of the saved source', async () => {
+  const stock = (description: string) => `# flow\n\n${description}. Review each selected tool's schema before running.`
+  const body = (description: string, generated: string) => (code: string) => `---\nname: flow\ndescription: ${description}\ntags: [prod]\n${generated}---\n\n${stock(description)}\n\nMy notes.\n\n\`\`\`js\n${code}\n\`\`\``
+  const { saved, code } = await editedWorkflow(body('Flow', 'inputs:\n  old:\n    type: string\n\ntools: []\n'), async () => {
+    await setField('snippet-description', 'Costs $& now')
+    await press('Build draft')
+    await press('Back')
+    await press('Build draft')
+  })
+  assert.equal(saved, body('Costs $& now', 'tools:\n  - "host::read"\n')(code))
+})
+
+test('choosing the source editor during a guided edit starts from the saved source', async () => {
+  const body = (code: string) => `---\nname: flow\ndescription: Flow\ntags: [prod]\n---\n\nMy notes.\n\n\`\`\`js\n${code}\n\`\`\``
+  const { saved, code } = await editedWorkflow(body, async () => {
+    await press('Back')
+    const custom = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!
+    await act(async () => custom.click())
+    await press('Use this pattern')
+    await press('Review code')
+  })
+  assert.equal(saved, body(code))
+})
+
+const source = () => document.body.querySelector<HTMLTextAreaElement>('#snippet-body')
+const typeSource = async (value: string) => act(async () => reactChange(source()!, value))
+const shownDraft = () => Array.from(document.body.querySelectorAll('pre')).find((pre) => pre.textContent?.includes('```js'))?.textContent ?? source()?.value
+
+test('code typed into a draft is replaced by a new build only after the author agrees', async () => {
+  const body = (code: string) => `---\nname: flow\ndescription: Flow\n---\n\n\`\`\`js\n${code}\n\`\`\``
+  const { saved } = await editedWorkflow(body, async () => {
+    await press('Build draft')
+    await press('Edit code')
+    const built = source()!.value
+    await typeSource('async () => 42')
+    await press('Back')
+    await press('Build draft')
+    assert.match(discardQuestion()?.textContent ?? '', /Replace your edited code\?/)
+
+    await press('Keep my code')
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(source()?.value, 'async () => 42')
+
+    await press('Back')
+    await press('Build draft')
+    await pressEscape()
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(source()?.value, 'async () => 42', 'Escape keeps the code')
+
+    await press('Back')
+    await press('Build draft')
+    await press('Replace my code')
+    assert.equal(discardQuestion() === null, true)
+    assert.equal(shownDraft(), built)
+
+    await press('Back')
+    await press('Build draft')
+    assert.equal(discardQuestion() === null, true, 'a built draft is rebuilt without a question')
+
+    await typeSource('async () => 1')
+    await typeSource(built)
+    await press('Back')
+    await setField('snippet-description', 'Changed')
+    await press('Build draft')
+    assert.equal(discardQuestion() === null, true, 'typing that was undone leaves nothing to lose')
+    assert.match(shownDraft() ?? '', /description: Changed/)
+
+    await typeSource('async () => 7')
+    await press('Guided view')
+    await press('Back')
+    await press('Build draft')
+    await press('Keep my code')
+    assert.equal(source()?.value, 'async () => 7', 'kept code opens in the editor')
+  })
+  assert.equal(saved, 'async () => 7')
+})
+
+test('code written from scratch is kept when the author switches to a guided pattern', async () => {
+  const { saved } = await editedWorkflow((code) => `---\nname: flow\n---\n\n\`\`\`js\n${code}\n\`\`\``, async () => {
+    const pick = async (text: string) => act(async () => { Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes(text))!.click() })
+    await press('Back')
+    await pick('Start from code')
+    await press('Use this pattern')
+    await press('Review code')
+    await typeSource('async () => "mine"')
+    await press('Back')
+    await press('Back')
+    await pick('Gather in parallel')
+    await press('Use this pattern')
+    await press('Build draft')
+    assert.ok(discardQuestion(), 'the build asks first')
+    await press('Keep my code')
+  })
+  assert.equal(saved, 'async () => "mine"')
+})
+
+test('source typed and saved earlier is not taken for unsaved typing when the workflow is opened again', async () => {
+  let snippet: Awaited<ReturnType<typeof draftSnippet>> = await draftSnippet()
+  const view = await remediationPage((async (_url, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [snippet] })
+    if (action === 'snippets.get') return jsonResponse(snippet)
+    if (action === 'snippets.create') { snippet = { ...snippet, body: params.body }; return jsonResponse(snippet) }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  const openWorkflow = async () => {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+  }
+  try {
+    await openWorkflow()
+    await press('Build draft')
+    await press('Edit code')
+    await typeSource(`${source()!.value}\n\nMy note.`)
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    await openWorkflow()
+    await setField('snippet-description', 'Changed')
+    await press('Build draft')
+    assert.equal(discardQuestion() === null, true, 'nothing was typed since the workflow was opened')
+    assert.match(shownDraft() ?? '', /description: Changed[^]*My note\./)
+  } finally { await view.unmount() }
+})
+
+test('the question about typed code closes with the draft when another user signs in', async () => {
+  const { loadBrowserSession } = await import('@/lib/auth/session-store')
+  const view = await remediationPage((async (url, init) => {
+    if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: 'second' }, expires_at: 9999999999, csrf_token: 'csrf' })
+    const { action } = JSON.parse(String(init?.body))
+    return jsonResponse(action === 'snippets.list' ? { snippets: [await draftSnippet()] } : action === 'snippets.get' ? await draftSnippet() : { receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await press('Build draft')
+    await press('Edit code')
+    await typeSource('async () => "first"')
+    await press('Back')
+    await press('Build draft')
+    assert.ok(discardQuestion())
+    await act(async () => { await loadBrowserSession() })
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(discardQuestion() === null, true)
+  } finally { await view.unmount() }
+})
+
+test('a builder draft does not carry over to another signed-in user', async () => {
+  const { loadBrowserSession } = await import('@/lib/auth/session-store')
+  let user = 'first'
+  const view = await remediationPage((async (url, init) => {
+    if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: user }, expires_at: 9999999999, csrf_token: 'csrf' })
+    const { action } = JSON.parse(String(init?.body))
+    return jsonResponse(action === 'snippets.list' ? { snippets: [] } : { receipts: [] })
+  }) as typeof fetch)
+  const signIn = async (sub: string) => { user = sub; await act(async () => { await loadBrowserSession() }) }
+  const step = () => document.querySelector('[aria-current="step"]')?.textContent
+  const field = (id: string) => document.body.querySelector<HTMLInputElement>(`#${id}`)!.value
+  try {
+    await signIn('first')
+    await press('New snippet')
+    await press('Use this pattern')
+    await setField('snippet-name', 'first-draft')
+    await setField('snippet-description', 'Words of the first user')
+    await signIn('second')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    await press('New snippet')
+    assert.equal(step(), '1Choose a pattern')
+    await press('Use this pattern')
+    assert.deepEqual([field('snippet-name'), field('snippet-description')], ['', ''])
+  } finally { await view.unmount() }
+})
+
+/** Two saved snippets; `beta` takes a whole number. Every validation waits until the test finishes it. */
+async function resultPage({ refuse }: { refuse?: string } = {}) {
+  const make = (name: string, inputs = {}) => ({ name, source: 'user', path: `/${name}.md`, shadowed: false, tags: [], description: name, content_digest: name, inputs, body: 'async () => 1' })
+  let snippets = [make('alpha'), make('beta', { count: { ty: 'integer', required: false } })]
+  let user = 'first'
+  const finish: Record<string, () => void> = {}
+  const executed: string[] = []
+  const view = await remediationPage((async (url, init) => {
+    if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: user }, expires_at: 9999999999, csrf_token: 'csrf' })
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets })
+    if (action === 'snippets.get') return jsonResponse(snippets.find(({ name }) => name === params.name))
+    if (action === 'snippets.validate') {
+      await new Promise<void>((resolve) => { finish[params.name] = resolve })
+      if (refuse) return new Response(JSON.stringify({ kind: 'conflict', message: refuse }), { status: 409, headers: { 'content-type': 'application/json' } })
+      return jsonResponse({ valid: true, name: params.name, ...(params.name === 'beta' ? { notes: 'n'.repeat(3000) } : {}) })
+    }
+    if (action === 'snippets.remove') { snippets = snippets.filter(({ name }) => name !== params.name); return jsonResponse({ removed: true }) }
+    if (action === 'snippets.preview') return jsonResponse({ name: params.name, mode: 'metadata', coverage: 'declared_tools_only', can_execute: true, preview_fingerprint: 'p', drift: [], declared_tools: [], warnings: [] })
+    if (action === 'snippets.exec') { executed.push(params.name); return jsonResponse({ result: { ok: true }, ran: params.name }) }
+    return jsonResponse({ receipts: [] })
+  }) as typeof fetch)
+  await waitFor(() => assert.equal(buttonNamed('Validate').disabled, false))
+  const signIn = async (sub: string) => { user = sub; const { loadBrowserSession } = await import('@/lib/auth/session-store'); await act(async () => { await loadBrowserSession() }) }
+  const select = (name: string) => act(async () => snippetRow(name).click())
+  const done = (name: string) => act(async () => { finish[name](); await new Promise((resolve) => setTimeout(resolve, 20)) })
+  return { view, select, done, signIn, executed, restore: (name: string) => { snippets = [...snippets, make(name)] } }
+}
+const pageText = () => document.body.textContent ?? ''
+
+test('a snippet result shows only with its own snippet and is kept for it', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await press('Validate')
+    await done('alpha')
+    assert.match(pageText(), /Validate completed[^]*"name": "alpha"/)
+    await select('beta')
+    assert.doesNotMatch(pageText(), /Validate completed/)
+    await press('Validate')
+    await done('beta')
+    assert.match(pageText(), /Validate completed[^]*"name": "beta"/)
+    await select('alpha')
+    assert.match(pageText(), /Validate completed[^]*"name": "alpha"/)
+  } finally { await view.unmount() }
+})
+
+test('an action that finishes after another snippet is selected reports to its own snippet', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await press('Validate')
+    await select('beta')
+    assert.doesNotMatch(pageText(), /Validate running/)
+    assert.match(pageText(), /Waiting for validate of alpha to finish/)
+    assert.equal(buttonNamed('Validate').disabled, true)
+    assert.equal(buttonNamed('Validate').querySelector('.animate-spin') === null, true)
+    await done('alpha')
+    assert.doesNotMatch(pageText(), /Validate completed|Waiting for/)
+    assert.equal(buttonNamed('Validate').disabled, false)
+    await select('alpha')
+    assert.match(pageText(), /Validate completed[^]*"name": "alpha"/)
+  } finally { await view.unmount() }
+})
+
+test('executing from a row that is not selected reports under that row', async () => {
+  const { view, select } = await resultPage()
+  try {
+    await select('beta')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, 'many'))
+    await select('alpha')
+    await act(async () => buttonNamed('Execute beta').click())
+    assert.equal(snippetToggle('beta').getAttribute('aria-pressed'), 'true')
+    assert.match(pageText(), /Execute failed[^]*must be an integer/)
+    await act(async () => buttonNamed('Execute beta').click())
+    assert.equal(snippetToggle('beta').getAttribute('aria-pressed'), 'true')
+  } finally { await view.unmount() }
+})
+
+test('a confirmed run reports to the snippet that ran', async () => {
+  const { view, select, executed } = await resultPage()
+  try {
+    await press('Execute')
+    await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
+    await press('Run now')
+    await waitFor(() => assert.match(pageText(), /Execute completed[^]*"ran": "alpha"/))
+    assert.deepEqual(executed, ['alpha'])
+    await select('beta')
+    assert.doesNotMatch(pageText(), /Execute completed/)
+  } finally { await view.unmount() }
+})
+
+test('a snippet result is dropped when the signed-in user changes, also when it arrives late', async () => {
+  const { view, done, signIn } = await resultPage()
+  try {
+    await signIn('first')
+    await press('Validate')
+    await done('alpha')
+    assert.match(pageText(), /Validate completed/)
+    await press('Validate')
+    await signIn('second')
+    assert.doesNotMatch(pageText(), /Validate (completed|running)/)
+    assert.equal(buttonNamed('Validate').disabled, false)
+    await done('alpha')
+    // A late answer may be refused for the new user; that failure is not theirs to see either.
+    assert.doesNotMatch(pageText(), /Validate (completed|failed|running)/)
+  } finally { await view.unmount() }
+})
+
+test('a snippet saved again under a removed name starts without the old result', async () => {
+  const { view, done, restore } = await resultPage()
+  const remove = async () => {
+    await press('Remove')
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button, [role="dialog"] button')].find((button) => /Remove/.test(button.textContent ?? ''))!.click())
+  }
+  try {
+    await press('Validate')
+    await done('alpha')
+    await remove()
+    await waitFor(() => assert.equal(snippetRow('alpha') === undefined, true))
+    // Removing the other snippet reloads the list, which then holds `alpha` again.
+    restore('alpha')
+    await remove()
+    await waitFor(() => assert.equal(snippetRow('beta') === undefined && snippetToggle('alpha').getAttribute('aria-pressed') === 'true', true))
+    assert.doesNotMatch(pageText(), /Validate completed/)
+  } finally { await view.unmount() }
+})
+
+test('a run confirmed from a row that is not selected opens that row, and a cancelled preview does not', async () => {
+  const { view, executed } = await resultPage()
+  try {
+    await press('Execute beta')
+    await press('Cancel')
+    assert.equal(snippetToggle('alpha').getAttribute('aria-pressed'), 'true')
+    await press('Execute beta')
+    await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
+    await press('Run now')
+    await waitFor(() => assert.match(pageText(), /Execute completed[^]*"ran": "beta"/))
+    assert.deepEqual([executed, snippetToggle('beta').getAttribute('aria-pressed')], [['beta'], 'true'])
+  } finally { await view.unmount() }
+})
+
+test('the detail buttons wait until every action has finished', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await select('beta')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, 'many'))
+    await press('Validate')
+    // The row's own button stays available; its input error must not hide the validation still in progress.
+    await press('Execute beta')
+    assert.match(pageText(), /Validate running[^]*Execute failed/)
+    assert.equal(buttonNamed('Validate').disabled, true)
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, '1'))
+    await press('Execute beta')
+    await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
+    await press('Run now')
+    await waitFor(() => assert.match(pageText(), /Validate running[^]*Execute completed/))
+    assert.equal(buttonNamed('Validate').disabled, true)
+    await done('beta')
+    assert.match(pageText(), /Validate completed/)
+    assert.equal(buttonNamed('Validate').disabled, false)
+  } finally { await view.unmount() }
+})
+
+test('a long snippet result says how much of it is not shown', async () => {
+  const { view, select, done } = await resultPage()
+  try {
+    await select('beta')
+    await press('Validate')
+    await done('beta')
+    const length = JSON.stringify({ valid: true, name: 'beta', notes: 'n'.repeat(3000) }, null, 2).length
+    assert.ok(pageText().includes(`… ${length - 2000} more characters not shown`))
+  } finally { await view.unmount() }
+})
+
+test('an action the server refuses reports its error under its own snippet', async () => {
+  const { view, select, done } = await resultPage({ refuse: 'gateway is busy' })
+  try {
+    await press('Validate')
+    await select('beta')
+    await done('alpha')
+    assert.doesNotMatch(pageText(), /Validate failed/)
+    await select('alpha')
+    assert.match(pageText(), /Validate failed[^]*gateway is busy/)
+    assert.equal(buttonNamed('Validate').disabled, false)
+  } finally { await view.unmount() }
+})
+
+test('a snippet row is opened by a button of its own that holds no other control', async () => {
+  const { view } = await resultPage()
+  const click = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  const pressed = () => ['alpha', 'beta'].map((name) => snippetToggle(name).getAttribute('aria-pressed'))
+  try {
+    const list = view.container.querySelector('[aria-label="Snippet list"]')!
+    const nested = Array.from(list.querySelectorAll('button, [role="button"]')).filter((control) => control.querySelector('button, a, input, [role="button"], [tabindex]'))
+    assert.deepEqual(nested.map((control) => control.textContent), [])
+    assert.equal(snippetToggle('beta').tagName, 'BUTTON')
+
+    // The button and any other place in the row each toggle it once.
+    await click(snippetToggle('beta'))
+    assert.deepEqual(pressed(), ['false', 'true'])
+    await click(snippetToggle('beta'))
+    assert.deepEqual(pressed(), ['false', 'false'])
+    const lastRun = snippetRow('beta').children[3]
+    await click(lastRun)
+    assert.deepEqual(pressed(), ['false', 'true'])
+    await click(lastRun)
+    assert.deepEqual(pressed(), ['false', 'false'])
+
+    // Execute asks for its own confirmation and leaves the row as it was.
+    await click(buttonNamed('Execute beta'))
+    assert.deepEqual(pressed(), ['false', 'false'])
+    await waitFor(() => assert.match(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /beta/))
+  } finally { await view.unmount() }
+})
+
+test('going back in the snippet builder leaves the error of the later step behind', async () => {
+  const { view } = await resultPage()
+  const alerts = () => Array.from(document.body.querySelectorAll('[role="dialog"] [role="alert"]')).map((alert) => alert.textContent)
+  try {
+    await press('New snippet')
+    await press('Use this pattern')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
+    await press('Build draft')
+    assert.match(alerts().join(), /Workflow name must contain/)
+    await press('Back')
+    assert.deepEqual(alerts(), [])
+    await press('Use this pattern')
+    assert.doesNotMatch(alerts().join(), /Workflow name must contain/)
+    await press('Build draft')
+    assert.match(alerts().join(), /Workflow name must contain/, 'the draft is checked again')
+  } finally { await view.unmount() }
 })

@@ -351,13 +351,6 @@ def validate_install_config_deployment_contracts(failures: list[str]) -> None:
                 f"{rel(path)}:{line}: shipped operator skill references retired product surface {match.group(0)!r}"
             )
 
-    host = (ROOT / "docs/runtime/HOST_GATEWAY.md").read_text(encoding="utf-8").lower()
-    for package in ("jq", "ripgrep", "lsof", "rsync", "python3", "ffmpeg", "adb"):
-        if package not in host:
-            failures.append(
-                f"docs/runtime/HOST_GATEWAY.md: default provisioning package summary omits {package}"
-            )
-
     cicd = (ROOT / "docs/runtime/CICD.md").read_text(encoding="utf-8")
     for match in re.finditer(r"(?<![A-Za-z0-9_-])lab (?:package|binary)", cicd):
         line = cicd.count("\n", 0, match.start()) + 1
@@ -366,15 +359,214 @@ def validate_install_config_deployment_contracts(failures: list[str]) -> None:
         )
 
 
-def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
-    """Reject single-line Labby examples that use flags absent from Clap help."""
+def validate_provisioning_guide(failures: list[str]) -> None:
+    """Compare the documented package floor and trust table with the provisioning plan."""
+    plan_path = ".config/provision/labby-host.yaml"
+    plan = (ROOT / plan_path).read_text(encoding="utf-8")
+    planned: set[str] = set()
+    # The scripts under `actions:` start with `- action: |-`, so they match no install set.
+    for package_set in re.split(r"(?m)^ *- action: ", plan)[1:]:
+        if re.match(r"[\"']?install\b", package_set):
+            # A quoted name or a trailing comment must not hide a package.
+            packages = re.findall(r"(?m)^ +- [\"']?([^\s\"'#]+)", package_set)
+            if not packages:
+                failures.append(f"{plan_path}: an install set has no readable packages")
+            planned.update(packages)
+    if not planned:
+        failures.append(f"{plan_path}: no install packages found")
+
+    host_path = "docs/runtime/HOST_GATEWAY.md"
+    host = (ROOT / host_path).read_text(encoding="utf-8")
+    floor = re.search(r"package\s+floor\s+\(([^)]*)\)", host)
+    documented = set(re.findall(r"`([^`]+)`", floor.group(1))) if floor else set()
+    for package in sorted(planned - documented):
+        failures.append(f"{host_path}: package floor omits {package}")
+    for package in sorted(documented - planned):
+        failures.append(f"{host_path}: package floor lists {package}, which is not in the plan")
+    if "`adb`" not in host:
+        failures.append(f"{host_path}: the opt-in Android packages (`adb`) are not described")
+
+    # Pins are named for the tool, with an optional suffix such as `_installer`.
+    pins = re.findall(r"(?m)^ *# LABBY_SUPPLY: (\S+)$", plan)
+    if not pins:
+        failures.append(f"{plan_path}: no LABBY_SUPPLY pins found")
+    trust = host.partition("\n### What Provisioning Trusts\n")[2].partition("\n#")[0]
+    table = "\n".join(line for line in trust.splitlines() if line.startswith("|")).lower()
+    for pin in pins:
+        if not re.search(rf"\b{re.escape(pin.split('_', 1)[0])}\b", table):
+            failures.append(f"{host_path}: trust table omits {pin}")
+
+
+def validate_readme_skill_list(failures: list[str]) -> None:
+    """Compare the skills that README says APM deploys with the package's skills."""
+    skill_root = "plugins/labby/.apm/skills"
+    packaged = {path.parent.name for path in (ROOT / skill_root).glob("*/SKILL.md")}
+    if not packaged:
+        failures.append(f"{skill_root}: no packaged skills found")
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    section = readme.partition("\n#### Install through APM\n")[2].partition("\n#")[0]
+    sentence = re.search(r"That\s+deploys\s(.*?)\sinto\s", section, re.DOTALL)
+    listed = set(re.findall(r"`([^`]+)`", sentence[1])) if sentence else set()
+    if not listed:
+        failures.append("README.md: no list of the skills that APM deploys")
+        return
+    for skill in sorted(packaged - listed):
+        failures.append(f"README.md: skills deployed by APM omit {skill}")
+    for skill in sorted(listed - packaged):
+        failures.append(f"README.md: skills deployed by APM list {skill}, which is not packaged")
+
+
+def generated_cli_help() -> dict[tuple[str, ...], str]:
+    """Map every public command path to its generated Clap help."""
     help_text = (ROOT / "docs/generated/cli-help.md").read_text(encoding="utf-8")
     sections = list(re.finditer(r"(?m)^## `(?P<command>labby(?: [^`]+)?)`\n", help_text))
+    ends = [section.start() for section in sections[1:]] + [len(help_text)]
+    return {
+        tuple(section.group("command").split()): help_text[section.end() : end]
+        for section, end in zip(sections, ends)
+    }
+
+
+def cli_argument_error(arguments: list[str], commands: dict[tuple[str, ...], str]) -> str | None:
+    """Name the first argument that the generated help does not list, if any."""
+    command = ("labby",)
+    expects_value = operand_seen = False
+    for argument in arguments:
+        if expects_value:
+            expects_value = False
+        elif argument == "--" or (operand_seen and command == ("labby", "proxy")):
+            return None  # The rest belongs to another program.
+        elif argument.startswith("-") and argument != "-":
+            if argument.startswith("--"):
+                spelling, has_value, _ = argument.partition("=")
+            else:  # `-n5` carries its value and `-vv` repeats a flag.
+                spelling, has_value = argument[:2], argument[2:]
+            options = {
+                name: bool(value)
+                for *names, value in re.findall(
+                    r"(?m)^[ \t]+(?:(-\w), )?(--[a-z0-9][a-z0-9-]*)( <)?", commands[command]
+                )
+                for name in names
+                if name
+            }
+            if spelling not in options:
+                return f"{spelling} is not accepted by {' '.join(command)}"
+            expects_value = options[spelling] and not has_value
+        elif (*command, argument) in commands:
+            command = (*command, argument)
+        elif re.search(r"(?m)^Arguments:$", commands[command]):
+            operand_seen = True
+        else:
+            return f"{argument} is not a command or operand of {' '.join(command)}"
+    return None
+
+
+def documented_cli_invocations(
+    text: str, program: str = "labby"
+) -> list[tuple[int, list[str]]]:
+    """Collect a program's arguments from shell fences and inline code, by line."""
+    found: list[tuple[int, list[str]]] = []
+    prefix = r"(?:\w+=\S*|sudo)"  # `NAME=value labby ...` and `sudo labby ...`
+
+    def collect(line: int, source: str) -> None:
+        # Drop the descriptor of `2>&1` and keep `a#b` from starting a comment.
+        source = re.sub(r"(?<!\S)\d+(?=[<>])", "", source)
+        source = re.sub(r"(?<=\w)#", r"\#", source)
+        lexer = shlex.shlex(source, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = [*lexer, ";"]
+        except ValueError:
+            tokens = [*source.split(), ";"]
+        start = 0
+        for index, token in enumerate(tokens):
+            if token and set(token) <= set("();<>|&"):
+                while re.fullmatch(prefix, tokens[start]):
+                    start += 1
+                if tokens[start] == program:
+                    found.append((line, tokens[start + 1 : index]))
+                start = index + 1
+
+    def blank(match: re.Match[str]) -> str:
+        return "\n" * match.group().count("\n")
+
+    fence = re.compile(
+        r"(?ms)^[ \t]*(?P<mark>`{3,}|~{3,})(?P<language>[^`\n]*)\n(?P<body>.*?)"
+        r"^[ \t]*(?P=mark)[`~]*[ \t]*$"
+    )
+    for match in fence.finditer(text):
+        if match["language"].strip() not in {"bash", "sh", "shell", "console"}:
+            continue
+        line = text.count("\n", 0, match.start("body")) + 1
+        for command in re.findall(r"(?:[^\n]*\\\n)*[^\n]*\n", match["body"]):
+            collect(line, command.replace("\\\n", " ").strip().removeprefix("$ "))
+            line += command.count("\n")
+    prose = fence.sub(blank, text)
+    for match in re.finditer(rf"`((?:{prefix}\s+)*{program}\s[^`]+)`", prose):
+        source = re.sub(r"<[^<>]+>", "VALUE", match[1])
+        if re.match(rf"{program}\s+[A-Z]", source):  # `labby RESOURCE ACTION` describes the grammar.
+            continue
+        choice = re.search(r"\S+(?:\|\S+)+", source)
+        for word in choice[0].split("|") if choice else [""]:
+            line = prose.count("\n", 0, match.start()) + 1
+            collect(line, source.replace(choice[0], word) if choice else source)
+    return found
+
+
+def validate_documented_cli_commands(failures: list[str]) -> None:
+    """Check the CLI and upstream references against the generated Clap help."""
+    commands = generated_cli_help()
+    cli_reference = "docs/surfaces/CLI.md"
+    for name in ("docs/services/UPSTREAM.md", cli_reference):
+        for line, arguments in documented_cli_invocations((ROOT / name).read_text(encoding="utf-8")):
+            if error := cli_argument_error(arguments, commands):
+                failures.append(f"{name}:{line}: {error}")
+
+    groups = service_names_from_table(
+        (ROOT / cli_reference).read_text(encoding="utf-8"), "Resource groups"
+    )
+    public = {path[1] for path in commands if len(path) == 2}
+    for group in sorted(groups - public):
+        failures.append(f"{cli_reference}: resource groups list unknown command {group}")
+    for group in sorted(public - groups):
+        failures.append(f"{cli_reference}: resource groups omit labby {group}")
+
+
+def validate_documented_just_recipes(failures: list[str]) -> None:
+    """Require every `just NAME` in current documentation to be a Justfile recipe or alias.
+
+    Plans and the changelog are dated records that may name future or retired recipes.
+    """
+    recipes = {
+        recipe or alias
+        for recipe, alias in re.findall(
+            r"(?m)^(?:@?([A-Za-z_][\w-]*)[^:\n]*:(?!=)|alias\s+([\w-]+))",
+            (ROOT / "Justfile").read_text(encoding="utf-8"),
+        )
+    }
+    for path in repository_paths():
+        name = rel(path)
+        if path.is_symlink() or path.suffix.lower() not in {".md", ".mdx"}:
+            continue
+        if name.startswith("docs/plans/") or not (
+            is_canonical(path) or path.name == "README.md" or name.startswith("docs/")
+        ):
+            continue
+        for line, arguments in documented_cli_invocations(path.read_text(encoding="utf-8"), "just"):
+            # `just NAME=value recipe` sets a variable; `just --list` runs no named recipe.
+            recipe = next(
+                (word for word in arguments if not re.match(r"[A-Za-z_][\w-]*=", word)), "-"
+            )
+            if not recipe.startswith("-") and recipe not in recipes:
+                failures.append(f"{name}:{line}: just {recipe} is not a Justfile recipe")
+
+
+def validate_shipped_skill_cli_examples(failures: list[str]) -> None:
+    """Reject single-line Labby examples that use flags absent from Clap help."""
     commands: dict[tuple[str, ...], set[str]] = {}
-    for index, section in enumerate(sections):
-        end = sections[index + 1].start() if index + 1 < len(sections) else len(help_text)
-        body = help_text[section.end() : end]
-        commands[tuple(section.group("command").split())] = set(
+    for command_path, body in generated_cli_help().items():
+        commands[command_path] = set(
             re.findall(
                 r"(?m)^[ \t]+(?:-[A-Za-z0-9], )?(--[a-z0-9][a-z0-9-]*)(?:\.\.\.)?(?:\s|$)",
                 body,
@@ -437,7 +629,11 @@ def main() -> int:
     validate_instruction_budgets(failures)
     validate_auth_bypass_guidance(failures)
     validate_install_config_deployment_contracts(failures)
+    validate_provisioning_guide(failures)
+    validate_readme_skill_list(failures)
     validate_shipped_skill_cli_examples(failures)
+    validate_documented_cli_commands(failures)
+    validate_documented_just_recipes(failures)
 
     if failures:
         print(f"product docs check failed ({len(failures)} issue(s)):", file=sys.stderr)

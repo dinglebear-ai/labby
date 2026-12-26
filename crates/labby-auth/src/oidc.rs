@@ -560,6 +560,8 @@ fn validate_claims(
     // their bare subject.
     let reserved = claims.sub == "gateway"
         || claims.sub == crate::static_session::STATIC_BEARER_SUBJECT
+        || claims.sub == "bootstrap-owner"
+        || claims.sub.starts_with("unix-peer:")
         || claims.sub.starts_with("team:");
     if claims.sub.is_empty() || claims.sub.len() > 255 || reserved {
         return Err(invalid("subject"));

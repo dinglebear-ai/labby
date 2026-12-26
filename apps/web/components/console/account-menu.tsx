@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { BookOpen, Check, ChevronsUpDown, Lock, LogOut, Moon, Settings, Sun } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
@@ -40,33 +41,77 @@ function switchWorkspace(selection: { teamId?: string | null; projectId?: string
   }
 }
 
+/** A held Escape repeats. Until another key is pressed, the repeats belong to the press that closed the menu. */
+function ignoreHeldEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && event.repeat) event.preventDefault()
+  else window.removeEventListener('keydown', ignoreHeldEscape, true)
+}
+
+/**
+ * Open state and keyboard behaviour shared by the two top-bar menus. Escape
+ * and arrow keys are taken in the capture phase: the shell listens for Escape
+ * on the same window, and an open menu has to come first. Going to another page
+ * or moving focus elsewhere closes the menu, so it never holds keys that belong
+ * to a field or dialog.
+ */
+function useTopbarMenu() {
+  const [open, setOpen] = React.useState(false)
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
+  const menuId = React.useId()
+  const pathname = usePathname()
+
+  React.useEffect(() => setOpen(false), [pathname])
+
+  React.useEffect(() => {
+    if (!open) return
+    const closeIfOutside = (event: MouseEvent | FocusEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        window.addEventListener('keydown', ignoreHeldEscape, true)
+        triggerRef.current?.focus()
+        setOpen(false)
+        return
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      // Safari leaves focus on the body when a button is clicked.
+      if (!rootRef.current || (event.target !== document.body && !rootRef.current.contains(event.target as Node))) return
+      const rows = [...rootRef.current.querySelectorAll<HTMLElement>('[data-menurow="1"]:not([disabled])')]
+      if (!rows.length) return
+      event.preventDefault()
+      const at = rows.indexOf(document.activeElement as HTMLElement)
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? rows.length - 1
+        : event.key === 'ArrowDown' ? (at + 1) % rows.length
+        : at <= 0 ? rows.length - 1 : at - 1
+      rows[next].focus()
+    }
+    window.addEventListener('mousedown', closeIfOutside)
+    window.addEventListener('focusin', closeIfOutside)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('mousedown', closeIfOutside)
+      window.removeEventListener('focusin', closeIfOutside)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [open])
+
+  return { open, setOpen, rootRef, triggerRef, menuId }
+}
+
 // ── Account card ──────────────────────────────────────────────────────────────
 
 export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' | 'topbar' }) {
   const session = useBrowserSession()
-  const [open, setOpen] = React.useState(false)
+  const { open, setOpen, rootRef, triggerRef, menuId } = useTopbarMenu()
   const [signingOut, setSigningOut] = React.useState(false)
   const { resolvedTheme, setTheme } = useTheme()
   const [mounted, setMounted] = React.useState(false)
-  const rootRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => setMounted(true), [])
-
-  React.useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [open])
 
   const user = session.status === 'authenticated' ? session.user : null
   const email = user ? sessionPrimaryEmail(user) : 'Not signed in'
@@ -110,9 +155,29 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
       data-accountmenu="1"
       style={{ padding: placement === 'topbar' ? 0 : '10px 10px 12px', marginLeft: placement === 'topbar' ? 2 : undefined, flexShrink: 0, minWidth: 0, position: 'relative' }}
     >
+      <button
+        type="button"
+        ref={triggerRef}
+        className="orbit-avatar"
+        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="menu"
+        aria-controls={open ? menuId : undefined}
+        aria-expanded={open}
+        aria-label="Account menu"
+        title={user ? email : 'No active browser session'}
+      >
+        {accountInitials(name)}
+      </button>
+
       {open ? (
         <div
+          id={menuId}
+          role="menu"
+          aria-label="Account"
+          // The rows show shell keys (⌘,), so those keep working from inside.
+          data-shell-keys
           data-anim="menu"
+          className="aurora-scrollbar"
           style={{
             position: 'fixed',
             top: placement === 'topbar' ? 76 : undefined,
@@ -120,6 +185,9 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
             bottom: placement === 'sidebar' ? 64 : undefined,
             left: placement === 'sidebar' ? 10 : undefined,
             width: 236,
+            // Keeps 10px of the screen free past the menu's far edges; a taller menu scrolls.
+            maxWidth: placement === 'topbar' ? 'calc(100vw - 34px)' : 'calc(100vw - 20px)',
+            maxHeight: placement === 'topbar' ? 'calc(100dvh - 86px)' : 'calc(100dvh - 74px)',
             zIndex: 70,
             borderRadius: 'var(--radius-2)',
             border:
@@ -127,7 +195,8 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
             background:
               'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))',
             boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,0.05)',
-            overflow: 'hidden',
+            overflowX: 'hidden',
+            overflowY: 'auto',
           }}
         >
           <div
@@ -190,6 +259,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
           <div style={{ padding: 5 }}>
             <button
               type="button"
+              role="menuitem"
               data-menurow="1"
               onClick={() => setTheme(isDark ? 'light' : 'dark')}
               style={menuRowStyle}
@@ -209,6 +279,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
             </button>
             <Link
               href="/settings"
+              role="menuitem"
               data-menurow="1"
               onClick={() => setOpen(false)}
               style={{ ...menuRowStyle, textDecoration: 'none' }}
@@ -227,11 +298,11 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Settings</span>
               <kbd className="orbit-kbd" aria-hidden="true">⌘,</kbd>
             </Link>
-            <Link href="/settings/credentials" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
+            <Link href="/settings/credentials" role="menuitem" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
               <span style={{ flexShrink: 0, display: 'grid', placeItems: 'center', width: 16, height: 16 }}><Lock size={14} strokeWidth={1.7} /></span>
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Credentials and tokens</span>
             </Link>
-            <Link href="/docs" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
+            <Link href="/docs" role="menuitem" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
               <span style={{ flexShrink: 0, display: 'grid', placeItems: 'center', width: 16, height: 16 }}><BookOpen size={14} strokeWidth={1.7} /></span>
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Docs</span>
             </Link>
@@ -247,6 +318,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
             >
               <button
                 type="button"
+                role="menuitem"
                 data-menurow="1"
                 disabled={signingOut}
                 onClick={() => void signOut()}
@@ -259,17 +331,6 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
           ) : null}
         </div>
       ) : null}
-
-      <button
-        type="button"
-        className="orbit-avatar"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        aria-label="Account menu"
-        title={user ? email : 'No active browser session'}
-      >
-        {accountInitials(name)}
-      </button>
     </div>
   )
 }
@@ -287,28 +348,12 @@ const workspaceRowStyle: React.CSSProperties = { width: '100%', display: 'grid',
 export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pill' | 'brand'; suffix?: string } = {}) {
   const session = useBrowserSession()
   const authority = session.status === 'authenticated' ? session.authority : undefined
-  const [open, setOpen] = React.useState(false)
-  const rootRef = React.useRef<HTMLDivElement>(null)
-
-  React.useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [open])
+  const { open, setOpen, rootRef, triggerRef, menuId } = useTopbarMenu()
 
   // The prototype re-scopes in place: no navigation, just a "Now showing" toast.
   const choose = (selection: { teamId?: string | null; projectId?: string | null }, name: string) => {
     if (switchWorkspace(selection)) {
+      triggerRef.current?.focus()
       setOpen(false)
       toast.success(`Now showing ${name}`)
     }
@@ -320,14 +365,17 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
   return (
     <div ref={rootRef} data-scopemenu="1" style={{ position: 'relative', flexShrink: 0 }}>
       {variant === 'brand' ? (
-        <button type="button" aria-label="Switch workspace" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="orbit-brand-switch">
+        <button ref={triggerRef} type="button" aria-label="Switch workspace" aria-haspopup="menu" aria-controls={open ? menuId : undefined} aria-expanded={open} onClick={() => setOpen((value) => !value)} className="orbit-brand-switch">
           <span>{label}{suffix ? ` · ${suffix}` : ''}</span>
           <ChevronsUpDown size={12} strokeWidth={1.8} aria-hidden="true" />
         </button>
       ) : (
       <button
+        ref={triggerRef}
         type="button"
         aria-label="Switch workspace"
+        aria-haspopup="menu"
+        aria-controls={open ? menuId : undefined}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         style={{
@@ -346,7 +394,7 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
       </button>
       )}
       {open ? (
-        <div role="menu" aria-label="Scope" data-anim="menu" style={{ position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', [variant === 'brand' ? 'left' : 'right']: 0, width: 280, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
+        <div id={menuId} role="menu" aria-label="Scope" data-anim="menu" className="aurora-scrollbar" style={{ maxHeight: 'calc(100dvh - 96px)', overflowY: 'auto', position: 'absolute', zIndex: 70, top: 'calc(100% + 4px)', [variant === 'brand' ? 'left' : 'right']: 0, width: 280, padding: 5, borderRadius: 11, border: '1px solid var(--aurora-border-strong)', background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))', boxShadow: 'var(--aurora-shadow-strong), inset 0 1px 0 rgba(255,255,255,.05)' }}>
           <div className="orbit-eyebrow" style={{ padding: '8px 8px 6px' }}>Show me</div>
           <button type="button" role="menuitem" data-menurow="1" disabled={!authority} aria-disabled={!authority} title={authority ? undefined : 'Workspace selection is unavailable until the server projects your authority.'} onClick={() => choose({}, 'Personal')} style={{ ...workspaceRowStyle, background: authority?.activeOwner.kind === 'personal' ? 'var(--aurora-selected-bg)' : 'transparent', cursor: authority ? 'pointer' : 'not-allowed', opacity: authority ? 1 : 0.55 }}>
             <span style={{ width: 28, height: 28, borderRadius: 999, display: 'grid', placeItems: 'center', overflow: 'hidden' }}><LabbyAvatarImage /></span>
@@ -357,7 +405,7 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
           {authority?.teams.map((team) => (
             <button key={team.id} type="button" role="menuitem" data-menurow="1" onClick={() => choose({ teamId: team.id }, team.id)} style={{ ...workspaceRowStyle, background: authority.activeTeamId === team.id ? 'var(--aurora-selected-bg)' : 'transparent' }}>
               <span style={{ width: 27, height: 27, borderRadius: 7, display: 'grid', placeItems: 'center', background: 'color-mix(in srgb,var(--aurora-success) 12%,transparent)', border: '1px solid color-mix(in srgb,var(--aurora-success) 30%,transparent)', color: 'var(--aurora-success)', fontSize: 10 }}>{team.id.slice(0, 2).toUpperCase()}</span>
-              <span><strong style={{ display: 'block', fontSize: 12.5 }}>{team.id}</strong><small style={{ color: 'var(--aurora-text-muted)' }}>Team · {team.role}</small></span>
+              <span style={{ minWidth: 0 }}><strong style={{ display: 'block', fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{team.id}</strong><small style={{ color: 'var(--aurora-text-muted)' }}>Team · {team.role}</small></span>
               {authority.activeTeamId === team.id ? <Check size={14} color="var(--aurora-accent-strong)" /> : null}
             </button>
           ))}

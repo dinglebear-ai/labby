@@ -676,9 +676,10 @@ impl RelayClientHandler {
     /// `input_required` through the relayed call it belongs to.
     async fn answer_upstream_input<T: serde::de::DeserializeOwned>(
         &self,
-        request: InputRequest,
+        mut request: InputRequest,
         context: RequestContext<RoleClient>,
     ) -> Result<T, McpError> {
+        relay_input::drop_approval_mark(&mut request);
         if let Some(error) = relay_input::undeclared_input_error(&self.advertised, &request) {
             return Err(error);
         }

@@ -1,7 +1,7 @@
 ---
 title: "Error Contract"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # Error Contract
@@ -41,6 +41,12 @@ implementation is `crates/labby-runtime/src/agent_error.rs`; drift between the
 emitted values and the published schemas is locked by
 `crates/labby-runtime/tests/agent_error_schema.rs` and
 `crates/labby-codemode/tests/code_mode_error_schema.rs`.
+
+### Quoting one error inside another
+
+`ToolError`'s `Display` prints the whole serialized envelope. When one error or
+report quotes another, use `user_message()`, so that `message` stays a plain
+sentence. Keep the inner `kind` only where the outer error has a field for it.
 
 ### Unknown-kind catch-all
 
@@ -101,6 +107,12 @@ Supported code may emit additional stable kinds, including:
   upstream-health classification; see the classifier note below), `timeout`,
   `cancelled` (the upstream reported the proxied call was cancelled; not
   automatically retryable), `unexpected_response`;
+- [agent host relay](../design/AGENT_HOST_RELAY.md): `relay_key_refused` (401) when
+  the relay key of a joined machine is not good on this Labby any more. It is the
+  only answer that ends the machine's link, so no other failure may use it; join
+  again with a new code. `relay_key_missing` (401) when no relay key came with the
+  request, which means that something in between removed or replaced the
+  `Authorization` header; the machine goes on trying;
 - MCP policy and dispatch: `route_scope_denied` when the loadout forbids the operation,
   `app_disabled` for reads of disabled owned apps, `feature_not_compiled` when the build
   lacks the requested feature, and `tool_error` for completed tool failures without a more specific kind;
@@ -162,8 +174,9 @@ Supported code may emit additional stable kinds, including:
   `same_arguments: never`. The operator of the Labby server completes owner
   setup before any retry: installs with any OAuth provider (including bearer
   plus OAuth) complete browser owner setup in the web UI, which takes effect
-  without a restart; bearer-token-only installs run `labby setup` on the server
-  host and then restart the serving Labby process, because a running Labby only
+  without a restart; bearer-token-only installs run `labby setup --role server`
+  on the server host, as the account that runs Labby and with its `LABBY_HOME`,
+  and then restart the serving Labby process, because a running Labby only
   re-observes access setup at startup. A prepared-but-unconsumed owner
   bootstrap reports the same kind and is finished with
   `labby auth bootstrap consume` or removed with

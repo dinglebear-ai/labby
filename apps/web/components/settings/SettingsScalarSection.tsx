@@ -3,13 +3,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
-import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
+import type { SettingsFieldSpec, SettingsState, SettingsUpdateEntry } from '@/lib/api/setup-client'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setupApi, SetupApiError } from '@/lib/api/setup-client'
-import { buildDirtyEntriesByBackend, collectFieldInputErrors } from '@/lib/settings/schema'
+import { readKeptDraft, updateKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
+import { buildDirtyEntriesByBackend, collectFieldInputErrors, valueAsInputString } from '@/lib/settings/schema'
+import { collectUnsavedEdits, restoreUnsavedEdits, withoutSavedEdits, type UnsavedEdits } from '@/lib/settings/unsaved-edits'
 import { SettingsCard, SettingsRowStrip } from './SettingsChrome'
 import { SettingsScalarField } from './SettingsScalarField'
+
+/** The text a control shows for a value; a switch that was never set shows as off. */
+const shown = (value: unknown) => (value === false ? '' : valueAsInputString(value))
+
+/** Whether any entry would change what its control showed when the page loaded. */
+const hasChange = (entries: SettingsUpdateEntry[]) => entries.some((entry) => shown(entry.value) !== shown(entry.previous))
 
 export function SettingsScalarSection({
   title,
@@ -31,19 +39,38 @@ export function SettingsScalarSection({
     () => Object.fromEntries((fieldKeys ? fieldKeys.split('\u0000') : []).map((key) => [key, state.values[key] ?? null])),
     [fieldKeys, state.values],
   )
-  const [values, setValues] = useState<Record<string, unknown>>(initialValues)
-  const [changedKeys, setChangedKeys] = useState<Set<string>>(new Set())
+  const draftKey = `settings:${section}`
+  const [restored] = useState(() => restoreUnsavedEdits(readKeptDraft<UnsavedEdits>(draftKey), fields, state))
+  const [values, setValues] = useState<Record<string, unknown>>({ ...initialValues, ...restored.values })
+  const [changedKeys, setChangedKeys] = useState<Set<string>>(new Set(Object.keys(restored.values)))
+  // The values restored edits were typed over, so that a setting changed meanwhile is named again on the next return.
+  const [typedOver, setTypedOver] = useState(restored.typedOver)
   const [confirmed, setConfirmed] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [errors, setErrors] = useState<Record<string, string>>(restored.warnings)
   const savingRef = useRef(false)
+  // Fields edited since the running save was sent: its answer must not replace that text.
+  const editedWhileSavingRef = useRef(new Set<string>())
+  const loaded = useRef({ initialValues, sources: state.sources })
+  const unsavedEdits = useMemo(
+    () => collectUnsavedEdits(fields, changedKeys, values, { ...initialValues, ...typedOver }),
+    [fields, changedKeys, values, initialValues, typedOver],
+  )
+  useKeptDraft(draftKey, unsavedEdits)
 
   useEffect(() => {
-    setValues(initialValues)
-    setChangedKeys(new Set())
+    // Only an answer that came after the page opened replaces what it shows: restored edits stay.
+    if (loaded.current.initialValues === initialValues && loaded.current.sources === state.sources) return
+    loaded.current = { initialValues, sources: state.sources }
+    // The save itself can lock a field: a variable in .env overrides its config.toml setting.
+    const kept = [...editedWhileSavingRef.current].filter((key) => !state.sources[key]?.overridden_by_env)
+    editedWhileSavingRef.current = new Set()
+    setValues((prev) => ({ ...initialValues, ...Object.fromEntries(kept.map((key) => [key, prev[key]])) }))
+    setTypedOver({})
+    setChangedKeys(new Set(kept))
     setConfirmed(false)
     setErrors({})
-  }, [initialValues])
+  }, [initialValues, state.sources])
 
   async function save(): Promise<void> {
     if (savingRef.current) return
@@ -56,10 +83,19 @@ export function SettingsScalarSection({
         setErrors(inputErrors)
         return
       }
-      const { envEntries, configEntries } = buildDirtyEntriesByBackend(fields, changedKeys, values, initialValues, state.sources)
+      let { envEntries, configEntries } = buildDirtyEntriesByBackend(fields, changedKeys, values, initialValues, state.sources)
       if (envEntries.length > 0 && configEntries.length > 0) {
-        setErrors({ _form: 'Save .env and config.toml settings separately.' })
-        return
+        if (hasChange(envEntries) && hasChange(configEntries)) {
+          const names = (entries: SettingsUpdateEntry[]) => entries
+            .filter((entry) => hasChange([entry]))
+            .map((entry) => fields.find((field) => field.key === entry.key)?.label ?? entry.key)
+            .join(', ')
+          setErrors({ _form: `Nothing was saved. .env and config.toml are saved one at a time: put the edits for one file back, then save. .env: ${names(envEntries)}. config.toml: ${names(configEntries)}.` })
+          return
+        }
+        // Edits put back to what the page loaded do not hold up the other file.
+        if (hasChange(envEntries)) configEntries = []
+        else envEntries = []
       }
       if (!confirmed) {
         setErrors({ _form: 'Confirm the settings write before saving.' })
@@ -68,8 +104,11 @@ export function SettingsScalarSection({
       let next = state
       if (envEntries.length > 0) next = await setupApi.settingsEnvUpdate(section, envEntries, confirmed)
       if (configEntries.length > 0) next = (await setupApi.settingsConfigUpdate(section, configEntries, confirmed)).state
+      // The page may have been left since: what was saved is no longer kept, what was typed later is.
+      updateKeptDraft<UnsavedEdits>(draftKey, (kept) => withoutSavedEdits(kept, unsavedEdits))
       onSaved(next)
     } catch (err) {
+      editedWhileSavingRef.current = new Set()
       const message = err instanceof Error ? err.message : 'save failed'
       const param = err instanceof SetupApiError ? err.param : undefined
       if (param && fields.some((field) => field.key === param)) {
@@ -84,7 +123,11 @@ export function SettingsScalarSection({
   }
 
   return (
-    <SettingsCard title={title} description={description}>
+    <SettingsCard
+      title={title}
+      description={description}
+      action={<span aria-live="polite" className="text-[11px] text-aurora-text-muted">{changedKeys.size > 0 ? 'Unsaved changes' : null}</span>}
+    >
       {fields.map((field) => (
         <SettingsScalarField
           key={field.key}
@@ -93,6 +136,7 @@ export function SettingsScalarSection({
           state={state}
           error={errors[field.key]}
           onChange={(key, value) => {
+            if (savingRef.current) editedWhileSavingRef.current.add(key)
             setValues((prev) => ({ ...prev, [key]: value }))
             setChangedKeys((prev) => new Set(prev).add(key))
             setConfirmed(false)
@@ -104,7 +148,7 @@ export function SettingsScalarSection({
           <p
             role="alert"
             style={{
-              flex: '1 1 0%',
+              flex: '1 1 240px',
               minWidth: 0,
               margin: 0,
               fontSize: 13,
@@ -128,7 +172,7 @@ export function SettingsScalarSection({
             Confirm settings write
           </label>
         ) : null}
-        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setChangedKeys(new Set()); setConfirmed(false) }}>
+        <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setTypedOver({}); setChangedKeys(new Set()); setConfirmed(false); setErrors({}) }}>
           Reset
         </Button>
         <Button data-visible-label type="button" size="sm" disabled={saving || changedKeys.size === 0 || !confirmed} onClick={() => void save()}>

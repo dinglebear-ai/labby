@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 use crate::dispatch::error::ToolError;
+use crate::dispatch::helpers::optional_bool;
 
 pub(super) const DEFAULT_LIMIT: usize = 200;
 pub(super) const MAX_LIMIT: usize = 1_000;
@@ -108,17 +109,6 @@ fn optional_non_empty<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str
 
 fn optional_usize(params: &Value, key: &str) -> Result<Option<usize>, ToolError> {
     optional_u64(params, key).map(|value| value.map(|n| n as usize))
-}
-
-fn optional_bool(params: &Value, key: &str) -> Result<Option<bool>, ToolError> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(_) => Err(ToolError::InvalidParam {
-            message: format!("parameter `{key}` must be a boolean"),
-            param: key.to_string(),
-        }),
-    }
 }
 
 fn optional_u64(params: &Value, key: &str) -> Result<Option<u64>, ToolError> {

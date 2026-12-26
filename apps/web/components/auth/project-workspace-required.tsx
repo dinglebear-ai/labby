@@ -13,7 +13,8 @@ import { cn } from '@/lib/utils'
  * What a project-scoped page renders while its session has no project.
  *
  * An OAuth or bearer sign-in starts in the Personal workspace with no project
- * selected; only a source-bound project session arrives already bound. The
+ * selected, unless the same person already chose one in this tab; only a
+ * source-bound project session arrives already bound. The
  * Skills and Artifacts pages mount their collections only for a bound
  * session (`useProjectBoundSessionScope`) and render this otherwise, because
  * the server refuses every `artifacts.*` action that arrives without
@@ -26,7 +27,7 @@ import { cn } from '@/lib/utils'
  * render nothing here.
  *
  * Choosing a project goes through `selectSessionWorkspace`, the same switch
- * the sidebar uses, so `gatewayHeaders` and every page keyed on the session
+ * the top bar uses, so `gatewayHeaders` and every page keyed on the session
  * scope observe the same context. The client only accepts a project the
  * server projected; the server re-authorizes membership on every request.
  */

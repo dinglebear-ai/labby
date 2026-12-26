@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download, Loader2, Pause, Play, Search, Server, TriangleAlert, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { ConsoleHero } from '@/components/console/console-hero'
 import { AppHeader } from '@/components/app-header'
 import { AURORA_PAGE_FRAME, AURORA_PAGE_SHELL } from '@/components/aurora/tokens'
@@ -15,6 +16,10 @@ import { cn, getErrorMessage } from '@/lib/utils'
 const LEVELS = ['ALL', 'ERROR', 'WARN', 'INFO', 'DEBUG'] as const
 export const LOG_LEVELS = LEVELS.slice(1)
 export type LogLevel = (typeof LOG_LEVELS)[number]
+
+const POLL_MS = 5_000
+/** A poll waits this long for the answer before it, then asks again. */
+const POLL_PATIENCE_MS = 30_000
 
 export function logSource(entry: ServerLogEntry) {
   return entry.service ?? entry.target ?? 'unknown'
@@ -42,6 +47,37 @@ export function fieldValue(value: unknown) {
   } catch {
     return '[unavailable]'
   }
+}
+
+/**
+ * A key per line, in the order given (newest first). Lines carry no id, so the
+ * key is the line itself; identical lines are numbered from the newest, which
+ * keeps every key when older lines drop out of a full window.
+ */
+export function logRowKeys(entries: readonly ServerLogEntry[]): string[] {
+  const seen = new Map<string, number>()
+  return entries.map((entry) => {
+    const line = JSON.stringify(entry)
+    const copy = seen.get(line) ?? 0
+    seen.set(line, copy + 1)
+    return `${copy}:${line}`
+  })
+}
+
+/** Copies a line and tells which row was copied last; says so when the browser refuses. */
+export function useLogLineCopy() {
+  const [copiedLine, setCopiedLine] = useState<string | null>(null)
+  const copyLine = async (lineKey: string, entry: ServerLogEntry) => {
+    try {
+      // Browsers have no clipboard on a page that came over plain HTTP.
+      await navigator.clipboard.writeText(logLineText(entry))
+      setCopiedLine(lineKey)
+    } catch {
+      setCopiedLine(null)
+      toast.error('Could not copy the log line. Select its text, or download the view.')
+    }
+  }
+  return { copiedLine, copyLine }
 }
 
 function formatBytes(bytes: number) {
@@ -79,7 +115,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
   const [sourceFacetComplete, setSourceFacetComplete] = useState<boolean | null>(null)
   const [sessionKey, setSessionKey] = useState(() => getBrowserSessionContextIdentity())
   const [meta, setMeta] = useState({ matched: 0, scanned: 0, malformed: 0, scannedBytes: 0, maxScanBytes: 0, truncated: false })
-  const requestRef = useRef<AbortController | null>(null)
+  const requestRef = useRef<{ controller: AbortController; startedAt: number } | null>(null)
   const streamRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => subscribeToBrowserSession(() => {
@@ -87,7 +123,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
   }), [])
 
   useEffect(() => {
-    requestRef.current?.abort()
+    requestRef.current?.controller.abort()
     setEntries([])
     setKnownSources([])
     setSourceFacetComplete(null)
@@ -95,11 +131,10 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
   }, [sessionKey])
 
   const load = useCallback(async () => {
-    requestRef.current?.abort()
+    requestRef.current?.controller.abort()
     const controller = new AbortController()
     const requestSessionKey = sessionKey
-    requestRef.current = controller
-    setError(null)
+    requestRef.current = { controller, startedAt: Date.now() }
     try {
       const result = await queryServerLogs({
         limit: 250,
@@ -109,6 +144,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
         stop_after_limit: embedded,
       }, { signal: controller.signal })
       if (controller.signal.aborted || requestSessionKey !== getBrowserSessionContextIdentity()) return
+      setError(null)
       const scopedEntries = upstream ? result.entries.filter((entry) => entry.fields.upstream === upstream) : result.entries
       const needle = query.trim().toLowerCase()
       setEntries(upstream && needle ? scopedEntries.filter((entry) => JSON.stringify(entry).toLowerCase().includes(needle)) : scopedEntries)
@@ -134,16 +170,22 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
         setError(getErrorMessage(cause, 'Logs unavailable'))
       }
     } finally {
+      if (requestRef.current?.controller === controller) requestRef.current = null
       if (!controller.signal.aborted && requestSessionKey === getBrowserSessionContextIdentity()) {
         setLoading(false)
       }
     }
   }, [embedded, levels, query, sessionKey, source, upstream])
 
-  useEffect(() => { setLoading(true); setEntries([]); void load(); return () => requestRef.current?.abort() }, [load])
+  useEffect(() => { setLoading(true); setEntries([]); setError(null); void load(); return () => requestRef.current?.controller.abort() }, [load])
   useEffect(() => {
     if (!following) return
-    const timer = window.setInterval(() => void load(), 5_000)
+    const timer = window.setInterval(() => {
+      // An answer that takes longer than one poll still has to arrive.
+      const pending = requestRef.current
+      if (pending && Date.now() - pending.startedAt < POLL_PATIENCE_MS) return
+      void load()
+    }, POLL_MS)
     return () => window.clearInterval(timer)
   }, [following, load])
 
@@ -155,6 +197,8 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
     [entries],
   )
   const streamEntries = useMemo(() => [...entries].reverse(), [entries])
+  /** One key per `streamEntries` row, the same for a line in every refresh. */
+  const streamKeys = useMemo(() => logRowKeys(entries).reverse(), [entries])
   const sourceLabel = source === 'ALL' ? 'all sources' : source
   const pollingLabel = following ? `Polling · 5s · ${sourceLabel}` : 'Paused'
   const hasFilters = Boolean(query.trim() || levels.length || source !== 'ALL')
@@ -182,7 +226,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
 
   return {
     entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
-    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, pollingLabel, hasFilters,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, streamKeys, sourceLabel, pollingLabel, hasFilters,
     sourceFacetLabel, download,
   }
 }
@@ -190,11 +234,11 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
 export function LogsPageContent({ embedded = false, upstream }: { embedded?: boolean; upstream?: string }) {
   const {
     entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
-    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, pollingLabel, hasFilters,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, streamKeys, sourceLabel, pollingLabel, hasFilters,
     sourceFacetLabel, download,
   } = useLogStream({ embedded, upstream })
   const [expandedLine, setExpandedLine] = useState<string | null>(null)
-  const [copiedLine, setCopiedLine] = useState<string | null>(null)
+  const { copiedLine, copyLine } = useLogLineCopy()
 
   return <>
     {!embedded ? <AppHeader breadcrumbs={[{ label: 'Logs' }]} /> : null}
@@ -238,10 +282,10 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
           </div>
         </form>
         {error ? <div role="alert" className="flex items-center gap-2 border-b border-aurora-error/30 bg-aurora-error/10 px-3 py-2 font-mono text-xs text-aurora-error"><TriangleAlert className="size-4"/>{error}</div> : null}
-        <div ref={streamRef} role="log" aria-live={following ? 'polite' : 'off'} className="aurora-scrollbar min-h-0 flex-1 overflow-auto font-mono text-[11px] leading-5 sm:text-xs">
-          <div data-log-header="1" className="sticky top-0 z-10 grid min-w-[760px] grid-cols-[88px_52px_110px_minmax(300px,1fr)_28px] h-7 items-center gap-2.5 border-b border-aurora-border-strong bg-[var(--gw0-0_48)] px-4 font-mono text-[9px] font-bold uppercase tracking-[.16em] text-aurora-text-muted"><span>Time</span><span>Level</span><span>Source</span><span>Message</span><span/></div>
+        <div ref={streamRef} role="log" aria-live={following ? 'polite' : 'off'} className="aurora-scrollbar min-h-0 flex-1 scroll-pt-7 overflow-auto font-mono text-[11px] leading-5 sm:text-xs">
+          <div data-log-header="1" className="sticky top-0 z-10 grid min-w-[760px] grid-cols-[88px_52px_110px_minmax(300px,1fr)_28px] h-7 items-center gap-2.5 border-b border-aurora-border-strong bg-aurora-page-bg bg-[linear-gradient(var(--gw0-0_48),var(--gw0-0_48))] px-4 font-mono text-[9px] font-bold uppercase tracking-[.16em] text-aurora-text-muted"><span>Time</span><span>Level</span><span>Source</span><span>Message</span><span/></div>
           {streamEntries.map((entry, index) => {
-            const lineKey = `${entry.timestamp}-${index}`
+            const lineKey = streamKeys[index]
             const expanded = expandedLine === lineKey
             const levelTone = entry.level === 'ERROR' ? 'text-aurora-error' : entry.level === 'WARN' ? 'text-aurora-warn' : entry.level === 'DEBUG' ? 'text-aurora-text-muted' : 'text-aurora-success'
             const rowTone = entry.level === 'ERROR'
@@ -264,6 +308,8 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
                 aria-expanded={expanded}
                 onClick={() => setExpandedLine(expanded ? null : lineKey)}
                 onKeyDown={(event) => {
+                  // Keys pressed on the copy button are the button's.
+                  if (event.target !== event.currentTarget) return
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault()
                     setExpandedLine(expanded ? null : lineKey)
@@ -282,10 +328,7 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
                   className="grid size-[18px] place-items-center rounded-[5px] text-aurora-text-muted opacity-0 transition-opacity hover:bg-aurora-hover-bg hover:text-aurora-accent-strong focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary group-hover:opacity-100"
                   onClick={(event) => {
                     event.stopPropagation()
-                    void navigator.clipboard?.writeText(logLineText(entry)).then(
-                      () => setCopiedLine(lineKey),
-                      () => setCopiedLine(null),
-                    )
+                    void copyLine(lineKey, entry)
                   }}
                 >
                   {copiedLine === lineKey ? <Check className="size-2.5" /> : <Copy className="size-2.5" />}

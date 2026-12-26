@@ -178,52 +178,102 @@ test('SettingsScalarSection sends previous values on confirmed env save', async 
   }
 })
 
-test('SettingsScalarSection blocks mixed env and config saves', async () => {
+/** A form with one .env text field, one config.toml text field and one config.toml switch that was never set. */
+async function twoFileForm() {
   installDom()
-  const configField: SettingsFieldSpec = {
-    ...fields[0],
-    key: 'output.format',
-    label: 'Output format',
-    backend: 'config_toml',
-    env_override: null,
-  }
-  const mixedState: SettingsState = {
+  const specs: SettingsFieldSpec[] = [
+    fields[0],
+    { ...fields[0], key: 'output.format', label: 'CLI output format', backend: 'config_toml' },
+    { ...fields[0], key: 'output.color', label: 'Colour', backend: 'config_toml', control: 'bool' },
+  ]
+  const loaded: SettingsState = {
     ...state,
-    values: { LABBY_LOG: 'labby=info', 'output.format': 'table' },
-    sources: {
-      LABBY_LOG: { source: 'env', overridden_by_env: null },
-      'output.format': { source: 'config_toml', overridden_by_env: null },
+    values: { LABBY_LOG: 'labby=info', 'output.format': null, 'output.color': null },
+    sources: Object.fromEntries(specs.map((field) => [field.key, { source: 'default', overridden_by_env: null }])),
+  }
+  const original = { env: setupApi.settingsEnvUpdate, config: setupApi.settingsConfigUpdate }
+  const calls: Array<{ file: string; entries: SettingsUpdateEntry[] }> = []
+  setupApi.settingsEnvUpdate = async (_section, entries) => {
+    calls.push({ file: '.env', entries })
+    return { ...loaded, values: { ...loaded.values } }
+  }
+  setupApi.settingsConfigUpdate = async (_section, entries) => {
+    calls.push({ file: 'config.toml', entries })
+    return { state: { ...loaded, values: { ...loaded.values } }, backup_path: null }
+  }
+  const view = await renderClient(
+    <SettingsScalarSection title="Core" description="" section="core" state={loaded} fields={specs} onSaved={() => undefined} />,
+  )
+  const [log, output] = [...view.container.querySelectorAll('input')].filter((input) => input.type === 'text')
+  const press = (name: string) => click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.trim() === name) ?? null)
+  return {
+    log, output, calls, press,
+    toggle: () => click(view.container.querySelector('[role="switch"]')),
+    save: async () => {
+      await click(view.container.querySelector('[data-slot="checkbox"]'))
+      await press('Save changes')
+    },
+    alerts: () => [...view.container.querySelectorAll('[role="alert"]')].map((item) => item.textContent),
+    close: async () => {
+      await view.unmount()
+      setupApi.settingsEnvUpdate = original.env
+      setupApi.settingsConfigUpdate = original.config
     },
   }
-  const originalEnvUpdate = setupApi.settingsEnvUpdate
-  const originalConfigUpdate = setupApi.settingsConfigUpdate
-  let calls = 0
-  setupApi.settingsEnvUpdate = async () => {
-    calls += 1
-    return mixedState
-  }
-  setupApi.settingsConfigUpdate = async () => {
-    calls += 1
-    return { state: mixedState, backup_path: null }
-  }
+}
 
+test('SettingsScalarSection refuses edits for both files and names the edits in each', async () => {
+  const form = await twoFileForm()
   try {
-    const view = await renderClient(
-      <SettingsScalarSection title="Core" description="" section="core" state={mixedState} fields={[fields[0], configField]} onSaved={() => undefined} />,
-    )
-    const inputs = [...view.container.querySelectorAll('input')]
-    assert.equal(inputs.length, 2)
-    await setInputValue(inputs[0], 'labby=debug')
-    await setInputValue(inputs[1], 'json')
-    await click(view.container.querySelector('[data-slot="checkbox"]'))
-    await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
+    await setInputValue(form.log, 'labby=debug')
+    await setInputValue(form.output, 'json')
+    await form.toggle()
+    await form.save()
+    assert.deepEqual(form.alerts(), [
+      'Nothing was saved. .env and config.toml are saved one at a time: put the edits for one file back, then save. .env: Log filter. config.toml: CLI output format, Colour.',
+    ])
+    assert.deepEqual(form.calls, [])
+    assert.deepEqual([form.log.value, form.output.value], ['labby=debug', 'json'])
 
-    await waitFor(() => assert.match(view.container.textContent ?? '', /Save \.env and config\.toml settings separately/))
-    assert.equal(calls, 0)
-    await view.unmount()
+    await form.press('Reset')
+    assert.deepEqual(form.alerts(), [], 'Reset removes the refusal')
+    assert.deepEqual([form.log.value, form.output.value], ['labby=info', ''])
   } finally {
-    setupApi.settingsEnvUpdate = originalEnvUpdate
-    setupApi.settingsConfigUpdate = originalConfigUpdate
+    await form.close()
+  }
+})
+
+test('SettingsScalarSection saves one file once the edits for the other are put back', async () => {
+  const env = await twoFileForm()
+  try {
+    await setInputValue(env.log, 'labby=debug')
+    await setInputValue(env.output, 'json')
+    await env.toggle()
+    await env.save()
+    assert.equal(env.alerts().length, 1)
+    await setInputValue(env.output, '')
+    await env.toggle()
+    await env.save()
+    assert.deepEqual(env.alerts(), [])
+    assert.deepEqual(env.calls, [
+      { file: '.env', entries: [{ key: 'LABBY_LOG', value: 'labby=debug', previous: 'labby=info' }] },
+    ])
+  } finally {
+    await env.close()
+  }
+
+  const config = await twoFileForm()
+  try {
+    await setInputValue(config.log, 'labby=debug')
+    await setInputValue(config.output, 'json')
+    await setInputValue(config.log, 'labby=info')
+    await config.save()
+    assert.deepEqual(config.alerts(), [])
+    assert.deepEqual(config.calls, [
+      { file: 'config.toml', entries: [{ key: 'output.format', value: 'json', previous: null }] },
+    ])
+  } finally {
+    await config.close()
   }
 })
 
@@ -315,5 +365,169 @@ test('SettingsScalarSection blocks invalid numeric input before save', async () 
     await view.unmount()
   } finally {
     setupApi.settingsConfigUpdate = originalConfigUpdate
+  }
+})
+
+test('SettingsScalarSection refuses a number the browser cannot read and Reset clears it', async () => {
+  installDom()
+  const numberField: SettingsFieldSpec = {
+    ...fields[0], key: 'local_logs.retention_days', label: 'Log retention', backend: 'config_toml', control: 'number', min: 1, max: 3650,
+  }
+  for (const stored of [30, null]) {
+    const numberState: SettingsState = {
+      ...state,
+      values: { 'local_logs.retention_days': stored },
+      sources: { 'local_logs.retention_days': { source: 'config_toml', overridden_by_env: null } },
+    }
+    const originalConfigUpdate = setupApi.settingsConfigUpdate
+    let calls = 0
+    setupApi.settingsConfigUpdate = async () => {
+      calls += 1
+      return { state: numberState, backup_path: null }
+    }
+    const view = await renderClient(
+      <SettingsScalarSection title="Logs" description="" section="logs" state={numberState} fields={[numberField]} onSaved={() => undefined} />,
+    )
+    try {
+      const input = view.container.querySelector('input')
+      assert.ok(input)
+      // "7e" on screen: the browser reports an empty value and bad input, and
+      // drops the text only when the value is set again.
+      let shown = '7e'
+      const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+      assert.ok(native?.get && native.set)
+      await setInputValue(input, '7')
+      const tracked = Object.getOwnPropertyDescriptor(input, 'value')
+      assert.ok(tracked)
+      Object.defineProperty(input, 'validity', { configurable: true, get: () => ({ badInput: shown !== '' }) })
+      native.set.call(input, '')
+      Object.defineProperty(input, 'value', { ...tracked, set(next: string) { shown = ''; tracked.set?.call(this, next) } })
+      await act(async () => { input.dispatchEvent(new Event('input', { bubbles: true })) })
+      assert.equal(shown, '7e', 'the typed text stays')
+
+      await click(view.container.querySelector('[data-slot="checkbox"]'))
+      await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
+      await waitFor(() => assert.match(view.container.textContent ?? '', /Must be an integer\./))
+      assert.equal(calls, 0, 'the stored setting is not removed')
+      assert.equal(shown, '7e')
+
+      await click([...view.container.querySelectorAll('button')].find((button) => button.textContent === 'Reset') ?? null)
+      assert.equal(shown, '')
+      assert.equal(input.value, stored === null ? '' : '30')
+    } finally {
+      await view.unmount()
+      setupApi.settingsConfigUpdate = originalConfigUpdate
+    }
+  }
+})
+
+test('SettingsScalarSection announces the reason a field was refused until Reset', async () => {
+  installDom()
+  const hostField: SettingsFieldSpec = { ...fields[0], key: 'mcp.host', label: 'Host', backend: 'config_toml' }
+  const hostState: SettingsState = {
+    ...state,
+    values: { 'mcp.host': '127.0.0.1' },
+    sources: { 'mcp.host': { source: 'config_toml', overridden_by_env: null } },
+  }
+  const view = await renderClient(
+    <SettingsScalarSection title="Surfaces" description="" section="surfaces" state={hostState} fields={[hostField]} onSaved={() => undefined} />,
+  )
+  try {
+    const input = view.container.querySelector('input')
+    assert.ok(input)
+    await setInputValue(input, 'localhost:80')
+    assert.equal(view.container.querySelector('[role="alert"]'), null)
+    await click(view.container.querySelector('[data-slot="checkbox"]'))
+    await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
+    const alert = view.container.querySelector('[role="alert"]')
+    assert.match(alert?.textContent ?? '', /Enter an IP address or DNS host name/)
+    assert.equal(input.getAttribute('aria-invalid'), 'true')
+    assert.ok(alert && input.getAttribute('aria-describedby')?.split(' ').includes(alert.id))
+
+    await click([...view.container.querySelectorAll('button')].find((button) => button.textContent === 'Reset') ?? null)
+    assert.equal(input.value, '127.0.0.1')
+    assert.equal(view.container.querySelectorAll('[role="alert"]').length, 0, 'Reset removes the refusal')
+    assert.equal(input.getAttribute('aria-invalid'), 'false')
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('SettingsScalarSection keeps text typed while a save is running', async () => {
+  installDom()
+  const other: SettingsFieldSpec = { ...fields[0], key: 'LABBY_LOG_FORMAT', label: 'Log format' }
+  const loaded: SettingsState = { ...state, values: { LABBY_LOG: 'labby=info', LABBY_LOG_FORMAT: 'text' } }
+  const originalEnvUpdate = setupApi.settingsEnvUpdate
+  const calls: SettingsUpdateEntry[][] = []
+  let answer: () => void = () => undefined
+  setupApi.settingsEnvUpdate = (_section, entries) => {
+    calls.push(entries)
+    const saved = Object.fromEntries(entries.map((entry) => [entry.key, entry.value]))
+    return new Promise((resolve) => { answer = () => resolve({ ...loaded, values: { ...loaded.values, ...saved } }) })
+  }
+  function Page() {
+    const [settings, setSettings] = React.useState(loaded)
+    return <SettingsScalarSection title="Core" description="" section="core" state={settings} fields={[fields[0], other]} onSaved={setSettings} />
+  }
+  const view = await renderClient(<Page />)
+  const [log, format] = [...view.container.querySelectorAll('input')]
+  const button = (name: string) => [...view.container.querySelectorAll('button')].find((item) => item.textContent?.trim() === name) as HTMLButtonElement
+  const save = async () => {
+    await click(view.container.querySelector('[data-slot="checkbox"]'))
+    await click(button('Save changes'))
+  }
+  try {
+    await setInputValue(log, 'labby=debug')
+    await save()
+    await setInputValue(log, 'labby=trace')
+    await setInputValue(format, 'json')
+    await act(async () => answer())
+    assert.deepEqual([log.value, format.value], ['labby=trace', 'json'])
+    assert.equal(button('Reset').disabled, false)
+    assert.equal(button('Save changes').disabled, true, 'the new text needs its own confirmation')
+
+    await save()
+    await act(async () => answer())
+    assert.deepEqual(calls[1], [
+      { key: 'LABBY_LOG', value: 'labby=trace', previous: 'labby=debug' },
+      { key: 'LABBY_LOG_FORMAT', value: 'json', previous: 'text' },
+    ])
+    assert.equal(button('Reset').disabled, true)
+  } finally {
+    await view.unmount()
+    setupApi.settingsEnvUpdate = originalEnvUpdate
+  }
+})
+
+test('SettingsScalarSection drops text typed into a field that the running save locks', async () => {
+  installDom()
+  const fallback: SettingsFieldSpec = { ...fields[0], key: 'log.filter', label: 'Log filter default', backend: 'config_toml', env_override: 'LABBY_LOG' }
+  const loaded: SettingsState = { ...state, values: { LABBY_LOG: 'labby=info', 'log.filter': null }, sources: {} }
+  const originalEnvUpdate = setupApi.settingsEnvUpdate
+  let answer: () => void = () => undefined
+  setupApi.settingsEnvUpdate = () => new Promise((resolve) => {
+    answer = () => resolve({
+      ...loaded,
+      values: { LABBY_LOG: 'labby=debug', 'log.filter': 'labby=debug' },
+      sources: { 'log.filter': { source: 'env', overridden_by_env: 'LABBY_LOG' } },
+    })
+  })
+  function Page() {
+    const [settings, setSettings] = React.useState(loaded)
+    return <SettingsScalarSection title="Core" description="" section="core" state={settings} fields={[fields[0], fallback]} onSaved={setSettings} />
+  }
+  const view = await renderClient(<Page />)
+  try {
+    const [log, filter] = [...view.container.querySelectorAll('input')]
+    await setInputValue(log, 'labby=debug')
+    await click(view.container.querySelector('[data-slot="checkbox"]'))
+    await click([...view.container.querySelectorAll('button')].find((item) => item.textContent?.trim() === 'Save changes') ?? null)
+    await setInputValue(filter, 'labby=trace')
+    await act(async () => answer())
+    assert.deepEqual([filter.value, filter.disabled], ['labby=debug', true])
+    assert.equal(view.container.querySelectorAll('[data-slot="checkbox"]').length, 0, 'nothing is left to save')
+  } finally {
+    await view.unmount()
+    setupApi.settingsEnvUpdate = originalEnvUpdate
   }
 })
