@@ -413,8 +413,8 @@ test('text is not faded below 4.5:1 anywhere', () => {
     for (const entry of readdirSync(new URL(folder, import.meta.url), { recursive: true, encoding: 'utf8' })) {
       if (!/\.(tsx?|css)$/.test(entry) || /\.test\./.test(entry)) continue
       for (const line of read(`${folder}/${entry}`).split('\n')) {
-        const mixed = /background|border|shadow|gradient|fill|stroke/i.test(line) ? [] : [...line.matchAll(/color-mix\(in srgb, ?var\(--(aurora-[\w-]+)\) (\d+)%, ?transparent\)/g)]
-        // A control that is hidden until its row is hovered, or a chart's ink, is not text.
+        // A mix with the text colours is ink, unless the line paints a surface.
+        const mixed = /background|border|shadow|gradient/i.test(line) ? [] : [...line.matchAll(/color-mix\(in srgb, ?var\(--(aurora-text-(?:muted|primary))\) (\d+)%, ?transparent\)/g)]
         const named = [...line.matchAll(/[\s'":]text-((?:aurora-[a-z-]+)|muted-foreground)\/(\d+)/g)]
         for (const [, token, percent] of [...mixed, ...named]) {
           found.push(token)
@@ -435,4 +435,14 @@ test('a tool that is not exposed is listed in full strength', () => {
   const table = read('../components/gateway/tool-exposure-table.tsx')
   assert.doesNotMatch(table, /exposed \?[^\n]*opacity-\d/)
   assert.doesNotMatch(read('../components/gateway/exposure-policy-editor.tsx'), /<Badge[^>]*opacity-\d/)
+})
+
+test('the text editor takes its syntax colours from the theme', () => {
+  const colors = [...read('../components/ui/text-surface-theme.ts').matchAll(/\{ tag: .*? color: '([^']+)'/g)].map((match) => match[1])
+  assert.ok(colors.length > 0)
+  for (const color of new Set(colors)) {
+    const token = color.match(/^var\((--aurora-[\w-]+)\)$/)?.[1]
+    assert.ok(token, `${color} follows the theme`)
+    for (const theme of [dark, light]) for (const surface of SURFACES) assert.ok(contrast(hex(theme, token), hex(theme, surface)) >= 4.5, `${token} on ${surface}`)
+  }
 })
