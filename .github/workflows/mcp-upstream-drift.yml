@@ -43,7 +43,7 @@ jobs:
             const fs = require("fs");
             const title = "MCP upstream drift requires Labby updates";
             const body = fs.readFileSync("target/mcp-upstream-drift.md", "utf8");
-            const { data: issues } = await github.rest.issues.listForRepo({
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: "open",

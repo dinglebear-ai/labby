@@ -1,5 +1,6 @@
 from pathlib import Path
 import ast
+import json
 import os
 import re
 import subprocess
@@ -248,6 +249,62 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["crates/labby/tests/fixtures/snippets/worktree-identity.py"])
         failed = self.run_aggregate(context, **{"docs-check": "failure"})
         self.assertNotEqual(0, failed.returncode, failed.stdout + failed.stderr)
+
+
+class DriftIssueTests(unittest.TestCase):
+    """The drift report updates its open issue wherever the listing holds it."""
+
+    RUN_SCRIPT = """
+const fixture = JSON.parse(process.argv[1]);
+const writes = [];
+const issues = {
+  listForRepo: async ({ per_page = 30, page = 1 }) => ({
+    data: fixture.issues.slice((page - 1) * per_page, page * per_page),
+  }),
+  create: async () => writes.push('create'),
+  update: async ({ issue_number }) => writes.push(`update ${issue_number}`),
+};
+const github = {
+  rest: { issues },
+  paginate: async (list, args) => {
+    const all = [];
+    for (let page = 1; ; page += 1) {
+      const { data } = await list({ ...args, page });
+      all.push(...data);
+      if (data.length < args.per_page) return all;
+    }
+  },
+};
+const context = { repo: { owner: 'acme', repo: 'labby' } };
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+new AsyncFunction('github', 'context', 'require', fixture.script)(github, context, require)
+  .then(() => console.log(JSON.stringify(writes)))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+    def writes(self, issues: list[dict]) -> list[str]:
+        workflow = yaml.safe_load((WORKFLOW_DIR / "mcp-upstream-drift.yml").read_text(encoding="utf-8"))
+        step = next(s for s in workflow["jobs"]["inspect"]["steps"] if s.get("name") == "Open or update drift issue")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "target").mkdir()
+            (Path(tmp) / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
+            fixture = json.dumps({"script": step["with"]["script"], "issues": issues})
+            result = subprocess.run(
+                ["node", "-e", self.RUN_SCRIPT, fixture], cwd=tmp, capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(0, result.returncode, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_the_open_issue_is_found_behind_newer_issues(self) -> None:
+        others = [{"number": number, "title": f"Issue {number}"} for number in range(1, 251)]
+        drift = {
+            "number": 999, "title": "MCP upstream drift requires Labby updates",
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+        }
+        self.assertEqual(["create"], self.writes(others))
+        for position in (0, 99, 100, 250):
+            with self.subTest(position=position):
+                self.assertEqual(["update 999"], self.writes(others[:position] + [drift] + others[position:]))
 
 
 class ChangedPathResolutionTests(unittest.TestCase):
