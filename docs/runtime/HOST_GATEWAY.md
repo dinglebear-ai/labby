@@ -26,6 +26,11 @@ labby setup --provision --yes
 labby setup --provision --yes --skip-deps
 ```
 
+Provisioning needs root, a running systemd, Ubuntu 26.04 and an amd64 CPU. It
+checks all four first and changes nothing on another machine; `--dry-run` names
+what is missing, with `ok: false` and `problems` in `--json`. `--skip-deps` needs
+only root and systemd.
+
 To auto-join the gateway to Tailscale during provisioning, provide an
 ephemeral, preauthorized auth key:
 
