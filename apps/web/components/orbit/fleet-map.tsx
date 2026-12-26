@@ -248,16 +248,16 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
             >
               <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
               {chip.label}
-              <b style={{ color: 'var(--aurora-text-primary)' }}>{(chip.id === 'servers' ? reads.servers === 'ready' : agentsKnown) ? counts[chip.id] : '—'}</b>
+              <b style={{ color: 'var(--aurora-text-primary)' }}>{(chip.id === 'servers' ? reads.servers === 'ready' : agentsKnown) ? counts[chip.id] : '—'}{chip.id !== 'servers' && agentsKnown && data.clientsStale ? ' last read' : ''}</b>
             </button>
           )
         })}
       </div>}
 
-      <MapReadNotice reads={{ ...reads, calls: mapReadBoth(reads.calls, serverCalls) }} error={data.error} onRetry={data.retry} corner={counts.devices > 0 || counts.servers > 0 || agentsKnown} />
+      <MapReadNotice reads={{ ...reads, calls: mapReadBoth(reads.calls, serverCalls) }} error={data.error} onRetry={data.retry} clientsStale={data.clientsStale} corner={counts.devices > 0 || counts.servers > 0 || agentsKnown} />
       {!data.loading && agentsKnown && counts.devices === 0 ? (
         <div className="orbit-map-empty">
-          <strong>No clients in the last hour</strong>
+          <strong>{data.clientsStale ? 'No clients in the last available read' : 'No clients in the last hour'}</strong>
           <span>Devices appear when an MCP client calls this gateway.</span>
         </div>
       ) : null}
@@ -265,7 +265,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
       <div className="orbit-hero" aria-live="polite">
         <span className="orbit-hero-num" key={agentsKnown ? counts.agents : 'unknown'}>{agentsKnown ? counts.agents : '—'} {counts.agents === 1 ? 'agent' : 'agents'}</span>
         <span className="orbit-hero-meta">
-          on {agentsKnown ? counts.devices : '—'} {counts.devices === 1 ? 'device' : 'devices'} · reaching {callsKnown && reads.servers === 'ready' ? new Set(data.model.links.map((link) => link.upstream)).size : '—'} servers · {callsKnown ? totalCalls.toLocaleString() : '—'} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}
+          on {agentsKnown ? counts.devices : '—'} {counts.devices === 1 ? 'device' : 'devices'} · reaching {callsKnown && reads.servers === 'ready' ? new Set(data.model.links.map((link) => link.upstream)).size : '—'} servers · {callsKnown ? totalCalls.toLocaleString() : '—'} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}{data.clientsStale ? ' · client counts from last read' : ''}
         </span>
       </div>
       {shell?.inspector || shell?.phoenixDocked ? null : <span className="orbit-map-hint">Bigger = busier · closer = faster · click anything to trace it</span>}

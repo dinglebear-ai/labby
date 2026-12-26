@@ -2379,8 +2379,9 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
             Ok(_) => {
                 let lock = host_write::HostConfigLock::acquire(path)?;
                 let raw = lock.read_raw()?;
-                validate_top_level_extension_boundary(&raw)
-                    .with_context(|| format!("failed to parse {}", path.display()))?;
+                validate_top_level_extension_boundary(&raw).with_context(|| {
+                    syntax_failure_context(format!("failed to parse {}", path.display()), &raw)
+                })?;
                 reject_leftover_virtual_server_limits(&raw)
                     .with_context(|| format!("invalid config {}", path.display()))?;
                 let mut cfg = toml::from_str::<LabConfig>(&raw)
@@ -2404,6 +2405,17 @@ fn parse_failure_context(path: &Path, raw: &str) -> String {
     match labby_runtime::gateway_config::describe_config_parse_error::<LabConfig>(raw) {
         Some(detail) => format!("failed to parse {}: {detail}", path.display()),
         None => format!("failed to parse {}", path.display()),
+    }
+}
+
+/// Keep the existing boundary-error wording, adding only a syntax location
+/// supplied by the redacted configuration diagnostic.
+fn syntax_failure_context(message: String, raw: &str) -> String {
+    match labby_runtime::gateway_config::describe_config_parse_error::<toml::Value>(raw)
+        .filter(|detail| detail.starts_with("TOML syntax error"))
+    {
+        Some(detail) => format!("{message}: {detail}"),
+        None => message,
     }
 }
 
@@ -2466,8 +2478,12 @@ pub(crate) fn load_last_good_config(path: &Path) -> Result<LabConfig> {
 
 /// Parse and validate an offline snapshot without acquiring a writer or applying environment state.
 pub(crate) fn parse_snapshot(raw: &str) -> Result<LabConfig> {
-    validate_top_level_extension_boundary(raw)
-        .map_err(|_| anyhow::anyhow!("Invalid top-level TOML structure in config.toml"))?;
+    validate_top_level_extension_boundary(raw).map_err(|_| {
+        anyhow::anyhow!(syntax_failure_context(
+            "Invalid top-level TOML structure in config.toml".into(),
+            raw,
+        ))
+    })?;
     reject_leftover_virtual_server_limits(raw)?;
     // The detail names the key, line and column but never the value, which may
     // be a secret.
@@ -3410,6 +3426,28 @@ fn scan_instances_from(
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
+    #[test]
+    fn syntax_failure_context_names_line_for_check_and_reload() {
+        let raw = "# made-up document\n[broken\n";
+        let check = format!(
+            "failed to parse {}",
+            Path::new("fixture/config.toml").display()
+        );
+        let reload = "Invalid top-level TOML structure in config.toml".to_owned();
+        for message in [check, reload] {
+            let detail = syntax_failure_context(message.clone(), raw);
+            assert!(
+                detail.starts_with(&format!("{message}: TOML syntax error at line 2")),
+                "{detail}"
+            );
+            assert!(!detail.contains("broken"));
+            assert_eq!(
+                syntax_failure_context(message.clone(), "# made-up document\n"),
+                message
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -381,3 +381,33 @@ test('Reload all is unavailable while only disabled servers are in view', async 
     assert.equal(view.container.querySelector('[aria-label="Reload visible servers"]')?.hasAttribute('disabled'), true)
   } finally { await view.cleanup() }
 })
+
+test('hidden more filters still name the active server status without changing the selection', async () => {
+  const view = await mountList(defaultResponse)
+  try {
+    await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted']))
+    await view.click('Gateway actions, search and filters')
+    await view.click('More filters')
+    await view.click('Toggle filters')
+    await view.click('Healthy status filter')
+    await view.click('HTTP')
+    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Healthy status filter"][aria-pressed="true"]')))
+    await view.click('Toggle filters')
+    await view.click('Gateway actions, search and filters')
+    await view.click('Hide more filters')
+    await view.wait(() => assert.equal(view.container.querySelector('[data-gateway-filters]'), null))
+    assert.match(view.container.querySelector('[aria-label="Active server filters"]')?.textContent ?? '', /Healthy, HTTP/)
+    assert.deepEqual(rowNames(view.container), ['restricted'])
+    await view.click('Gateway actions, search and filters')
+    await view.click('More filters')
+    await view.click('Toggle filters')
+    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Healthy status filter"][aria-pressed="true"]')))
+    assert.ok(view.container.querySelector('[aria-label="HTTP"][aria-pressed="true"]'))
+    await view.click('HTTP')
+    await view.click('Healthy status filter')
+    await view.click('Toggle filters')
+    await view.click('Gateway actions, search and filters')
+    await view.click('Hide more filters')
+    assert.equal(view.container.querySelector('[aria-label="Active server filters"]'), null)
+  } finally { await view.cleanup() }
+})
