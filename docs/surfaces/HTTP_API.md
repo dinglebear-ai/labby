@@ -49,6 +49,8 @@ a fuzzy match. Other queries retain case-insensitive fuzzy search behavior.
 
 OAuth callers require `mcp:read` to browse. Execution requires `mcp:write` and an exact `gateway:<upstream>` grant. `gateway:*` is not accepted. `lab:admin` remains an operator shortcut. Non-admin callers cannot execute destructive tools or Labby administrative actions.
 
+`labby:` entries for the `gateway`, `snippets` and `artifacts` services run through the same handler as `/v1/<service>`, so the palette applies that service's caller policy, including the `x-labby-team-id` selection for gateway Loadouts and protected routes.
+
 ## Agent notice publication
 
 Gateway builds expose `POST /v1/notifications/agent` for an authenticated operator
