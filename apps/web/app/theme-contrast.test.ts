@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 
 import { createElement } from 'react'
@@ -70,7 +70,7 @@ const OUTLINES = {
   radio: restingOutline(renderToStaticMarkup(createElement(RadioGroup, null, createElement(RadioGroupItem, { value: 'a' }))), 'radio-group-item'),
 }
 
-// A tool that is not exposed is listed at this opacity, with its checkbox (components/gateway/tool-exposure-table.tsx).
+// A row with a control in it may be shown at this opacity.
 const FADED = 0.7
 // The strongest accent tint used behind a selectable row: --aurora-tint-soft.
 const TINT = 0.18
@@ -404,4 +404,45 @@ test('packaged inspector light accent and status text remains readable on its ow
   }
   assert.deepEqual(failures, [], 'all packaged light text is at least 4.5:1')
   for (const [token] of roles) assert.equal(theme[token], light[token], token + ' uses the reviewed web palette')
+})
+
+test('text is not faded below 4.5:1 anywhere', () => {
+  const found: string[] = []
+  const failures: string[] = []
+  for (const folder of ['../components', '.']) {
+    for (const entry of readdirSync(new URL(folder, import.meta.url), { recursive: true, encoding: 'utf8' })) {
+      if (!/\.(tsx?|css)$/.test(entry) || /\.test\./.test(entry)) continue
+      for (const line of read(`${folder}/${entry}`).split('\n')) {
+        // A mix with the text colours is ink, unless the line paints a surface.
+        const mixed = /background|border|shadow|gradient/i.test(line) ? [] : [...line.matchAll(/color-mix\(in srgb, ?var\(--(aurora-text-(?:muted|primary))\) (\d+)%, ?transparent\)/g)]
+        const named = [...line.matchAll(/[\s'":]text-((?:aurora-[a-z-]+)|muted-foreground)\/(\d+)/g)]
+        for (const [, token, percent] of [...mixed, ...named]) {
+          found.push(token)
+          for (const [name, theme] of Object.entries({ dark, light })) for (const surface of SURFACES) {
+            const base = hex(theme, surface)
+            const ratio = contrast(over(hex(theme, `--${token}`), Number(percent) / 100, base), base)
+            if (ratio < 4.5) failures.push(`${folder}/${entry}: ${token} at ${percent}% on ${surface}, ${name}: ${ratio.toFixed(2)}`)
+          }
+        }
+      }
+    }
+  }
+  assert.ok(found.length > 0, 'faded text is still recognised')
+  assert.deepEqual(failures, [])
+})
+
+test('a tool that is not exposed is listed in full strength', () => {
+  const table = read('../components/gateway/tool-exposure-table.tsx')
+  assert.doesNotMatch(table, /exposed \?[^\n]*opacity-\d/)
+  assert.doesNotMatch(read('../components/gateway/exposure-policy-editor.tsx'), /<Badge[^>]*opacity-\d/)
+})
+
+test('the text editor takes its syntax colours from the theme', () => {
+  const colors = [...read('../components/ui/text-surface-theme.ts').matchAll(/\{ tag: .*? color: '([^']+)'/g)].map((match) => match[1])
+  assert.ok(colors.length > 0)
+  for (const color of new Set(colors)) {
+    const token = color.match(/^var\((--aurora-[\w-]+)\)$/)?.[1]
+    assert.ok(token, `${color} follows the theme`)
+    for (const theme of [dark, light]) for (const surface of SURFACES) assert.ok(contrast(hex(theme, token), hex(theme, surface)) >= 4.5, `${token} on ${surface}`)
+  }
 })

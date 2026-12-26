@@ -14,19 +14,19 @@ export const editableCompartment = new Compartment()
 export const diagnosticsCompartment = new Compartment()
 
 const auroraHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: '#7dd3c7', fontWeight: '700' },
-  { tag: tags.strong, color: '#c78490', fontWeight: '700' },
-  { tag: tags.emphasis, color: '#c6a36b', fontStyle: 'italic' },
-  { tag: [tags.monospace, tags.literal], color: '#c78490' },
-  { tag: tags.quote, color: '#c6a36b', fontStyle: 'italic' },
-  { tag: [tags.keyword, tags.bool, tags.atom, tags.typeName], color: '#c78490' },
-  { tag: [tags.string, tags.inserted], color: '#7dd3c7' },
-  { tag: [tags.link, tags.url], color: '#7dd3c7', textDecoration: 'underline' },
-  { tag: [tags.number, tags.integer, tags.float], color: '#c6a36b' },
-  { tag: [tags.comment, tags.meta, tags.processingInstruction], color: '#91a9b8' },
-  { tag: [tags.punctuation, tags.separator, tags.list], color: '#a8bdc9' },
-  { tag: [tags.function(tags.variableName), tags.labelName], color: '#7dd3c7' },
-  { tag: [tags.invalid], color: '#c78490', textDecoration: 'underline wavy' },
+  { tag: tags.heading, color: 'var(--aurora-success)', fontWeight: '700' },
+  { tag: tags.strong, color: 'var(--aurora-error)', fontWeight: '700' },
+  { tag: tags.emphasis, color: 'var(--aurora-warn)', fontStyle: 'italic' },
+  { tag: [tags.monospace, tags.literal], color: 'var(--aurora-error)' },
+  { tag: tags.quote, color: 'var(--aurora-warn)', fontStyle: 'italic' },
+  { tag: [tags.keyword, tags.bool, tags.atom, tags.typeName], color: 'var(--aurora-error)' },
+  { tag: [tags.string, tags.inserted], color: 'var(--aurora-success)' },
+  { tag: [tags.link, tags.url], color: 'var(--aurora-success)', textDecoration: 'underline' },
+  { tag: [tags.number, tags.integer, tags.float], color: 'var(--aurora-warn)' },
+  { tag: [tags.comment, tags.meta, tags.processingInstruction], color: 'var(--aurora-text-muted)' },
+  { tag: [tags.punctuation, tags.separator, tags.list], color: 'var(--aurora-text-muted)' },
+  { tag: [tags.function(tags.variableName), tags.labelName], color: 'var(--aurora-success)' },
+  { tag: [tags.invalid], color: 'var(--aurora-error)', textDecoration: 'underline wavy' },
 ])
 
 function severityClass(severity: EditorDiagnostic['severity']): 'error' | 'warning' | 'info' {

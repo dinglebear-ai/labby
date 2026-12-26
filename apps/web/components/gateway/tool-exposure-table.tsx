@@ -411,7 +411,7 @@ export function ToolExposureTable({
           filteredTools.map((tool) => (
             <article
               key={tool.name}
-              className={tool.exposed ? 'rounded-lg border p-3' : 'rounded-lg border bg-aurora-control-surface/20 p-3 opacity-80'}
+              className={tool.exposed ? 'rounded-lg border p-3' : 'rounded-lg border bg-aurora-control-surface/20 p-3'}
             >
               <div className="flex items-start gap-3">
                 <TooltipProvider>
@@ -470,7 +470,7 @@ export function ToolExposureTable({
               </TableRow>
             ) : (
               filteredTools.map((tool) => (
-                <TableRow key={tool.name} className={!tool.exposed ? 'opacity-70' : ''}>
+                <TableRow key={tool.name} className={!tool.exposed ? 'bg-aurora-control-surface/20' : ''}>
                   {manageMode && (
                     <TableCell>
                       <Checkbox

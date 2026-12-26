@@ -94,7 +94,7 @@ export function DashboardPanel({
           <span
             style={{
               fontSize: 10,
-              color: 'color-mix(in srgb, var(--aurora-text-muted) 80%, transparent)',
+              color: 'var(--aurora-text-muted)',
               fontVariantNumeric: 'tabular-nums',
               flexShrink: 0,
               ...metaStyle,
