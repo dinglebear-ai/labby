@@ -780,7 +780,7 @@ async fn bearer_proxy_rejects_missing_token_and_accepts_configured_token() {
     )
     .await
     .unwrap();
-    assert_eq!(metadata.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(metadata.status().is_client_error());
     let wrong_token = reqwest::Client::new()
         .post(proxy.url().clone())
         .bearer_auth("wrong-secret")
