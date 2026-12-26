@@ -2377,7 +2377,8 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
             Ok(_) => {
-                let lock = host_write::HostConfigLock::acquire(path)?;
+                let lock = host_write::HostConfigLock::acquire(path)
+                    .map_err(|error| host_config_open_error(path, error))?;
                 let raw = lock.read_raw()?;
                 // Before anything else reads the text, so no later error can
                 // carry the parser's own message, which quotes the file.
@@ -2408,6 +2409,15 @@ fn ensure_toml_syntax(path: &Path, raw: &str) -> Result<()> {
         .map(drop)
         .map_err(|_| anyhow::anyhow!(parse_failure_context(path, raw)))
 }
+
+/// Identify the requested config, keeping the existing safe reason and error chain.
+fn host_config_open_error(path: &Path, error: host_write::HostWriteError) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!("could not open config {}", path.display()))
+}
+
+#[cfg(test)]
+#[path = "config/open_diagnostic_tests.rs"]
+mod open_diagnostic_tests;
 
 /// `failed to parse <path>`, plus the key and line it failed on when known.
 /// Never the rejected text: `config.toml` can hold secrets, and this reaches
