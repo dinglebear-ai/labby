@@ -300,6 +300,9 @@ Run setup as your ordinary user. Native Linux setup requests elevation for the
 service portion.
 OAuth client setup requires a browser; `--no-browser` rejects that combination
 before changing configuration. A bearer client can be configured without a browser.
+`--server-url` takes an https address, or plain http for a Labby on this
+computer, such as `http://127.0.0.1:8765`. Browser sign-in needs https, so setup
+uses the bearer token there.
 
 ```bash
 # Inspect a native bearer-only server setup without changing host state.
@@ -313,6 +316,9 @@ labby setup --role server --auth both --oauth authelia --public-url https://labb
 
 # Connect this machine to an existing OAuth gateway.
 labby setup --role client --server-url https://labby.example.com --oauth google --yes
+
+# Connect to a Labby on this computer. LABBY_MCP_HTTP_TOKEN holds its token.
+labby setup --role client --server-url http://127.0.0.1:8765 --oauth none --yes
 
 # Inspect first-run and draft state without running onboarding.
 labby setup state --json

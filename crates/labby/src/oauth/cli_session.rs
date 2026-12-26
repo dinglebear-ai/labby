@@ -96,7 +96,9 @@ fn server_url_with_copy(raw: &str, copy: address_copy::AddressCopy) -> Result<Ur
     };
     let url = Url::parse(raw)
         .map_err(|error| refused(&format!("The server is not a web address: {error}")))?;
-    if url.scheme() != "https" || url.host_str().is_none() {
+    let local =
+        copy.loopback_http && url.scheme() == "http" && crate::live_gateway::is_loopback_url(&url);
+    if !(url.scheme() == "https" || local) || url.host_str().is_none() {
         return Err(refused(copy.https).into());
     }
     if !url.username().is_empty()
@@ -105,10 +107,7 @@ fn server_url_with_copy(raw: &str, copy: address_copy::AddressCopy) -> Result<Ur
         || url.fragment().is_some()
         || url.path() != "/"
     {
-        return Err(refused(
-            copy.origin,
-        )
-        .into());
+        return Err(refused(copy.origin).into());
     }
     Ok(url)
 }

@@ -229,7 +229,7 @@ fn normalize_base_url(raw: &str) -> Result<Url, url::ParseError> {
     Ok(url)
 }
 
-fn is_loopback_url(url: &Url) -> bool {
+pub(crate) fn is_loopback_url(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(address)) => address.is_loopback(),

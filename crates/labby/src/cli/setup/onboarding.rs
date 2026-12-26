@@ -694,14 +694,9 @@ fn collect_client_plan(
     let server = crate::oauth::cli_session::setup_server_url(&raw_url)?;
     let server_url = server.as_str().trim_end_matches('/').to_string();
 
-    let client_auth = if let Some(provider) = args.oauth {
-        if matches!(provider, SetupOauthArg::None) {
-            ClientAuth::Bearer
-        } else {
-            ClientAuth::OAuth
-        }
-    } else if interactive {
-        match Select::with_theme(theme)
+    let client_auth = match client_auth_for(&server, args.oauth)? {
+        Some(auth) => auth,
+        None if interactive => match Select::with_theme(theme)
             .with_prompt("Client authentication")
             .items(["Browser sign-in (OAuth)", "Bearer token"])
             .default(0)
@@ -709,11 +704,11 @@ fn collect_client_plan(
         {
             1 => ClientAuth::Bearer,
             _ => ClientAuth::OAuth,
+        },
+        None if std::env::var("LABBY_MCP_HTTP_TOKEN").is_ok_and(|v| !v.trim().is_empty()) => {
+            ClientAuth::Bearer
         }
-    } else if std::env::var("LABBY_MCP_HTTP_TOKEN").is_ok_and(|v| !v.trim().is_empty()) {
-        ClientAuth::Bearer
-    } else {
-        ClientAuth::OAuth
+        None => ClientAuth::OAuth,
     };
     validate_client_browser_mode(client_auth, args.no_browser)?;
     let client_bearer_token = if matches!(client_auth, ClientAuth::Bearer) {
@@ -753,6 +748,23 @@ fn collect_client_plan(
         invoking_home,
         invoking_user,
     })
+}
+
+/// The authentication that `--oauth` or the server's address settles. Browser
+/// sign-in needs https, so plain HTTP to this computer leaves the bearer token.
+fn client_auth_for(
+    server: &url::Url,
+    requested: Option<SetupOauthArg>,
+) -> Result<Option<ClientAuth>> {
+    let https = server.scheme() == "https";
+    match requested {
+        Some(SetupOauthArg::None) => Ok(Some(ClientAuth::Bearer)),
+        Some(_) if !https => bail!(
+            "browser sign-in needs an https server address; for a Labby on this computer use --oauth none with LABBY_MCP_HTTP_TOKEN"
+        ),
+        Some(_) => Ok(Some(ClientAuth::OAuth)),
+        None => Ok((!https).then_some(ClientAuth::Bearer)),
+    }
 }
 
 fn validate_client_browser_mode(auth: ClientAuth, no_browser: bool) -> Result<()> {
@@ -1607,6 +1619,10 @@ fn print_banner() {
 "
     );
 }
+
+#[cfg(test)]
+#[path = "onboarding_address_tests.rs"]
+mod address_tests;
 
 #[cfg(test)]
 mod tests {
