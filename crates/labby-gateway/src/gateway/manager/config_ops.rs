@@ -641,16 +641,19 @@ impl GatewayManager {
         let mut next = previous.clone();
         change(&mut next);
         validate_code_mode(&next)?;
-        let old_enabled = previous.enabled;
-        let old_mcp_ui_enabled = previous.mcp_ui_enabled;
+        // The file can be ahead of this process when another writer saved it.
+        // What has to change here is measured against the settings in effect.
+        let active = self.code_mode_config().await;
+        let old_enabled = active.enabled;
+        let old_mcp_ui_enabled = active.mcp_ui_enabled;
 
-        if previous == next {
-            return Ok(previous);
+        if previous == next && active == next {
+            return Ok(next);
         }
 
         let mcp_ui_changed = old_mcp_ui_enabled != next.mcp_ui_enabled;
-        let advertised_surface_changed = previous.advertised_surface_differs(&next);
-        let execution_runtime_changed = previous.execution_differs(&next);
+        let advertised_surface_changed = active.advertised_surface_differs(&next);
+        let execution_runtime_changed = active.execution_differs(&next);
         cfg.code_mode = next.clone();
 
         if execution_runtime_changed {

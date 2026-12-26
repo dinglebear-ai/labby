@@ -1733,6 +1733,34 @@ async fn code_mode_update_keeps_settings_another_writer_saved_to_disk() {
 }
 
 #[tokio::test]
+async fn code_mode_update_takes_effect_when_the_file_already_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut config = labby_runtime::gateway_config::GatewayConfig::default();
+    config.code_mode.enabled = true;
+    crate::gateway::config::write_gateway_config(&path, &config).expect("seed disk");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("initial load");
+    // Another writer switches Code Mode off without this process noticing.
+    config.code_mode.enabled = false;
+    crate::gateway::config::write_gateway_config(&path, &config).expect("save settings");
+    assert!(manager.code_mode_config().await.enabled);
+
+    let value = dispatch_with_manager(&manager, "gateway.code_mode.set", json!({"enabled": false}))
+        .await
+        .expect("update accepted");
+
+    assert_eq!(value["enabled"], false);
+    assert!(
+        !manager.code_mode_config().await.enabled,
+        "an accepted switch-off has to reach the running gateway"
+    );
+}
+
+#[tokio::test]
 async fn gateway_code_mode_set_rejects_out_of_range_programmatic_ceiling() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(
