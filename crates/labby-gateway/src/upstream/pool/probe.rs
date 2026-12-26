@@ -347,7 +347,10 @@ impl UpstreamPool {
         if Self::connect_rate_limit_applies(config, &error) {
             return;
         }
-        let message = format!("upstream connect failed: {error}");
+        let message = format!(
+            "upstream connect failed: {}",
+            labby_runtime::redact::sanitize_error_text(&error, 512)
+        );
         let mut catalog = self.catalog_health_write(&config.name).await;
         let Some(entry) = catalog.get_mut(&config.name) else {
             return;
