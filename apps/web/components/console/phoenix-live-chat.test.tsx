@@ -367,6 +367,25 @@ test('a connection that drops during a turn of another client is opened again, w
 
 /** The turn this page sent last, as a snapshot of the host has it while it waits for an approval. */
 const running = (action: Action): Action => ({ activeTurn: { id: action.turnId, startedAt, message: action.message, responseParts: [{ kind: 'toolCall', toolCall: { toolCallId: 'c1', toolName: 'execute', displayName: 'Terminal', status: 'pending-confirmation', invocationMessage: 'rm -rf build', confirmationTitle: 'rm -rf build', options: [{ id: 'yes', label: 'Allow', kind: 'approve' }] } }] } })
+test('a message whose turn the agent fails stays in the chat and is not given back', async (t) => {
+  const chat = await openChat(t)
+  await chat.write('Mine')
+  await chat.submit()
+  await chat.settle(20)
+  const mine = chat.dispatched.at(-1)!.action
+  chat.tell(mine)
+  await chat.write('and more')
+  chat.tell({ type: 'chat/error', turnId: mine.turnId, duration: 1, part: { kind: 'error', error: { errorType: 'agent', message: 'the agent ran out of credit' } } })
+  await chat.when(() => !chat.working())
+  assert.deepEqual(chat.messages(), ['First', 'First is done', 'Mine'])
+  assert.equal(chat.composer().value, 'and more', 'only what was typed since is in the composer')
+  assert.match(chat.alert() ?? '', /the agent ran out of credit/)
+  // Drawing the chat again changes none of it.
+  chat.tellSession({ type: 'session/titleChanged', title: 'Shared chat' })
+  await chat.settle()
+  assert.deepEqual([chat.messages().length, chat.composer().value], [3, 'and more'])
+})
+
 const starts = (dispatched: Array<{ action: Action }>) => dispatched.filter(({ action }) => action.type === 'chat/turnStarted').length
 
 async function sendMine(chat: Awaited<ReturnType<typeof openChat>>) {

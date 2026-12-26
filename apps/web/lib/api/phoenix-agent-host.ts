@@ -129,6 +129,20 @@ function cancelled(turn: { id: string; startedAt: string }) {
   return { type: 'chat/turnCancelled', turnId: turn.id, duration: Math.max(0, Date.now() - Date.parse(turn.startedAt)) } as unknown as ChatAction
 }
 
+/**
+ * The agent failed a turn that the host keeps: the chat has a turn with the id
+ * this client gave it, so its message is in `session` and was not lost.
+ */
+export class PhoenixTurnFailed extends Error {
+  session: PhoenixSession
+
+  constructor(message: string, session: PhoenixSession) {
+    super(message)
+    this.name = 'PhoenixTurnFailed'
+    this.session = session
+  }
+}
+
 export class PhoenixAgentHost {
   private client?: AgentHostClient
   private opening?: Promise<AgentHostClient>
@@ -641,9 +655,10 @@ export class PhoenixAgentHost {
         if (this.watching.has(sessionId)) await this.chatOf(sessionId).catch((unread: unknown) => { if (this.connected) throw unread })
       }
     }
-    const view = this.view(chat)
-    if (view.error) throw new Error(view.error)
-    return this.session(sessionId, chat)
+    const { error } = this.view(chat)
+    const session = this.session(sessionId, chat)
+    if (error) throw new PhoenixTurnFailed(error, session)
+    return session
   }
 
   async steer(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixTurnControl> {
