@@ -99,6 +99,9 @@ fn invocation(args: &GatewayAddArgs) -> String {
         "--proxy-apps".to_owned(),
         args.proxy_apps.to_string(),
     ]);
+    if args.share_with_members {
+        words.extend(["--share-with-members".to_owned(), "true".to_owned()]);
+    }
     if args.dry_run {
         words.push("--dry-run".to_owned());
     }
@@ -208,6 +211,7 @@ mod tests {
             proxy_resources: true,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: vec![],
             dry_run: false,
         }

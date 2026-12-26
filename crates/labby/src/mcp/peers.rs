@@ -436,6 +436,18 @@ fn prune_recent_resource_updates(updates: &mut VecDeque<RecentResourceUpdate>, n
     }
 }
 
+/// The registered peers, each with the upstreams its caller may use now.
+/// Every fanout filters this snapshot and not the registry's own entries.
+pub(crate) async fn current_peers(peers: &PeerRegistry) -> Vec<RegisteredPeer> {
+    #[allow(unused_mut)]
+    let mut snapshot = peers.read().await.clone();
+    #[cfg(feature = "gateway")]
+    for registered in &mut snapshot {
+        registered.contract.refresh_member_scope().await;
+    }
+    snapshot
+}
+
 /// Registry of live sessions, shared by every `LabMcpServer` and the notifier.
 pub type PeerRegistry = Arc<PeerRegistryState>;
 

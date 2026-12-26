@@ -79,11 +79,16 @@ fn referenced_upstreams(action: &str, params: &serde_json::Value) -> Vec<String>
 /// Shared by every surface adapter; a reference to any other upstream is a
 /// caller-fixable `invalid_param` and never reveals whether the upstream
 /// exists at installation scope.
+///
+/// `reserved` holds the upstreams that this caller cannot share: a route or
+/// Loadout that names an upstream shares it, and only an administrator may
+/// share one that runs with the installation's access.
 pub(crate) async fn validate_team_scoped_upstream_references(
     store: &crate::access::AccessStore,
     team_id: &str,
     action: &str,
     params: &serde_json::Value,
+    reserved: &std::collections::BTreeSet<String>,
 ) -> Result<(), crate::dispatch::error::ToolError> {
     use labby_runtime::gateway_authority::TeamCredentialStatus;
     if !team_scoped_gateway_action(action) {
@@ -101,16 +106,19 @@ pub(crate) async fn validate_team_scoped_upstream_references(
                     }
                 })
             })?;
-        if !binding.is_some_and(|binding| binding.status == TeamCredentialStatus::Active) {
+        if reserved.contains(&upstream)
+            || !binding.is_some_and(|binding| binding.status == TeamCredentialStatus::Active)
+        {
             tracing::warn!(
                 service = "gateway",
                 action,
                 team_id,
                 kind = "invalid_param",
-                "team-scoped gateway policy referenced an upstream without an active Team credential binding"
+                reserved = reserved.contains(&upstream),
+                "team-scoped gateway policy referenced an upstream that this caller cannot share with the Team"
             );
             return Err(crate::dispatch::error::ToolError::InvalidParam {
-                message: "team-scoped gateway policy may only reference upstreams with an active Team credential binding".into(),
+                message: "team-scoped gateway policy may only reference upstreams with an active Team credential binding; an upstream that runs with the installation's access also needs an administrator or share_with_members".into(),
                 param: "upstreams".into(),
             });
         }
@@ -224,6 +232,7 @@ mod team_scope_tests {
             })
             .await
             .unwrap();
+        let none = std::collections::BTreeSet::new();
         let loadout =
             |upstreams: &[&str]| json!({"loadout": {"name": "l", "upstreams": upstreams}});
         assert!(
@@ -232,6 +241,7 @@ mod team_scope_tests {
                 "bootstrap-initial-team",
                 "gateway.loadout.add",
                 &loadout(&["bound"]),
+                &none,
             )
             .await
             .is_ok()
@@ -241,17 +251,30 @@ mod team_scope_tests {
             "bootstrap-initial-team",
             "gateway.loadout.add",
             &loadout(&["bound", "unbound"]),
+            &none,
         )
         .await
         .unwrap_err();
         assert_eq!(error.kind(), "invalid_param");
         assert!(!error.to_string().contains("unbound"));
+        // Neither does a bound upstream that only an administrator may share.
+        let reserved = validate_team_scoped_upstream_references(
+            &store,
+            "bootstrap-initial-team",
+            "gateway.loadout.add",
+            &loadout(&["bound"]),
+            &std::collections::BTreeSet::from(["bound".to_owned()]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(reserved.to_string(), error.to_string());
         // Another Team gets the same answer for the same upstream name.
         let foreign = validate_team_scoped_upstream_references(
             &store,
             "other-team",
             "gateway.loadout.add",
             &loadout(&["bound"]),
+            &none,
         )
         .await
         .unwrap_err();
@@ -263,6 +286,7 @@ mod team_scope_tests {
                 "other-team",
                 "gateway.add",
                 &json!({"spec": {"name": "bound"}}),
+                &none,
             )
             .await
             .is_ok()
@@ -281,6 +305,7 @@ mod team_scope_tests {
                 "bootstrap-initial-team",
                 "gateway.loadout.add",
                 &loadout(&["bound"]),
+                &none,
             )
             .await
             .unwrap_err()

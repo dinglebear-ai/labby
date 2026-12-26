@@ -310,16 +310,17 @@ impl GatewayManager {
         scope: &labby_codemode::ToolScope,
     ) -> Result<String, ToolError> {
         let cfg = self.config.read().await;
-        let in_scope = |name: &str| {
+        let in_scope = |upstream: &UpstreamConfig| {
             scope
                 .allowed_namespaces()
-                .is_none_or(|allowed| allowed.contains(name))
+                .is_none_or(|allowed| allowed.contains(&upstream.name))
+                && !(scope.omits_admin_namespaces() && upstream.is_admin_only())
         };
         let usable = cfg
             .upstream
             .iter()
             .filter(|upstream| {
-                upstream.enabled && is_routable(upstream.priority) && in_scope(&upstream.name)
+                upstream.enabled && is_routable(upstream.priority) && in_scope(upstream)
             })
             .map(|upstream| upstream.name.as_str())
             .collect::<BTreeSet<_>>();
@@ -342,8 +343,7 @@ impl GatewayManager {
                     .upstream
                     .iter()
                     .filter(|upstream| {
-                        (!upstream.enabled || !is_routable(upstream.priority))
-                            && in_scope(&upstream.name)
+                        (!upstream.enabled || !is_routable(upstream.priority)) && in_scope(upstream)
                     })
                     .map(|upstream| upstream.name.as_str());
                 if let labby_codemode::NamespaceResolution::Resolved(name) =
@@ -366,6 +366,61 @@ impl GatewayManager {
                 })
             }
         }
+    }
+
+    /// The configured upstream names in two sets, from one configuration:
+    /// those that everybody who may sign in can use, and those that only
+    /// administrators can use outside a protected route, because they run with
+    /// the installation's access and are not shared (`share_with_members`).
+    pub async fn upstreams_by_audience(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        let config = self.config.read().await;
+        let (admin_only, open): (Vec<_>, Vec<_>) = config
+            .upstream
+            .iter()
+            .partition(|upstream| upstream.is_admin_only());
+        let names = |upstreams: Vec<&UpstreamConfig>| {
+            upstreams
+                .into_iter()
+                .map(|upstream| upstream.name.clone())
+                .collect()
+        };
+        (names(open), names(admin_only))
+    }
+
+    /// Whether only administrators may use the configured upstream `name`
+    /// outside a protected route. An unconfigured name is not.
+    pub async fn is_admin_only_upstream(&self, name: &str) -> bool {
+        self.config
+            .read()
+            .await
+            .upstream
+            .iter()
+            .any(|upstream| upstream.name == name && upstream.is_admin_only())
+    }
+
+    /// The upstreams a Code Mode run under `scope` may use now, or `None` for
+    /// all of them. Read again for each use, so sharing an upstream or ending
+    /// its sharing also counts for a run that already started.
+    pub(crate) async fn scope_upstreams(
+        &self,
+        scope: &labby_codemode::ToolScope,
+    ) -> Option<BTreeSet<String>> {
+        if !scope.omits_admin_namespaces() {
+            return scope.allowed_namespaces().cloned();
+        }
+        let (mut names, _) = self.upstreams_by_audience().await;
+        match scope.allowed_namespaces() {
+            Some(allowed) => names.retain(|name| allowed.contains(name)),
+            // Labby's own in-process peers are not configured upstreams. They
+            // authorize the caller themselves.
+            None => names.extend(
+                self.builtin_service_registry()
+                    .service_names()
+                    .into_iter()
+                    .map(crate::upstream::pool::in_process_upstream_name),
+            ),
+        }
+        Some(names)
     }
 
     /// Capture the Code Mode gate, named upstream and pool from one publication.

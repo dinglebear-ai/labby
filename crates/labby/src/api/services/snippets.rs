@@ -34,6 +34,7 @@ pub(super) async fn handle(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     auth: Option<Extension<AuthContext>>,
+    access_token_id: Option<Extension<labby_auth::auth_context::AccessTokenId>>,
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let request_id = headers.get("x-request-id").and_then(|v| v.to_str().ok());
@@ -67,7 +68,14 @@ pub(super) async fn handle(
         route_scope: "root".to_string(),
         capability_filter_fingerprint: crate::dispatch::gateway::code_mode::ToolScope::default()
             .fingerprint(),
-        execution_scope: crate::dispatch::gateway::code_mode::ToolScope::default(),
+        execution_scope: if crate::mcp::context::admin_only_upstreams_allowed(
+            auth.as_ref().map(|value| &value.0),
+            access_token_id.as_ref().map(|Extension(id)| id.0.as_ref()),
+        ) {
+            crate::dispatch::gateway::code_mode::ToolScope::default()
+        } else {
+            crate::dispatch::gateway::code_mode::ToolScope::default().omit_admin_namespaces()
+        },
         execution_caller,
         execution_surface: crate::dispatch::gateway::code_mode::CodeModeSurface::Api,
     };

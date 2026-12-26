@@ -944,6 +944,17 @@ pub struct UpstreamConfig {
     /// CLI, Gateway Admin) default to **false** unless the operator opts in.
     #[serde(default = "default_true")]
     pub proxy_apps: bool,
+    /// Whether people who are not administrators may use this upstream with
+    /// the installation's own access.
+    ///
+    /// Matters only where [`UpstreamConfig::uses_installation_access`] holds:
+    /// a local command, a Unix socket, or a saved credential. Such an upstream
+    /// acts as the person who set Labby up, whoever calls it, so on the main
+    /// MCP address, in Code Mode, and in snippets only administrators reach it
+    /// until this is true. A protected route or Loadout that names the
+    /// upstream is a share of its own and does not need it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_with_members: bool,
     /// Optional allowlist of skill names/patterns to expose from this upstream.
     #[serde(default)]
     pub expose_skills: Option<Vec<String>>,
@@ -1182,6 +1193,44 @@ impl UpstreamConfig {
         self.enabled && self.proxy_resources
     }
 
+    /// Whether a call to this upstream runs with the installation's access
+    /// instead of the caller's own: a local command, a Unix socket, a saved
+    /// token or header, a URL that carries user info or a query (either may
+    /// hold a key), or an unattended OAuth grant.
+    ///
+    /// An upstream where each person signs in on their own does not, and
+    /// neither does a plain URL that anybody could call.
+    #[must_use]
+    pub fn uses_installation_access(&self) -> bool {
+        if let Some(oauth) = &self.oauth {
+            return !matches!(oauth.mode, UpstreamOauthMode::AuthorizationCodePkce);
+        }
+        match self.effective_transport() {
+            Some(UpstreamTransport::Http | UpstreamTransport::Websocket) => {
+                self.bearer_token_env.is_some()
+                    || !self.headers.is_empty()
+                    || !self.headers_env.is_empty()
+                    || self
+                        .url
+                        .as_deref()
+                        .and_then(|raw| url::Url::parse(raw.trim()).ok())
+                        .is_none_or(|url| {
+                            url.query().is_some()
+                                || !url.username().is_empty()
+                                || url.password().is_some()
+                        })
+            }
+            Some(UpstreamTransport::Stdio | UpstreamTransport::UnixSocket) | None => true,
+        }
+    }
+
+    /// Whether only administrators may use this upstream outside a protected
+    /// route that names it.
+    #[must_use]
+    pub fn is_admin_only(&self) -> bool {
+        self.uses_installation_access() && !self.share_with_members
+    }
+
     /// Validate the upstream name and mutually-exclusive auth shapes.
     /// `bearer_token_env` and `oauth` both configured is a config error.
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -1286,6 +1335,16 @@ impl UpstreamConfig {
             });
         }
         self.validate_transport()?;
+        if self.share_with_members
+            && self
+                .oauth
+                .as_ref()
+                .is_some_and(|oauth| matches!(oauth.mode, UpstreamOauthMode::AuthorizationCodePkce))
+        {
+            return Err(ConfigError::NothingToShare {
+                name: self.name.clone(),
+            });
+        }
         if self.oauth.is_some() && self.url.is_none() {
             return Err(ConfigError::MissingOauthUrl {
                 name: self.name.clone(),
@@ -2073,6 +2132,14 @@ pub enum ConfigError {
     /// OAuth was configured for an upstream without an HTTP URL.
     MissingOauthUrl {
         /// Upstream missing the required URL.
+        name: String,
+    },
+    #[error(
+        "upstream '{name}' sets share_with_members, but each person signs in to it on their own, so there is no access to share; remove share_with_members"
+    )]
+    /// Sharing was requested for an upstream with per-person sign-in.
+    NothingToShare {
+        /// Upstream name that failed validation.
         name: String,
     },
     #[error("upstream '{name}' has invalid oauth configuration: {reason}")]

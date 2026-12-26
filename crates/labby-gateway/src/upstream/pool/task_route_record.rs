@@ -82,6 +82,9 @@ impl TaskRouteRecord {
     ) -> bool {
         self.caller_subject.as_deref() == caller
             && self.authorization == *authorization
+            && !authorization
+                .withheld_upstreams
+                .contains(&self.upstream_name)
             && authorization
                 .allowed_upstreams
                 .as_ref()

@@ -297,6 +297,9 @@ pub(crate) fn update_upstream(
     if let Some(proxy_apps) = patch.proxy_apps {
         cfg.upstream[index].proxy_apps = proxy_apps;
     }
+    if let Some(share_with_members) = patch.share_with_members {
+        cfg.upstream[index].share_with_members = share_with_members;
+    }
     // All four exposure fields share one tri-state: null = expose all,
     // [] = expose none, values = allowlist. `deserialize_nullable` on the patch
     // distinguishes an explicit null (clear the filter) from an absent field,
@@ -1282,6 +1285,12 @@ pub(crate) fn validate_upstream(
                 ToolError::InvalidParam {
                     message: e.to_string(),
                     param: "url".to_string(),
+                }
+            }
+            labby_runtime::gateway_config::ConfigError::NothingToShare { .. } => {
+                ToolError::InvalidParam {
+                    message,
+                    param: "share_with_members".to_string(),
                 }
             }
             labby_runtime::gateway_config::ConfigError::InvalidTransport { reason, .. } => {

@@ -38,6 +38,7 @@ async fn discovery_scope_does_not_contact_an_excluded_skill_upstream() {
         expose_prompts: None,
         proxy_skills: true,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
