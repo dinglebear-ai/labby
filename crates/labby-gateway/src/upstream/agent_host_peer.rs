@@ -19,6 +19,19 @@ use super::pool::configured_custom_headers;
 /// How long the peer has to accept the WebSocket upgrade.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The largest message of another agent host that is relayed: one chat can
+/// come with all its attachments.
+const MAX_PEER_MESSAGE: usize = 64 << 20;
+
+/// What the relay reads from another agent host. A host sends each message as
+/// one frame, so a frame can be as large as a message.
+#[must_use]
+pub fn peer_limits() -> tungstenite::protocol::WebSocketConfig {
+    tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_PEER_MESSAGE))
+        .max_frame_size(Some(MAX_PEER_MESSAGE))
+}
+
 /// The WebSocket the relay opens to the peer.
 pub type PeerSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -163,16 +176,12 @@ fn peer_request(
 
 /// Open the peer's agent host, refusing with what the peer said.
 ///
-/// The peer side keeps tungstenite's default limits (64 MiB a message, 16
-/// MiB a frame), not the relay route's client limit: the peer's own socket
-/// sends snapshots larger than that (a chat carries its turns' attachments),
-/// and a direct client of the peer receives them.
+/// The peer side has [`peer_limits`], not the relay route's client limit: the
+/// peer's own socket sends snapshots larger than that (a chat carries its
+/// turns' attachments), and a direct client of the peer receives them.
 pub async fn open_peer(name: &str, request: PeerRequest) -> Result<PeerSocket, ToolError> {
-    let connecting = tokio_tungstenite::connect_async_with_config(
-        request,
-        Some(tungstenite::protocol::WebSocketConfig::default()),
-        false,
-    );
+    let connecting =
+        tokio_tungstenite::connect_async_with_config(request, Some(peer_limits()), false);
     match tokio::time::timeout(OPEN_TIMEOUT, connecting).await {
         Ok(Ok((socket, _))) => Ok(socket),
         Ok(Err(tungstenite::Error::Http(response))) if response.status().as_u16() == 401 => {
@@ -203,6 +212,9 @@ pub async fn open_peer(name: &str, request: PeerRequest) -> Result<PeerSocket, T
         }),
     }
 }
+
+#[cfg(test)]
+mod limit_tests;
 
 #[cfg(test)]
 mod tests {

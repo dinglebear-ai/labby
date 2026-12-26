@@ -515,6 +515,7 @@ code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
+| Message of a [linked Labby](#linked-labbys) or a [device](#devices), such as a whole chat | 64 MiB | the connection through this Labby closes with code 1009 and the reason |
 | Messages waiting in a chat | 8 MiB of queued and steering messages together | the next one is rejected with the reason; one alone always fits |
 | Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
