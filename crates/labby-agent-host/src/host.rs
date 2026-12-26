@@ -38,8 +38,10 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::CompletionItem;
 use ahp_types::state::Turn;
 
+pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
+pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
@@ -108,6 +110,8 @@ enum Job {
     /// A client goes on with its draft: write the extras in a moment, not for
     /// each letter.
     PersistDraft,
+    /// Note that the agent was sent the message of this run.
+    Asked(String),
     /// Tell the agent whether the session is archived, if it is stopped.
     Archive,
     /// Tell the agent the title a client gave the session.

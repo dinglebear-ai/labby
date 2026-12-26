@@ -15,24 +15,27 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ahp::reducers::{
-    ReduceOutcome, apply_action_to_canvas, apply_action_to_changeset, apply_action_to_chat,
-    apply_action_to_root, apply_action_to_session, apply_action_to_terminal,
+    ReduceOutcome, apply_action_to_automation_run, apply_action_to_canvas,
+    apply_action_to_changeset, apply_action_to_chat, apply_action_to_root, apply_action_to_session,
+    apply_action_to_terminal,
 };
 use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, ChatInteractivity, ChatState, MessageKind, ResponsePart, RootState,
-    SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
+    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, MessageKind, ResponsePart,
+    RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
+mod automations;
 mod changesets;
 #[cfg_attr(not(unix), allow(dead_code))] // no shell ever starts there
 mod terminals;
 
+pub(super) use automations::{Conversation, RunEnd, Signal};
 use changesets::ChangesetEntry;
 use terminals::TerminalEntry;
 
@@ -63,6 +66,7 @@ pub use activity::{AloneAgent, Live, LiveSession, SessionPhase};
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
 pub(super) use telemetry::is_telemetry;
+pub(super) use windows::AutomationAction;
 use windows::resume_offers;
 
 mod watches;
@@ -366,6 +370,7 @@ pub(super) struct Core {
     /// Whose stored sessions could not be read, so some may be missing here.
     pub(super) index_unread: HashSet<OwnerId>,
     chats: HashMap<String, ChatEntry>,
+    automations: automations::Automations,
     watches: HashMap<String, watches::Watch>,
     changesets: HashMap<String, ChangesetEntry>,
     canvases: HashMap<String, canvases::CanvasEntry>,
@@ -463,6 +468,7 @@ impl Core {
             sessions: HashMap::new(),
             index_unread: HashSet::new(),
             chats: HashMap::new(),
+            automations: automations::Automations::default(),
             watches: HashMap::new(),
             changesets: HashMap::new(),
             canvases: HashMap::new(),
@@ -677,6 +683,8 @@ impl Core {
             Kind::Root => Some(&mut self.root_subs),
             Kind::Session => self.sessions.get_mut(uri).map(|s| &mut s.subs),
             Kind::Chat => self.chats.get_mut(uri).map(|c| &mut c.subs),
+            Kind::Automations => Some(self.catalogue_subs()),
+            Kind::AutomationRun => self.run_subs(uri),
             Kind::Annotations => self.annotated_mut(uri).map(|s| &mut s.annotation_subs),
             Kind::Telemetry => Some(self.telemetry_subs_mut(uri)),
             Kind::Watch => self.watches.get_mut(uri).map(|w| &mut w.subs),
@@ -699,6 +707,7 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
+            Some(Kind::AutomationRun) => self.run_subscribers(uri),
             Some(Kind::Annotations) => self
                 .annotated(uri)
                 .map(|s| s.annotation_subs.iter().copied().collect())
@@ -723,14 +732,16 @@ impl Core {
                 .get(uri)
                 .map(|c| c.subs.iter().copied().collect())
                 .unwrap_or_default(),
-            Some(Kind::Telemetry) | None => Vec::new(),
+            // `commit_catalogue` picks the owner's.
+            Some(Kind::Automations | Kind::Telemetry) | None => Vec::new(),
         }
     }
 
     /// The owner of the session a channel belongs to; `None` for root.
     fn channel_owner(&self, uri: &str) -> Option<&OwnerId> {
         match kind_of(uri)? {
-            Kind::Root | Kind::Telemetry => None,
+            Kind::Root | Kind::Automations | Kind::Telemetry => None,
+            Kind::AutomationRun => self.run_entry(uri).map(|(owner, _, _)| owner),
             Kind::Session => self.sessions.get(uri).map(|s| &s.owner),
             Kind::Chat => {
                 let chat = self.chats.get(uri)?;
@@ -760,6 +771,11 @@ impl Core {
                 (self.channel_owner(uri) == Some(owner) && self.chat_is_open(uri))
                     .then_some(chat.inc)
             }
+            Kind::Automations => self.runs_automations().then_some(1),
+            Kind::AutomationRun => self
+                .run_entry(uri)
+                .filter(|(whose, _, _)| *whose == owner)
+                .map(|(_, inc, _)| inc),
             Kind::Annotations => self
                 .annotated(uri)
                 .filter(|s| &s.owner == owner)
@@ -867,7 +883,7 @@ impl Core {
             .into_iter()
             .filter_map(|uri| self.subscribe(conn, &uri, None))
             .collect();
-        let result = json!({
+        let mut result = json!({
             "protocolVersion": version,
             "serverSeq": self.seq,
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
@@ -877,6 +893,14 @@ impl Core {
             "telemetry": telemetry::capabilities(),
             "multipleChatProviders": {},
         });
+        if self.runs_automations() {
+            result["automations"] = json!({
+                "create": {},
+                "schedules": {},
+                "runCancellation": {},
+                "runHistoryLimit": super::automations::RUN_HISTORY_LIMIT,
+            });
+        }
         Ok(result)
     }
 
@@ -948,7 +972,7 @@ impl Core {
                         && self.ring.covers(floor)
                         && !self.missed_terminals(&key.0, uri, floor)
                         && !self.missed_changeset(uri, floor);
-                    floors.insert(uri.clone(), floor);
+                    floors.insert(automations::ring_key(&key.0, uri), floor);
                     replayed.push(uri.clone());
                 }
                 _ => replay = false,
@@ -1076,6 +1100,11 @@ impl Core {
                     }
                 }
             }
+            Kind::Automations => {
+                let owner = self.owner_of(conn)?;
+                to_value(self.catalogue(&owner))
+            }
+            Kind::AutomationRun => to_value(self.run_entry(uri)?.2),
             Kind::Annotations => annotations::snapshot(self.annotated(uri)?),
             Kind::Watch => {
                 // Its actions are not kept for replay, so the client's record
@@ -1476,6 +1505,7 @@ impl Core {
         let mut config = crate::map::config::empty();
         config.schema.properties = self.offered_settings(&owner, provider);
         state.config = Some(config);
+        state.origin = session_origin(&extras);
         let modified_at = created_at.clone();
         let receiver = self.insert_session(
             uri,
@@ -1539,6 +1569,7 @@ impl Core {
                 &modified_at,
             );
             state.title = record.title.clone().unwrap_or_default();
+            state.origin = session_origin(&extras);
             if extras.first_closed {
                 state.chats.clear();
                 state.default_chat = None;
@@ -1649,6 +1680,11 @@ impl Core {
                         },
                     })),
                 );
+                if self.is_for_run(uri) {
+                    // The run says why. Without a person to delete them, the
+                    // sessions of one that keeps failing would pile up.
+                    drop(self.dispose(uri));
+                }
             }
         }
     }
@@ -2081,6 +2117,10 @@ impl Core {
             }));
             self.commit_internal(uri, cancel);
         }
+        if self.default_chat(&session).as_deref() == Some(uri) {
+            // The message of a run that was yet to start goes with it.
+            self.run_ended(&session, RunEnd::Cancelled);
+        }
         self.close_first(&session);
         Ok(())
     }
@@ -2247,7 +2287,9 @@ impl Core {
                 | Kind::Watch
                 | Kind::Terminal
                 | Kind::Changeset
-                | Kind::Canvas => (None, None),
+                | Kind::Canvas
+                | Kind::Automations
+                | Kind::AutomationRun => (None, None),
                 Kind::Session => (agent.map(|s| &s.state), None),
                 Kind::Chat => {
                     let chat = self.chats.get(channel);
@@ -2337,6 +2379,17 @@ impl Core {
             self.reopen(&child, reopen);
         }
         Ok(seq)
+    }
+
+    /// Confirm that a client asked for a run to stop.
+    pub(super) fn accept_cancel(
+        &mut self,
+        run: &str,
+        action: StateAction,
+        origin: Value,
+        conn: ConnId,
+    ) -> Result<u64, String> {
+        self.commit(run, action, Source::Client, Some(origin), Some(conn))
     }
 
     /// Whether an entry's agent does nothing, not even in the background.
@@ -2708,6 +2761,9 @@ impl Core {
         {
             self.enqueue(uri, Job::PersistExtras(None));
         }
+        if let Some(run) = self.run_asked(uri) {
+            self.enqueue(uri, Job::Asked(run));
+        }
     }
 
     /// What to keep of a session's extras now. `None` for one that never
@@ -2826,6 +2882,11 @@ impl Core {
                 &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
                 &action,
             ),
+            Kind::AutomationRun => apply_action_to_automation_run(
+                self.run_state_mut(channel).ok_or("unknown channel")?,
+                &action,
+            ),
+            Kind::Automations => return Err("a catalogue belongs to an owner".to_owned()),
             Kind::Telemetry => ReduceOutcome::OutOfScope,
             Kind::Annotations => annotations::apply(
                 self.annotated_mut(channel).ok_or("unknown channel")?,
@@ -2990,6 +3051,7 @@ impl Core {
                 );
             }
         }
+        self.notice_run_end(channel, action, source);
         self.observe(channel, kind, action);
         match kind {
             Kind::Root if source == Source::Client => {
@@ -3004,6 +3066,8 @@ impl Core {
             | Kind::Terminal
             | Kind::Changeset
             | Kind::Canvas
+            | Kind::Automations
+            | Kind::AutomationRun
             | Kind::Telemetry => {}
             Kind::Annotations => {
                 if let Some(session) = self.session_of(channel) {
@@ -3133,7 +3197,18 @@ impl Core {
                     || (source == Source::Client
                         && matches!(action, StateAction::ChatPendingMessageSet(set)
                             if set.kind != ahp_types::state::PendingMessageKind::Steering));
-                if consume {
+                // A person who stopped a turn of theirs did not stop the run
+                // whose message waits behind it.
+                let run_waits = !self.ending
+                    && matches!(
+                        action,
+                        StateAction::ChatTurnCancelled(_) | StateAction::ChatError(_)
+                    )
+                    && self.session_of(channel).is_some_and(|session| {
+                        self.default_chat(&session).as_deref() == Some(channel)
+                            && self.is_queued(&session)
+                    });
+                if consume || run_waits {
                     self.consume_queued(channel);
                 }
                 // AHP: archiving the default chat archives the session.
@@ -3246,6 +3321,8 @@ impl Core {
             | Kind::Terminal
             | Kind::Changeset
             | Kind::Canvas
+            | Kind::Automations
+            | Kind::AutomationRun
             | Kind::Telemetry => None,
             Kind::Session => self
                 .sessions
@@ -3314,7 +3391,8 @@ impl Core {
         }
     }
 
-    /// Start a turn for the first queued message when the chat is idle.
+    /// Start a turn for the first queued message when the chat is idle. While
+    /// what a person queued is held, only the message of a run goes out.
     pub(super) fn consume_queued(&mut self, chat_uri: &str) {
         let Some(chat) = self.chats.get(chat_uri) else {
             return;
@@ -3323,15 +3401,17 @@ impl Core {
             .sessions
             .get(&chat.session)
             .is_some_and(|s| s.state.lifecycle == SessionLifecycle::Ready);
-        if chat.state.active_turn.is_some() || chat.held || !ready {
+        if chat.state.active_turn.is_some() || !ready {
             return;
         }
+        let run = self.queued_for_run(&chat.session);
         let Some(message) = chat
             .state
             .queued_messages
             .iter()
             .flatten()
-            .find(|m| effective_kind(m) == ahp_types::state::PendingMessageKind::Queued)
+            .filter(|m| effective_kind(m) == ahp_types::state::PendingMessageKind::Queued)
+            .find(|m| !chat.held || run == Some(m.id.as_str()))
             .cloned()
         else {
             return;
@@ -3645,7 +3725,7 @@ impl Core {
     /// there was an adapter to stop.
     pub(super) fn begin_detach(&mut self, uri: &str) -> bool {
         // The decision was made earlier; abandon it if the session is in use now.
-        let idle = self.is_idle(uri, self.limits.idle_timeout);
+        let idle = self.is_idle(uri, self.idle_timeout_of(uri));
         let Some(entry) = self.sessions.get_mut(uri) else {
             return false;
         };
@@ -4317,7 +4397,8 @@ impl Core {
             return false;
         };
         s.attached
-            && s.reopens
+            // A run's work is done, and nobody may ever come to close it.
+            && (s.reopens || s.extras.automation.is_some())
             && s.subs.is_empty()
             && s.last_activity.elapsed() >= timeout
             && self.is_quiet(uri)
@@ -4331,7 +4412,7 @@ impl Core {
         let idle: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, self.limits.idle_timeout))
+            .filter(|(uri, s)| !s.detaching && self.is_idle(uri, self.idle_timeout_of(uri)))
             .map(|(uri, _)| uri.clone())
             .collect();
         for uri in &idle {
@@ -4418,6 +4499,8 @@ impl Core {
         let at = now();
         match kind_of(channel).ok_or("unknown channel")? {
             Kind::Root => self.root = from_fixture(state)?,
+            Kind::Automations => *self.catalogue(&owner) = from_fixture(state)?,
+            Kind::AutomationRun => self.seed_run_for_test(channel, owner, from_fixture(state)?),
             Kind::Telemetry => return Err("it has no state".to_owned()),
             Kind::Session => drop(self.insert_session(
                 channel,
@@ -4498,6 +4581,12 @@ pub(super) struct Opened {
     canon: Value,
     pub(super) origin: Value,
     dedupe_key: String,
+}
+
+/// The session's `origin`, for one started for an automation's run.
+fn session_origin(extras: &SessionExtras) -> Option<ahp_types::state::SessionOrigin> {
+    let origin = extras.automation.clone()?;
+    Some(ahp_types::state::SessionOrigin::Automation(origin))
 }
 
 /// A mapper ends a turn early when steering splits it while the agent's prompt

@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+pub(super) mod automations;
+
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, canvases, plugins, rpc_error};
@@ -206,6 +208,11 @@ impl Dispatcher {
         self.lock().is_renaming(uri)
     }
 
+    #[cfg(test)]
+    pub(crate) fn continue_run_for_test(&self, uri: &str, text: &str) {
+        self.lock().continue_run_for_test(uri, text);
+    }
+
     /// The session's agent is sent a message.
     pub(crate) fn prompted(&self, uri: &str) {
         self.lock().prompted(uri);
@@ -386,6 +393,7 @@ struct Inner<S, P, A, M> {
     readers: Arc<Semaphore>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     workspaces: OnceLock<PathBuf>,
+    automations: OnceLock<automations::Automations>,
     private: OnceLock<PathBuf>,
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
@@ -500,6 +508,7 @@ where
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
                 mcp_tokens: OnceLock::new(),
                 workspaces: OnceLock::new(),
+                automations: OnceLock::new(),
                 private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
@@ -850,7 +859,10 @@ where
     let id = message.get("id").cloned();
     let Some(id) = id.filter(|_| !matches!(method.as_str(), "dispatchAction" | "unsubscribe"))
     else {
-        inner.dispatcher.lock().notified(conn, &method, &raw, text);
+        let later = inner.dispatcher.lock().notified(conn, &method, &raw, text);
+        if let Some(later) = later {
+            automations::dispatch(inner, conn, &later).await;
+        }
         return;
     };
     if method == "createTcpConnection" {
@@ -1014,6 +1026,9 @@ where
                 return dispose_and_wait(inner, conn, channel)
                     .await
                     .map(|()| Value::Null);
+            }
+            if let Some(outcome) = automations::command(inner, conn, method, raw).await {
+                return outcome;
             }
             if method == "createChat" {
                 return create_chat(inner, conn, raw).await.map(|()| Value::Null);
@@ -2138,6 +2153,11 @@ async fn run_session<S, P, A, M>(
                             "its agent did not take the source chat's settings: {refused}"
                         )
                         .into());
+                    } else if !refused.is_empty() && inner.dispatcher.lock().is_for_run(&uri) {
+                        // Nobody is there to see that a run goes on without them.
+                        let refused = Value::Object(refused);
+                        outcome =
+                            Err(format!("the agent did not take session.config: {refused}; correct it in the automation, then run it again").into());
                     }
                 }
                 if chat.is_some() && copied {
@@ -2259,6 +2279,7 @@ async fn run_session<S, P, A, M>(
             }
             Job::ReadHistory(permit) => read_history(&inner, &uri, &session, permit).await,
             Job::Archive => sync_archive(&inner, &uri).await,
+            Job::Asked(run) => automations::asked(&inner, &run).await,
             Job::Rename => {
                 let waits = {
                     let core = inner.dispatcher.lock();

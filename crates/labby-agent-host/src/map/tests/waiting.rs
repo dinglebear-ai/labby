@@ -382,6 +382,32 @@ async fn a_steering_message_that_the_agent_took_goes_out_once() {
     }
 }
 
+/// What a person left waiting is not for a run that goes on in the session.
+#[tokio::test]
+async fn a_run_in_a_restored_session_sends_only_its_own_message() {
+    let f = busy().await;
+    f.host.dispatcher().end_sessions().await;
+    let mut f = restarted(&f).await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.host
+        .dispatcher()
+        .continue_run_for_test(SESSION, "the event");
+    f.eventually(|f| prompts(f).len() == 1).await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(prompts(&f), ["the event"]);
+    assert_eq!(f.adapter.calls("_session/steering").len(), 0);
+    let waiting = [message("q1", "first"), message("q2", "second")];
+    assert_eq!(queued(&f), waiting);
+    assert_eq!(f.chat_state().steering_message.unwrap().id, "p1");
+    // A person who goes on takes them along.
+    f.adapter.hold_prompts();
+    f.dispatch(says("t2", "go on")).await;
+    f.eventually(|f| f.adapter.calls("_session/steering").len() == 1)
+        .await;
+}
+
 /// The agent can get what steered a turn when the message of the next one
 /// already waits behind it.
 #[tokio::test]

@@ -104,7 +104,8 @@ their agent stops:
   `_meta.acp.delete`; Labby's own page only takes a chat out of the list.
 - **This machine's own login**: added again, it is the same account and has its
   chats back, as long as Labby finds it in the same folder for the same owner. It
-  is in no pool then, and not the default, until you say so again. While Labby finds the login in another folder than
+  is in no pool then, and not the default, until you say so again. An automation
+  that names it works again. While Labby finds the login in another folder than
   when it was added, the account is refused, since other chats are there.
 
 ### This machine's own login
@@ -213,6 +214,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
+| `agent_host.webhooks.open` | `automation`, `trigger_id` | gives a [webhook](#webhooks) its address and a new signing key |
 | `agent_host.pools.list` | none | lists the caller's [pools](#pools), each with `id`, `provider`, `label`, `accounts`, `active` and `switch_at_limit` |
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
@@ -230,7 +232,8 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.activity.session` | `session`, and `everyone` or `labby` | returns the newest turns of one session and what happened to its agent |
 | `agent_host.activity.now` | `everyone`, `linked` or `labby` | returns the sessions that run now, and agents that are not started for a while |
 
-`help` and `schema` describe these actions. A token is never returned.
+`help` and `schema` describe these actions. A token is never returned. A
+webhook's key is, once, for the sender's settings.
 
 ### Plan usage
 
@@ -486,7 +489,7 @@ Everything lives under `<root>/agent-host/`:
 
 | Path | Holds |
 | --- | --- |
-| `sessions.sqlite3` | the session index |
+| `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
 | `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, and a joined machine's own sealed relay key |
 | `usage.sqlite3` | what each turn used and how it went, see [Token use](#token-use) and [Session activity](#session-activity) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
@@ -504,6 +507,11 @@ code:
 | Running agents | 100 | `N agents are running, the limit; close a session before starting another` |
 | New sessions | 60 a minute | `N sessions were created in the last 60s; wait before creating more` |
 | Idle stop | 30 minutes, checked every 5, or as often as a shorter idle stop | an adapter with no running turn and no subscribed client is stopped; its next turn reattaches it. An agent that advertises neither `loadSession` nor `sessionCapabilities.resume` cannot open a session again, so it keeps running, and keeps its slot, until the session is disposed or the agent exits, which ends that conversation |
+| Automations | 100 for each owner, 50 triggers and 32 KiB each | the change is refused with the reason |
+| Runs started by a schedule | half of the running agents and of the new sessions a minute | the run waits as `pending`, so people can still start sessions. All owners share this half, so runs that wait for an answer can hold up others |
+| A webhook's request | 256 KiB, 10 seconds to arrive, 16 at once for all webhooks and 4 for one | 413, 408, or 429 with `Retry-After` |
+| Runs of a webhook | `mostPerHour`, 30 unless set, at most 100; and 100 waiting or running for one automation | 429 with `Retry-After` |
+| Runs a client asks for | as many waiting or running for each owner as agents can run | `runAutomation` answers Conflict |
 | `listSessions` page | 100 sessions | the default and largest page |
 | Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
@@ -600,11 +608,16 @@ chat of a session:
   the chat shows it until its turn starts. If its turn never does, as when the
   agent stops or a client stops the turn before, the next turn that a client
   starts says that the agent also got it, and it does not go out again.
+- An [automation](#automations)'s run that goes on in the session sends only its
+  own message. What a person left there waits on, also after a client stopped a
+  turn, and does not hold up the run.
 - The message that an agent is started for is written down first. What changes
   while it starts is written down once it has, and a kill before that loses the
   change. A Labby that is stopped waits up to 5 seconds for it.
 - A draft is written down about a second after it changed, so a kill can lose
   the last words of it.
+- The message of an [automation](#automations)'s run is not kept, as such a run
+  has failed.
 - A chat that a client wrote in keeps its URI, so a client that reconnects finds
   it.
 - Without a key to seal with, or while the saved extras cannot be read or
@@ -825,7 +838,8 @@ installation's account file and its sealer.
 | --- | --- | --- |
 | `host` | connections, channels, sequence numbers, subscriptions, replay after reconnect | uses `SessionStore`, `ProviderRuntime`, `AccountResolver` |
 | `provider` | adapter processes per account, ACP connections, agent-to-client requests | `ProviderRuntime` |
-| `store` | the session index in SQLite | `SessionStore` |
+| `host/automations` | schedules, what a definition may say and when it is due; `host/server/automations.rs` runs it | uses `OwnerGate`, which the product crate's `dispatch/agent_host/automations.rs` implements |
+| `store` | the session index, automations and runs in SQLite | `SessionStore` |
 | `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
 | `host::resources` | [session files](#session-files): what a request may reach, the file requests, file watching | uses `cap-std`, `notify` and `globset` |
@@ -1189,7 +1203,7 @@ A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
 | `config.account` | the Labby account the adapter runs under, fixed for the session. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
 | `workingDirectories` | the agent's working folder (`file:` URIs on the host), then any more folders it may work in (ACP `additionalDirectories`), for an agent that [takes them](#folders-and-mcp-servers). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind, and one that fails to start removes the folder made for it. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
-| `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner. One that only read still only reads, so an `activeClient` with tools or plugins is refused. A Claude session that is [open outside the host](#a-claude-session-open-elsewhere) is not started |
+| `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner. One that [only read](#webhooks) for a webhook still only reads, so an `activeClient` with tools or plugins is refused. A Claude session that is [open outside the host](#a-claude-session-open-elsewhere) is not started |
 | `_meta.acp.fork` | `{"session", "cursorId"?}`: `session/fork` of another of the owner's sessions, then its history. Without `cursorId` it copies all of it; with one, an `acpCursors` entry whose `capabilities` have `fork`, up to there. The copy keeps the provider, account and working directories, and takes over the MCP servers, the system prompt, the agent options and the settings. A session without a working directory gets a private folder of its own, so files in the original's are not copied. The original must have started once. An agent that cannot fork fails the new session after `createSession` was answered, with the reason as its creation error. An ACP v1 agent without `loadSession` gives no history, and one that fails to load it leaves the copy working without: `{"method": "session/load", "params": {"sessionId", "error"}}` under `_meta.acp` says so. Not together with `sessionId` |
 | `_meta.acp.mcpServers` | ACP `McpServer` objects sent after the host's own; stdio always, HTTP and SSE only when the agent advertises them, otherwise the start fails naming the server |
 | `_meta.acp.systemPrompt` | ACP `systemPrompt` when the agent advertises `sessionCapabilities.systemPrompt`; otherwise an `append` prompt's text leads the first prompt the host sends in that session, resumed or not and across an idle stop, and the provider's `_labby/instructions_in_prompt` notice says so |
@@ -1280,7 +1294,7 @@ these actions stop a running agent and open its session again with
 A client says what it brings to a session in `createSession`'s `activeClient` or
 with `session/activeClientSet`, and it goes when the client leaves. Only that
 session's agents get it, and only its owner's clients can bring something. A
-session that only reads takes neither.
+[webhook](#webhooks)'s session that only reads takes neither.
 
 **Tools.** The agent gets the clients' tools as one MCP server, `client-tools`,
 over its ACP connection ([MCP over ACP](https://agentclientprotocol.com/rfds/mcp-over-acp)).
@@ -1527,12 +1541,167 @@ settings share one 30 second limit, since Stop waits behind them.
 An agent under its own `[agent_host.<name>]` runs with its own login, which
 every admin of this Labby shares. Naming an account for one is refused. The
 session index is at version 3 since these agents exist, at version 4 since there
-are additional persistence primitives, and at version 5 since the read-only
-session marker was added. An older Labby
+are automations, and at version 5 since there are webhooks, and an older Labby
 refuses to open it, and also refuses a configuration with such a table: to go
 back, remove the `[agent_host.<name>]` tables and move
 `agent-host/sessions.sqlite3` aside, which drops the session list but not the
 agents' own history.
+
+## Automations
+
+An automation starts a session with a set message, on a schedule, when a
+client asks or when a [webhook](#webhooks) arrives. Its owner's clients create, change, remove and run it on the
+`ahp-automations://` channel, and follow or cancel each run on the run's own.
+
+- **Schedules** are the five cron fields that AHP names, in a named time zone.
+  A time the clocks skip has no run, and one they repeat has two. When both day
+  fields are limited, either one matching is enough.
+- **One occurrence makes at most one run**, and so does one `requestId`. Both
+  are written to `sessions.sqlite3` before a session starts. A run that was
+  going on when Labby stopped has failed (`hostRestarted`) and is not started
+  again. One that had not started yet starts after the restart.
+- **Missed occurrences**, by a minute or more, make one run together, marked
+  `catchUp`, or none with the misfire policy `skip`. An automation has one
+  scheduled run at a time: an occurrence during it waits, or is skipped by the
+  same policy. A run that waits for a person's answer goes on until it has one.
+- **Who may.** Beyond what a connection needs, the owner must be a configured
+  administrator, or the static token while Labby accepts it. This is checked on
+  every create and change and before every run. A run of someone who no longer
+  is one fails with `ownerNotAllowed` and starts nothing. So does one of an
+  administrator whose sign-in and tokens have all expired, until they sign in
+  again. One whose owner cannot
+  be checked at the moment waits. Everybody else is refused: a Unix peer, a
+  project credential, and an allowed person who is no administrator.
+- **A run ends** with its session's first turn: completed, failed or
+  cancelled. Removing the automation or the session stops it.
+- **Its session stays** in the list like any other until somebody deletes it, so
+  frequent automations fill it. Only one that could not start is removed again.
+  The agent of such a session stops within about 90 seconds of nobody watching
+  it, also after a person went on with it, and its next turn reattaches it. An
+  agent that cannot open a session again stops after the usual idle time, which
+  ends that conversation.
+- **Settings are not optional.** When the agent refuses a value in
+  `session.config`, the run fails and says which, and sends no message.
+- **Permissions are not relaxed.** An automation that should not wait for a
+  person has to choose a mode for that in its `session.config`.
+- **Labby's tools** come from the owner's OAuth connection to this process, so
+  a run after a restart has none until that client connected again.
+- **Refused, with the reason:** a model or custom agent (name the model in
+  `session.config`), customizations, event triggers of another type than `webhook`, and more than one working
+  directory where the agent takes one.
+- **History** keeps the last 100 ended runs of each automation. An entry shows
+  25 until `fetchAutomationRuns` asks for more.
+- **Labby's log** has a line for each change to an automation and for each run
+  that is queued, waits, starts, ends or is skipped, with `automation`, `run`
+  and `session` ids. A line about a run that waits, failed or was skipped says
+  why and what to do. A failure the agent reported is named by its `error_type`
+  only: its text can hold what was said, and is in the run and its session.
+
+### Webhooks
+
+A webhook is an automation's event trigger of the type `webhook`, with the one
+event `received`. A service such as Roam or GitHub sends a signed request to
+the webhook's own address, and Labby starts a run whose message is the
+automation's text and the event as JSON. `listAutomationTriggerDefinitions`
+describes its `config`, in which fields of the event are named by JSON pointer:
+
+| Field | Means |
+| --- | --- |
+| `signature` | `standard` for [Standard Webhooks](https://www.standardwebhooks.com/), or `github` |
+| `only` | fields and the values each may have. Required: it says who may start a run |
+| `never` | fields and the values that start no run |
+| `matches` | text fields and a pattern that each must hold |
+| `conversation` | fields; events that agree in all of them go to one session. A list of pointers stands for the first that is there |
+| `eventId` | the field that tells one event from another, when the request's own id does not |
+| `mostPerHour` | most runs in an hour |
+| `readOnly` | on unless it is `false`: see below |
+| `calls` | tools Labby calls when an event came and when its answer is ready: see below |
+
+To connect a sender, create the automation, call `agent_host.webhooks.open`, and
+give the sender the address and key it returns. The key is sealed at rest and
+shown only then. Opening the webhook again makes a new key, which cuts off a
+sender that has the old one, and keeps the address. Removing the trigger ends
+both. A sender that fixes the key itself cannot be used.
+
+- **Checks come first**, and cost no agent: the address, the size, the
+  signature, the age (5 minutes, `standard` only), then `only`, `never` and
+  `matches`. An event makes one run, however often it comes. GitHub signs no
+  time and no id, so its requests are told apart by their body: a second event
+  with the same bytes is taken for the first, unless `eventId` names a field
+  that differs.
+- **Answers.** 202 once the event is stored, also for a repeated one; 204 for
+  an event the filters leave out, or while the automation is off; 400, 401, 404, 408 and 413 for one that cannot
+  be used; 429 and 503 with `Retry-After` for one to send again later. That is
+  503 also while the owner may have no automations.
+- **A conversation** has one session and one run at a time, in the order the
+  events came, also after a restart. A new session starts when its last one was
+  deleted, archived, or failed and its agent is gone. Its agent stops after 5
+  minutes with nothing to do, and the next event reattaches it. A session keeps
+  the agent, folder and account it began with when the automation changes.
+- **Changes hold for events that wait.** Each is read again with the webhook's
+  `config` when its run starts. One that it no longer takes, or whose webhook was
+  removed or turned off, fails as `webhookChanged`. A new key does not drop events
+  that came before: if a key leaked, turn the automation off, open the webhook
+  again, and turn it on once the waiting runs have failed. An event is stored as it came,
+  unsealed, until its agent is asked, and then stands in the session's history.
+- **After a restart** an event whose agent was not asked yet starts again. One
+  whose agent was asked fails as `hostRestarted` and is not repeated. Labby
+  notes this right after it happens, so an event can start again when Labby stops
+  in the moment before the note, or when the disk is full. The same goes for a run
+  that you cancel just as Labby stops.
+- **A run that fails is not tried again,** also when the account has reached a
+  limit or has to be signed in to again. The events that wait then each fail the
+  same way, so turn the automation off until the account works.
+- **Sessions only read.** Others can write what an event says, so a webhook's
+  sessions, their forks and their chats get web search and Labby's
+  `codemode_read`, which calls only tools that declare that they change nothing.
+  Another tool of Labby's asks you first, unless the session's mode approves
+  everything. They get no files, shell, plugins, other MCP servers or settings of
+  the host's user, and `@file` in an event attaches nothing. That stays when you
+  close a session and go on with its Claude chat in a new one on this Labby. It does
+  not hold for `claude --resume` in a terminal, another Labby that shares the same
+  Claude folder, or a chat closed before Labby kept track of this. Only Claude can be kept to this; an automation for another
+  agent is refused until `readOnly` is `false`. Turn it off only where `only`
+  leaves events that you alone write.
+- **What they read can still reach the sender** where an answer goes back to
+  them, so ask for a draft when others write the events.
+- **Labby can make two tool calls itself**, with your access, so that the session
+  needs no tool that writes: `calls.received` once an event is stored, such as a
+  reaction, and `calls.answered` with what the agent said last. Each is
+  `{"tool": "upstream::tool", "arguments": {}}`. You write the tool and its
+  arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
+  number of the event, and `{"$answer": true}` for the answer. Neither can choose
+  the tool or add an argument. A call is made once and never again, since a
+  repeat could post twice, so one that fails, takes over 30 seconds or is cut off
+  by a restart is lost. No answer is sent when somebody wrote to the agent or
+  answered its question while it worked, since it may be for them, when the
+  webhook changed meanwhile, or when the agent said nothing after its last tool
+  call. The log says which
+  (`webhook.call`), but for a restart. Calls need Code Mode on.
+
+**GitHub.** In the repository's settings add a webhook with the address, the key
+as its secret and the content type `application/json`; Labby answers 400 to the
+form that GitHub offers first. Choose single events there. Their names come in a
+header that Labby does not read, so give each kind of event a trigger of its own
+or tell them apart by a field that only one has. GitHub's first `ping` gets 204.
+This `config` answers comments that begin with `@labby`, from one person, in one
+session for each issue or pull request, and sends the answer to a Roam chat:
+
+```json
+{
+  "signature": "github",
+  "only": {"/action": ["created"], "/comment/user/login": ["octocat"]},
+  "matches": {"/comment/body": "(?i)^@labby\\b"},
+  "conversation": ["/repository/full_name", ["/issue/number", "/pull_request/number"]],
+  "calls": {"answered": {"tool": "roam::chat_post",
+    "arguments": {"chatId": "<your own chat>", "text": {"$answer": true}}}}
+}
+```
+
+An answer posted on GitHub instead is written by your account, so one that itself
+begins with `@labby` would start another run, and in a public repository everyone
+can read what the session looked up. For failed workflow runs use
+`"only": {"/action": ["completed"], "/workflow_run/conclusion": ["failure"]}`.
 
 ## Windowed delivery
 
@@ -1724,7 +1893,7 @@ with `flowControl`.
   one](#sign-in-through-a-client). Any other `authenticate` is refused with the
   reason, and the token in it is not used, kept, logged or repeated.
 - **Protocol pins.** AHP is pinned to 1.1.0. The host serves its root, session,
-  chat, annotations, telemetry, TCP, terminal, resource-watch,
+  chat, annotations, automation, telemetry, TCP, terminal, resource-watch,
   changeset and [canvas](#artifacts) channels and its
   [file requests](#session-files). ACP is on protocol v1, and on the v2
   draft where that is [turned on](#acp-v2); the host stops an adapter that picks
@@ -1812,8 +1981,7 @@ its types and reducers.
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
 so the `ahp-types` crate's own tests cover them. Fixtures of file watches, whose
-changes do not go through the commit path, and the automation channels not yet
-served by this slice, are known gaps, listed in `UNSERVED`.
+changes do not go through the commit path, are known gaps, listed in `UNSERVED`.
 
 The official client also runs against a whole Labby: see
 [Agent host conformance](../dev/TESTING.md#agent-host-conformance).

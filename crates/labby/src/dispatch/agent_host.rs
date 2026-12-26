@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use labby_agent_host::accounts::{Accounts, MadeBy, PoolChange, SecretSealer, SignInFor};
-use labby_agent_host::host::{Connector, Dispatcher, Host};
+use labby_agent_host::host::{Connector, Dispatcher, Host, Webhooks};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
@@ -316,6 +316,29 @@ pub const ACTIONS: &[ActionSpec] = &[
         requires_admin: true,
         params: &[ACCOUNT_ID],
         returns: "CodexLogin",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.webhooks.open",
+        description: "Give a webhook trigger of an automation its address and a new signing key, shown only now. A key it had before stops working; the address stays",
+        // A sender that uses the key before is cut off.
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "automation",
+                ty: "string",
+                required: true,
+                description: "The automation's ahp-automation: URI",
+            },
+            ParamSpec {
+                name: "trigger_id",
+                ty: "string",
+                required: true,
+                description: "Id of its webhook trigger",
+            },
+        ],
+        returns: "OpenedWebhook",
         output_schema: None,
     },
     ActionSpec {
@@ -884,6 +907,22 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.webhooks.open" => {
+            let automation = require_str(&params, "automation")?;
+            let trigger = require_str(&params, "trigger_id")?;
+            let webhooks = installation_webhooks().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "the agent host is not running, so webhooks cannot be opened; Labby's log says why".into(),
+            })?;
+            let opened = webhooks
+                .open(owner, automation, trigger)
+                .await
+                .map_err(tool_error)?;
+            Ok(json!({
+                "path": format!("/webhooks/{}", opened.address),
+                "key": opened.key.expose(),
+            }))
+        }
         "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
         "agent_host.pools.create" => {
             let label = require_str(&params, "label")?;
@@ -1153,12 +1192,15 @@ const PROVIDER_EVENT_BUFFER: usize = 256;
 const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The installation's agent host, its agents' Labby MCP tokens, the runtime
-/// that owns its adapters, and the handle that closes its terminals.
+/// that owns its adapters, the scheduler of its automations, the handle that
+/// closes its terminals, and its webhooks.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
+    Option<tokio::task::JoinHandle<()>>,
     Dispatcher,
+    Arc<dyn Webhooks>,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
@@ -1168,7 +1210,7 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
-    _gate: automations::AdministratorGate,
+    gate: automations::AdministratorGate,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
         let accounts = installation_accounts(preferences).await?;
@@ -1251,21 +1293,33 @@ pub async fn installation_host(
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
             host.set_private_folder(paths.root().to_owned());
         }
+        // Without its automations the host still serves chats, and says to its
+        // clients that it has none.
+        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let scheduler = scheduler.inspect_err(|error| {
+            tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
+        }).ok();
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
         let (connector, dispatcher) = (host.connector(), host.dispatcher());
-        Ok((connector, tokens, runtime, dispatcher))
+        let webhooks: Arc<dyn Webhooks> = Arc::new(host);
+        Ok((connector, tokens, runtime, scheduler, dispatcher, webhooks))
     })
     .await
     .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
+}
+
+/// The webhooks of the installation's agent host, once that runs.
+pub fn installation_webhooks() -> Option<&'static Arc<dyn Webhooks>> {
+    HOST.get().map(|(.., webhooks)| webhooks)
 }
 
 /// What shows the artifacts that a Code Mode run saves beside the chat of the
 /// agent that runs it, by the id of the access token it called with. `None`
 /// when no hosted agent holds that token.
 pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::ArtifactSaved)> {
-    let (_, tokens, _, dispatcher) = HOST.get()?;
+    let (_, tokens, _, _, dispatcher, _) = HOST.get()?;
     let tokens = Arc::clone(tokens.as_ref()?);
     let session = tokens.session_of(token)?;
     let (dispatcher, token) = (dispatcher.clone(), token.to_owned());
@@ -1322,13 +1376,31 @@ fn offer_settings(
 /// The host setting that offers agents ACP v2, as `config.toml` names it too.
 const ACP_V2: &str = "acp_v2";
 
+/// Start the installation's agent host if it was ever used, so its automations
+/// run without anyone connected.
+pub async fn resume_installation_host(
+    preferences: &AgentHostPreferences,
+    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
+) {
+    let used = crate::installation::InstallationPaths::resolve()
+        .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
+    if used && let Err(error) = installation_host(preferences, oauth, gate).await {
+        tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
+    }
+}
+
 /// Stop the installation host's adapters, its terminals and what either
 /// started, if the host was started. Serve calls this on shutdown, also because
 /// each adapter runs in its own process group: a signal sent to Labby alone or
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime, dispatcher)) = HOST.get() {
+    if let Some((_, _, runtime, scheduler, dispatcher, _)) = HOST.get() {
+        // What is due now waits for the next start.
+        if let Some(scheduler) = scheduler {
+            scheduler.abort();
+        }
         // First, while the replies can still say why they end.
         let written = tokio::time::timeout(SAVE_GRACE, dispatcher.end_sessions());
         let ((), (), written) =

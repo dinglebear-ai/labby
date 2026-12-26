@@ -38,13 +38,13 @@ use support::LiveLabbyBuilder;
 
 const KNOWN_GAPS: &str = include_str!("agent_host_conformance/known-gaps.json");
 
-/// The requests, actions, notifications and channels served by this stack slice in AHP 1.1.0, from
+/// Every request, action, notification and channel of AHP 1.1.0, from
 /// `CommandMap`, `IS_CLIENT_DISPATCHABLE`, the notification maps and the
 /// channel specifications of its `v1.1.0` tag, and the cases of each. `ok` is
 /// the good case. `refused` is there wherever the protocol lets a host refuse.
 #[rustfmt::skip]
 const ROSTER: &[(&str, &[&str])] = &[
-    // The 29 requests this slice serves. Automation requests belong to the feature leaf.
+    // The 32 requests a client can send.
     ("request/initialize", &["ok", "refused", "refused-lists-versions", "refused-closes"]),
     ("request/ping", &["ok"]),
     ("request/reconnect", &["ok", "ok-snapshot", "refused"]),
@@ -74,7 +74,10 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("request/sessionConfigCompletions", &["ok", "refused"]),
     ("request/completions", &["ok", "refused"]),
     ("request/invokeChangesetOperation", &["ok", "refused"]),
-    // The actions this slice serves. Automation actions belong to the feature leaf.
+    ("request/listAutomationTriggerDefinitions", &["ok", "refused"]),
+    ("request/runAutomation", &["ok", "refused"]),
+    ("request/fetchAutomationRuns", &["ok", "refused"]),
+    // The 48 actions a client can dispatch.
     ("action/root/configChanged", &["ok", "refused"]),
     ("action/session/titleChanged", &["ok"]),
     ("action/session/activeClientSet", &["ok", "refused", "ok-without-tools"]),
@@ -119,6 +122,10 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("action/annotations/removed", &["ok"]),
     ("action/annotations/entrySet", &["ok"]),
     ("action/annotations/entryRemoved", &["ok"]),
+    ("action/automation/createRequested", &["ok", "refused"]),
+    ("action/automation/updateRequested", &["ok"]),
+    ("action/automation/removed", &["ok"]),
+    ("action/automationRun/cancelRequested", &["ok"]),
     // The 7 notifications a client can send.
     ("client-notification/unsubscribe", &[]),
     ("client-notification/dispatchAction", &[]),
@@ -150,6 +157,8 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("channel/session/tells-an-early-client-its-settings", &[]),
     ("channel/chat", &[]),
     ("channel/annotations", &[]),
+    ("channel/automations", &[]),
+    ("channel/automation-run", &[]),
     ("channel/canvas", &[]),
     ("channel/terminal", &[]),
     ("channel/tcp", &[]),
@@ -472,7 +481,7 @@ async fn a_page_an_agent_saves_shows_beside_its_chat() {
 
 /// The names above are those of this version. A new one adds some.
 #[test]
-fn the_roster_is_of_the_supported_slice_in_the_version_in_use() {
+fn the_roster_is_of_the_version_in_use() {
     assert_eq!(ahp_types::PROTOCOL_VERSION, "1.1.0");
     let count = |prefix: &str| {
         let named = ROSTER
@@ -480,11 +489,11 @@ fn the_roster_is_of_the_supported_slice_in_the_version_in_use() {
             .filter(|(subject, _)| subject.starts_with(prefix));
         named.count()
     };
-    assert_eq!(count("request/"), 32 - 3);
-    assert_eq!(count("action/"), 48 + 3 - 4);
+    assert_eq!(count("request/"), 32);
+    assert_eq!(count("action/"), 48 + 3);
     assert_eq!(count("client-notification/"), 7);
     assert_eq!(count("notification/"), 15);
-    assert_eq!(count("channel/"), 12 + 2 - 2);
+    assert_eq!(count("channel/"), 12 + 2);
 }
 
 #[test]

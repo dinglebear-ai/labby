@@ -16,6 +16,8 @@
 //! `installation::secure_file::create_private_dir`), since this crate does
 //! not depend on the product crate.
 
+mod automations;
+pub(crate) use automations::Webhook;
 mod schema;
 
 use std::collections::HashSet;
@@ -380,3 +382,5 @@ pub(crate) fn create_private_file(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::TagSealer;
