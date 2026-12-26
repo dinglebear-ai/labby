@@ -2086,9 +2086,10 @@ mod tests {
             std::collections::HashMap::new(),
         )
         .await;
-        assert!(
-            matches!(list_visible_skills_page(&context, Some(&cursor)).await, Err(ToolError::InvalidParam { param, .. }) if param == "cursor")
-        );
+        let stale = list_visible_skills_page(&context, Some(&cursor))
+            .await
+            .unwrap_err();
+        assert_eq!(stale.kind(), "invalid_cursor");
         assert_eq!(context.generation_id(), generation.id);
     }
 
@@ -2124,10 +2125,8 @@ mod tests {
 
         let mut changed = listing;
         changed.skills.insert(0, entry(999));
-        assert!(matches!(
-            paginate_visible_skills(&context, changed, Some(&cursor)),
-            Err(ToolError::InvalidParam { param, .. }) if param == "cursor"
-        ));
+        let stale = paginate_visible_skills(&context, changed, Some(&cursor)).unwrap_err();
+        assert_eq!(stale.kind(), "invalid_cursor");
     }
 
     #[test]
