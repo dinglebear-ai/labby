@@ -45,6 +45,8 @@ The Logs page and the Logs tab have a button that pauses this.
 ## CLI Journal Tail
 
 `labby logs` performs a bounded query of local rolling process logs and exits.
+Each event lists its redacted structured fields as `key=value`, except those with
+a line of their own. `--json` has the same events and fields.
 `labby logs journal` explicitly selects the service journal: it reads the local
 `labby` systemd unit. Use `--follow` for a
 streaming journal tail; journal output does not support `--json`.
