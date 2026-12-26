@@ -593,3 +593,40 @@ test('plan use that cannot be read again keeps what was read before', async () =
     assert.doesNotMatch(shown(), /no answer/)
   } finally { await page.unmount() }
 })
+
+test("empty plan data without a message remains visibly unknown", async () => {
+  const page = await open(() => Response.json([claude]), (call) => Response.json({ account_id: call.params.account_id, windows: [] }))
+  try {
+    const shown = page.container.querySelector("[aria-label=\"Plan use of Claude personal\"]")
+    assert.ok(shown)
+    assert.match(shown.textContent ?? "", /Plan use: not known/)
+    assert.doesNotMatch(shown.textContent ?? "", /0%/)
+  } finally { await page.unmount() }
+})
+
+test("a pool account missing from the current account read is not claimed removed", async () => {
+  pools = [{ id: "p-missing", provider: "claude", label: "partly known", accounts: [claude.id, "unknown-id"], active: "unknown-id", switch_at_limit: false }]
+  const page = await open(() => Response.json([claude]))
+  try {
+    assert.match(page.container.textContent ?? "", /account not in this list/)
+    assert.doesNotMatch(page.container.textContent ?? "", /account that was removed/)
+    assert.equal(page.calls.some((call) => /agent_host\.pools\.(?:update|remove|create)/.test(call.action)), false)
+  } finally { await page.unmount() }
+})
+
+test("an unread pool list with no accounts shows the error until the list is known", async () => {
+  const page = await open(() => Response.json([]), undefined, true)
+  const focus = () => act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((resolve) => setTimeout(resolve, 40)) })
+  try {
+    assert.match(page.container.querySelector("[role=alert]")?.textContent ?? "", /no pools now/)
+    assert.equal(page.button("New pool"), undefined)
+    pools = [{ id: "empty-p", provider: "claude", label: "empty pool", accounts: [], active: null, switch_at_limit: false }]
+    await focus()
+    assert.ok(page.button("Edit Claude pool empty pool"))
+    assert.equal(page.container.querySelector("[role=alert]"), null)
+    pools = []
+    await focus()
+    assert.equal(page.button("Edit Claude pool empty pool"), undefined)
+    assert.doesNotMatch(page.container.textContent ?? "", /A pool groups accounts/)
+  } finally { await page.unmount() }
+})
