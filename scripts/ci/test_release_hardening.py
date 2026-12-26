@@ -1687,7 +1687,8 @@ esac""",
             for name, body in stubs.items():
                 (commands / name).write_text(f"#!/bin/sh\n{body}\n")
                 (commands / name).chmod(0o755)
-            (home / ".env").write_text("LABBY_MCP_HTTP_TOKEN=fixture\n")
+            # verify-rollback also requires the setting that the rollback stage adds.
+            (home / ".env").write_text("LABBY_MCP_HTTP_TOKEN=fixture\nN_MINUS_ONE_OPERATOR_SETTING=kept\n")
             (home / "config.toml").write_text("config_version = 1\n")
             (state / "baseline-token").write_text("fixture\n")
             (state / "full-durable-state.tar.gz").write_text("fixture")
