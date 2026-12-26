@@ -103,6 +103,10 @@ test('settings schema helpers emit unset for blank optional config fields', () =
   assert.deepEqual(buildDirtyEntries([pathField], new Set(['web.assets_dir']), { 'web.assets_dir': '' }, { 'web.assets_dir': '/srv/lab' }), [
     { key: 'web.assets_dir', value: null, previous: '/srv/lab', unset: true },
   ])
+  // The server trims text, so spaces alone would be stored as an empty path.
+  assert.deepEqual(buildDirtyEntries([pathField], new Set(['web.assets_dir']), { 'web.assets_dir': '  ' }, { 'web.assets_dir': '/srv/lab' }), [
+    { key: 'web.assets_dir', value: null, previous: '/srv/lab', unset: true },
+  ])
 })
 
 test('settings schema helpers partition dirty entries by backend', () => {

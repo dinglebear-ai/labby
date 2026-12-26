@@ -39,13 +39,13 @@ export const AURORA_GATEWAY_MUTED_CARD =
   'rounded-[1.15rem] border border-aurora-border-strong/80 bg-[linear-gradient(180deg,rgba(9,22,31,0.92),rgba(8,18,26,0.98))] shadow-[0_12px_22px_rgba(0,0,0,0.16),var(--aurora-highlight-medium)]'
 
 export const AURORA_GATEWAY_ROW =
-  'border-t border-aurora-border-strong/80 bg-[linear-gradient(180deg,rgba(14,31,44,0.72),rgba(10,22,31,0.88))] transition-colors md:hover:bg-[linear-gradient(180deg,rgba(17,38,54,0.9),rgba(12,27,38,0.96))]'
+  'border-t border-aurora-border-strong/80 bg-(image:--aurora-fill-row) transition-colors md:hover:bg-(image:--aurora-fill-row-hover)'
 
 export const AURORA_GATEWAY_DISABLED_ROW =
-  'border-t border-aurora-border-strong/60 bg-[linear-gradient(180deg,rgba(8,19,27,0.9),rgba(7,16,24,0.96))] text-aurora-text-muted'
+  'border-t border-aurora-border-strong/60 bg-(image:--aurora-fill-row-disabled) text-aurora-text-muted'
 
 export const AURORA_GATEWAY_SUBTLE_SURFACE =
-  'rounded-aurora-1 border border-aurora-border-strong bg-[rgba(7,17,26,0.48)] shadow-[inset_0_1px_0_rgba(255,255,255,0.025)]'
+  'rounded-aurora-1 border border-aurora-border-strong bg-[var(--gw0-0_48)] shadow-[inset_0_1px_0_rgba(255,255,255,0.025)]'
 
 export function gatewayActionTone(variant: 'default' | 'accent' = 'default') {
   return cn('border', AURORA_CONTROL_SURFACE, controlTone(variant))

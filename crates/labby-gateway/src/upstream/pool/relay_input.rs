@@ -60,6 +60,7 @@ mod answer;
 #[path = "relay_input_park.rs"]
 mod park;
 
+pub use answer::drop_approval_mark;
 use answer::{BridgeRegistration, InputAnswer, UpstreamInputAsk};
 pub(super) use answer::{
     InputBridges, bridge_to_mrtr, decode_answer, forward_to_legacy_session,

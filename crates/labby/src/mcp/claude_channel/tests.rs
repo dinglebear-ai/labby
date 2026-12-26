@@ -1,5 +1,7 @@
 use super::*;
-use crate::dispatch::codemode_notices::{NoticeProducer, PublishNotice, retry_contended};
+use crate::dispatch::codemode_notices::{
+    CONTENDED_BACKOFF_MS, NoticeProducer, PublishNotice, retry_contended,
+};
 use crate::mcp::server::LabMcpServer;
 use rmcp::ServiceExt as _;
 use serde_json::{Value, json};
@@ -240,29 +242,44 @@ async fn default_stdio_does_not_advertise_channel() {
         .unwrap();
 }
 
+/// Two server processes share one store here, so a call can find it busy. Like
+/// `retry_contended`, repeat the same arguments, as the error tells callers to.
 async fn message_call(
     pipe: &mut BufReader<DuplexStream>,
     id: u64,
     action: &str,
     params: Value,
 ) -> Value {
-    write(
-        pipe,
-        json!({
-            "jsonrpc":"2.0", "id":id, "method":"tools/call",
-            "params":{"name":"messages","arguments":{"action":action,"params":params}}
-        }),
-    )
-    .await;
-    let result = tokio::time::timeout(Duration::from_secs(3), read(pipe))
-        .await
-        .unwrap();
-    assert_eq!(result["id"], id, "{result}");
-    assert!(
-        result["result"]["structuredContent"].is_object(),
-        "{result}"
-    );
-    result["result"]["structuredContent"].clone()
+    let mut delays = CONTENDED_BACKOFF_MS.into_iter();
+    let mut id = id;
+    loop {
+        write(
+            pipe,
+            json!({
+                "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                "params":{"name":"messages","arguments":{"action":action,"params":&params}}
+            }),
+        )
+        .await;
+        let result = tokio::time::timeout(Duration::from_secs(3), read(pipe))
+            .await
+            .unwrap();
+        assert_eq!(result["id"], id, "{result}");
+        let contended = matches!(
+            result["error"]["data"]["kind"].as_str(),
+            Some("rate_limited" | "timeout")
+        );
+        if contended && let Some(delay) = delays.next() {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            id += 100;
+            continue;
+        }
+        assert!(
+            result["result"]["structuredContent"].is_object(),
+            "{result}"
+        );
+        return result["result"]["structuredContent"].clone();
+    }
 }
 
 #[tokio::test]

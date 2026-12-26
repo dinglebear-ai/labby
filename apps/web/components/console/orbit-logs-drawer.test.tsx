@@ -153,6 +153,37 @@ test('rows show level, source server, message and the record duration', async ()
   }
 })
 
+test('a refresh adds only the new lines to a full drawer', async () => {
+  const response = logsResponse.entries
+  const windowEndingAt = (last: number) => Array.from({ length: 60 }, (_, index) => logLine({ message: `line ${last - index}`, fields: { n: last - index } }))
+  const previousSetInterval = window.setInterval
+  let poll = () => {}
+  window.setInterval = ((run: () => void, every: number, ...rest: unknown[]) => {
+    if (every === 5_000) poll = run
+    return previousSetInterval.call(window, run, every, ...rest)
+  }) as never
+  logsResponse.entries = windowEndingAt(60)
+  installFetch()
+  const { view, drawer, dockLogs } = await mountDrawer()
+  const lines = () => [...drawer()!.querySelectorAll<HTMLElement>('[data-drawer-line]')]
+  try {
+    await click(dockLogs)
+    await waitFor(() => assert.equal(lines().length, 50))
+    const before = lines()
+    logsResponse.entries = windowEndingAt(62)
+    await act(async () => { poll() })
+    await waitFor(() => assert.match(lines()[0].textContent ?? '', /line 62/))
+    const after = lines()
+    assert.equal(after.length, 50)
+    assert.equal(after.filter((row) => !before.includes(row)).length, 2)
+    assert.ok(after.slice(2).every((row, index) => row === before[index]))
+  } finally {
+    logsResponse.entries = response
+    window.setInterval = previousSetInterval
+    await view.unmount()
+  }
+})
+
 test('the server filter narrows the rows to one upstream', async () => {
   const requests = installFetch()
   const { view, drawer, dockLogs } = await mountDrawer()
@@ -189,6 +220,7 @@ test('the Code Mode tab lists real snippet runs or says there are none', async (
     await click(dockLogs)
     await click([...drawer()!.querySelectorAll('[role="tab"]')][1])
     assert.equal(drawer()!.querySelector('[aria-label="Log server"]'), null)
+    assert.doesNotMatch(drawer()!.textContent ?? '', /Live/, 'the run list is read once, not polled')
     assert.equal(drawer()!.querySelector('a[href="/code-mode"]')?.textContent, 'Open Code Mode')
     await waitFor(() => assert.ok(drawer()!.querySelector('[data-drawer-run]')))
     assert.match(drawer()!.querySelector('[data-drawer-run]')!.textContent ?? '', /OKweekly-pr-digest3 tool calls · mcp1\.1 s/)

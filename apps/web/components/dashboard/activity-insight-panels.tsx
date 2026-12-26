@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Bot, Globe, HardDrive, Network, TrendingDown } from 'lucide-react'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { DashboardPanel } from './panel'
 import { MetricBarList } from './metric-bars'
 import { readableTarget } from '@/lib/dashboard/readable-target'
@@ -94,6 +95,7 @@ export function MostActivePanel({
   actorKindsCollected?: boolean
   overviewMode?: boolean
 }) {
+  const mayOpenUsage = useMayOpenPage()('/usage')
   const preferredFacet: ActorKind = actors.client?.active ? 'client' : actors.subject?.active ? 'subject' : actors.agent.active ? 'agent' : actors.unknown ? 'unknown' : 'agent'
   const [facet, setFacet] = useState<ActorKind>(() => preferredFacet)
   const activeFacet = overviewMode ? preferredFacet : facet
@@ -146,12 +148,12 @@ export function MostActivePanel({
           {top.map((entry) =>
             entry.kind === 'ip' ? (
               <li key={entry.id}>
-                <Link
+                {mayOpenUsage ? <Link
                   href={`/usage?ip=${encodeURIComponent(entry.id)}&window=${window}`}
                   className={cn(ROW_BASE, ROW_INTERACTIVE)}
                 >
                   <ActorRowContent entry={entry} maxCalls={maxCalls} />
-                </Link>
+                </Link> : <div className={ROW_BASE}><ActorRowContent entry={entry} maxCalls={maxCalls} /></div>}
               </li>
             ) : (
               <li key={entry.id}>

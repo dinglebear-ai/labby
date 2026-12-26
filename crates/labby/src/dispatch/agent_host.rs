@@ -17,22 +17,33 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use labby_agent_host::accounts::{Accounts, SecretSealer, SignInFor};
-use labby_agent_host::host::{Connector, Host, Limits};
+use labby_agent_host::accounts::{Accounts, MadeBy, PoolChange, SecretSealer, SignInFor};
+use labby_agent_host::host::{Connector, Dispatcher, Host, Webhooks};
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
 use labby_agent_host::store::SqliteSessionStore;
-use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue};
+use labby_agent_host::usage::Usage;
+use labby_agent_host::{AccountId, AgentHostError, OwnerId, ProviderKind, SecretValue, SessionId};
 use labby_auth::upstream::encryption::{EncryptionKey, open_with_aad, seal_with_aad};
 use labby_primitives::action::{ActionSpec, ParamSpec};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::config::AgentHostPreferences;
+use crate::config::{AgentHostPreferences, ConfigScalarPatch, ConfigScalarValue};
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::{action_schema, help_payload, optional_str, require_str, to_json};
+use crate::dispatch::helpers::{
+    action_schema, help_payload, optional_bool, optional_str, require_str, to_json,
+};
 
+pub mod activity;
+pub mod automations;
+pub mod devices;
 pub mod mcp_tokens;
+pub mod peers;
+pub mod relay;
+pub mod usage;
+
+use devices::sharing;
 
 /// Service name.
 pub const SERVICE: &str = "agent_host";
@@ -51,7 +62,91 @@ const SIGN_IN_ID: ParamSpec = ParamSpec {
     description: "Sign-in id from agent_host.accounts.sign_in",
 };
 
-/// Action catalog for the agent host's accounts.
+const POOL_ID: ParamSpec = ParamSpec {
+    name: "pool_id",
+    ty: "string",
+    required: true,
+    description: "Pool id from agent_host.pools.list",
+};
+
+const LINKED_LABBY: ParamSpec = ParamSpec {
+    name: "upstream",
+    ty: "string",
+    required: true,
+    description: "Name of the linked Labby in gateway.list",
+};
+
+const DEVICE_SSH: ParamSpec = ParamSpec {
+    name: "ssh",
+    ty: "string",
+    required: true,
+    description: "Host from gateway.ssh_hosts.list, a host name or user@host. This Labby signs in with its own SSH key",
+};
+
+const DEVICE_NAME: ParamSpec = ParamSpec {
+    name: "name",
+    ty: "string",
+    required: true,
+    description: "Your name for the device: lower case letters, digits, - and _",
+};
+
+const SINCE: ParamSpec = ParamSpec {
+    name: "since",
+    ty: "string",
+    required: false,
+    description: "Turns that started at or after this time or day; 7 days before `until` when left out",
+};
+
+const UNTIL: ParamSpec = ParamSpec {
+    name: "until",
+    ty: "string",
+    required: false,
+    description: "Turns that started before this time or day; now when left out",
+};
+
+const TIME_ZONE: ParamSpec = ParamSpec {
+    name: "time_zone",
+    ty: "string",
+    required: false,
+    description: "Where days begin, such as `America/New_York`; UTC when left out",
+};
+
+const EVERYONE: ParamSpec = ParamSpec {
+    name: "everyone",
+    ty: "boolean",
+    required: false,
+    description: "Everyone's sessions and not only yours; needs an administrator",
+};
+
+const LINKED: ParamSpec = ParamSpec {
+    name: "linked",
+    ty: "boolean",
+    required: false,
+    description: "Also your sessions on the linked Labbys and devices you are signed in to, with those that did not answer in `labbys`; needs an administrator",
+};
+
+const LABBY: ParamSpec = ParamSpec {
+    name: "labby",
+    ty: "string",
+    required: false,
+    description: "Only the linked Labby or device of this name; needs an administrator",
+};
+
+const TOOL: ParamSpec = ParamSpec {
+    name: "tool",
+    ty: "string",
+    required: false,
+    description: "Only turns that called this tool",
+};
+
+const ACTIVITY_ONLY: ParamSpec = ParamSpec {
+    name: "only",
+    ty: "object",
+    required: false,
+    description: "Only turns with these values, such as {\"outcome\": \"failed\", \"agent\": \"codex\"}; the keys are `agent`, `account`, `model`, `person`, `session`, `outcome` and `reason`",
+};
+
+/// Action catalog for the agent host's accounts, linked Labbys and devices.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         name: "help",
@@ -146,7 +241,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.add",
-        description: "Add an account without the sign-in: Claude from a `claude setup-token` token, Codex with the command that signs it in on the host",
+        description: "Add an account without the sign-in: Claude from a `claude setup-token` token, Codex with the command that signs it in on the host, or either from the login the host already has",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -168,13 +263,19 @@ pub const ACTIONS: &[ActionSpec] = &[
                 required: false,
                 description: "Claude only: the token `claude setup-token` prints, or an op://vault/item/field reference read once with the 1Password CLI; sealed before it is stored and never returned",
             },
+            ParamSpec {
+                name: "machine_login",
+                ty: "boolean",
+                required: false,
+                description: "Instead of a login of its own, use the one the user Labby runs as already has. Only for owners in [agent_host] machine_login_owners; never made the default by itself",
+            },
         ],
         returns: "{ account, login? }",
         output_schema: None,
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home",
+        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list but can no longer go on. The history in a Codex home goes with it; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],
@@ -200,6 +301,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.accounts.usage",
+        description: "Show how much of its plan an account has used and when each limit resets. Codex is asked now; Claude reports only while a chat runs, so its limits are the last ones reported",
+        destructive: false,
+        requires_admin: true,
+        params: &[ACCOUNT_ID],
+        returns: "AccountUsage",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.accounts.login",
         description: "Return the `codex login --device-auth` command that signs a Codex account in again",
         destructive: false,
@@ -208,15 +318,484 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "CodexLogin",
         output_schema: None,
     },
+    ActionSpec {
+        name: "agent_host.webhooks.open",
+        description: "Give a webhook trigger of an automation its address and a new signing key, shown only now. A key it had before stops working; the address stays",
+        // A sender that uses the key before is cut off.
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "automation",
+                ty: "string",
+                required: true,
+                description: "The automation's ahp-automation: URI",
+            },
+            ParamSpec {
+                name: "trigger_id",
+                ty: "string",
+                required: true,
+                description: "Id of its webhook trigger",
+            },
+        ],
+        returns: "OpenedWebhook",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.list",
+        description: "List your account pools with their accounts and the active one",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "Pool[]",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.create",
+        description: "Group accounts of one provider in a pool. A session that asks for the pool's id as its account runs under the active one, at first the first",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: true,
+                description: "Your name for the pool, unique per provider",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: true,
+                description: "Its accounts, in order; an account is in one pool at most",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.update",
+        description: "Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit. Otherwise sessions that already run stay on their account",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            POOL_ID,
+            ParamSpec {
+                name: "label",
+                ty: "string",
+                required: false,
+                description: "A new name",
+            },
+            ParamSpec {
+                name: "account_ids",
+                ty: "string[]",
+                required: false,
+                description: "All of its accounts, in order",
+            },
+            ParamSpec {
+                name: "active",
+                ty: "string",
+                required: false,
+                description: "The id of the account in it that new sessions run under",
+            },
+            ParamSpec {
+                name: "switch_at_limit",
+                ty: "boolean",
+                required: false,
+                description: "Whether a chat whose account reaches its limit moves to another account of the pool that has some left, which becomes the active one. Off in a new pool",
+            },
+        ],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.pools.remove",
+        description: "Remove a pool. Its accounts stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[POOL_ID],
+        returns: "Pool",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.status",
+        description: "Show the machines that joined this Labby with what they have on loan, and the Labby this machine joined with the state of its connection",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.invite",
+        description: "Make a one-time code, good for 10 minutes, with which another of your machines joins this Labby to borrow the accounts you share. It opens no chats here unless accounts_only is false",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            MACHINE,
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "false also lets the machine open agent hosts on this Labby and on your other machines. An agent host can run any command, and so reach every account this Labby holds, shared or not (default true)",
+            },
+        ],
+        returns: "RelayInvite",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.remove",
+        description: "Remove a machine that joined this Labby. Its key stops working at once; an agent that already runs there keeps its login until it stops",
+        destructive: true,
+        requires_admin: true,
+        params: &[MACHINE],
+        returns: "RelayMachine",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.share",
+        description: "Let your machines that joined this Labby use an account or pool, or stop that. Nothing is shared until you do",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "id",
+                ty: "string",
+                required: true,
+                description: "Account id from agent_host.accounts.list, or pool id from agent_host.pools.list. A pool's accounts are shared with it",
+            },
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false stops sharing it (default true)",
+            },
+        ],
+        returns: "Shared",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.join",
+        description: "Join this machine to your main Labby with a code from agent_host.relay.invite there. What you share there can then be used here",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "code",
+                ty: "string",
+                required: true,
+                description: "The join code",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The main Labby's address, when the code does not hold it",
+            },
+            ParamSpec {
+                name: "accounts_only",
+                ty: "boolean",
+                required: false,
+                description: "false also lets the main Labby, and the machines it lets do so, open this machine's agent host, which can run any command here (default true)",
+            },
+        ],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.leave",
+        description: "Leave the main Labby. Accounts borrowed from it start no more chats here",
+        destructive: true,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayLeft",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.retry",
+        description: "Try the connection to the main Labby and every paused account again at once",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.peers.sign_in",
+        description: "Start your own sign-in to a linked Labby and return the link to approve it on, in a browser signed in to this Labby as you. Its agent host then opens your sessions there",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "BeginAuthorization",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.peers.sign_out",
+        description: "Forget your own sign-in to a linked Labby. Your sessions there stay",
+        destructive: false,
+        requires_admin: true,
+        params: &[LINKED_LABBY],
+        returns: "{ signed_out }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.usage.report",
+        description: "Show how many tokens agent chats used: input, cached input and output, with the cost where the agent gives one, in total, over time and split by person, machine, account, pool, agent, model or chat. A count nobody knows is null, and never zero",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "since",
+                ty: "string",
+                required: false,
+                description: "Turns that started at or after this time or day; 7 days before `until` when left out",
+            },
+            ParamSpec {
+                name: "until",
+                ty: "string",
+                required: false,
+                description: "Turns that started before this time or day; now when left out",
+            },
+            ParamSpec {
+                name: "by",
+                ty: "string",
+                required: false,
+                description: "What to split it by: `person`, `machine`, `account`, `pool`, `agent`, `model` (when left out) or `chat`",
+            },
+            ParamSpec {
+                name: "only",
+                ty: "object",
+                required: false,
+                description: "Count only turns with these values, such as {\"agent\": \"codex\", \"pool\": null}; the keys are those of `by`, the values are a group's `key`",
+            },
+            ParamSpec {
+                name: "everyone",
+                ty: "boolean",
+                required: false,
+                description: "Everyone's use and not only yours; needs an administrator",
+            },
+            ParamSpec {
+                name: "time_zone",
+                ty: "string",
+                required: false,
+                description: "Where days begin, such as `America/New_York`; UTC when left out",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "How many groups to list, the largest first; 50 when left out",
+            },
+        ],
+        returns: "UsageReport",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.check",
+        description: "Say whether this Labby can sign in to a machine over SSH, or the fingerprint of its host key to confirm first",
+        destructive: false,
+        requires_admin: true,
+        params: &[DEVICE_SSH],
+        returns: "{ host_key, signed_in, os?, arch?, user? }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.add",
+        description: "Install Labby on a machine over SSH, as a service of the SSH user, and add it as your device. Answers at once; follow it with agent_host.devices.list",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            DEVICE_SSH,
+            ParamSpec {
+                name: "host_key_fingerprint",
+                ty: "string",
+                required: false,
+                description: "For a machine this Labby does not know yet: the fingerprint from agent_host.devices.check, once you compared it",
+            },
+        ],
+        returns: "Device",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.list",
+        description: "List your devices: installing, ready, removing or failed, and whether they are online",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "{ devices: Device[] }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.share",
+        description: "Let a device borrow the accounts and pools you share with your machines, or stop that. Whoever uses that machine as the SSH user, and the agents there, can then use them",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            ParamSpec {
+                name: "shared",
+                ty: "boolean",
+                required: false,
+                description: "false ends it at once. Default true",
+            },
+            ParamSpec {
+                name: "url",
+                ty: "string",
+                required: false,
+                description: "The https:// address the device reaches this Labby at, when that is not its public one",
+            },
+        ],
+        returns: "{ name, sharing }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.now",
+        description: "Show the sessions that run now, those that wait for a person or have gone quiet first, and the agents Labby does not start for a while because they kept failing",
+        destructive: false,
+        requires_admin: false,
+        params: &[EVERYONE, LINKED, LABBY],
+        returns: "{ sessions, agents_running, agents_limit, left_alone, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.report",
+        description: "Show how agent chats went: turns, how long they took and why they failed, retries, tool calls, and what happened to agents, in total, over time and split by agent, account, model or person",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            SINCE,
+            UNTIL,
+            ParamSpec {
+                name: "by",
+                ty: "string",
+                required: false,
+                description: "What to split it by: `agent` (when left out), `account`, `model` or `person`",
+            },
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "ActivityReport",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.sessions",
+        description: "List every session, imported ones included, with its turns, failures, times and tool calls. `recorded` is false for one with no turn on record, whose numbers are not known",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "search",
+                ty: "string",
+                required: false,
+                description: "Only sessions with this in their title, or whose id begins with it",
+            },
+            ParamSpec {
+                name: "sort",
+                ty: "string",
+                required: false,
+                description: "The most of this first: `recent` (when left out), `turns`, `failures`, `time`, `waited` or `tools`",
+            },
+            ParamSpec {
+                name: "since",
+                ty: "string",
+                required: false,
+                description: "Only what happened at or after this time or day; everything when left out",
+            },
+            UNTIL,
+            ACTIVITY_ONLY,
+            TOOL,
+            TIME_ZONE,
+            ParamSpec {
+                name: "recorded",
+                ty: "boolean",
+                required: false,
+                description: "Only sessions with turns on record in that time, not those that only changed in it",
+            },
+            ParamSpec {
+                name: "limit",
+                ty: "integer",
+                required: false,
+                description: "How many to list; 50 when left out, at most 2000",
+            },
+            ParamSpec {
+                name: "offset",
+                ty: "integer",
+                required: false,
+                description: "How many to skip",
+            },
+            EVERYONE,
+            LINKED,
+            LABBY,
+        ],
+        returns: "{ items, total, recorded, offset, recording }",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.activity.session",
+        description: "Show the newest turns of one session, each with its tools, tokens and why it failed, and what happened to its agent",
+        destructive: false,
+        requires_admin: false,
+        params: &[
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "Session id from agent_host.activity.sessions",
+            },
+            EVERYONE,
+            LABBY,
+        ],
+        returns: "SessionReport",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.remove",
+        description: "Close your connections to a device and remove the Labby installed there. Chats and accounts on it stay",
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            DEVICE_NAME,
+            ParamSpec {
+                name: "forget",
+                ty: "boolean",
+                required: false,
+                description: "Only forget it here, for a machine that is gone",
+            },
+        ],
+        returns: "Device",
+        output_schema: None,
+    },
 ];
 
-/// What a bound surface supplies: the verified owner and the account store.
+const MACHINE: ParamSpec = ParamSpec {
+    name: "machine",
+    ty: "string",
+    required: true,
+    description: "The machine's name: letters, digits, dots, dashes and underscores",
+};
+
+/// What a bound surface supplies: the verified owner, the account store and
+/// the linked Labbys the owner can reach, or why they cannot reach any.
 #[derive(Clone, Debug)]
 pub struct AgentHostDispatchContext {
     /// The verified principal acting.
     pub owner: OwnerId,
     /// The installation's accounts.
     pub accounts: Arc<Accounts>,
+    /// The sign-in behind `owner`, unless it is the installation's own token.
+    pub made_by: Option<MadeBy>,
+    /// The installation's relay, once it started.
+    pub relay: Option<Arc<relay::Relay>>,
+    /// The caller's way to linked Labbys.
+    pub links: Result<peers::Links, ToolError>,
+    /// What the caller may see of token use.
+    pub caller: usage::UsageCaller,
+    /// The machines this Labby installed itself on.
+    pub devices: Result<devices::Devices, ToolError>,
 }
 
 /// Dispatch an account action for a bound owner.
@@ -256,6 +835,20 @@ pub async fn dispatch(
         "agent_host.accounts.add" => {
             let label = require_str(&params, "label")?;
             let token = optional_str(&params, "token")?;
+            if machine_login(&params)? {
+                if token.is_some() {
+                    return Err(ToolError::InvalidParam {
+                        message: "this machine's own login takes no token".into(),
+                        param: "token".into(),
+                    });
+                }
+                let provider = provider(require_str(&params, "provider")?)?;
+                let account = accounts
+                    .add_machine_login(owner, provider, label)
+                    .await
+                    .map_err(tool_error)?;
+                return Ok(json!({ "account": account }));
+            }
             match provider(require_str(&params, "provider")?)? {
                 ProviderKind::Claude => {
                     let token = token.ok_or_else(|| ToolError::MissingParam {
@@ -302,14 +895,183 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.accounts.usage" => to_json(
+            accounts
+                .usage(owner, &account_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
         "agent_host.accounts.login" => to_json(
             accounts
                 .codex_login(owner, &account_id(&params)?)
                 .await
                 .map_err(tool_error)?,
         ),
+        "agent_host.webhooks.open" => {
+            let automation = require_str(&params, "automation")?;
+            let trigger = require_str(&params, "trigger_id")?;
+            let webhooks = installation_webhooks().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "the agent host is not running, so webhooks cannot be opened; Labby's log says why".into(),
+            })?;
+            let opened = webhooks
+                .open(owner, automation, trigger)
+                .await
+                .map_err(tool_error)?;
+            Ok(json!({
+                "path": format!("/webhooks/{}", opened.address),
+                "key": opened.key.expose(),
+            }))
+        }
+        "agent_host.pools.list" => to_json(accounts.pools(owner).await.map_err(tool_error)?),
+        "agent_host.pools.create" => {
+            let label = require_str(&params, "label")?;
+            let ids = account_ids(&params)?.ok_or_else(|| ToolError::MissingParam {
+                message: "a pool needs the ids of its accounts".into(),
+                param: "account_ids".into(),
+            })?;
+            to_json(
+                accounts
+                    .create_pool(owner, label, ids)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.update" => {
+            let change = PoolChange {
+                label: optional_str(&params, "label")?.map(str::to_owned),
+                accounts: account_ids(&params)?,
+                active: optional_str(&params, "active")?.map(AccountId::new),
+                switch_at_limit: optional_bool(&params, "switch_at_limit")?,
+            };
+            to_json(
+                accounts
+                    .update_pool(owner, &pool_id(&params)?, change)
+                    .await
+                    .map_err(tool_error)?,
+            )
+        }
+        "agent_host.pools.remove" => to_json(
+            accounts
+                .remove_pool(owner, &pool_id(&params)?)
+                .await
+                .map_err(tool_error)?,
+        ),
+        shared if shared.starts_with("agent_host.relay.") => {
+            relay::dispatch(context, shared, &params).await
+        }
+        "agent_host.peers.sign_in" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_in(name).await
+        }
+        "agent_host.peers.sign_out" => {
+            let name = require_str(&params, "upstream")?;
+            context.links.clone()?.sign_out(name).await
+        }
+        usage::REPORT => usage::report(context, &params).await,
+        known if activity::is_open(known) => activity::dispatch(context, known, &params).await,
+        device if device.starts_with("agent_host.devices.") => {
+            let taken = async |name: &str| match &context.links {
+                Ok(links) => links.has(name).await,
+                Err(_) => false,
+            };
+            let devices = context.devices.clone()?;
+            if device == "agent_host.devices.share" {
+                return share_with_device(context, &devices, &params).await;
+            }
+            let labby = |name: &str| devices.labbys(owner).remove(name);
+            let before = params["name"].as_str().and_then(labby);
+            let mut answer = devices.dispatch(owner, device, &params, taken).await?;
+            let Some(relay) = &context.relay else {
+                return Ok(answer);
+            };
+            sharing::end_for_two(&devices, relay).await;
+            match device {
+                "agent_host.devices.list" => {
+                    // The devices are worth showing without it.
+                    let told = sharing::describe(&devices, relay, owner, &mut answer).await;
+                    if let Err(error) = told {
+                        tracing::warn!(
+                            service = SERVICE,
+                            kind = error.kind(),
+                            "cannot tell which devices borrow accounts"
+                        );
+                    }
+                }
+                "agent_host.devices.add" => {
+                    // Under another SSH name only its setup tells that it is a
+                    // machine somebody else here has.
+                    let (devices, relay) = (devices.clone(), Arc::clone(relay));
+                    let owner = owner.clone();
+                    let name = require_str(&params, "name")?.to_owned();
+                    drop(tokio::spawn(async move {
+                        devices.settled(&owner, &name).await;
+                        sharing::end_for_two(&devices, &relay).await;
+                    }));
+                }
+                "agent_host.devices.remove" => {
+                    let name = require_str(&params, "name")?;
+                    sharing::stop(relay, owner, name, before.as_deref(), "its owner removed the device")
+                        .await
+                        .map_err(|error| ToolError::Sdk {
+                            sdk_kind: error.kind().to_owned(),
+                            message: format!(
+                                "`{name}` is being removed, but it may still borrow accounts: remove it with agent_host.relay.remove as well ({})",
+                                error.user_message()
+                            ),
+                        })?;
+                }
+                _ => {}
+            }
+            Ok(answer)
+        }
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+/// `agent_host.devices.share`: let a device borrow, or stop that.
+async fn share_with_device(
+    context: &AgentHostDispatchContext,
+    devices: &devices::Devices,
+    params: &Value,
+) -> Result<Value, ToolError> {
+    let (owner, name) = (&context.owner, require_str(params, "name")?);
+    let relay = relay::started(context)?;
+    if optional_bool(params, "shared")?.unwrap_or(true) {
+        let (made_by, url) = (context.made_by.clone(), optional_str(params, "url")?);
+        return sharing::start(devices, relay, owner, made_by, name, url).await;
+    }
+    let labby = devices.labbys(owner).remove(name);
+    let reason = "its owner stopped sharing accounts with this device";
+    let was = sharing::stop(relay, owner, name, labby.as_deref(), reason).await?;
+    Ok(json!({ "name": name, "sharing": null, "stopped": was }))
+}
+
+fn machine_login(params: &Value) -> Result<bool, ToolError> {
+    match params.get("machine_login") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(wanted)) => Ok(*wanted),
+        Some(_) => Err(ToolError::InvalidParam {
+            message: "machine_login must be true or false".into(),
+            param: "machine_login".into(),
+        }),
+    }
+}
+
+fn pool_id(params: &Value) -> Result<AccountId, ToolError> {
+    require_str(params, "pool_id").map(AccountId::new)
+}
+
+fn account_ids(params: &Value) -> Result<Option<Vec<AccountId>>, ToolError> {
+    let Some(ids) = params.get("account_ids") else {
+        return Ok(None);
+    };
+    serde_json::from_value(ids.clone())
+        .map(Some)
+        .map_err(|_| ToolError::InvalidParam {
+            message: "parameter `account_ids` must be a list of account ids".into(),
+            param: "account_ids".into(),
+        })
 }
 
 /// Which account a sign-in is for: an existing one, or a new one's provider
@@ -344,33 +1106,101 @@ pub async fn dispatch_unbound(action: &str, params: Value) -> Result<Value, Tool
     }
 }
 
-/// The installation's accounts, opened once under `<root>/agent-host/`.
-pub async fn installation_accounts() -> Result<Arc<Accounts>, ToolError> {
+/// The installation's accounts, opened once under `<root>/agent-host/`, so a
+/// change to who may use the machine's login needs a restart.
+pub async fn installation_accounts(
+    preferences: &AgentHostPreferences,
+) -> Result<Arc<Accounts>, ToolError> {
     static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
     ACCOUNTS
         .get_or_try_init(|| async {
-            tokio::task::spawn_blocking(|| {
+            let owners = preferences.machine_login_owners.clone();
+            tokio::task::spawn_blocking(move || {
                 let paths =
                     crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
                 paths.prepare_root().map_err(open_failed)?;
-                open_accounts(&paths.root().join("agent-host"))
+                open_accounts(&paths.root().join("agent-host"), &owners)
             })
             .await
-            .map_err(open_failed)?
+            .map_err(|_| open_failed("the work broke off"))?
         })
         .await
         .cloned()
 }
 
+/// The installation's session index, opened once.
+async fn installation_sessions() -> Result<SqliteSessionStore, ToolError> {
+    static SESSIONS: OnceCell<SqliteSessionStore> = OnceCell::const_new();
+    SESSIONS
+        .get_or_try_init(|| async {
+            let sealer = installation_sealer().await?;
+            tokio::task::spawn_blocking(|| {
+                let paths =
+                    crate::installation::InstallationPaths::resolve().map_err(host_failed)?;
+                let database = paths.root().join("agent-host").join("sessions.sqlite3");
+                #[cfg(unix)]
+                crate::dispatch::helpers::create_db_file_0600(&database);
+                SqliteSessionStore::open_at(&database)
+                    .map(|store| store.with_sealer(sealer))
+                    .map_err(|error| host_failed(error.with_advice()))
+            })
+            .await
+            .map_err(|_| host_failed("the work broke off"))?
+        })
+        .await
+        .cloned()
+}
+
+static USAGE: OnceCell<Usage> = OnceCell::const_new();
+
+/// The record of token use, started once. It goes on when its file fails.
+async fn installation_usage(preferences: &AgentHostPreferences) -> Result<Usage, ToolError> {
+    USAGE
+        .get_or_try_init(|| async {
+            let accounts = installation_accounts(preferences).await?;
+            let (folder, machine) = tokio::task::spawn_blocking(|| {
+                let paths =
+                    crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
+                let machine =
+                    crate::installation::identity::installation_id(&paths).map_err(open_failed)?;
+                Ok::<_, ToolError>((paths.root().join("agent-host"), machine))
+            })
+            .await
+            .map_err(open_failed)??;
+            Ok(Usage::start(&folder, &machine, Some(accounts)).await)
+        })
+        .await
+        .cloned()
+}
+
+/// Call `open` until it works, waiting twice as long after each failure.
+async fn keep_trying<T, F: Future<Output = Result<T, ToolError>>>(open: impl Fn() -> F) -> T {
+    let mut wait = std::time::Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(wait).await;
+        match open().await {
+            Ok(opened) => return opened,
+            Err(error) => tracing::debug!(service = SERVICE, kind = error.kind(), "still failing"),
+        }
+        wait = (wait * 2).min(std::time::Duration::from_mins(10));
+    }
+}
+
 /// Provider events the host has not read yet; adapters wait when it is full.
 const PROVIDER_EVENT_BUFFER: usize = 256;
+/// How long a shutdown waits for the replies it cuts off to be written down.
+const SAVE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The installation's agent host, its agents' Labby MCP tokens, and the
-/// runtime that owns its adapters.
+/// The installation's agent host, its agents' Labby MCP tokens, the runtime
+/// that owns its adapters, the scheduler of its automations, the handle that
+/// closes its terminals, and its webhooks.
 type InstallationHost = (
     Connector,
     Option<Arc<mcp_tokens::AgentMcpTokens>>,
     Arc<AcpProviderRuntime>,
+    Option<tokio::task::JoinHandle<()>>,
+    Dispatcher,
+    Arc<dyn Webhooks>,
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
@@ -380,41 +1210,40 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
 ) -> Result<(Connector, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
-        let accounts = installation_accounts().await?;
-        let sealer = installation_sealer().await?;
-        let store = tokio::task::spawn_blocking(|| {
-            let paths =
-                crate::installation::InstallationPaths::resolve().map_err(|_| host_unavailable())?;
-            let database = paths.root().join("agent-host").join("sessions.sqlite3");
-            #[cfg(unix)]
-            crate::dispatch::helpers::create_db_file_0600(&database);
-            SqliteSessionStore::open_at(&database)
-                .map(|store| store.with_sealer(sealer))
-                .map_err(|error| {
-                    tracing::warn!(service = SERVICE, kind = error.kind(), error = %error, "agent host session store failed");
-                    host_unavailable()
-                })
-        })
-        .await
-        .map_err(|_| host_unavailable())??;
+        let accounts = installation_accounts(preferences).await?;
+        let store = installation_sessions().await?;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
         let mut custom = std::collections::BTreeMap::new();
         for (provider, agent) in &preferences.agents {
             let name = provider.as_str();
             let label = agent.label.as_deref().unwrap_or(name);
-            let description = agent.description.clone().unwrap_or_else(|| format!("{label} over ACP"));
-            agents.extend(labby_agent_host::host::agent_info(*provider, label, &description));
-            custom.insert(name.to_owned(), labby_agent_host::provider::LaunchSpec {
-                command: agent.command.clone(),
-                args: agent.args.clone(),
-                env: agent.env.clone(),
-            });
+            let description = agent
+                .description
+                .clone()
+                .unwrap_or_else(|| format!("{label} over ACP"));
+            agents.extend(labby_agent_host::host::agent_info(
+                *provider,
+                label,
+                &description,
+            ));
+            custom.insert(
+                name.to_owned(),
+                labby_agent_host::provider::LaunchSpec {
+                    command: agent.command.clone(),
+                    args: agent.args.clone(),
+                    env: agent.env.clone(),
+                },
+            );
         }
         let config = ProviderConfig {
-            claude: preferences.claude.clone().unwrap_or(defaults.claude.clone()),
+            claude: preferences
+                .claude
+                .clone()
+                .unwrap_or(defaults.claude.clone()),
             codex: preferences.codex.clone().unwrap_or(defaults.codex.clone()),
             custom,
             acp_v2: preferences.acp_v2,
@@ -422,14 +1251,39 @@ pub async fn installation_host(
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
-            Limits::default(),
+            preferences.limits(),
             agents,
-            store,
+            store.clone(),
             Arc::clone(&runtime),
             accounts,
             AcpMapper::new(events),
         );
+        for (provider, agent) in &preferences.agents {
+            if let Some(sign_in) = &agent.sign_in {
+                host.set_sign_in(*provider, sign_in.clone());
+            }
+        }
+        offer_settings(&host, &runtime, preferences.acp_v2);
+        match usage {
+            Ok(usage) => host.set_usage(usage),
+            // Chats do not wait for it.
+            Err(error) => {
+                tracing::error!(
+                    service = SERVICE,
+                    kind = error.kind(),
+                    %error,
+                    "token use is not recorded, because its record could not be opened; Labby keeps trying"
+                );
+                let host = host.clone();
+                let preferences = preferences.clone();
+                drop(tokio::spawn(async move {
+                    host.set_usage(keep_trying(|| installation_usage(&preferences)).await);
+                    tracing::info!(service = SERVICE, "token use is recorded again");
+                }));
+            }
+        }
         // Agents get Labby's tools only where Labby signs its own tokens.
         let tokens = oauth.map(mcp_tokens::installation);
         if let Some(tokens) = &tokens {
@@ -437,30 +1291,138 @@ pub async fn installation_host(
         }
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
+            host.set_private_folder(paths.root().to_owned());
         }
-        // Both tasks end when the host is dropped, which is never while Labby runs.
+        // Without its automations the host still serves chats, and says to its
+        // clients that it has none.
+        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let scheduler = scheduler.inspect_err(|error| {
+            tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
+        }).ok();
+        // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
-        Ok((host.connector(), tokens, runtime))
+        let (connector, dispatcher) = (host.connector(), host.dispatcher());
+        let webhooks: Arc<dyn Webhooks> = Arc::new(host);
+        Ok((connector, tokens, runtime, scheduler, dispatcher, webhooks))
     })
     .await
-    .map(|(connector, tokens, _)| (connector.clone(), tokens.clone()))
+    .map(|(connector, tokens, ..)| (connector.clone(), tokens.clone()))
 }
 
-/// Stop the installation host's adapters and the tools they started, if the
-/// host was started. Serve calls this on shutdown: each adapter runs in its
-/// own process group, so the signal that stops Labby does not reach it. Each
-/// adapter gets the runtime's shutdown grace to exit before it is killed.
-pub async fn shutdown_installation_host() {
-    if let Some((_, _, runtime)) = HOST.get() {
-        runtime.shutdown().await;
+/// The webhooks of the installation's agent host, once that runs.
+pub fn installation_webhooks() -> Option<&'static Arc<dyn Webhooks>> {
+    HOST.get().map(|(.., webhooks)| webhooks)
+}
+
+/// What shows the artifacts that a Code Mode run saves beside the chat of the
+/// agent that runs it, by the id of the access token it called with. `None`
+/// when no hosted agent holds that token.
+pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::ArtifactSaved)> {
+    let (_, tokens, _, _, dispatcher, _) = HOST.get()?;
+    let tokens = Arc::clone(tokens.as_ref()?);
+    let session = tokens.session_of(token)?;
+    let (dispatcher, token) = (dispatcher.clone(), token.to_owned());
+    let saved = move |folder: &Path, path: &str, kind: &str| {
+        // The agent can have stopped, and its session's id can be another's now.
+        if let Some(session) = tokens.session_of(&token) {
+            dispatcher.show_saved(&session, folder, path, kind);
+        }
+    };
+    Some((session, Arc::new(saved)))
+}
+
+/// Let clients turn ACP v2 on and off, for the agents that start from then on,
+/// and keep it in `config.toml`. Every client has `lab:admin`, as that needs.
+fn offer_settings(
+    host: &Host<SqliteSessionStore, Arc<AcpProviderRuntime>, Arc<Accounts>, AcpMapper>,
+    runtime: &Arc<AcpProviderRuntime>,
+    acp_v2: bool,
+) {
+    let settings = serde_json::from_value(json!({
+        "schema": {"type": "object", "properties": {ACP_V2: {
+            "type": "boolean",
+            "title": "Offer ACP v2",
+            "description": "Speak version 2 of the Agent Client Protocol, a draft, with agents that take it. Counts for agents that start from now on.",
+            "default": false,
+        }}},
+        "values": {ACP_V2: acp_v2},
+    }));
+    let Ok(settings) = settings else {
+        return;
+    };
+    let runtime = Arc::clone(runtime);
+    host.set_settings(settings, move |change| {
+        let Some(offer) = change.get(ACP_V2).and_then(Value::as_bool) else {
+            return Ok(());
+        };
+        let path = crate::config::config_toml_path().map_err(|error| format!("{error:#}"))?;
+        let key = format!("agent_host.{ACP_V2}");
+        let patch = ConfigScalarPatch::new(key, ConfigScalarValue::Bool(offer));
+        let outcome = crate::config::patch_config_scalars(&path, &[patch])
+            .map_err(|error| format!("{error:#}"))?;
+        if let Some(warning) = outcome.maintenance_warning {
+            tracing::warn!(
+                service = SERVICE,
+                warning,
+                "config.toml was written, but its backups need a look"
+            );
+        }
+        runtime.offer_acp_v2(offer);
+        Ok(())
+    });
+}
+
+/// The host setting that offers agents ACP v2, as `config.toml` names it too.
+const ACP_V2: &str = "acp_v2";
+
+/// Start the installation's agent host if it was ever used, so its automations
+/// run without anyone connected.
+pub async fn resume_installation_host(
+    preferences: &AgentHostPreferences,
+    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
+) {
+    let used = crate::installation::InstallationPaths::resolve()
+        .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
+    if used && let Err(error) = installation_host(preferences, oauth, gate).await {
+        tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
     }
 }
 
-fn host_unavailable() -> ToolError {
+/// Stop the installation host's adapters, its terminals and what either
+/// started, if the host was started. Serve calls this on shutdown, also because
+/// each adapter runs in its own process group: a signal sent to Labby alone or
+/// from a terminal does not reach it. Each adapter gets the runtime's shutdown
+/// grace to exit before it is killed.
+pub async fn shutdown_installation_host() {
+    if let Some((_, _, runtime, scheduler, dispatcher, _)) = HOST.get() {
+        // What is due now waits for the next start.
+        if let Some(scheduler) = scheduler {
+            scheduler.abort();
+        }
+        // First, while the replies can still say why they end.
+        let written = tokio::time::timeout(SAVE_GRACE, dispatcher.end_sessions());
+        let ((), (), written) =
+            tokio::join!(runtime.shutdown(), dispatcher.close_terminals(), written);
+        if written.is_err() {
+            tracing::warn!(
+                surface = "agent_host",
+                "stopped before every reply that was cut off was written down"
+            );
+        }
+    }
+    if let Some(usage) = USAGE.get() {
+        usage.flush().await;
+    }
+}
+
+/// Why the agent host did not start, for the log and for the owner who asked.
+fn host_failed(error: impl std::fmt::Display) -> ToolError {
+    tracing::warn!(service = SERVICE, %error, "the agent host could not start");
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "the agent host could not start".into(),
+        message: format!("the agent host could not start: {error}"),
     }
 }
 
@@ -474,7 +1436,7 @@ async fn installation_sealer() -> Result<Arc<InstallationSealer>, ToolError> {
         open_key(&directory).map(|key| Arc::new(InstallationSealer(key)))
     })
     .await
-    .map_err(open_failed)?
+    .map_err(|_| open_failed("the work broke off"))?
 }
 
 fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
@@ -482,7 +1444,10 @@ fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
         .map_err(open_failed)
 }
 
-fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
+fn open_accounts(
+    directory: &Path,
+    machine_login_owners: &[String],
+) -> Result<Arc<Accounts>, ToolError> {
     crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
     let database = directory.join("accounts.sqlite3");
@@ -493,7 +1458,8 @@ fn open_accounts(directory: &Path) -> Result<Arc<Accounts>, ToolError> {
         directory.join("codex"),
         Arc::new(InstallationSealer(key)),
     )
-    .map_err(tool_error)?;
+    .map_err(tool_error)?
+    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect());
     Ok(Arc::new(accounts))
 }
 
@@ -552,11 +1518,11 @@ fn tool_error(error: AgentHostError) -> ToolError {
                 error = %error,
                 "agent host account store failed"
             );
-            unavailable()
+            unavailable(error.with_advice())
         }
         other => ToolError::Sdk {
             sdk_kind: other.kind().into(),
-            message: other.to_string(),
+            message: other.with_advice(),
         },
     }
 }
@@ -569,7 +1535,17 @@ async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
     let reference = token.to_owned();
     let read = tokio::task::spawn_blocking(move || crate::config::onepassword::read(&reference))
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|error| {
+            tracing::error!(
+                service = SERVICE,
+                panicked = error.is_panic(),
+                "reading a 1Password reference broke off"
+            );
+            ToolError::Sdk {
+                sdk_kind: "internal_error".into(),
+                message: "reading the token from 1Password broke off; try again".into(),
+            }
+        })?;
     read.map(SecretValue::new).map_err(onepassword_error)
 }
 
@@ -591,21 +1567,21 @@ fn onepassword_error(error: crate::config::onepassword::OnePasswordError) -> Too
     }
 }
 
-fn unavailable() -> ToolError {
+fn unavailable(why: impl std::fmt::Display) -> ToolError {
     ToolError::Sdk {
         sdk_kind: "service_unavailable".into(),
-        message: "agent host accounts are unavailable".into(),
+        message: format!("agent host accounts are unavailable: {why}"),
     }
 }
 
-/// [`unavailable`], logging why the account store could not open.
+/// [`unavailable`], also logging why the account store could not open.
 fn open_failed(error: impl std::fmt::Display) -> ToolError {
     tracing::warn!(
         service = SERVICE,
         error = %error,
         "agent host account store could not open"
     );
-    unavailable()
+    unavailable(error)
 }
 
 fn unknown_action(action: &str) -> ToolError {
@@ -634,7 +1610,28 @@ mod tests {
         AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
             accounts: Arc::new(accounts),
+            made_by: None,
+            relay: None,
+            links: peers::Links::new(None, "user-test", None),
+            caller: usage::UsageCaller::default(),
+            devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_that_cannot_be_opened_is_tried_again() {
+        let tries = std::cell::Cell::new(0);
+        let opened = keep_trying(|| {
+            tries.set(tries.get() + 1);
+            let works = tries.get() == 4;
+            async move {
+                works
+                    .then_some("opened")
+                    .ok_or_else(|| host_failed("closed"))
+            }
+        });
+        assert_eq!(opened.await, "opened");
+        assert_eq!(tries.get(), 4);
     }
 
     #[tokio::test]
@@ -684,6 +1681,14 @@ mod tests {
                 "agent_host.accounts.set_default",
                 json!({ "account_id": claude_id }),
             ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": claude_id }),
+            ),
+            (
+                "agent_host.accounts.usage",
+                json!({ "account_id": codex_id }),
+            ),
         ] {
             outputs.push(dispatch(&context, action, params).await.unwrap());
         }
@@ -691,6 +1696,10 @@ mod tests {
         assert_eq!(outputs[3].as_array().unwrap().len(), 1);
         assert_eq!(outputs[4]["ready"], true);
         assert_eq!(outputs[5]["ready"], false);
+        for usage in &outputs[8..10] {
+            assert_eq!(usage["windows"], json!([]));
+            assert!(usage["message"].is_string());
+        }
 
         let removed = dispatch(
             &context,
@@ -703,6 +1712,52 @@ mod tests {
         for output in &outputs {
             assert!(!output.to_string().contains(NOT_A_REAL_TOKEN));
         }
+    }
+
+    #[tokio::test]
+    async fn pools_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let mut ids = Vec::new();
+        for label in ["home", "work"] {
+            let params = json!({ "provider": "codex", "label": label });
+            let added = dispatch(&context, "agent_host.accounts.add", params).await;
+            ids.push(added.unwrap()["account"]["id"].clone());
+        }
+        let call = |action: &'static str, params: Value| dispatch(&context, action, params);
+        for (params, param) in [
+            (json!({ "account_ids": ids }), "label"),
+            (json!({ "label": "main" }), "account_ids"),
+        ] {
+            let error = call("agent_host.pools.create", params).await.unwrap_err();
+            assert_eq!(error.kind(), "missing_param", "{param}");
+        }
+        let params = json!({ "label": "main", "account_ids": "home" });
+        let error = call("agent_host.pools.create", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+
+        let params = json!({ "label": "main", "account_ids": ids });
+        let pool = call("agent_host.pools.create", params).await.unwrap();
+        assert_eq!((&pool["accounts"], &pool["active"]), (&json!(ids), &ids[0]));
+        let params = json!({ "pool_id": pool["id"], "active": ids[1], "label": "all" });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!((&pool["label"], &pool["active"]), (&json!("all"), &ids[1]));
+        let params = json!({ "pool_id": pool["id"], "account_ids": [ids[0]] });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["accounts"], json!([ids[0]]));
+        assert_eq!(pool["switch_at_limit"], json!(false));
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": "yes" });
+        let error = call("agent_host.pools.update", params).await.unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+        let params = json!({ "pool_id": pool["id"], "switch_at_limit": true });
+        let pool = call("agent_host.pools.update", params).await.unwrap();
+        assert_eq!(pool["switch_at_limit"], json!(true));
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([pool]));
+        let params = json!({ "pool_id": pool["id"] });
+        call("agent_host.pools.remove", params).await.unwrap();
+        let listed = call("agent_host.pools.list", json!({})).await.unwrap();
+        assert_eq!(listed, json!([]));
     }
 
     #[tokio::test]
@@ -795,6 +1850,11 @@ mod tests {
         let other = AgentHostDispatchContext {
             owner: OwnerId::new("user-other"),
             accounts: Arc::clone(&context.accounts),
+            made_by: None,
+            relay: None,
+            links: context.links.clone(),
+            caller: usage::UsageCaller::default(),
+            devices: context.devices.clone(),
         };
         let error = dispatch(
             &other,
@@ -823,11 +1883,12 @@ mod tests {
     }
 
     #[test]
-    fn every_account_action_requires_admin() {
+    fn every_action_but_a_persons_own_usage_requires_admin() {
         for spec in ACTIONS {
             assert_eq!(
                 spec.requires_admin,
-                !matches!(spec.name, "help" | "schema"),
+                !matches!(spec.name, "help" | "schema" | usage::REPORT)
+                    && !activity::is_open(spec.name),
                 "{}",
                 spec.name
             );
@@ -851,7 +1912,7 @@ mod tests {
     async fn the_installation_file_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join("agent-host");
-        let accounts = open_accounts(&directory).unwrap();
+        let accounts = open_accounts(&directory, &[]).unwrap();
         accounts
             .add_claude(
                 &OwnerId::new("user-test"),
@@ -898,17 +1959,61 @@ mod tests {
         let _subscriber = tracing::subscriber::set_default(subscriber);
         crate::test_support::rebuild_tracing_interest_cache();
 
-        let opened = open_accounts(&file.join("agent-host"));
-        assert!(
-            matches!(&opened, Err(ToolError::Sdk { sdk_kind, .. }) if sdk_kind == "service_unavailable"),
-            "{:?}",
-            opened.err()
-        );
+        let opened = open_accounts(&file.join("agent-host"), &[]);
+        let Err(ToolError::Sdk { sdk_kind, message }) = opened else {
+            panic!("it opened inside a file");
+        };
+        assert_eq!(sdk_kind, "service_unavailable");
+        // The owner who asked learns why too.
+        assert!(message.contains("accounts are unavailable: "), "{message}");
+        assert!(message.contains("os error"), "{message}");
         let output = crate::test_support::captured_logs(&logs);
         assert!(
             output.contains("agent host account store could not open"),
             "{output}"
         );
         assert!(output.contains("error="), "{output}");
+    }
+
+    #[tokio::test]
+    async fn an_owner_the_configuration_names_adds_the_machines_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = ["user-test".to_owned()];
+        let context = AgentHostDispatchContext {
+            owner: OwnerId::new("user-test"),
+            accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            made_by: None,
+            relay: None,
+            links: peers::Links::new(None, "user-test", None),
+            caller: usage::UsageCaller::default(),
+            devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
+        };
+        let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
+        let added = dispatch(&context, "agent_host.accounts.add", params).await;
+        assert_eq!(added.unwrap()["account"]["machine_login"], true);
+    }
+
+    #[tokio::test]
+    async fn the_machines_login_is_refused_to_an_admin_who_is_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let add = |extra: Value| {
+            let mut params = json!({ "provider": "claude", "label": "here" });
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            dispatch(&context, "agent_host.accounts.add", params)
+        };
+        let refused = add(json!({ "machine_login": true })).await.unwrap_err();
+        assert!(refused.to_string().contains("user-test"), "{refused}");
+        let with_token = json!({ "machine_login": true, "token": NOT_A_REAL_TOKEN });
+        let refused = add(with_token).await.unwrap_err();
+        assert_eq!(refused.kind(), "invalid_param");
+        assert!(!refused.to_string().contains(NOT_A_REAL_TOKEN));
+        let refused = add(json!({ "machine_login": "yes" })).await.unwrap_err();
+        assert_eq!(refused.kind(), "invalid_param");
+        let listed = context.accounts.list(&context.owner, None).await;
+        assert_eq!(listed.unwrap(), Vec::new());
     }
 }

@@ -6,7 +6,7 @@ use crate::{AgentHostError, Result};
 
 /// "LAHS": marks the file as a Labby agent host session index.
 const APPLICATION_ID: i64 = 0x4c41_4853;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 5;
 
 /// What a client added to a session (its MCP servers and instructions),
 /// sealed with the installation's key.
@@ -44,7 +44,62 @@ const V2_TO_V3_ROWS: &str = "
     DROP TABLE agent_sessions_v2;
 ";
 
-/// Create the schema in an empty file, bring a version 1 or 2 file forward,
+/// Automations and their runs. A run whose `state` is gone is past the history
+/// limit; its row still answers for the client request that made it.
+pub(super) const V4: &str = "
+    CREATE TABLE agent_automations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE(owner, resource));
+    CREATE TABLE agent_automation_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        resource TEXT NOT NULL UNIQUE,
+        owner TEXT NOT NULL,
+        automation TEXT NOT NULL,
+        request_id TEXT,
+        trigger_id TEXT,
+        scheduled_for TEXT,
+        over INTEGER NOT NULL,
+        state TEXT,
+        UNIQUE(owner, automation, request_id),
+        UNIQUE(owner, automation, trigger_id, scheduled_for));
+";
+
+/// The event a run was made of, until the run starts, the address and sealed
+/// key of each webhook trigger that has them, and whether a session only reads.
+const V5: &str = "
+    ALTER TABLE agent_automation_runs ADD COLUMN event TEXT;
+    ALTER TABLE agent_sessions ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE agent_webhooks (
+        address TEXT PRIMARY KEY NOT NULL,
+        owner TEXT NOT NULL,
+        automation TEXT NOT NULL,
+        trigger_id TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        UNIQUE(owner, automation, trigger_id));
+";
+
+/// The agent sessions that only read, which outlive their rows. No version of
+/// its own: an earlier build of this version works with the file as before, and
+/// what it added is set right here, in both directions.
+const READ_ONLY: &str = "
+    CREATE TABLE IF NOT EXISTS agent_read_only_sessions (
+        provider_session_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS agent_read_only_sessions_any_case
+        ON agent_read_only_sessions(provider_session_id COLLATE NOCASE);
+    INSERT OR IGNORE INTO agent_read_only_sessions
+        SELECT provider_session_id FROM agent_sessions
+        WHERE read_only AND provider_session_id IS NOT NULL;
+    UPDATE agent_sessions SET read_only = 1
+        WHERE NOT read_only AND EXISTS (
+            SELECT 1 FROM agent_read_only_sessions AS known
+            WHERE known.provider_session_id
+                = agent_sessions.provider_session_id COLLATE NOCASE);
+";
+
+/// Create the schema in an empty file, bring an older file forward,
 /// accept a file at the current version, and refuse anything else rather than
 /// guess at it.
 pub(super) fn migrate(db: &mut Connection) -> Result<()> {
@@ -59,15 +114,23 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
     if version == 0 && application == 0 && tables == 0 {
         tx.execute_batch(SESSIONS_V3)?;
         tx.execute_batch(V2)?;
+        tx.execute_batch(V4)?;
+        tx.execute_batch(V5)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if application == APPLICATION_ID && (version == 1 || version == 2) {
+    } else if application == APPLICATION_ID && (1..SCHEMA_VERSION).contains(&version) {
         if version == 1 {
             tx.execute_batch(V2)?;
         }
-        tx.execute_batch(V2_TO_V3)?;
-        tx.execute_batch(SESSIONS_V3)?;
-        tx.execute_batch(V2_TO_V3_ROWS)?;
+        if version < 3 {
+            tx.execute_batch(V2_TO_V3)?;
+            tx.execute_batch(SESSIONS_V3)?;
+            tx.execute_batch(V2_TO_V3_ROWS)?;
+        }
+        if version < 4 {
+            tx.execute_batch(V4)?;
+        }
+        tx.execute_batch(V5)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(
@@ -75,6 +138,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              expected {APPLICATION_ID} and {SCHEMA_VERSION}"
         )));
     }
+    tx.execute_batch(READ_ONLY)?;
     tx.commit()?;
     Ok(())
 }

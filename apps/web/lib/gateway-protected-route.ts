@@ -31,6 +31,16 @@ export function normalizeProtectedPublicPath(raw: string): string {
   return normalized
 }
 
+/** The host protected routes publish on: the public MCP address without its path. Routes are HTTPS only. */
+export function protectedRouteHost(publicMcpUrl: string | null | undefined): string {
+  try {
+    const url = new URL(publicMcpUrl ?? '')
+    return url.protocol === 'https:' ? url.host : ''
+  } catch {
+    return ''
+  }
+}
+
 export function protectedRouteForGateway(
   gateway: Gateway | null,
   routes: ProtectedMcpRoute[],
@@ -46,7 +56,9 @@ export function protectedRouteForGateway(
     if (route.upstream) {
       return route.upstream === gatewayName
     }
-    return route.name === gatewayName
+    // Older records name the server only in `name`. A route with its own
+    // backend or loadout target serves that, whatever it is called.
+    return !route.backend_url && !route.target && route.name === gatewayName
   })
 
   return matches.find((route) => route.upstream === gatewayName) ?? matches[0] ?? null

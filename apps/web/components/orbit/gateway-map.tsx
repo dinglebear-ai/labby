@@ -7,13 +7,14 @@ import useSWR from 'swr'
 
 import { fetchServerUsage } from '@/lib/api/metrics-client'
 
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { layoutGatewayMap, type LaidOutServer } from './gateway-map-layout'
 import { DONUT_RADIUS, ORBIT_OFFLINE, RING_LABEL_ANGLE, curvePath, edgeWidth, formatLatency, mapZoom, polar } from './map-geometry'
 import { ClientInspector, CoreInspector, ServerInspector } from './map-inspector'
 import { ClientLogo } from './client-logo'
 import { clientLogoSlug } from './client-logo-slug'
-import type { GatewayMapData } from './use-gateway-map-data'
+import { ALL_READ, unreadTitle, type GatewayMapData, type MapReads } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
 import { useOrbitDrift } from './use-orbit-drift'
 import { CoreHeartbeat } from './orbit-backdrop'
@@ -46,8 +47,9 @@ export function serverLatency(server: { avgMs?: number; p50Ms?: number }): numbe
   return typeof server.p50Ms === 'number' ? server.p50Ms : server.avgMs
 }
 
-export function serverLabel(server: { name: string; calls: number; avgMs?: number; p50Ms?: number; connected: boolean }): string {
+export function serverLabel(server: { name: string; calls: number; avgMs?: number; p50Ms?: number; connected: boolean }, callsKnown = true): string {
   if (!server.connected) return `${server.name}, offline`
+  if (!callsKnown) return `${server.name}, call count unknown`
   const latency = serverLatency(server)
   return `${server.name}, ${server.calls} calls${typeof latency === 'number' ? `, ${formatLatency(latency)}` : ''}`
 }
@@ -56,6 +58,24 @@ export function serverLabel(server: { name: string; calls: number; avgMs?: numbe
 export function callsPerMinute(callsInHour: number): string {
   const perMinute = callsInHour > 0 ? callsInHour / 60 : 0
   return perMinute < 10 ? String(Number(perMinute.toFixed(1))) : String(Math.round(perMinute))
+}
+
+/**
+ * Names what the map could not read and offers a retry. It takes the empty
+ * state's place while the server list is missing, else a corner of the map.
+ */
+export function MapReadNotice({ reads, error, onRetry, corner, clientsStale }: { reads: MapReads; error?: Error; onRetry?: () => void; corner: boolean; clientsStale?: boolean }) {
+  const title = unreadTitle(reads)
+  if (!title && !clientsStale) return null
+  const staleTitle = 'Connected clients are from the last successful read.'
+  return (
+    <div className={`orbit-map-empty orbit-map-unread${corner ? ' corner' : ''}`} role="alert">
+      <strong>{title ?? staleTitle}</strong>
+      {title && clientsStale ? <span>{staleTitle}</span> : null}
+      {title && error?.message ? <span>{error.message}</span> : null}
+      {title && onRetry ? <button type="button" data-visible-label className="orbit-btn orbit-btn-sm orbit-btn-outline" onClick={onRetry}>Retry</button> : null}
+    </div>
+  )
 }
 
 /** Packet timing from the prototype: steady servers 1.5–2.1 s staggered, degraded ones 4 s. */
@@ -203,17 +223,23 @@ export function GatewayMap({
   const mapWidth = (width ?? measured.width) / zoom
   const mapHeight = (height ?? measured.height) / zoom
   const shell = useOptionalConsoleShell()
+  const mayOpen = useMayOpenPage()
   const [selected, setSelected] = React.useState<string | null>(null)
   const [hovered, setHovered] = React.useState<string | null>(null)
   /** The pointer is on a client or the core: hold the orbit so it is easy to click. */
   const [holding, setHolding] = React.useState(false)
+  // Escape closes the inspector in the shell; the node it described is let go with it.
+  const closed = shell !== null && !shell.inspector
+  React.useEffect(() => { if (closed) setSelected(null) }, [closed])
   const glow = useGlowId()
   const drift = useOrbitDrift(Boolean(hovered ?? selected) || holding)
   const layout = React.useMemo(
     () => layoutGatewayMap({ servers: data.servers, clients: data.clients, width: mapWidth, height: mapHeight, coreAt, reserveBottom: reserveBottom === undefined ? undefined : reserveBottom / zoom, drift }),
     [data.servers, data.clients, mapWidth, mapHeight, coreAt, reserveBottom, zoom, drift],
   )
-  const total = data.servers.reduce((sum, server) => sum + server.calls, 0)
+  const reads = data.reads ?? ALL_READ
+  const callsKnown = reads.servers === 'ready' && reads.calls === 'ready'
+  const total = data.totalCalls ?? data.servers.reduce((sum, server) => sum + server.calls, 0)
   const maxCalls = data.servers.reduce((max, server) => Math.max(max, server.calls), 0)
   const healthy = data.servers.filter((server) => serverTone(server) === 'ok').length
   const scale = layout.scale
@@ -331,7 +357,7 @@ export function GatewayMap({
       />
       <span className="orbit-core-label" style={{ left: cx, top: cy + 66 }}>labby-gateway</span>
       <span className="orbit-core-meta" data-core-meta style={{ left: cx, top: cy + 82 }}>
-        {callsPerMinute(total)} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
+        {callsKnown ? callsPerMinute(total) : '—'} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
       </span>
       {layout.rings.map((ring) => {
         const label = polar(layout.core, ring.r, RING_LABEL_ANGLE)
@@ -355,18 +381,17 @@ export function GatewayMap({
           >
             {clientLogoSlug(client.name) ? <ClientLogo name={client.name} /> : <span className="orbit-orb agent" style={{ width: size, height: size }} aria-hidden="true" />}
             {client.name}
-            <small>{clientCounts ? clientCounts.get(client.name) ?? 0 : client.sessions ?? 1}</small>
+            <small>{clientCounts ? (reads.calls === 'ready' ? clientCounts.get(client.name) ?? 0 : '—') : client.sessions ?? 1}{!clientCounts && data.clientsStale ? ' last read' : ''}</small>
           </button>
         )
       })}
       {layout.hidden > 0 ? (() => {
         // Idle servers past the cap collapse into one pill on the outer ring.
         const at = polar(layout.core, ORBIT_OFFLINE * scale, 75)
-        return (
-          <Link href="/gateways" className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y }}>
-            +{layout.hidden} idle {layout.hidden === 1 ? 'server' : 'servers'}
-          </Link>
-        )
+        const label = `+${layout.hidden} ${callsKnown ? 'idle' : 'more'} ${layout.hidden === 1 ? 'server' : 'servers'}`
+        return mayOpen('/gateways')
+          ? <Link href="/gateways" className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y }}>{label}</Link>
+          : <span className="orbit-node sans orbit-idle-servers" data-hidden-servers style={{ left: at.x, top: at.y, cursor: 'default' }}>{label}</span>
       })() : null}
       {layout.overflow > 0 && layout.clients.length ? (
         <span className="orbit-node sans" style={{ left: layout.clients[layout.clients.length - 1].x, top: layout.clients[layout.clients.length - 1].y + 52 }}>
@@ -384,7 +409,7 @@ export function GatewayMap({
             key={server.id}
             type="button"
             data-server={server.id}
-            aria-label={serverLabel(server)}
+            aria-label={serverLabel(server, callsKnown)}
             aria-pressed={selected === server.id}
             data-dim={focus && focus !== server.id ? '1' : undefined}
             className={`orbit-node ${tone}`}
@@ -403,7 +428,7 @@ export function GatewayMap({
               />
             </span>
             {server.name}
-            <small>{labels === 'rate' ? `${server.calls}/h` : !server.connected ? 'offline' : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} calls`}</small>
+            <small>{!callsKnown ? (server.connected ? '—' : 'offline') : labels === 'rate' ? `${server.calls}/h` : !server.connected ? 'offline' : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} calls`}</small>
           </button>
         )
       })}
@@ -436,23 +461,26 @@ export function GatewayMap({
             const server = note.serverId ? layout.servers.find((candidate) => candidate.id === note.serverId) : undefined
             return server
               ? <button key={note.id} type="button" className="orbit-glass orbit-map-note" data-map-note={note.id} onClick={() => { if (selected !== server.id) select(server) }}>{body}</button>
-              : <Link key={note.id} href={note.href} className="orbit-glass orbit-map-note" data-map-note={note.id}>{body}</Link>
+              : mayOpen(note.href)
+                ? <Link key={note.id} href={note.href} className="orbit-glass orbit-map-note" data-map-note={note.id}>{body}</Link>
+                : <div key={note.id} className="orbit-glass orbit-map-note" data-map-note={note.id}>{body}</div>
           })}
         </div>
       ) : null}
 
-      {!data.loading && data.servers.length === 0 ? (
+      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} clientsStale={data.clientsStale} corner={reads.servers !== 'failed'} />
+      {!data.loading && reads.servers === 'ready' && data.servers.length === 0 ? (
         <div className="orbit-map-empty">
           <strong>No servers configured</strong>
-          <Link href="/gateways">Add a server</Link>
+          {mayOpen('/gateways') ? <Link href="/gateways">Add a server</Link> : null}
         </div>
       ) : null}
 
       {hero ? (
         <div className="orbit-hero" aria-live="polite" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: '0 100%' } : undefined}>
-          <span className="orbit-hero-num" key={total}>{total.toLocaleString()}</span>
+          <span className="orbit-hero-num" key={callsKnown ? total : 'unknown'}>{callsKnown ? total.toLocaleString() : '—'}</span>
           <span className="orbit-hero-meta">
-            calls in the last hour · {healthy} of {data.servers.length} servers healthy · {callsPerMinute(total)}/min
+            calls in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} servers healthy` : 'server health unknown'}{callsKnown ? ` · ${callsPerMinute(total)}/min` : ''}
           </span>
         </div>
       ) : null}

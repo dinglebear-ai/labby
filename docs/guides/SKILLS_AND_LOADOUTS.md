@@ -1,7 +1,7 @@
 ---
 title: "Agent Skills and Loadouts"
 created: "2026-08-18"
-updated: "2026-09-18"
+updated: "2026-12-25"
 ---
 
 # Agent Skills and Loadouts
@@ -272,7 +272,7 @@ Gateway Admin exposes Loadouts as a first-class Control Plane route at /loadouts
 
 The Loadout form provides upstream/service selection and category gates. It blocks invalid Skills-without-Resources combinations before submit while backend validation remains authoritative.
 
-Settings → Surfaces mounts the Protected MCP Routes editor. It can select a named Loadout; when selected, direct upstream/backend inputs are disabled and the route payload uses the gateway_subset Loadout target. Gateway-subset route changes are staged automatically and display Restart · add/update/remove until the process restarts. The Loadouts page similarly stages edits to mounted Loadouts and shows a restart banner/badge instead of presenting desired config as live.
+Settings → Surfaces mounts the Protected MCP Routes editor. It can select a named Loadout; when selected, direct upstream/backend inputs are disabled and the route payload uses the gateway_subset Loadout target. Gateway-subset route changes are staged automatically and display Restart · add/update/remove until the process restarts. Removing a route here, on the Protected routes page, or on a server's own page asks for confirmation first; the dialog names the route and its public address and says whether its clients lose access immediately or after the next restart, and a refused removal shows its error there. The Loadouts page similarly stages edits to mounted Loadouts and shows a restart banner/badge instead of presenting desired config as live.
 
 The Gateway list/detail surfaces include discovered/exposed Skill counts alongside tools, resources, and prompts. The Skills catalog surfaces trust state, per-upstream degradation, exclusions, truncation, and cache age.
 

@@ -31,7 +31,12 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     /// Surface-installed broker that forwards upstream input requests
     /// (elicitation) to a person. `None` keeps input requests unsupported.
     pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
+    /// Told of each artifact that the run saves with `writeArtifact`.
+    pub(crate) artifact_saved: Option<ArtifactSaved>,
 }
+
+/// Takes the folder of the run, the artifact's path in it and its media type.
+pub type ArtifactSaved = std::sync::Arc<dyn Fn(&std::path::Path, &str, &str) + Send + Sync>;
 
 impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
     /// Construct a broker for one execution, optionally backed by a host.
@@ -42,7 +47,15 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             discovery_render: std::sync::Arc::new(std::sync::Mutex::new(None)),
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
             input: None,
+            artifact_saved: None,
         }
+    }
+
+    /// Call `saved` for each artifact that this execution saves.
+    #[must_use]
+    pub fn with_artifact_saved(mut self, saved: ArtifactSaved) -> Self {
+        self.artifact_saved = Some(saved);
+        self
     }
 
     /// Forward upstream input requests raised during this run through

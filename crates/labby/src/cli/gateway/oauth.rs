@@ -23,14 +23,8 @@ pub(super) async fn run_gateway_oauth_start(
 ) -> Result<ExitCode> {
     let params = json!({ "upstream": args.name });
     let start = std::time::Instant::now();
-    let value = dispatch_gateway_action(manager, config, "gateway.oauth.start".to_string(), params)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "{}",
-                serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
-            )
-        })?;
+    let value =
+        dispatch_gateway_action(manager, config, "gateway.oauth.start".to_string(), params).await?;
     tracing::info!(
         surface = "cli",
         service = "gateway",
@@ -85,13 +79,7 @@ pub(super) async fn run_gateway_oauth_start(
                 "timeout_secs": args.wait_timeout_secs,
             }),
         )
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "{}",
-                serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
-            )
-        })?;
+        .await?;
         drop(progress);
 
         let (result, exit_code) = oauth_wait_outcome(value, wait_value)?;

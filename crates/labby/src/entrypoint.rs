@@ -51,6 +51,8 @@ fn human_console_target_enabled(target: &str) -> bool {
         || target.starts_with("labby_auth::")
         || target == "labby_gateway"
         || target.starts_with("labby_gateway::")
+        || target == "labby_agent_host"
+        || target.starts_with("labby_agent_host::")
 }
 
 fn human_console_event_enabled(diagnostics: bool, level: tracing::Level, target: &str) -> bool {
@@ -442,6 +444,7 @@ fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) ->
     let agent_error = if let Some(tool_error) =
         error.downcast_ref::<crate::dispatch::error::ToolError>()
     {
+        tool_error.merge_contract_context(&mut context);
         let message = contextual_tool_error_message(error, tool_error);
         if message != tool_error.user_message() {
             context.cause = Some(labby_runtime::agent_error::sanitize_error_text(
@@ -765,6 +768,7 @@ mod tests {
     #[test]
     fn human_console_includes_extracted_gateway_observability() {
         assert!(human_console_target_enabled("labby_gateway"));
+        assert!(human_console_target_enabled("labby_agent_host::usage"));
         assert!(human_console_target_enabled(
             "labby_gateway::upstream::pool::logging"
         ));
@@ -849,6 +853,18 @@ mod tests {
             value["error"]["cause"],
             "live gateway daemon returned HTTP 500 Internal Server Error"
         );
+    }
+
+    #[test]
+    fn a_failure_keeps_its_own_next_step() {
+        let server = url::Url::parse("https://labby.example").unwrap();
+        let error = crate::oauth::cli_session::failure::not_signed_in(&server).into();
+        let value = cli_error_value("server list", &error, "internal_error");
+        assert_eq!(
+            value["error"]["recovery"]["guidance"],
+            "Run `labby auth login --server https://labby.example`, then run this again."
+        );
+        assert_eq!(value["error"]["side_effects"], "none_expected");
     }
 
     #[test]

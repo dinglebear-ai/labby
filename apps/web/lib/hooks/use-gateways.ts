@@ -42,6 +42,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { loadGatewayConfiguration, loadGatewayRuntime, loadGatewayToolInventory } from '@/lib/api/gateway-progressive'
 import { getBrowserSessionContextIdentity, getBrowserSessionEpoch } from '@/lib/auth/session-store'
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
+import { protectedRouteHost } from '@/lib/gateway-protected-route'
 import { withRequestTiming } from '@/lib/api/request-timing'
 
 // Set NEXT_PUBLIC_MOCK_DATA=true to use mock data for development
@@ -425,6 +426,7 @@ export const SUPPORTED_SERVICES_KEY = '/gateway-supported-services'
 export const CODE_MODE_CONFIG_KEY = '/gateway-code-mode-config'
 export const LOADOUTS_KEY = '/gateway-loadouts'
 export const PROTECTED_MCP_ROUTES_KEY = '/gateway-protected-mcp-routes'
+const PUBLIC_MCP_URL_KEY = '/gateway-public-mcp-url'
 
 export function gatewaysRequestKey(enabled: boolean): string | null {
   return enabled ? GATEWAYS_KEY : null
@@ -707,6 +709,20 @@ export function useProtectedMcpRoutes() {
     fallbackData: USE_MOCK_DATA ? mockProtectedRoutes : undefined,
     revalidateOnMount: !USE_MOCK_DATA,
   })
+}
+
+/**
+ * The host protected routes publish on, or '' when Labby has no public HTTPS
+ * address or the caller may not read it. A build-time host, where one is set,
+ * takes precedence.
+ */
+export function useProtectedRouteHost(): { host: string; isLoading: boolean } {
+  const buildHost = process.env.NEXT_PUBLIC_PROTECTED_MCP_HOST?.trim() || (USE_MOCK_DATA ? 'mcp.example.net' : '')
+  const { data, isLoading } = useSWR(buildHost ? null : PUBLIC_MCP_URL_KEY, () => gatewayApi.getPublicMcpUrl(), {
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+  })
+  return { host: buildHost || protectedRouteHost(data), isLoading: !buildHost && isLoading }
 }
 
 // Mutation hooks

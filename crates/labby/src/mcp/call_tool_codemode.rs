@@ -766,6 +766,12 @@ impl LabMcpServer {
             let input: Arc<dyn labby_codemode::CodeModeInputBroker> = handle.0.clone();
             broker = broker.with_input_broker(input);
         }
+        // What a hosted agent saves shows beside its chat.
+        let hosted = crate::mcp::context::access_token_id_from_extensions(&context.extensions)
+            .and_then(crate::dispatch::agent_host::artifact_saved);
+        if let Some((_, saved)) = &hosted {
+            broker = broker.with_artifact_saved(Arc::clone(saved));
+        }
 
         let dedup_key = code_mode_dedup_key(
             &self.route_scope.label(),
@@ -777,7 +783,9 @@ impl LabMcpServer {
         ) + &response_budget::dedup_suffix(response_budget)
             // A run that can ask the caller for input must not be shared
             // with a caller that cannot answer, or the other way around.
-            + if input_handle.is_some() { "|input" } else { "" };
+            + if input_handle.is_some() { "|input" } else { "" }
+            // Nor with another session, whose chat shows what the run saves.
+            + &hosted.map_or_else(String::new, |(session, _)| format!("|{session}"));
         let role = begin_code_mode_execution(dedup_key, execution_id.clone());
         let is_leader = matches!(&role, InflightCodeModeRole::Leader(_));
         let execution_id = match &role {

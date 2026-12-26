@@ -67,6 +67,62 @@ class DevSource(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no main push CI'):
                 require_green_main(self.root, self.source, 'example/labby')
 
+    def test_stable_tag_requires_green_main_ci_for_its_exact_commit(self):
+        command = [sys.executable, str(ROOT/'scripts/ci/release_source.py'), '--tag', 'v2.7.0', '--repository', 'example/labby']
+        def preflight(*rows):
+            return subprocess.run(command, cwd=self.root, env=self.fake_gh(list(rows)), capture_output=True, text=True, timeout=60)
+        accepted = preflight(self.row())
+        self.assertEqual((0, self.source), (accepted.returncode, accepted.stdout.strip()), accepted.stderr)
+        for rejected, reason in ((self.row(conclusion='failure'), 'must complete successfully'),
+                                 (self.row(conclusion='cancelled'), 'must complete successfully'),
+                                 (self.row(status='in_progress', conclusion=None), 'must complete successfully'),
+                                 (self.row(head_sha='0' * 40), 'no main push CI'), (self.row(event='schedule'), 'no main push CI')):
+            with self.subTest(rejected=rejected):
+                result = preflight(rejected)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(reason, result.stderr)
+                self.assertIn(f'v2.7.0 is not releasable at {self.source}', result.stderr)
+
+    def test_stable_tag_on_a_cancelled_commit_is_not_covered_by_a_later_green_commit(self):
+        self.git('commit', '--quiet', '--allow-empty', '-m', 'later merge')
+        later = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', 'refs/remotes/origin/main', later)
+        rows = [self.row(conclusion='cancelled'), self.row(id=2, head_sha=later, run_number=2)]
+        def preflight(candidate):
+            return subprocess.run([sys.executable, str(ROOT/'scripts/ci/release_source.py'), '--tag', 'v2.7.0',
+                                   '--candidate', candidate, '--repository', 'example/labby'],
+                                  cwd=self.root, env=self.fake_gh(rows), capture_output=True, text=True, timeout=60)
+        self.assertEqual(later, preflight(later).stdout.strip())
+        rejected = preflight(self.source)
+        self.assertNotEqual(0, rejected.returncode)
+        self.assertEqual('', rejected.stdout)
+        self.assertIn(f'v2.7.0 is not releasable at {self.source}', rejected.stderr)
+
+    def test_stable_tag_outside_main_is_rejected_even_with_green_ci(self):
+        self.git('commit', '--quiet', '--allow-empty', '-m', 'unmerged')
+        unmerged = self.git('rev-parse', 'HEAD')
+        result = subprocess.run([sys.executable, str(ROOT/'scripts/ci/release_source.py'), '--tag', 'v2.7.0',
+                                 '--repository', 'example/labby'], cwd=self.root,
+                                env=self.fake_gh([self.row(head_sha=unmerged)]), capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('', result.stdout)
+        self.assertIn(f'merge-base --is-ancestor {unmerged} origin/main failed: 1', result.stderr)
+
+    def test_unavailable_ci_evidence_fails_with_its_reason(self):
+        command = [sys.executable, str(ROOT/'scripts/ci/release_source.py'), '--tag', 'v2.7.0']
+        env = self.fake_gh([self.row()]); env.pop('GITHUB_REPOSITORY', None)
+        missing = subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(0, missing.returncode)
+        self.assertEqual('', missing.stdout)
+        self.assertIn('GITHUB_REPOSITORY is required', missing.stderr)
+        (self.home/'tools/gh').write_text('#!/bin/sh\necho "HTTP 403: API rate limit" >&2\nexit 1\n')
+        env['GITHUB_REPOSITORY'] = 'example/labby'
+        failed = subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(0, failed.returncode)
+        self.assertEqual('', failed.stdout)
+        self.assertIn('release source not verified', failed.stderr)
+        self.assertIn('HTTP 403: API rate limit', failed.stderr)
+
     def test_preparation_pushes_only_immutable_dev_tag(self):
         remote=self.home/'remote.git'
         subprocess.run(['git','init','--bare','--quiet',str(remote)],check=True,timeout=15)

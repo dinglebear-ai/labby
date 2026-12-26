@@ -48,9 +48,11 @@ import {
   removeGatewayDescription,
 } from '@/components/gateway/gateway-confirmations'
 import { AppHeader } from '@/components/app-header'
+import { PageTitle } from '@/components/console/page-title'
 import { Button } from '@/components/ui/button'
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
 import { Tabs, TabsContent } from '@/components/ui/tabs'
@@ -157,6 +159,7 @@ function formatGatewayTimestamp(value: string | null | undefined): string {
     minute: '2-digit',
     hour12: true,
     timeZone: 'UTC',
+    timeZoneName: 'short',
   }).format(parsed)
 }
 
@@ -211,7 +214,6 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const [inventorySearch, setInventorySearch] = useState('')
   const [inventoryFilter, setInventoryFilter] = useState<'tools' | 'resources' | 'prompts' | 'ui-resources'>('tools')
   const [envDraft, setEnvDraft] = useState('')
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false)
   const [isStartingOauth, setIsStartingOauth] = useState(false)
   const [toolCheckOpen, setToolCheckOpen] = useState(false)
   const [catalogEditorOpen, setCatalogEditorOpen] = useState(false)
@@ -257,6 +259,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     setSelectedRowToolNames([])
     setManageToolsMode(false)
     setExposureChangedRemotely(false)
+    setExposureSaveError(null)
   }, [currentExposedToolNames, gateway?.id, toolExposureSignature, manageToolsMode])
 
   useEffect(() => {
@@ -409,7 +412,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       : gateway.status.supports_skills === false
         ? 'Not advertised'
         : 'Unknown'
-  const runtimeAgeLabel = gateway.status.age_seconds
+  const runtimeAgeLabel = gateway.status.age_seconds !== undefined
     ? gateway.status.age_seconds < 60
       ? `${gateway.status.age_seconds}s old`
       : gateway.status.age_seconds < 3600
@@ -483,17 +486,20 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   }
 
   const handleSaveExposureDraft = async () => {
+    // The answer can arrive after another server was opened in this same page.
+    const stillOpen = () => exposureSnapshot.current.id === gateway.id
     setIsSavingExposure(true)
     setExposureSaveError(null)
     try {
       const policy = buildExposurePolicyFromDraft(allToolNames, draftSelectedToolNames)
       await setExposurePolicy(gateway.id, policy)
       toast.success('Tool exposure updated successfully')
+      if (!stillOpen()) return
       setManageToolsMode(false)
       setSelectedRowToolNames([])
     } catch (error) {
       const message = getErrorMessage(error, 'Failed to update tool exposure')
-      setExposureSaveError(`Could not save these exposure changes. Your draft is still local. ${message}`)
+      if (stillOpen()) setExposureSaveError(`Could not save these exposure changes. Your draft is still local. ${message}`)
       toast.error(message)
     } finally {
       setIsSavingExposure(false)
@@ -575,20 +581,22 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       <OrbitButton icon={<RefreshCw className={isReloading ? 'animate-spin' : undefined} />} onClick={handleReload} disabled={isReloading || !isEnabledForActions} aria-label="Reload server" title="Reload server">Reload</OrbitButton>
       <OrbitButton icon={<Pencil />} onClick={() => setEditOpen(true)} aria-label="Edit server" title="Edit server">Edit</OrbitButton>
       <OrbitButton icon={<Trash2 />} onClick={() => setRemoveConfirmationOpen(true)} aria-label="Remove server" title="Remove server">Remove</OrbitButton>
-      <span className="relative">
-        <button type="button" className="orbit-icon-btn" onClick={() => setHeaderMenuOpen((open) => !open)} aria-label="More server actions" aria-expanded={headerMenuOpen} title="More actions"><MoreHorizontal size={16} aria-hidden="true" /></button>
-        {headerMenuOpen ? (
-          <div className="absolute right-0 top-10 z-50 min-w-48 rounded-lg border border-aurora-border-strong bg-aurora-panel-strong p-1.5 shadow-[var(--aurora-shadow-strong)]">
-            <button type="button" onClick={() => { setActiveTab('logs'); setHeaderMenuOpen(false) }} aria-label="View server logs" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><AlignLeft size={13}/>View in Logs</button>
-            <button type="button" onClick={() => { setHeaderMenuOpen(false); router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`) }} aria-label="Generate skill" title="Generate SKILL.md from this server's schema" className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-accent-pink hover:bg-aurora-hover-bg"><Sparkles size={13}/>Generate skill</button>
-            <button type="button" onClick={() => { setActiveTab('settings'); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Settings size={13}/>Server settings</button>
-            <button type="button" onClick={() => { void handleCopyConfig(); setHeaderMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-aurora-text-muted hover:bg-aurora-hover-bg hover:text-aurora-text-primary"><Copy size={13}/>Copy client config</button>
-          </div>
-        ) : null}
-      </span>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className="orbit-icon-btn" aria-label="More server actions" title="More actions"><MoreHorizontal size={16} aria-hidden="true" /></button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-48">
+          <DropdownMenuItem onSelect={() => setActiveTab('logs')}><AlignLeft />View in Logs</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`)} title="Generate SKILL.md from this server's schema" className="text-aurora-accent-pink focus:text-aurora-accent-pink"><Sparkles className="text-aurora-accent-pink" />Generate skill</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setActiveTab('settings')}><Settings />Server settings</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void handleCopyConfig()}><Copy />Copy client config</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>
   )
 
+  // The Warnings tab goes away with the last warning.
+  const shownTab = activeTab === 'warnings' && gateway.warnings.length === 0 ? 'overview' : activeTab
   const updatedAtLabel = formatGatewayTimestamp(gateway.updated_at)
   const isEnabled = gateway.enabled ?? true
   const operationalStatus = describeGatewayOperationalState(gateway)
@@ -646,7 +654,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     { label: 'protocolVersion', value: gateway.status.protocol_version ?? DETAIL_NO_DATA },
     {
       label: 'Health',
-      value: <div className="space-y-2"><span>{operationalStatus.label} · {gatewayRecoverySummary(operationalStatus)}</span>{operationalStatus.needsAttention ? <><Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>Review connection settings</Button><details className="text-left"><summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Technical diagnostics</summary><p className="mt-2 whitespace-pre-wrap break-words text-xs text-aurora-text-muted">{operationalStatus.reason}</p></details></> : null}</div>,
+      value: <div className="space-y-2"><span>{operationalStatus.label} · {gatewayRecoverySummary(operationalStatus, gateway)}</span>{operationalStatus.needsAttention ? <><Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>Review connection settings</Button><details className="text-left"><summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Technical diagnostics</summary><p className="mt-2 whitespace-pre-wrap break-words text-xs text-aurora-text-muted">{operationalStatus.reason}</p></details></> : null}</div>,
     },
     { label: 'origin', value: gateway.status.origin ?? 'server-managed' },
     {
@@ -709,6 +717,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
 
   return (
     <>
+      <PageTitle name={displayName} />
       <AppHeader breadcrumbs={[{ label: 'Gateway', href: '/gateways' }, { label: displayName }]} />
 
       <div className="orbit-page min-w-0" data-orbit-gateway data-gateway-detail-page>
@@ -754,13 +763,13 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           <OrbitBanner title="Server disabled.">This server is excluded from the active catalog. Clients should no longer see its tools, resources, or prompts until you re-enable it.</OrbitBanner>
         ) : null}
         {operationalStatus.kind === 'degraded' ? (
-          <OrbitBanner title={`${operationalStatus.label}.`} action={<OrbitButton onClick={() => setEditOpen(true)}>Review connection settings</OrbitButton>}>{gatewayRecoverySummary(operationalStatus)}</OrbitBanner>
+          <OrbitBanner title={`${operationalStatus.label}.`} action={<OrbitButton onClick={() => setEditOpen(true)}>Review connection settings</OrbitButton>}>{gatewayRecoverySummary(operationalStatus, gateway)}</OrbitBanner>
         ) : null}
         {gateway.warnings.length > 0 ? (
           <OrbitBanner title={`${gateway.warnings.length} warning${gateway.warnings.length === 1 ? '' : 's'}.`} action={<OrbitButton onClick={() => setActiveTab('warnings')}>Open warnings</OrbitButton>}>{gateway.warnings[0].message}</OrbitBanner>
         ) : null}
 
-        <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as typeof activeTab)} className="gap-4">
+        <Tabs value={shownTab} onValueChange={(value) => setActiveTab(value as typeof activeTab)} className="gap-4">
           <TabsPrimitive.List className="gw-tabs" aria-label="Server detail sections">
             {tabs.map((tab) => (
               <TabsPrimitive.Trigger key={tab.value} value={tab.value} className="gw-tab">
@@ -845,7 +854,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[13px] font-medium transition-colors',
                           inventoryFilter === value
-                            ? 'border-aurora-accent-primary/28 bg-[linear-gradient(180deg,rgba(16,35,48,0.96),rgba(11,25,35,0.98))] text-aurora-text-primary shadow-[var(--aurora-active-glow)]'
+                            ? 'border-aurora-accent-primary/45 bg-aurora-accent-primary/14 text-aurora-accent-strong shadow-[var(--aurora-active-glow)]'
                             : 'border-aurora-border-strong bg-aurora-page-bg text-aurora-text-muted',
                         )}
                         aria-pressed={inventoryFilter === value}
@@ -865,7 +874,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                         className={cn(
                           'size-8 rounded-full',
                           manageToolsMode
-                            ? 'border-aurora-accent-primary/28 bg-[linear-gradient(180deg,rgba(16,35,48,0.96),rgba(11,25,35,0.98))] text-aurora-text-primary shadow-[var(--aurora-active-glow)]'
+                            ? 'border-aurora-accent-primary/45 bg-aurora-accent-primary/14 text-aurora-accent-strong shadow-[var(--aurora-active-glow)]'
                             : 'border-aurora-border-strong bg-aurora-page-bg text-aurora-text-muted',
                         )}
                         aria-pressed={manageToolsMode}

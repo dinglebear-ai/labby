@@ -228,3 +228,186 @@ for (const result of [
     } finally { await view.cleanup() }
   })
 }
+
+test('the server list opens on every server, so a disabled one stays in view under All', async () => {
+  const servers = [summary, { ...summary, id: 'paused', name: 'paused', enabled: false, connected: false }]
+  const reloads: unknown[] = []
+  const view = await mountList((action, params) => {
+    if (/reload|restart/.test(action)) reloads.push(params.name ?? params.id)
+    return action === 'gateway.list' ? servers : defaultResponse(action)
+  })
+  try {
+    await view.wait(() => assert.match(view.container.textContent ?? '', /restricted/))
+    const chip = (label: string) => [...view.container.querySelectorAll<HTMLElement>('button[aria-pressed]')].find(button => button.textContent?.startsWith(label))
+    const rows = () => view.container.querySelectorAll('[aria-label="More actions"]').length
+    assert.equal(chip('All')?.getAttribute('aria-pressed'), 'true')
+    assert.match(chip('All')?.textContent ?? '', /2/)
+    assert.equal(rows(), 2, 'the rows match the count on the selected chip')
+    assert.match(view.container.textContent ?? '', /paused/)
+
+    await view.click(chip('Connected')!.textContent!.trim())
+    await view.wait(() => assert.equal(rows(), 1))
+    await view.click(chip('All')!.textContent!.trim())
+    await view.wait(() => assert.equal(rows(), 2))
+    // Pressing the selected chip again changes nothing.
+    await view.click(chip('All')!.textContent!.trim())
+    await view.wait(() => assert.equal(rows(), 2))
+    await view.click('Reload visible servers')
+    await view.wait(() => assert.deepEqual(reloads, ['restricted'], 'a disabled server is not reloaded'))
+  } finally { await view.cleanup() }
+})
+
+const chipOf = (container: Element, label: string) => [...container.querySelectorAll<HTMLElement>('.orbit-filter-chip')].find(button => button.textContent?.startsWith(label))!
+const rowNames = (container: Element) => [...container.querySelectorAll('[data-orbit-row]')].map(row => row.getAttribute('data-orbit-row'))
+
+test('a server that is disabled from its row menu stays in the list as Disabled', async () => {
+  let enabled = true
+  const row = () => ({ ...summary, enabled, connected: enabled })
+  const view = await mountList((action) => {
+    if (action === 'gateway.mcp.disable') { enabled = false; return { gateway: detail } }
+    if (action === 'gateway.list') return [row(), { ...summary, id: 'other', name: 'other' }]
+    if (action === 'gateway.server.get') return row()
+    return defaultResponse(action)
+  })
+  try {
+    await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted', 'other']))
+    await view.click('More actions')
+    await view.click('Disable server')
+    await view.wait(() => assert.match(document.body.textContent ?? '', /Disable server\?/))
+    await view.click('Disable server')
+    await view.wait(() => assert.equal(enabled, false))
+    await view.wait(() => assert.match(view.container.querySelector('[data-orbit-row="restricted"]')?.textContent ?? 'row is gone', /Disabled/))
+    assert.match(chipOf(view.container, 'All').textContent ?? '', /2/)
+    assert.equal(rowNames(view.container).length, 2)
+  } finally { await view.cleanup() }
+})
+
+test('every status chip opens exactly the servers it counts', async () => {
+  const warning = { code: 'tools_unavailable', message: 'Tool discovery failed' }
+  const view = await mountList((action) => action === 'gateway.list'
+    ? [
+        summary,
+        { ...summary, id: 'warned', name: 'warned', warnings: [warning] },
+        { ...summary, id: 'down', name: 'down', connected: false },
+        { ...summary, id: 'gone', name: 'gone', connected: false, warnings: [warning] },
+        { ...summary, id: 'paused', name: 'paused', enabled: false, connected: false },
+      ]
+    : defaultResponse(action))
+  try {
+    await view.wait(() => assert.equal(rowNames(view.container).length, 5))
+    for (const [label, expected] of [
+      ['Connected', ['restricted']],
+      ['Degraded', ['warned']],
+      ['Offline', ['down', 'gone']],
+      ['All', ['restricted', 'warned', 'down', 'gone', 'paused']],
+    ] as const) {
+      await view.click(chipOf(view.container, label).textContent!.trim())
+      await view.wait(() => assert.deepEqual(rowNames(view.container), expected, label))
+      assert.equal(chipOf(view.container, label).textContent, `${label}${expected.length}`)
+      assert.equal(chipOf(view.container, label).getAttribute('aria-pressed'), 'true')
+    }
+  } finally { await view.cleanup() }
+})
+
+test('a disabled server without a catalog does not make the capability totals incomplete', async () => {
+  const unknown = { state: 'unknown', discovered: null, exposed: null }
+  const known = { state: 'known', discovered: 1, exposed: 1 }
+  const observe = (value: unknown) => ({ scope: 'global', tools: value, resources: value, prompts: value, skills: value })
+  const paused = { ...summary, id: 'paused', name: 'paused', enabled: false, connected: false, capability_observation: observe(unknown) }
+  for (const [enabled, shown] of [[false, false], [true, true]] as const) {
+    const view = await mountList((action) => action === 'gateway.list'
+      ? [{ ...summary, capability_observation: observe(known) }, { ...paused, enabled }]
+      : defaultResponse(action))
+    try {
+      await view.wait(() => assert.equal(rowNames(view.container).length, 2))
+      assert.equal(/totals are incomplete/.test(view.container.textContent ?? ''), shown)
+    } finally { await view.cleanup() }
+  }
+})
+
+test('the scan panel lists every config it counts', async () => {
+  const configs = Array.from({ length: 9 }, (_, index) => ({
+    name: `config-${index}`, source_client: 'test', source_path: '/fixture.json', transport: 'stdio', command_preview: 'fixture',
+    env_key_count: 0, already_configured: false, tombstoned: index === 8,
+  }))
+  const view = await mountList((action) => action === 'gateway.discover' ? configs : defaultResponse(action))
+  try {
+    await view.click('Scan configs')
+    await view.wait(() => assert.match(view.container.textContent ?? '', /9 found/))
+    for (const { name } of configs) assert.ok(view.container.querySelector(`[title="${name}"]`), `${name} is listed`)
+    assert.ok([...view.container.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Restore'), 'the removed config can be restored')
+  } finally { await view.cleanup() }
+})
+
+test('slash goes to the visible search field and leaves dialogs and browser shortcuts alone', async () => {
+  const view = await mountList(defaultResponse)
+  const { act } = await import('react')
+  const press = async (target: EventTarget, init: Record<string, unknown> = {}) => {
+    const event = new view.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true, ...init })
+    await act(async () => { target.dispatchEvent(event as unknown as Event); await new Promise(resolve => setTimeout(resolve, 10)) })
+    return event.defaultPrevented
+  }
+  try {
+    await view.wait(() => assert.match(view.container.textContent ?? '', /restricted/))
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) assert.equal(await press(document.body, { [modifier]: true }), false, modifier)
+    assert.equal(await press(document.body, { shiftKey: true }), true, 'a layout where slash needs Shift')
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Filter servers')
+    assert.equal(await press(document.activeElement!), false, 'typed into the field')
+
+    await view.click('Add server')
+    await view.wait(() => assert.ok(document.querySelector('[role="dialog"] button')))
+    const button = document.querySelector<HTMLElement>('[role="dialog"] button')!
+    await act(async () => { button.focus() })
+    assert.equal(await press(button), false)
+    assert.equal(document.querySelector('[role="dialog"]')?.contains(document.activeElement), true, 'focus stays in the dialog')
+  } finally { await view.cleanup() }
+
+  const tools = await mountList(defaultResponse)
+  try {
+    await tools.wait(() => assert.match(tools.container.textContent ?? '', /restricted/))
+    await tools.click('Gateway actions, search and filters')
+    await tools.click('Tools inventory')
+    await tools.wait(() => assert.ok(tools.container.querySelector('[aria-label="Search tools"]')))
+    const event = new tools.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+    await act(async () => { document.body.dispatchEvent(event as unknown as Event); await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Search tools')
+  } finally { await tools.cleanup() }
+})
+
+test('Reload all is unavailable while only disabled servers are in view', async () => {
+  const view = await mountList((action) => action === 'gateway.list' ? [{ ...summary, enabled: false, connected: false }] : defaultResponse(action))
+  try {
+    await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted']))
+    assert.equal(view.container.querySelector('[aria-label="Reload visible servers"]')?.hasAttribute('disabled'), true)
+  } finally { await view.cleanup() }
+})
+
+test('hidden more filters still name the active server status without changing the selection', async () => {
+  const view = await mountList(defaultResponse)
+  try {
+    await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted']))
+    await view.click('Gateway actions, search and filters')
+    await view.click('More filters')
+    await view.click('Toggle filters')
+    await view.click('Healthy status filter')
+    await view.click('HTTP')
+    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Healthy status filter"][aria-pressed="true"]')))
+    await view.click('Toggle filters')
+    await view.click('Gateway actions, search and filters')
+    await view.click('Hide more filters')
+    await view.wait(() => assert.equal(view.container.querySelector('[data-gateway-filters]'), null))
+    assert.match(view.container.querySelector('[aria-label="Active server filters"]')?.textContent ?? '', /Healthy, HTTP/)
+    assert.deepEqual(rowNames(view.container), ['restricted'])
+    await view.click('Gateway actions, search and filters')
+    await view.click('More filters')
+    await view.click('Toggle filters')
+    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Healthy status filter"][aria-pressed="true"]')))
+    assert.ok(view.container.querySelector('[aria-label="HTTP"][aria-pressed="true"]'))
+    await view.click('HTTP')
+    await view.click('Healthy status filter')
+    await view.click('Toggle filters')
+    await view.click('Gateway actions, search and filters')
+    await view.click('Hide more filters')
+    assert.equal(view.container.querySelector('[aria-label="Active server filters"]'), null)
+  } finally { await view.cleanup() }
+})

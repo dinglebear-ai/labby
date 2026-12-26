@@ -58,7 +58,7 @@ pub struct SetupArgs {
     #[arg(long)]
     pub advanced: bool,
 
-    /// Prepare server authentication in LABBY_HOME without installing or starting a service.
+    /// Prepare server authentication, and a token-only server's owner, in LABBY_HOME without installing or starting a service.
     #[arg(long, requires = "role", conflicts_with_all = ["provision", "deployment", "apply_plan", "bootstrap_static_owner"])]
     pub config_only: bool,
 

@@ -12,18 +12,19 @@ use serde_json::{Map, Value, json};
 use super::turns::{ChatMapper, Side, field, text};
 use super::{AcpMapper, set_meta};
 use crate::SessionId;
-use crate::host::Dispatcher;
-use crate::provider::MARK;
+use crate::host::{Cuts, Dispatcher, takes};
 
 /// The session `_meta` key that lists the usable cursors.
 pub(crate) const CURSORS_KEY: &str = "acpCursors";
 
-/// Most cursors kept for a session, newest last, and the largest one. Clients
-/// get them again with every `session/metaChanged`.
-const MAX_CURSORS: usize = 64;
+/// Most cursors kept for a session, newest last, and the largest one.
+const MAX_CURSORS: usize = 1_024;
+/// Most of them listed for clients, which get them again with every
+/// `session/metaChanged`.
+const MAX_LISTED: usize = 64;
 const MAX_CURSOR_BYTES: usize = 2 * 1_024;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Cursor {
     /// The subagent it is in, `None` for the session itself. An id means
     /// nothing in another conversation.
@@ -37,10 +38,10 @@ struct Cursor {
     /// agent can announce positions in any order. First how often the turn went
     /// on since: what it got later is below, and counted anew.
     depth: Option<(Reverse<usize>, (usize, bool))>,
-    /// It came from an agent whose protocol has `session/rewind`.
-    v2: bool,
     /// The methods that take it now.
     capabilities: Map<String, Value>,
+    /// It is from before the agent stopped last, and not announced again since.
+    old: bool,
 }
 
 /// Whether some method takes a cursor with these capabilities.
@@ -51,7 +52,7 @@ fn is_usable(capabilities: &Map<String, Value>) -> bool {
 }
 
 /// A session's cursors in the order the agent announced them.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Cursors(Vec<Cursor>);
 
 impl Cursors {
@@ -62,12 +63,13 @@ impl Cursors {
         place: Option<(String, Side)>,
         depth: Option<(usize, bool)>,
         update: &Value,
+        session: &SessionId,
     ) -> bool {
         let Some(id) = text(update, "cursorId") else {
             return false;
         };
         if update.to_string().len() > MAX_CURSOR_BYTES {
-            tracing::warn!(surface = "agent_host", "a session cursor is too long");
+            tracing::warn!(surface = "agent_host", %session, "a session cursor is too long");
             return false;
         }
         let known = self
@@ -94,8 +96,8 @@ impl Cursors {
                 anchor: Value::Null,
                 place: None,
                 depth: None,
-                v2: update.get(MARK).is_some(),
                 capabilities: Map::new(),
+                old: false,
             });
             self.0.len() - 1
         });
@@ -103,7 +105,10 @@ impl Cursors {
             return false;
         };
         let anchor = field(update, "anchor");
-        if cursor.anchor.is_null() && anchor.is_object() {
+        // Another session of the agent can use an id again, for another point.
+        let anew = cursor.anchor.is_null() || (cursor.old && place.is_some());
+        if anew && anchor.is_object() {
+            cursor.old = false;
             cursor.anchor = anchor.clone();
             cursor.place = place;
             cursor.depth = depth.map(|depth| (Reverse(0), depth));
@@ -131,19 +136,38 @@ impl Cursors {
                 }
                 if let Some((turn_id, side)) = &cursor.place {
                     entry["turnId"] = json!(turn_id);
-                    // The last turn a cut here keeps. The caller fills in the
-                    // one above.
-                    if cursor.v2 && cursor.child.is_none() && cursor.rewinds() {
-                        match side {
-                            Side::Before => entry["truncate"] = json!({}),
-                            Side::After => entry["truncate"] = json!({"turnId": turn_id}),
-                            Side::Inside => {}
+                    // The last turn a cut or a copy here keeps. The caller
+                    // fills in the one above.
+                    let kept = match side {
+                        Side::Before => Some(json!({})),
+                        Side::After => Some(json!({"turnId": turn_id})),
+                        Side::Inside => None,
+                    };
+                    if let Some(kept) = kept.filter(|_| cursor.child.is_none()) {
+                        if cursor.takes("fork") {
+                            entry["fork"] = kept.clone();
+                        }
+                        if cursor.takes("rewind") || cursor.takes("fork") {
+                            entry["truncate"] = kept;
                         }
                     }
                 }
                 entry
             })
             .collect()
+    }
+
+    /// The agent stopped. Its next session can name its positions anew.
+    pub(super) fn age(&mut self) {
+        for cursor in &mut self.0 {
+            cursor.old = true;
+        }
+    }
+
+    /// The session goes on in another one of its agent, which has only the
+    /// cursors that it announced itself.
+    pub(super) fn forget_old(&mut self) {
+        self.0.retain(|cursor| !cursor.old);
     }
 
     /// Where a cursor of the session's own conversation is.
@@ -200,7 +224,7 @@ impl Cursors {
         let mut usable = self
             .0
             .iter()
-            .filter(|cursor| cursor.child.is_none() && cursor.rewinds());
+            .filter(|cursor| cursor.child.is_none() && cursor.takes("rewind"));
         usable
             .clone()
             .find(|cursor| cursor.id == id)
@@ -248,11 +272,17 @@ impl Cursors {
     /// place there.
     pub(super) fn place_like(&mut self, before: &Self) {
         for cursor in &mut self.0 {
-            let same = before.0.iter().find(|old| {
-                old.place.is_some()
-                    && old.child == cursor.child
-                    && (old.id == cursor.id || old.anchor == cursor.anchor)
-            });
+            let mut known = before
+                .0
+                .iter()
+                .filter(|old| old.place.is_some() && old.child == cursor.child);
+            // The same id can be another point in a copy, and one anchor can
+            // have several cursors.
+            let same = known
+                .clone()
+                .find(|old| old.id == cursor.id && old.anchor == cursor.anchor)
+                .or_else(|| known.clone().find(|old| old.anchor == cursor.anchor))
+                .or_else(|| known.find(|old| old.id == cursor.id));
             if let Some(same) = same {
                 cursor.place.clone_from(&same.place);
                 cursor.depth = same.depth;
@@ -262,10 +292,8 @@ impl Cursors {
 }
 
 impl Cursor {
-    fn rewinds(&self) -> bool {
-        self.capabilities
-            .get("rewind")
-            .is_some_and(Value::is_object)
+    fn takes(&self, method: &str) -> bool {
+        self.capabilities.get(method).is_some_and(Value::is_object)
     }
 }
 
@@ -282,14 +310,20 @@ impl AcpMapper {
         let anchor = field(update, "anchor");
         let taken = self.with(session, |live| {
             let place = live.lane(child).and_then(|lane| {
-                let mapper = match &lane.history {
-                    Some(history) => &history.mapper,
-                    None => lane.mapper(),
-                };
-                Some((mapper.place_of(anchor)?, mapper.depth_of(anchor)))
+                Some(match &lane.history {
+                    Some(history) => (
+                        history.mapper.place_of(anchor)?,
+                        history.mapper.depth_of(anchor),
+                    ),
+                    None => {
+                        let mapper = lane.mapper();
+                        (mapper.place_now(anchor)?, mapper.depth_of(anchor))
+                    }
+                })
             });
             let (place, depth) = place.unzip();
-            live.cursors.update(child, place, depth.flatten(), update)
+            live.cursors
+                .update(child, place, depth.flatten(), update, session)
         });
         if taken {
             self.show_cursors(dispatcher, session);
@@ -330,14 +364,38 @@ impl AcpMapper {
                 None => {
                     entry.remove("turnId");
                     entry.remove("truncate");
+                    entry.remove("fork");
                 }
-                // The `chat/truncated` that goes back there, without its type.
-                Some(Some(above)) if entry.get("truncate") == Some(&json!({})) => {
-                    entry.insert("truncate".to_owned(), json!({"turnId": above}));
+                // `truncate` is the `chat/truncated` that goes back there,
+                // without its type, and `fork` says which turn a copy ends at.
+                Some(Some(above)) => {
+                    for key in ["truncate", "fork"] {
+                        if entry.get(key) == Some(&json!({})) {
+                            entry.insert(key.to_owned(), json!({"turnId": above}));
+                        }
+                    }
                 }
-                Some(_) => {}
+                Some(None) => {}
             }
         }
+        let mut cuts = Cuts::new();
+        for cursor in &listed {
+            let Some(cut) = cursor.get("truncate") else {
+                continue;
+            };
+            // The first one leaves the least behind it: a prompt stopped before
+            // the agent said anything shows only as a later cursor at the same
+            // place. An agent that can go back needs no copy.
+            let kept = text(cut, "turnId").map(str::to_owned);
+            let better = cuts
+                .get(&kept)
+                .is_none_or(|known| !takes(known, "rewind") && takes(cursor, "rewind"));
+            if better {
+                cuts.insert(kept, cursor.clone());
+            }
+        }
+        dispatcher.set_cuts(&dispatcher.session_uri(session), cuts);
+        drop(listed.drain(..listed.len().saturating_sub(MAX_LISTED)));
         let listed = (!listed.is_empty()).then_some(Value::Array(listed));
         set_meta(dispatcher, session, CURSORS_KEY, listed);
     }

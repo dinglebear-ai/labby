@@ -9,6 +9,7 @@ import {
   type ToolDescription,
   type ToolSearchHit,
 } from '@/lib/api/tool-browser-client'
+import { isComposing } from '@/lib/composing'
 import { ToolParameterForm } from './tool-parameter-form'
 import { containsSensitiveValue } from './execution-preview-model'
 import { objectSchema, type ParameterSchema } from './tool-parameter-model'
@@ -29,6 +30,7 @@ export function WorkflowStepEditor({
   onSchema,
   onValidationError,
   onInputSchema,
+  onUncommittedText,
   sequential = false,
 }: {
   plan: WorkflowPlan
@@ -41,13 +43,16 @@ export function WorkflowStepEditor({
   onInputsChange: (inputs: Record<string, unknown>) => void
   schemas: Record<string, ParameterSchema>
   onValidationError: (error: string) => void
+  /** Whether a step name or dependency list holds typing that is not in the plan yet. */
+  onUncommittedText?: (uncommitted: boolean) => void
   sequential?: boolean
   onInputSchema: (name: string, schema: ParameterSchema) => void
-  onSchema: (id: string, schema: ParameterSchema) => void
+  /** No schema forgets the one of a step that went away or was renamed. */
+  onSchema: (id: string, schema?: ParameterSchema) => void
 }) {
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({})
   const [dependencyDrafts, setDependencyDrafts] = useState<Record<string, string>>({})
-  const [renameError, setRenameError] = useState('')
+  const [rejectedName, setRejectedName] = useState<{ id: string; reason: string }>()
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<ToolSearchHit[]>([])
   const [error, setError] = useState('')
@@ -88,6 +93,7 @@ export function WorkflowStepEditor({
       controller.abort()
     }
   }, [query])
+  const renameError = plan.steps.some((step) => step.id === rejectedName?.id) ? rejectedName!.reason : ''
   useEffect(() => {
     const invalid = Object.entries(drafts).find(
       ([id, value]) =>
@@ -108,6 +114,13 @@ export function WorkflowStepEditor({
         (invalid ? `${invalid[0]}: repair parameter JSON before building` : ''),
     )
   }, [drafts, plan, onValidationError, renameError])
+  const uncommittedText = plan.steps.some((step) =>
+    (nameDrafts[step.id] ?? step.id).trim() !== step.id
+    || (dependencyDrafts[step.id] ?? step.dependsOn.join(', ')) !== step.dependsOn.join(', '))
+  useEffect(() => {
+    onUncommittedText?.(uncommittedText)
+    return () => onUncommittedText?.(false)
+  }, [onUncommittedText, uncommittedText])
   const patch = (id: string, changes: Partial<WorkflowPlan['steps'][number]>) =>
     onChange({
       ...plan,
@@ -115,12 +128,31 @@ export function WorkflowStepEditor({
         step.id === id ? { ...step, ...changes } : step,
       ),
     })
+  // A step added later can get the same id, and starts without what was typed or loaded for this one.
+  const remove = (id: string) => {
+    const without = <Value,>(current: Record<string, Value>) => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    }
+    setNameDrafts(without)
+    setDependencyDrafts(without)
+    setDrafts(without)
+    setDescriptions(without)
+    acceptName(id)
+    onSchema(id)
+    onChange({ ...plan, steps: plan.steps.filter((step) => step.id !== id) })
+  }
+  const acceptName = (id: string) => setRejectedName((current) => current?.id === id ? undefined : current)
   const rename = (oldId: string) => {
     const newId = (nameDrafts[oldId] ?? oldId).trim()
-    if (newId === oldId) return
+    if (newId === oldId) return acceptName(oldId)
     try {
       const next = renameWorkflowStep(plan, oldId, newId)
-      if (schemas[oldId]) onSchema(newId, schemas[oldId])
+      if (schemas[oldId]) {
+        onSchema(newId, schemas[oldId])
+        onSchema(oldId)
+      }
       setDescriptions((current) => {
         const value = { ...current }
         if (value[oldId]) {
@@ -158,12 +190,13 @@ export function WorkflowStepEditor({
         id === oldId ? newId : id,
         value.split(',').map(token => token.trim() === oldId ? token.replace(oldId, newId) : token).join(','),
       ])))
-      setRenameError('')
+      acceptName(oldId)
       onChange(next)
     } catch (error) {
-      setRenameError(
-        error instanceof Error ? error.message : 'Invalid step name',
-      )
+      setRejectedName({
+        id: oldId,
+        reason: error instanceof Error ? error.message : 'Invalid step name',
+      })
     }
   }
   const preview = previewWorkflow(plan, inputs, schemas)
@@ -289,7 +322,7 @@ export function WorkflowStepEditor({
               }
               onBlur={() => rename(step.id)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') {
+                if (event.key === 'Enter' && !isComposing(event)) {
                   event.preventDefault()
                   rename(step.id)
                 }
@@ -332,12 +365,7 @@ export function WorkflowStepEditor({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() =>
-                  onChange({
-                    ...plan,
-                    steps: plan.steps.filter((item) => item.id !== step.id),
-                  })
-                }
+                onClick={() => remove(step.id)}
               >
                 Delete step
               </Button>
@@ -354,7 +382,7 @@ export function WorkflowStepEditor({
                 patch(step.id, { dependsOn: dependencyDrafts[step.id].split(',').map(value => value.trim()).filter(Boolean) })
                 setDependencyDrafts(current => { const next = { ...current }; delete next[step.id]; return next })
               }}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !isComposing(event)) { event.preventDefault(); event.currentTarget.blur() } }}
             />
             <div className="flex flex-wrap gap-2">
               {plan.steps

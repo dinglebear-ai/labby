@@ -59,6 +59,9 @@ export function ClientsPage() {
   }, [])
 
   const connected = clients.data ?? []
+  const unread = Boolean(clients.error)
+  const stale = unread && clients.data !== undefined
+  const statusLabel = (count: number) => stale ? `${count} session${count === 1 ? '' : 's'} at last read` : unread ? 'Connection unknown' : sessionLabel(count)
   const bySetupTarget = new Map<ExternalClient, ConnectedClient[]>()
   const others = new Map<string, ConnectedClient[]>()
   for (const client of connected) {
@@ -78,9 +81,9 @@ export function ClientsPage() {
           eyebrow="Gateway"
           title="Clients"
           sub="Connect any MCP client to this gateway. Each gets the same tools, scoped by its loadout."
-          badge={connected.length ? { tone: 'accent', label: `${connected.length} live`, pulse: true } : undefined}
+          badge={stale ? { tone: 'warn', label: `${connected.length} last read` } : unread ? { tone: 'warn', label: 'Client count unknown' } : connected.length ? { tone: 'accent', label: `${connected.length} live`, pulse: true } : undefined}
         />
-        {clients.error ? <OrbitBanner title="Connected clients could not be loaded.">{getErrorMessage(clients.error, 'gateway.clients.list failed')} Setup commands below still work.</OrbitBanner> : null}
+        {clients.error ? <OrbitBanner title="Connected clients could not be loaded.">{getErrorMessage(clients.error, 'gateway.clients.list failed')} {stale ? 'Shown clients are from the last successful read; counts may have changed. ' : null}Setup commands below still work.</OrbitBanner> : null}
 
         <div className="gw-tiles">
           {SUPPORTED_EXTERNAL_CLIENTS.map((client) => {
@@ -92,12 +95,12 @@ export function ClientsPage() {
               <article key={client.value} className="gw-tile" aria-label={client.label}>
                 <span className="gw-tile-top">
                   <span className="orbit-icon-box gw-icon-lg orbit-tone-pink" aria-hidden="true"><Bot /></span>
-                  <OrbitBadge tone={sessions.length ? 'accent' : 'neutral'}>{sessions.length ? 'Live' : 'Ready'}</OrbitBadge>
+                  <OrbitBadge tone={unread ? 'warn' : sessions.length ? 'accent' : 'neutral'}>{stale ? 'Last read' : unread ? 'Unknown' : sessions.length ? 'Live' : 'Ready'}</OrbitBadge>
                 </span>
                 <h2 className="gw-tile-title">{client.label}</h2>
                 <pre className="gw-snippet">{snippet}</pre>
                 <span className="gw-tile-foot">
-                  <span>{sessionLabel(sessions.length)}</span>
+                  <span>{statusLabel(sessions.length)}</span>
                   <OrbitButton tone="ghost" className="gw-copy" icon={<Copy />} aria-label={`Copy ${client.label} setup command`} onClick={() => void copy(snippet, client.label)}>Copy</OrbitButton>
                 </span>
               </article>
@@ -115,12 +118,12 @@ export function ClientsPage() {
               <article key={name} className="gw-tile" aria-label={name}>
                 <span className="gw-tile-top">
                   <span className="orbit-icon-box gw-icon-lg orbit-tone-pink" aria-hidden="true"><Bot /></span>
-                  <OrbitBadge tone="accent">Live</OrbitBadge>
+                  <OrbitBadge tone={stale ? 'warn' : 'accent'}>{stale ? 'Last read' : 'Live'}</OrbitBadge>
                 </span>
                 <h2 className="gw-tile-title">{name}</h2>
                 <pre className="gw-snippet">{details}</pre>
                 <span className="gw-tile-foot">
-                  <span>{sessionLabel(sessions.length)}</span>
+                  <span>{statusLabel(sessions.length)}</span>
                   <span>{lastSeen(sessions) ?? ''}</span>
                 </span>
               </article>

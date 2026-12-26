@@ -306,6 +306,7 @@ export function SkillSourcesPage() {
         <DialogContent className="max-w-xl">
           {detail ? <>
             <DialogHeader><DialogTitle>{detail.name}</DialogTitle><DialogDescription className="break-all font-mono text-xs">{detail.url}</DialogDescription></DialogHeader>
+            <div role="region" aria-label="Repository details" tabIndex={0} className="aurora-scrollbar flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain pr-1 focus-visible:outline-2 focus-visible:outline-aurora-accent-primary [&>*]:shrink-0">
             <dl className="grid grid-cols-[140px_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
               <dt className="text-aurora-text-muted">Ref</dt><dd className="font-mono text-xs">{detail.ref ?? 'default branch'}</dd>
               <dt className="text-aurora-text-muted">Path</dt><dd className="font-mono text-xs">{detail.path ?? 'skills/ or repository root'}</dd>
@@ -318,6 +319,7 @@ export function SkillSourcesPage() {
               <dd>{detail.skills.length ? <ul className="grid gap-1">{detail.skills.map((skill) => <li key={skill.name}><button type="button" className="flex items-center gap-1.5 font-mono text-xs hover:underline" onClick={() => { setDetail(null); setReading({ source: detail, skill }) }}><Brain className="size-3.5 text-aurora-text-muted" aria-hidden="true" />{skill.name}{skill.status !== 'served' ? <span className="text-aurora-text-muted"> · {SKILL_STATUS[skill.status].label.toLowerCase()}</span> : null}</button></li>)}</ul> : <span className="text-aurora-text-muted">None found</span>}</dd>
             </dl>
             <p className="text-xs text-aurora-text-muted">A skill in <span className="font-mono">$LABBY_HOME/skills</span> with the same name wins over a repository skill.</p>
+            </div>
           </> : null}
         </DialogContent>
       </Dialog>

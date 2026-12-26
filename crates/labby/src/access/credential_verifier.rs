@@ -308,6 +308,7 @@ impl AccessCredentialAdapter {
         &self,
         credential_id: String,
         digest: Option<[u8; 32]>,
+        record_allow: bool,
     ) -> Result<BoundAccessGrant, ProductCredentialVerificationError> {
         let now = i64::try_from(
             SystemTime::now()
@@ -383,16 +384,18 @@ impl AccessCredentialAdapter {
                 .await;
             return Err(ProductCredentialVerificationError::Denied);
         }
-        self.runtime
-            .record_security_event_or_warn(
-                "credential_verify",
-                "allow",
-                "verified",
-                target,
-                None,
-                now,
-            )
-            .await;
+        if record_allow {
+            self.runtime
+                .record_security_event_or_warn(
+                    "credential_verify",
+                    "allow",
+                    "verified",
+                    target,
+                    None,
+                    now,
+                )
+                .await;
+        }
         Ok(BoundAccessGrant {
             installation_id: stored.installation_id,
             issuer: stored.issuer,
@@ -563,7 +566,7 @@ impl ProductCredentialVerifier for AccessCredentialAdapter {
             #[cfg(test)]
             self.guesses_evaluated.fetch_add(1, Ordering::SeqCst);
             let bound = match self
-                .resolve_binding(credential.credential_id().to_owned(), Some(digest))
+                .resolve_binding(credential.credential_id().to_owned(), Some(digest), true)
                 .await
             {
                 Ok(bound) => bound,
@@ -605,7 +608,7 @@ impl ProductAccessGrantResolver for AccessCredentialAdapter {
     ) -> ProductAccessGrantResolutionFuture<'a> {
         Box::pin(async move {
             let bound = self
-                .resolve_binding(grant.credential_id.clone(), None)
+                .resolve_binding(grant.credential_id.clone(), None, true)
                 .await?;
             if bound.issuer != grant.issuer
                 || bound.subject != grant.subject
@@ -622,32 +625,53 @@ impl ProductAccessGrantResolver for AccessCredentialAdapter {
     }
 }
 
+impl AccessCredentialAdapter {
+    async fn revalidate_binding(
+        &self,
+        binding: &ProjectSessionBinding,
+        record_allow: bool,
+    ) -> Result<BoundAccessGrant, ProjectSessionRevalidationError> {
+        // The raw credential's secret was admitted and verified before this
+        // session was minted. Revalidation proves the stored binding still
+        // matches live authority; it is not another untrusted secret guess
+        // and must not consume the brute-force attempt budget.
+        let bound = self
+            .resolve_binding(binding.source_credential_id.clone(), None, record_allow)
+            .await
+            .map_err(|error| match error {
+                ProductCredentialVerificationError::Denied => {
+                    ProjectSessionRevalidationError::Denied
+                }
+                ProductCredentialVerificationError::Unavailable => {
+                    ProjectSessionRevalidationError::Unavailable
+                }
+            })?;
+        if ProjectSessionBinding::from(&bound) != *binding {
+            return Err(ProjectSessionRevalidationError::Denied);
+        }
+        Ok(bound)
+    }
+}
+
 impl ProjectSessionRevalidator for AccessCredentialAdapter {
     fn revalidate<'a>(
         &'a self,
         binding: &'a ProjectSessionBinding,
     ) -> ProjectSessionRevalidationFuture<'a> {
-        Box::pin(async move {
-            // The raw credential's secret was admitted and verified before this
-            // session was minted. Revalidation proves the stored binding still
-            // matches live authority; it is not another untrusted secret guess
-            // and must not consume the brute-force attempt budget.
-            let bound = self
-                .resolve_binding(binding.source_credential_id.clone(), None)
-                .await
-                .map_err(|error| match error {
-                    ProductCredentialVerificationError::Denied => {
-                        ProjectSessionRevalidationError::Denied
-                    }
-                    ProductCredentialVerificationError::Unavailable => {
-                        ProjectSessionRevalidationError::Unavailable
-                    }
-                })?;
-            if ProjectSessionBinding::from(&bound) != *binding {
-                return Err(ProjectSessionRevalidationError::Denied);
-            }
-            Ok(bound)
-        })
+        Box::pin(self.revalidate_binding(binding, true))
+    }
+}
+
+/// Revalidation for a connection that asks every few seconds. Only a refusal
+/// is a security event: the repeated yes would push the others out of the log.
+pub(crate) struct PeriodicRevalidator(pub(crate) Arc<AccessCredentialAdapter>);
+
+impl ProjectSessionRevalidator for PeriodicRevalidator {
+    fn revalidate<'a>(
+        &'a self,
+        binding: &'a ProjectSessionBinding,
+    ) -> ProjectSessionRevalidationFuture<'a> {
+        Box::pin(self.0.revalidate_binding(binding, false))
     }
 }
 
@@ -1234,6 +1258,41 @@ mod tests {
             Some(ProductCredentialVerificationError::Unavailable)
         );
         assert_eq!(admission_attempts(&runtime).await, 0);
+    }
+
+    /// An open connection asks every few seconds, and the log is bounded.
+    #[tokio::test]
+    async fn periodic_revalidation_records_no_allow_events() {
+        let (_directory, runtime) = issued_runtime().await;
+        let adapter = Arc::new(AccessCredentialAdapter::new(
+            runtime.clone(),
+            Arc::new(MatchingLiveAuthority),
+        ));
+        let events = async || {
+            let store = runtime.store().await.unwrap();
+            let count = store.with_connection(|connection| {
+                connection
+                    .query_row("SELECT count(*) FROM access_security_events", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .map_err(super::super::store::map_sqlite_error)
+            });
+            count.await.unwrap()
+        };
+        let grant = adapter.verify(&wire_credential(0xA5)).await.unwrap();
+        let bound = adapter.resolve(&grant).await.unwrap();
+        let mut binding = ProjectSessionBinding::from(&bound);
+        let before = events().await;
+        adapter.revalidate(&binding).await.unwrap();
+        assert_eq!(events().await, before + 1);
+        let periodic = PeriodicRevalidator(adapter);
+        periodic.revalidate(&binding).await.unwrap();
+        assert_eq!(events().await, before + 1);
+        binding.scopes.push("lab:admin".into());
+        assert_eq!(
+            periodic.revalidate(&binding).await.err(),
+            Some(ProjectSessionRevalidationError::Denied)
+        );
     }
 
     /// CQ-H1 / TST-M1: a security event that cannot be written is logged,

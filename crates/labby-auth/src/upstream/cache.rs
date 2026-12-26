@@ -54,7 +54,7 @@ pub struct CachedAuthClient {
 type ScopedEpochs = std::collections::HashMap<(String, Option<String>), std::sync::Weak<AtomicU64>>;
 
 /// A publication fence retained only while an identity has work in flight.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct OAuthLifecycleEpoch {
     epochs: [(Arc<AtomicU64>, u64); 3],
 }
