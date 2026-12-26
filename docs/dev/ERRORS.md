@@ -106,7 +106,9 @@ Supported code may emit additional stable kinds, including:
   `connection_refused` (the latter three come from `classify_upstream_error`'s
   upstream-health classification; see the classifier note below), `timeout`,
   `cancelled` (the upstream reported the proxied call was cancelled; not
-  automatically retryable), `unexpected_response`;
+  automatically retryable. The CLI also returns it, with `origin: policy` and
+  `side_effects: none_expected`, when a person declines its confirmation prompt
+  before anything was sent), `unexpected_response`;
 - [agent host relay](../design/AGENT_HOST_RELAY.md): `relay_key_refused` (401) when
   the relay key of a joined machine is not good on this Labby any more. It is the
   only answer that ends the machine's link, so no other failure may use it; join
@@ -132,6 +134,20 @@ Supported code may emit additional stable kinds, including:
   `relay_input_responses_invalid` (answer every pending key; the question
   stays pending); see
   [Legacy upstreams that ask the client](../surfaces/MCP.md#legacy-upstreams-that-ask-the-client);
+- [browser page calls](../services/BROWSER.md#page-call-failures): `tool_failed`
+  (the page tool threw, or the browser reported a kind Labby does not know;
+  `origin: tool_execution`, `side_effects: possible`, `inspect_and_escalate`
+  with `same_arguments: discouraged`), `stale_document`, `stale_catalog`, and
+  `tool_not_found` (`rediscover`, `same_arguments: never`,
+  `side_effects: unknown`), `webmcp_unavailable`,
+  `browser_call_capacity_exhausted`, `renderer_crashed`, and `worker_crashed`.
+  The paired browser reports the kind, so only this vocabulary plus
+  `permission_denied`, `result_too_large`, and `cancelled` is accepted;
+- CLI to daemon: `daemon_unavailable` (no Labby daemon answered at any address
+  that the CLI tries by itself) and `service_unavailable` from the probe of a
+  server that was named (the message gives the cause, such as a refused
+  connection). Both come before the action is sent, so they carry
+  `side_effects: none_expected` and say how to start Labby (`labby serve`);
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,
@@ -163,9 +179,14 @@ Supported code may emit additional stable kinds, including:
   unreachable; retry after it recovers), `protocol_error` (a dependency
   returned bytes Labby cannot interpret as the expected contract; inspect
   before retrying), `authority_changed` (membership, policy, or credentials
-  moved under a running call; effects may already have happened, so confirm
-  current authority and check partial work before starting a fresh run);
-- concurrency/state: `rate_limited`, `queue_saturated`, `budget_exceeded`,
+  moved under a running call and the caller no longer holds the authority it
+  started with; effects may already have happened, so confirm current authority
+  and check partial work before starting a fresh run. A call that merely runs
+  long, or runs while others change policy, returns its own result or error);
+- concurrency/state: `rate_limited`, `queue_saturated`, `busy` (no capacity
+  permit was free, so nothing was committed; `origin: budget`,
+  `side_effects: none_expected`, `recovery.action: retry_later`),
+  `budget_exceeded`,
   `quota_exceeded`, `restart_required`, `stale_suggestion`,
   `merge_write_conflict`;
 - access lifecycle: `access_setup_required` (the durable access store is not set
@@ -180,7 +201,9 @@ Supported code may emit additional stable kinds, including:
   re-observes access setup at startup. A prepared-but-unconsumed owner
   bootstrap reports the same kind and is finished with
   `labby auth bootstrap consume` or removed with
-  `labby auth bootstrap cleanup` while Labby is stopped. A blocked store
+  `labby auth bootstrap cleanup` while Labby is stopped. A store of an older
+  schema reports the same kind too, and its message names
+  `labby state access migrate` in place of owner setup. A blocked store
   (locked, corrupt, insecure, newer schema, read-only, unavailable) is a real
   outage and stays `service_unavailable`);
 - internal failures: `internal_error`, `server_error`, `decode_error`.
@@ -198,6 +221,11 @@ Two classifiers look at raw upstream transport failures, on purpose:
   `timeout` / `response_too_large` / `dns_error` / `connection_refused` /
   `connection_error`. The response-limit kind is transport-neutral: HTTP/TCP
   and Unix-socket upstreams must preserve the same stable classification.
+  A stdio command that is not installed is a `connection_error` whatever its
+  name, so `oauth-proxy` or `token-server` does not get the longer
+  authentication retry wait. A discovery timeout is a `timeout` whatever the
+  server's address holds. The gateway's server warnings take their `code`
+  from this classifier, except where they carry a dependency hint.
 - `upstream_failure_kind` (`crates/labby/src/mcp/call_tool_upstream.rs`) runs
   on the live MCP call path and emits the model-facing kind.
   `oauth_needs_reauth` is a **deliberate refinement of `auth_failed`** there:
@@ -300,28 +328,40 @@ so the `oauth_needs_reauth` refinement below is preserved.
 - authentication failure, including `oauth_needs_reauth`: 401;
 - `unknown_action`, `unknown_subaction`, `unknown_instance`, and
   `oauth_state_invalid`: 400;
-- forbidden scope/action, including `oauth_scope_upgrade_required`: 403;
-- unknown resource: 404;
+- forbidden scope/action, including `oauth_scope_upgrade_required` and
+  `permission_denied`: 403;
+- unknown resource, including `tool_not_found`: 404;
 - conflict/restart/stale/setup state, including `oauth_account_ambiguous`,
   `oauth_client_mismatch`, `oauth_shared_credential_protected`,
-  `access_setup_required`, and
-  `authority_changed`: 409;
-- invalid input, confirmation, SSRF, or path validation: 422;
-- payload limits: 413;
+  `access_setup_required`, `stale_document`, `stale_catalog`,
+  `browser_call_capacity_exhausted`, and `authority_changed`: 409;
+- invalid input (including `invalid_cursor`), confirmation, SSRF, path
+  validation, or a completed tool failure (`tool_error`, `tool_failed`): 422;
+- payload limits, including `result_too_large`: 413;
 - rate/queue limits: 429;
-- upstream gateway failure, including `protocol_error`: 502;
-- service unavailable, including `unavailable` and `upstream_credential_missing`: 503;
+- upstream gateway failure, including `protocol_error`, `renderer_crashed`, and
+  `worker_crashed`: 502;
+- service unavailable, including `unavailable`, `webmcp_unavailable`, and
+  `upstream_credential_missing`: 503;
 - timeouts: 504;
 - unknown/internal kind: 500.
 
 MCP and CLI retain the same serialized error envelope even when HTTP assigns a
 status code.
 
+`permission_denied` and `result_too_large` are shared by several producers, and
+the status is the same for each. `permission_denied` also comes from the Code
+Mode `state` and `git` providers when they refuse a path (a symlink, a
+credential-like name, Labby's own metadata) and from an upstream that names it
+for its own tool; like `forbidden`, it is a terminal refusal, so it is 403 and
+not a server fault. `result_too_large` also comes from a Code Mode call whose
+result exceeds the per-call limit; like `response_too_large`, it is 413, and the
+operation may already have completed.
+
 The match in `crates/labby/src/api/error.rs` is authoritative: classification in
 the shared recovery vocabulary does not automatically add an HTTP mapping.
-For example, unmapped `permission_denied`, `auth_required`,
-`result_too_large`, `call_budget_exceeded`, and `runner_settlement_timeout`
-currently fall through to 500. Do not infer an HTTP status
+For example, unmapped `auth_required`, `call_budget_exceeded`, and
+`runner_settlement_timeout` currently fall through to 500. Do not infer an HTTP status
 from a kind's wording or retry advice.
 
 ### Upstream HTTP errors during lifecycle discovery

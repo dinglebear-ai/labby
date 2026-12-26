@@ -157,18 +157,16 @@ fn configured_bearer_token_from_dotenv_path_with_case(
     path: &Path,
     case_insensitive: bool,
 ) -> Option<String> {
-    dotenvy::from_path_iter(path).ok().and_then(|iter| {
-        iter.filter_map(Result::ok)
-            .find_map(|(key, value)| {
-                labby_runtime::helpers::environment_names_equal_with_case(
-                    &key,
-                    env_name,
-                    case_insensitive,
-                )
-                .then_some(value)
-            })
-            .and_then(|value| normalize_bearer_token(&value))
-    })
+    labby_runtime::dotenv::valid_assignments(path)
+        .find_map(|(key, value)| {
+            labby_runtime::helpers::environment_names_equal_with_case(
+                &key,
+                env_name,
+                case_insensitive,
+            )
+            .then_some(value)
+        })
+        .and_then(|value| normalize_bearer_token(&value))
 }
 
 fn normalize_bearer_token(token: &str) -> Option<String> {

@@ -11,9 +11,13 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const ADMISSION_TIMEOUT: Duration = Duration::from_millis(100);
+/// Shortest wait for the writer when finishing or releasing an upload that was
+/// already admitted. Refusing that work as overload would leave its name and
+/// quota reserved until the pending TTL.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) type Result<T> = std::result::Result<T, FileStashStoreError>;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FileStashStoreError {
@@ -249,20 +253,24 @@ impl FileStashStore {
         .await
     }
     pub(super) async fn open(path: PathBuf, snapshot_id: String) -> Result<Self> {
-        Self::open_with_limits(path, snapshot_id, 64, ADMISSION_TIMEOUT).await
+        Self::open_with_limits(path, snapshot_id, true, 64, ADMISSION_TIMEOUT).await
     }
 
+    /// `may_initialize` says whether a database without a schema may become a
+    /// new, empty Stash.
     pub(super) async fn open_with_limits(
         path: PathBuf,
         snapshot_id: String,
+        may_initialize: bool,
         queue_capacity: usize,
         admission_timeout: Duration,
     ) -> Result<Self> {
         let p = path.clone();
         let owner_refs = OwnerRefs(snapshot_id.as_str().into());
-        let connection = tokio::task::spawn_blocking(move || open_connection(&p, &snapshot_id))
-            .await
-            .map_err(|_| FileStashStoreError::Unavailable)??;
+        let connection =
+            tokio::task::spawn_blocking(move || open_connection(&p, &snapshot_id, may_initialize))
+                .await
+                .map_err(|_| FileStashStoreError::Unavailable)??;
         let reader_path = path.clone();
         let readers = tokio::task::spawn_blocking(move || {
             (0..4)
@@ -327,6 +335,32 @@ impl FileStashStore {
         .await
         .map_err(|_| FileStashStoreError::Busy)?
         .map_err(|_| FileStashStoreError::Unavailable)?;
+        self.run_writer(queued, permit, op).await
+    }
+    /// Like [`Self::with_connection`], for finishing or releasing an upload
+    /// that was already admitted: waits for its turn instead of being refused
+    /// while the writer is busy.
+    async fn with_settling_connection<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (queued, permit) =
+            tokio::time::timeout(self.admission_timeout.max(SETTLE_TIMEOUT), async {
+                let queued = Arc::clone(&self.queue).acquire_owned().await?;
+                let permit = Arc::clone(&self.admission).acquire_owned().await?;
+                Ok((queued, permit))
+            })
+            .await
+            .map_err(|_| FileStashStoreError::Busy)?
+            .map_err(|_: tokio::sync::AcquireError| FileStashStoreError::Unavailable)?;
+        self.run_writer(queued, permit, op).await
+    }
+    async fn run_writer<T: Send + 'static>(
+        &self,
+        queued: OwnedSemaphorePermit,
+        permit: OwnedSemaphorePermit,
+        op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let connection = Arc::clone(&self.connection);
         tokio::task::spawn_blocking(move || {
             let _queued = queued;
@@ -440,14 +474,14 @@ impl FileStashStore {
         folder: String,
         content_type: String,
     ) -> Result<()> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             let changed = connection.execute("UPDATE pending_uploads SET folder=?2,content_type=?3 WHERE upload_id=?1 AND state='pending'", params![upload_id,folder,content_type]).map_err(FileStashStoreError::sqlite)?;
             if changed == 1 { Ok(()) } else { Err(FileStashStoreError::Integrity) }
         }).await
     }
 
     pub(crate) async fn mark_blob_published(&self, upload_id: String) -> Result<()> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             let changed = connection.execute(
                 "UPDATE pending_uploads SET state='blob_published',updated_at=unixepoch() WHERE upload_id=?1 AND state='pending'",
                 [&upload_id],
@@ -457,7 +491,7 @@ impl FileStashStore {
     }
 
     pub(crate) async fn commit_upload(&self, upload_id: String) -> Result<String> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(FileStashStoreError::sqlite)?;
             let pending: Option<(String,String,String,i64,String,String,String)> = tx.query_row(
                 "SELECT owner_principal_id,display_name,collision_key,reserved_bytes,state,folder,content_type FROM pending_uploads WHERE upload_id=?1",
@@ -477,7 +511,9 @@ impl FileStashStore {
         }).await
     }
 
-    pub(crate) async fn cancel_upload(&self, upload_id: String) -> Result<()> {
+    /// Drop an unfinished upload's reservation. `false` means no reservation
+    /// was left, for example because the upload was committed.
+    pub(crate) async fn cancel_upload(&self, upload_id: String) -> Result<bool> {
         #[cfg(all(test, target_os = "linux"))]
         {
             let mut injected = FAIL_CANCEL_IDS
@@ -491,14 +527,14 @@ impl FileStashStore {
                 return Err(FileStashStoreError::Busy);
             }
         }
-        self.with_connection(move |connection| {
-            connection
+        self.with_settling_connection(move |connection| {
+            let deleted = connection
                 .execute(
                     "DELETE FROM pending_uploads WHERE upload_id=?1",
                     [&upload_id],
                 )
                 .map_err(FileStashStoreError::sqlite)?;
-            Ok(())
+            Ok(deleted == 1)
         })
         .await
     }
@@ -773,19 +809,21 @@ impl FileStashStore {
         .await
     }
 
-    pub(crate) async fn committed_blob_membership(
-        &self,
-        keys: Vec<String>,
-    ) -> Result<HashSet<String>> {
+    /// Which of `keys` some metadata row still refers to. Unfinished uploads
+    /// count: restart recovery needs the blob of a published one.
+    pub(crate) async fn referenced_blob_keys(&self, keys: Vec<String>) -> Result<HashSet<String>> {
         self.with_read_connection(move |connection| {
             if keys.is_empty() {
                 return Ok(HashSet::new());
             }
-            let placeholders = std::iter::repeat_n("?", keys.len())
+            let placeholders = (1..=keys.len())
+                .map(|index| format!("?{index}"))
                 .collect::<Vec<_>>()
                 .join(",");
-            let sql =
-                format!("SELECT blob_key FROM files WHERE ready=1 AND blob_key IN({placeholders})");
+            let sql = format!(
+                "SELECT blob_key FROM files WHERE blob_key IN({placeholders}) \
+                 UNION SELECT upload_id FROM pending_uploads WHERE upload_id IN({placeholders})"
+            );
             let mut statement = connection
                 .prepare(&sql)
                 .map_err(FileStashStoreError::sqlite)?;
@@ -799,7 +837,7 @@ impl FileStashStore {
     }
 
     pub(crate) async fn expire_upload_now(&self, upload_id: String) -> Result<()> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             connection.execute("UPDATE pending_uploads SET expires_at=0,updated_at=unixepoch() WHERE upload_id=?1", [&upload_id]).map_err(FileStashStoreError::sqlite)?;
             Ok(())
         }).await
@@ -903,7 +941,7 @@ fn map_constraint(error: rusqlite::Error) -> FileStashStoreError {
         _ => FileStashStoreError::sqlite(error),
     }
 }
-fn open_connection(path: &Path, snapshot_id: &str) -> Result<Connection> {
+fn open_connection(path: &Path, snapshot_id: &str, may_initialize: bool) -> Result<Connection> {
     // The Linux runtime supplies a path beneath `/proc/self/fd/<root-fd>` so
     // SQLite and its WAL sidecars remain anchored to the verified directory.
     // SQLITE_OPEN_NOFOLLOW rejects that required procfs descriptor link; the
@@ -918,6 +956,13 @@ fn open_connection(path: &Path, snapshot_id: &str) -> Result<Connection> {
     .map_err(FileStashStoreError::sqlite)?;
     c.busy_timeout(BUSY_TIMEOUT)
         .map_err(FileStashStoreError::sqlite)?;
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(FileStashStoreError::sqlite)?;
+    if version == 0 && !may_initialize {
+        // A database without a schema cannot describe the blobs beside it.
+        return Err(FileStashStoreError::Corrupt);
+    }
     c.pragma_update(None, "journal_mode", "WAL")
         .map_err(FileStashStoreError::sqlite)?;
     c.pragma_update(None, "synchronous", "FULL")

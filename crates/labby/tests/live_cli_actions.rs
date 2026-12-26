@@ -593,7 +593,7 @@ fn cli_action_cases() -> std::collections::BTreeSet<CliActionCase> {
         ("gateway:gateway.reload", &["gateway", "reload", "--json"]),
         (
             "gateway:gateway.remove",
-            &["server", "remove", MISSING, "--json"],
+            &["server", "remove", MISSING, "--yes", "--json"],
         ),
         (
             "gateway:gateway.skills.list",
@@ -1000,7 +1000,7 @@ async fn stateful_cli_workflows_observe_mutations_and_always_roll_them_back() {
         record_observed_transition("gateway:gateway.update");
         let gateway_remove = action_scenarios::run_cli_against(
             home,
-            &["server", "remove", "matrix-owned", "--json"],
+            &["server", "remove", "matrix-owned", "--yes", "--json"],
             &gateway_daemon,
         )
         .await

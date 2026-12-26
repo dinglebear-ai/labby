@@ -1,7 +1,7 @@
 ---
 title: "Testing"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2026-12-25"
 ---
 
 # Testing
@@ -197,6 +197,62 @@ targets `snippet_fixture_runtime`, `snippet_harness`,
 `snippet_harness_regressions`, and `snippet_triage_v2_regressions`. These are
 CI-safe process-boundary checks, not proof of live schema compatibility or
 upstream health. See [Snippet development and testing](SNIPPET_TESTING.md).
+
+### Tests that need an operator's setup
+
+A test that CI cannot run says so: it carries `#[ignore = "reason"]`, shows as
+ignored in every report, and fails, not passes, when it is run without what it
+needs. A test may return early for a missing variable only if a workflow, a
+`scripts/ci` script or another test sets that variable.
+`scripts/ci/test_environment_gated_tests.py` checks this for `LABBY_*` variables
+in the repository-contract job.
+
+`just test-integration` runs every ignored test, including those that another
+test starts as a subprocess, so without each one's setup it fails. Run the one you
+need by name. CI runs neither of these two:
+
+**The browser extension's WebMCP lifecycle.** It installs `apps/chrome` in a real
+Chromium, pairs it with a real gateway and calls page tools through it. The
+extension needs access to all sites, which Chrome gives only on a person's click,
+so no hosted runner can prepare it. Make the browser profile once, on a machine
+with a display, from the checkout the test will run in (an unpacked extension's
+identity depends on its path):
+
+```bash
+pnpm --dir apps/web install --frozen-lockfile
+pnpm --dir apps/web exec playwright install chromium
+cd apps/web
+node -e '
+  const {chromium} = require("playwright");
+  const extension = require("node:path").resolve("../chrome");
+  chromium.launchPersistentContext(process.argv[1], {channel: "chromium", headless: false,
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`]});
+' /absolute/path/to/profile
+```
+
+In that window open the extension's popup, enter `http://127.0.0.1:8765`, choose
+**All eligible tabs**, save, allow the access Chrome asks about, and close the
+browser. The test works on a copy of the profile:
+
+```bash
+LABBY_Q4_CHROMIUM_PROFILE_TEMPLATE=/absolute/path/to/profile \
+  cargo nextest run -p labby --all-features --test webmcp_browser_qualification \
+  --run-ignored ignored-only -E 'test(=installed_chromium_extension_qualifies_webmcp_lifecycle)'
+```
+
+`LABBY_NODE_BIN` names another `node`. Evidence goes to `target/q4-webmcp/`, or
+to `artifacts/q4-webmcp` under `LABBY_E2E_RUN_ROOT`.
+
+**A real ACP v2 agent.** The other ACP v2 tests use a scripted agent. This one
+takes any script for `node` that serves ACP v2 on stdio, needs no further
+arguments and asks one permission during its turn. The repository pins no such
+agent, since v2 is a draft:
+
+```bash
+LABBY_TEST_ACP_V2_AGENT=/absolute/path/to/agent.js \
+  cargo nextest run -p labby-agent-host --all-features --run-ignored ignored-only \
+  -E 'test(a_real_v2_agent_completes_a_turn)'
+```
 
 ### Live Verification Must Cover When Available
 

@@ -98,6 +98,68 @@ def is_skills_conformance_input(path: str) -> bool:
     }
 
 
+# Files outside `crates/` that product Rust sources include with
+# `include_str!` or `include_bytes!`, or that their tests read at run time. An
+# edit to one can fail a Rust test without touching any Rust source.
+# `crates/labby/tests/ci_changed_paths.rs` compares this list with the macros.
+RUST_TEST_INPUTS = {
+    "README.md",
+    "apps/web/components/console/nav-model.ts",
+    "apps/web/lib/api/doctor-client.ts",
+    "apps/web/lib/api/gateway-client.ts",
+    "apps/web/lib/api/metrics-client.ts",
+    "apps/web/lib/api/server-logs-client.ts",
+    "apps/web/lib/api/setup-client.ts",
+    "apps/web/lib/api/skill-library-client.ts",
+    "apps/web/lib/api/snippets-client.ts",
+    "apps/web/lib/stash/client.ts",
+    "apps/web/public/icon-dark-32x32.png",
+    "docs/access-control/authority-matrix-v1.json",
+    "docs/contracts/core-provider-protocol-v1.json",
+    "docs/contracts/integration-identity-v1.schema.json",
+    "docs/runtime/CONFIG.md",
+    "docs/services/GATEWAY.md",
+    "docs/services/SETUP.md",
+    "docs/surfaces/MCP.md",
+    "scripts/ci/labby-live-e2e.sh",
+    "scripts/ci/labby-owned-process-gate.sh",
+    "scripts/device-setup.sh",
+    "scripts/install-macos-service.sh",
+    "scripts/install.sh",
+    "tools/verification/formal/invariants.toml",
+}
+
+
+def is_rust_test_input(path: str) -> bool:
+    """Files outside the Rust sources that a Rust test depends on."""
+    if path in RUST_TEST_INPUTS:
+        return True
+    # The router test requires a navigation route for each console page directory.
+    parts = path.split("/")
+    return parts[:4] == ["apps", "web", "app", "(admin)"] and len(parts) == 6 and parts[5] == "page.tsx"
+
+
+def is_ci_contract_input(path: str) -> bool:
+    """Files that `crates/labby/tests/ci_changed_paths.rs` reads. The docs-check
+    job runs that test, so these need no full Rust test run."""
+    return starts(path, ".github/workflows/") or path in {
+        "release-please-config.json",
+        "scripts/ci/promote-release.sh",
+        "scripts/ci/run-test-shard.sh",
+    }
+
+
+def is_npm_input(path: str) -> bool:
+    """The npm launcher package and the root files its check compares with it:
+    `server.json`, and the README and license files that `sync-readme.js` copies
+    into the package (the license pattern matches the one that script uses)."""
+    return (
+        starts(path, "packages/labby-mcp/")
+        or path in {"server.json", "README.md"}
+        or ("/" not in path and path.lower().startswith(("license", "licence")))
+    )
+
+
 def is_js_dependency_input(path: str) -> bool:
     return path.endswith(("/package.json", "/package-lock.json", "/pnpm-lock.yaml")) or path in {
         "pnpm-lock.yaml",
@@ -310,12 +372,20 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             starts(p, "docs/")
             and not starts(p, "docs/archive/", "docs/sessions/", "docs/superpowers/")
         )
-        or (starts(p, "plugins/labby/", "plugins/install-labby/") and p.endswith(".md"))
+        # `just docs-check` also checks the license every manifest declares and
+        # the address the installer plugin suggests.
+        or (
+            starts(p, "plugins/labby/", "plugins/install-labby/")
+            and p.endswith((".md", "/plugin.json", "/apm.yml"))
+        )
         or starts(p, "plugins/labby/.apm/skills/implement-in-microsandbox/")
         or p
         in {
             ".config/.env.example",
             ".config/config.example.toml",
+            "apm.yml",
+            "apps/web/package.json",
+            "packages/labby-mcp/package.json",
             "README.md",
             "CLAUDE.md",
             "AGENTS.md",
@@ -323,6 +393,13 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "crates/labby/tests/ci_changed_paths.rs",
             "scripts/check-doc-links.py",
             "scripts/check-product-docs.py",
+            # Test modules that no other pull request job runs.
+            "scripts/ci/test_agent_instructions.py",
+            "scripts/ci/test_doc_links.py",
+            "scripts/ci/test_microsandbox_skill_paths.py",
+            "scripts/ci/test_native_plugin_generation.py",
+            "scripts/ci/test_product_doc_cli_options.py",
+            "scripts/ci/test_product_docs.py",
             "scripts/ci/changed_paths.py",
             "Justfile",
             # The ACP client dispositions and their checker; the host tests
@@ -353,7 +430,7 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "crates/labby/src/dispatch/browser/",
         ),
     )
-    npm = any_match(paths, lambda p: starts(p, "packages/labby-mcp/") or p == "server.json")
+    npm = any_match(paths, is_npm_input)
     # The M3 model consumes only core/scenario from the isolated toolkit.
     # Their sources and inherited manifest/lints affect product compilation;
     # runner/backend/host code remains on the separate verification lane.
@@ -406,6 +483,7 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     ))
     rust_test = rust_test or any_match(paths, is_auth_conformance_input)
     rust_test = rust_test or any_match(paths, is_skills_conformance_input)
+    rust_test = rust_test or any_match(paths, is_rust_test_input)
     # deny.toml is Cargo Deny's policy only: it changes no compile or test input, so it routes here and not
     # to rust_compile or rust_test.
     security = any_match(
@@ -418,6 +496,7 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     # Generated catalogs come from library/binary sources and manifests, not
     # from integration tests, so test-only edits no longer run docs-check.
     docs_check = docs_check or rust_api
+    docs_check = docs_check or any_match(paths, is_ci_contract_input)
     # The worktree-identity readers are exercised by a Python suite in docs-check.
     docs_check = docs_check or any_match(paths, lambda p: starts(
         p, "crates/labby/tests/fixtures/snippets/worktree-identity"

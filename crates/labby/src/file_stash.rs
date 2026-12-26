@@ -6,9 +6,11 @@ mod store;
 #[allow(unused_imports)]
 pub(crate) use crate::access::AccessPrincipalId as PrincipalId;
 #[allow(unused_imports)]
-pub(crate) use blob::{BlobStore, OpenedBlob, UploadAdmission};
+pub(crate) use blob::{BlobStore, DownloadRelease, OpenedBlob, UploadAdmission};
 #[allow(unused_imports)]
 pub(crate) use runtime::{FileStashBlockedReason, FileStashRuntime, FileStashStatus};
+#[allow(unused_imports)]
+pub(crate) use schema::SCHEMA_VERSION;
 #[allow(unused_imports)]
 pub(crate) use store::{
     FileStashStore, FileStashStoreError, MetadataMutation, MetadataReceipt, StashCursor, StashFile,

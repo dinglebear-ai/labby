@@ -85,6 +85,19 @@ fn modern_discovery_error_must_not_downgrade(error: &anyhow::Error) -> bool {
     })
 }
 
+/// The peer answered the handshake request with the standard "method not found"
+/// code. The code decides; the message is free text that each server words its
+/// own way.
+pub(super) fn handshake_method_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ClientInitializeError>(),
+            Some(ClientInitializeError::JsonRpcError(error))
+                if error.code == ErrorCode::METHOD_NOT_FOUND
+        )
+    })
+}
+
 // Older middleware uses generic JSON-RPC error codes rather than the modern
 // typed protocol contract. Require the attempted version and an advertised
 // supported retry version, not merely a message mentioning a protocol error.
@@ -137,6 +150,13 @@ pub(super) fn compatibility_retry(
         return None;
     }
     if discovery_response_was_misclassified(error) || no_compatible_protocol_version(error) {
+        return Some(LifecycleAttempt::LegacyInitialize);
+    }
+
+    // Ahead of every text check: HTTP statuses that must not downgrade arrive as
+    // transport errors, never as a typed JSON-RPC error, so a status quoted in
+    // this message is only the server's wording.
+    if handshake_method_not_found(error) {
         return Some(LifecycleAttempt::LegacyInitialize);
     }
 
@@ -202,12 +222,31 @@ pub(super) fn compatibility_retry(
     None
 }
 
+/// Name the cause when a peer that rejected `server/discover` rejects the
+/// `initialize` fallback as an unknown method too. Any other fallback failure is
+/// returned as it came, so auth and rate-limit handling still sees it.
+pub(super) fn explain_failed_fallback(error: anyhow::Error) -> anyhow::Error {
+    if !handshake_method_not_found(&error) {
+        return error;
+    }
+    anyhow::anyhow!(
+        "upstream knows neither MCP handshake method (server/discover, initialize); \
+         check that its address or command is an MCP server: {error}"
+    )
+}
+
 pub(super) fn log_fallback(
     upstream: &str,
     transport: &str,
     attempt: LifecycleAttempt,
     error: &anyhow::Error,
 ) {
+    let reason = error
+        .to_string()
+        .lines()
+        .map(labby_runtime::redact::redact_log_line)
+        .collect::<Vec<_>>()
+        .join("\n");
     tracing::info!(
         surface = "dispatch",
         service = "upstream.pool",
@@ -217,7 +256,7 @@ pub(super) fn log_fallback(
         transport,
         from = LifecycleAttempt::Modern.label(),
         to = attempt.label(),
-        reason = %error,
+        reason = %reason,
         "upstream is incompatible with the modern MCP lifecycle; retrying with compatibility negotiation"
     );
 }
@@ -282,6 +321,74 @@ mod tests {
                     compatibility_retry(&anyhow::anyhow!(message), transport),
                     Some(LifecycleAttempt::LegacyInitialize),
                     "{message} over {transport:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retries_on_the_method_not_found_code_whatever_its_message() {
+        for message in [
+            "",
+            "no",
+            "Not found",
+            "Unauthorized method",
+            "unsupported protocol version",
+            "HTTP 501 Not Implemented",
+        ] {
+            let error = anyhow::Error::new(ClientInitializeError::JsonRpcError(
+                rmcp::model::ErrorData::new(ErrorCode::METHOD_NOT_FOUND, message, None),
+            ))
+            .context("connect upstream");
+            for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
+                assert_eq!(
+                    compatibility_retry(&error, transport),
+                    Some(LifecycleAttempt::LegacyInitialize),
+                    "{message:?} over {transport:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_method_not_found_fallback_failure_is_explained() {
+        let typed = |code| {
+            anyhow::Error::new(ClientInitializeError::JsonRpcError(
+                rmcp::model::ErrorData::new(code, "no", None),
+            ))
+        };
+        let explained = explain_failed_fallback(typed(ErrorCode::METHOD_NOT_FOUND)).to_string();
+        assert!(
+            explained.contains("check that its address or command is an MCP server")
+                && explained.ends_with("JSON-RPC error: -32601: no"),
+            "{explained}"
+        );
+
+        let other = explain_failed_fallback(typed(ErrorCode::INTERNAL_ERROR));
+        assert_eq!(other.to_string(), "JSON-RPC error: -32603: no");
+        assert!(other.downcast_ref::<ClientInitializeError>().is_some());
+    }
+
+    #[test]
+    fn method_not_found_code_quoted_in_other_text_is_not_legacy_evidence() {
+        let typed = |code, message: &'static str| {
+            anyhow::Error::new(ClientInitializeError::JsonRpcError(
+                rmcp::model::ErrorData::new(ErrorCode(code), message, None),
+            ))
+        };
+        for error in [
+            typed(-32603, "backend answered -32601: Not found"),
+            typed(-32000, "Unauthorized (-32601)"),
+            typed(-32001, "Not found"),
+            anyhow::anyhow!("tools/list failed: -32601: Not found"),
+            anyhow::anyhow!("HTTP 401 Unauthorized: -32601: Not found"),
+            anyhow::anyhow!("HTTP 403 Forbidden: -32601: server/discover"),
+        ] {
+            for transport in [LifecycleTransport::Network, LifecycleTransport::Stdio] {
+                assert_eq!(
+                    compatibility_retry(&error, transport),
+                    None,
+                    "{error:#} over {transport:?}"
                 );
             }
         }

@@ -12,6 +12,8 @@ use crate::oauth::public_relay::{
 
 const TARGET_PROBE_CONCURRENCY: usize = 8;
 const SERVICE: &str = "oauth_relay";
+/// Check name when no relay registry exists.
+pub(super) const REGISTRY_MISSING: &str = "registry:missing";
 /// Aggregate bound on the whole target-probe pass. Each individual probe is
 /// already capped at 1s, but with `TARGET_PROBE_CONCURRENCY` concurrency the
 /// *pass* has no bound of its own — wall time otherwise grows linearly with
@@ -118,7 +120,7 @@ pub async fn check_public_relay(
             if !store.path().exists() {
                 findings.push(Finding {
                     service: SERVICE.into(),
-                    check: "registry:missing".into(),
+                    check: REGISTRY_MISSING.into(),
                     severity: Severity::Warn,
                     message: format!("{} not found", store.path().display()),
                 });

@@ -1,7 +1,7 @@
 ---
 title: "Operations"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Operations
@@ -35,7 +35,9 @@ Rules:
 - `LABBY_AUTH_ADMIN_EMAIL` must name one or more administrators' verified email addresses; OAuth selects exactly one login (Google, Authelia, Linear or another OpenID Connect login) and fails closed without this admission configuration
 - both files must use restrictive permissions; on Unix, Labby requires they are not group- or world-readable
 - new files are created with `0600` permissions on Unix
+- if the first start is interrupted and leaves an empty `auth.db` readable by others, the next start replaces it; an `auth.db` with content and open permissions is always refused until you check it and run `chmod 600`
 - the SQLite store is opened in WAL mode with a non-zero busy timeout
+- an auth store change that reads before it writes takes the write lock first, so it waits up to that timeout for another writer instead of failing at once
 - the current auth store opens a small local SQLite pool, so login/code/token traffic is no longer funneled through one in-process mutex lane
 - Provider tokens stay server-side. Google renewable grants require a reusable Google refresh credential; Authelia renews Labby refresh grants through local policy without an IdP refresh token
 
@@ -177,13 +179,45 @@ commands are `labby doctor system`, `labby doctor auth`, `labby doctor proxy`,
 and `labby doctor relay`. Use `--json` for machine output, `auth --live` for
 provider discovery/JWKS probes, and `relay --probe-targets` for target sockets.
 The CLI has no generic single-service selector or quick-mode flag. Exit codes
-are 0 for success, 1 for warnings, and 2 for failures.
+are 0 for success, 1 for warnings, and 2 for failures. Settings that the
+installation does not use (OAuth credentials in bearer mode, the callback relay,
+`cargo`) are reported as ok.
+
+The full audit asks the running gateway for the state of its upstreams and for
+anything it runs without. When none answers on the configured address,
+`gateway` / `daemon` is a warning; when a gateway was selected with `--server`, a
+context or `LABBY_SERVER_URL` and cannot be used, it is a failure. Run doctor as
+the user that runs Labby: another user, root included, cannot judge its private
+files.
 
 ### `labby gateway status`
 
 `labby gateway status` reports authoritative daemon reachability and upstream
 runtime state. `labby server status` reports upstream discovery and process
 state through the shared gateway lifecycle operation.
+
+### Gateway runtime state file
+
+The gateway records the processes of its stdio upstreams in
+`config.runtime.json`, next to `config.toml`. The file is generated; do not edit
+it. When its content is damaged, whether invalid JSON or not text at all, the
+next command that needs it (for example `labby server add` or
+`labby gateway reload`) fails once with `is corrupt and was quarantined at`,
+followed by the path of the untouched copy,
+`config.runtime.corrupt-<timestamp>.json`. Run the command again: the gateway
+starts from an empty record and writes a new file. The copy is only kept for
+inspection and can be deleted.
+
+The failed command changes nothing: an added or updated server is rolled back,
+so running it again does not create a duplicate.
+
+Two messages mean that nothing was moved and that every retry fails until you
+fix the cause:
+
+- `failed to read gateway runtime state`: the file could not be read, for
+  example because of its permissions.
+- `could not be quarantined`: the content is damaged and the file could not be
+  renamed, for example because the directory is read-only.
 
 ## Operator notifications
 
@@ -227,6 +261,10 @@ Actions:
 Symptoms:
 
 - Code Mode calls queue behind long-running snippets.
+- Once every runner is taken (10 by default), callers take turns: a freed runner
+  goes to the waiting caller with the fewest executions running, not to the
+  oldest request. A caller is one credential subject, and the trusted local
+  operator is one more, so clients that share a credential queue together.
 - The `pool.saturated` warning and retryable `queue_saturated` error identify requests that exhausted their admission deadline before starting. Execution timeouts and runner start failures are reported separately.
 
 Actions:

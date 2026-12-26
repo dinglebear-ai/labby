@@ -78,6 +78,16 @@ Team roles are `owner`, `admin`, and `member`. A Team role does not by itself
 grant Project authority; `access.team_project.assign` gives the Team an explicit
 Project role.
 
+Repeating a change that is already in place succeeds for an authorized caller
+and records nothing: no epoch, revision, or audit change. This covers
+`access.team.suspend`, `access.team.activate`, and
+`access.team.member.role.set`, `.suspend`, and `.remove`, so a retry after a lost
+response is safe. Suspending a Team also ends the Team-based authority of its
+own owners and admins, so only a platform administrator can repeat that
+suspension or activate the Team again. In the same way, someone who gave up
+their own Team authority (by removing, suspending, or demoting themselves) gets
+`forbidden` when they repeat that change.
+
 ### Error kinds
 
 Access actions use the canonical agent error envelope
@@ -91,8 +101,10 @@ Access actions use the canonical agent error envelope
   Team authority is proven).
 - `conflict`: removing or demoting the last active Team owner, a different
   Project Loadout assignment, or conflicting owner bootstrap state.
-- `service_unavailable`: the access store is missing, uninitialized, locked,
-  read-only, corrupt, insecure, newer than this binary, or busy.
+- `access_setup_required`: the access store is missing or uninitialized, or it
+  is of an older schema. The message says which: owner setup, a pending
+  bootstrap, or `labby state access migrate` with the found and needed schema.
+- `service_unavailable`: the access store is locked, read-only, corrupt, insecure, newer than this binary, or busy.
 
 ## Onboard a teammate ("No access yet")
 
@@ -129,6 +141,13 @@ Access actions use the canonical agent error envelope
    blocks allowlist re-admission.
 3. **Later changes** use the `access` service: `access.team.member.role.set`,
    `access.platform_admin.grant` / `.revoke`, `access.team.member.remove`.
+   Suspending or removing the last active Team membership of somebody who was
+   in the Initial Team also sets their default-Project membership to `disabled`,
+   in the same transaction and with an audit row of its own (reason
+   `no_active_team`). A platform-administrator grant is separate and ends only
+   with `.revoke`. To move somebody to another Team, add them there first: a
+   later `.add` does not bring a disabled Project membership back, and access
+   then needs `access.team_project.assign` for the new Team.
 4. **Removing the entry** (`DELETE /v1/auth/allowed-emails/:email`) revokes
    sign-in and the durable access the entry granted, in that order of
    evidence: for every provider-verified identity of the email it sets the
@@ -363,6 +382,14 @@ Situations and what to do:
 Do not delete `access.db` to "reset" access. The runtime then reports setup
 required and projects only transport authority, and every Team, membership,
 invitation, platform-admin grant, and product credential is lost.
+
+Labby notices when `access.db` is gone from an installation that had accounts:
+it logs one warning at startup, and `/ready` answers `degraded` with
+`access_setup_pending` until the store is back. Stop Labby and restore the file
+as above, or set up the owner again. The `first-use/` directory beside
+`access.db`, even when empty, records that there were accounts, so an
+installation that is to go on without them needs that directory removed too. An
+installation that never set up access stays `ready`.
 
 For a suspected privilege exposure, see the
 [privilege-exposure runbook](../runtime/PRIVILEGE_EXPOSURE_RUNBOOK.md).

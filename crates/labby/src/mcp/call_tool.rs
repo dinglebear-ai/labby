@@ -27,6 +27,7 @@ use tracing::Instrument as _;
 use crate::dispatch::error::ToolError;
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::manager::CallbackToolLookup;
+use crate::dispatch::helpers::require_params_object;
 #[cfg(feature = "gateway")]
 use crate::dispatch::upstream::types::UpstreamTool;
 #[cfg(feature = "gateway")]
@@ -58,6 +59,23 @@ use crate::mcp::result_format::{
     error_result_from_envelope, estimate_tokens_args, format_dispatch_result, tool_error_envelope,
 };
 use crate::mcp::server::LabMcpServer;
+
+/// Check the `action` + `params` envelope of one of Labby's own tools.
+///
+/// A missing or `null` field keeps its default; any other type is refused, so
+/// a call never runs with defaults in place of what the caller sent.
+fn require_envelope_types(args: &serde_json::Map<String, Value>) -> Result<(), ToolError> {
+    if args
+        .get("action")
+        .is_some_and(|action| !action.is_null() && !action.is_string())
+    {
+        return Err(ToolError::InvalidParam {
+            message: "action must be a string".to_string(),
+            param: "action".to_string(),
+        });
+    }
+    args.get("params").map_or(Ok(()), require_params_object)
+}
 
 #[cfg(feature = "gateway")]
 async fn synthetic_gateway_authority(
@@ -425,6 +443,31 @@ impl LabMcpServer {
         );
     }
 
+    /// The logged refusal of a call to one of Labby's own tools whose `action`
+    /// or `params` has the wrong type, or `None` when both are usable.
+    fn mistyped_envelope_refusal(
+        &self,
+        context: &RequestContext<RoleServer>,
+        service: &str,
+        action: &str,
+        args: &serde_json::Map<String, Value>,
+        start: Instant,
+    ) -> Option<CallToolResult> {
+        let error = require_envelope_types(args).err()?;
+        tracing::warn!(
+            surface = "mcp",
+            service,
+            action,
+            subject = self.request_subject_log_tag(context),
+            elapsed_ms = start.elapsed().as_millis(),
+            kind = error.kind(),
+            error = error.user_message(),
+            "MCP call rejected: mistyped action or params"
+        );
+        let envelope = tool_error_envelope(service, action, &error);
+        Some(error_result_from_envelope(envelope))
+    }
+
     pub(crate) fn log_route_scope_denial(
         &self,
         context: &RequestContext<RoleServer>,
@@ -763,6 +806,8 @@ impl LabMcpServer {
         let upstream_request = Box::new(request.clone());
         let args = request.arguments.unwrap_or_default();
         let atomic_target = self.registry.resolve_atomic_action(&wire_name);
+        // An atomic tool's arguments are the action's own, not an envelope.
+        let has_envelope = atomic_target.is_none();
         let (service, action, params) = match atomic_target {
             Some((service, action)) => (
                 service.name.to_string(),
@@ -1422,6 +1467,18 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
+                if let Err(error) = require_envelope_types(&args) {
+                    self.log_add_server_failure(
+                        &context,
+                        synthetic_action,
+                        "invalid_param",
+                        error.user_message(),
+                        start.elapsed().as_millis(),
+                    )
+                    .await;
+                    let envelope = tool_error_envelope(&service, synthetic_action, &error);
+                    return Ok(error_result_from_envelope(envelope).into());
+                }
                 let auth = auth_context_from_extensions(&context.extensions);
                 let result = match synthetic_action {
                     "open" => Ok(serde_json::json!({
@@ -1599,6 +1656,15 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
+                if let Some(refusal) = self.mistyped_envelope_refusal(
+                    &context,
+                    &service,
+                    synthetic_action,
+                    &args,
+                    start,
+                ) {
+                    return Ok(refusal.into());
+                }
                 let result = match synthetic_action {
                     "open" | "refresh" => {
                         async {
@@ -1698,6 +1764,15 @@ impl LabMcpServer {
                 } else {
                     action.as_str()
                 };
+                if let Some(refusal) = self.mistyped_envelope_refusal(
+                    &context,
+                    &service,
+                    synthetic_action,
+                    &args,
+                    start,
+                ) {
+                    return Ok(refusal.into());
+                }
                 let setup_action = match synthetic_action {
                     "open" | "schema" => Some("settings.schema"),
                     "state" => Some("settings.state"),
@@ -1888,12 +1963,17 @@ impl LabMcpServer {
                     resolved_upstream_tool = Some(*resolved);
                 }
                 None => {
-                    let envelope = build_error(
-                        &service,
-                        &action,
-                        "not_found",
-                        &format!("tool `{service}` is hidden while code_mode mode is enabled"),
-                    );
+                    // Say "hidden" only for a tool that exists for this caller.
+                    let message = if svc.is_some()
+                        || Box::pin(self.upstream_tool_hidden_from_caller(&service, &context)).await
+                    {
+                        format!("tool `{service}` is hidden while code_mode mode is enabled")
+                    } else {
+                        format!(
+                            "tool `{service}` was not found among the tools available to this caller"
+                        )
+                    };
+                    let envelope = build_error(&service, &action, "not_found", &message);
                     return Ok(error_result_from_envelope(envelope).into());
                 }
             }
@@ -1955,6 +2035,16 @@ impl LabMcpServer {
                 &serde_json::json!({ "required_scopes": ["lab:admin"] }),
             );
             return Ok(error_result_from_envelope(envelope).into());
+        }
+
+        // Only Labby's own services have this envelope: an upstream tool's
+        // `action` and `params` are its own and pass through untouched.
+        if svc.is_some()
+            && has_envelope
+            && let Some(refusal) =
+                self.mistyped_envelope_refusal(&context, &service, &action, &args, start)
+        {
+            return Ok(refusal.into());
         }
 
         let subject = self.request_subject_log_tag(&context);
@@ -2704,6 +2794,52 @@ impl LabMcpServer {
             sibling_candidates,
             sole_trusted.as_deref(),
         ))
+    }
+
+    /// Whether `tool` names an upstream tool this caller could use if Code Mode
+    /// did not hide raw tools: on an upstream its route, Team credential, and
+    /// OAuth subject reach, and within its read/execute ceiling. Every other name gets the same
+    /// answer as one that does not exist.
+    async fn upstream_tool_hidden_from_caller(
+        &self,
+        tool: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> bool {
+        let Some(manager) = &self.gateway_manager else {
+            return false;
+        };
+        let auth = auth_context_from_extensions(&context.extensions);
+        let oauth_subject =
+            self.route_oauth_subject(crate::mcp::context::oauth_upstream_subject_for_request(
+                auth,
+                self.request_subject(context),
+            ));
+        // A Team route reaches an OAuth upstream only while the Team's
+        // credential binding is current. Check that whatever name was called,
+        // so the work done here does not depend on whether the tool exists.
+        let mut allowed = self.route_scope.allowed_upstreams().cloned();
+        if let Some(allowed) = &mut allowed
+            && oauth_subject.is_some()
+        {
+            for config in self.oauth_upstream_configs().await {
+                if allowed.contains(&config.name)
+                    && !self.route_team_credential_valid(&config.name).await
+                {
+                    allowed.remove(&config.name);
+                }
+            }
+        }
+        manager
+            .published_upstream_tool_candidates_scoped(
+                tool,
+                allowed.as_ref(),
+                oauth_subject.as_deref(),
+            )
+            .await
+            .iter()
+            .any(|(_, candidate)| {
+                crate::mcp::context::upstream_tool_allowed_for_scope(auth, &candidate.tool)
+            })
     }
 
     fn code_mode_widget_callbacks_enabled(&self) -> bool {

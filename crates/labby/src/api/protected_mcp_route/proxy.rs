@@ -133,6 +133,13 @@ pub(super) async fn proxy_protected_mcp_route(
             builder = builder.header(&header_name, value);
         }
     }
+    // SEP-2243 routing headers. The backend checks them against the body it
+    // receives, so they pass through as sent.
+    for (header_name, value) in &headers {
+        if header_name == "mcp-name" || header_name.as_str().starts_with("mcp-param-") {
+            builder = builder.header(header_name, value);
+        }
+    }
     if let Some(method) = body_method {
         builder = builder.header(HeaderName::from_static("mcp-method"), method);
     }

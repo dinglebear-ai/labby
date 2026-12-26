@@ -65,18 +65,19 @@ export function PhoenixAskedBy({ asker }: { asker?: PhoenixAsker }) {
   </span>
 }
 
-/** A tool call that waits for the operator, with everything it was given. All of it is the agent's text, so none of it is read as markup. */
+/** A tool call that waits for the operator, or its result, with everything it was given and gave back. All of it is the agent's text, so none of it is read as markup. */
 export function PhoenixApprovalCard({ approval, onAnswer }: { approval: PhoenixPendingApproval; onAnswer: (option: PhoenixApprovalOption) => void }) {
-  const { asker, title, detail, input, edits, options } = approval
-  const { shown, hidden, characters, rows } = useMemo(() => read([input, edits]), [input, edits])
+  const { asker, title, detail, result, input, edits, options } = approval
+  const { shown, hidden, characters, rows } = useMemo(() => read([result, input, edits]), [result, input, edits])
   const marked = hidden || [title, detail ?? '', asker?.name ?? '', ...options.map((option) => option.label)].some((text) => visible(text) !== text)
   return <section aria-label="Approval request" data-phoenix-approval="pending" className="phoenix-approval">
     <span className="phoenix-eyebrow">APPROVAL NEEDED</span>
     <PhoenixAskedBy asker={asker}/>
     <span className="phoenix-approval-action whitespace-pre-wrap">{visible(title)}</span>
     {detail && detail !== title ? <span className="phoenix-meta whitespace-pre-wrap wrap-anywhere">{visible(detail)}</span> : null}
+    {result !== undefined && <span className="phoenix-meta">The tool already ran. Approve to give the agent this result, or deny to keep it back.</span>}
     {shown.length > 0
-      ? <div role="group" aria-label="Input of this call" tabIndex={0} className="aurora-scrollbar flex max-h-72 flex-col gap-2 overflow-y-auto rounded-lg border border-aurora-border-default bg-aurora-control-surface p-2.5 focus-visible:outline-2 focus-visible:outline-aurora-accent-primary">
+      ? <div role="group" aria-label={result === undefined ? 'Input of this call' : 'Result and input of this call'} tabIndex={0} className="aurora-scrollbar flex max-h-72 flex-col gap-2 overflow-y-auto rounded-lg border border-aurora-border-default bg-aurora-control-surface p-2.5 focus-visible:outline-2 focus-visible:outline-aurora-accent-primary">
         {shown.map(({ label, value }, index) => <div key={index} className="shrink-0">
           <div className="phoenix-meta whitespace-pre-wrap wrap-anywhere">{label}</div>
           <pre dir="ltr" className="m-0 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-aurora-text-primary">{value}</pre>

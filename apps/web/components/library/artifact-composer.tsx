@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import {
   Clipboard, Download, Save, CirclePlus,
   MoreHorizontal, RotateCcw, Settings2, CircleHelp, X, Code2, Eye,
@@ -88,6 +89,12 @@ function HighlightedArtifactSource({ content }: { content: string }) {
   })}</>
 }
 const CREATE_DRAFT_SAVE_DELAY_MS = 120
+const CREATE_DRAFT_MAX_BYTES = 1_000_000
+
+function draftTooLarge(raw: string) {
+  return new TextEncoder().encode(raw).length > CREATE_DRAFT_MAX_BYTES
+}
+
 const USE_MOCK_DATA = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
 
 export function createDraftStorageKey(contextIdentity: string) {
@@ -121,7 +128,7 @@ export function createArtifactDownload(kind: ArtifactKind, name: string, source:
 }
 
 function parseStoredDraft(raw: string): StoredCreateDraft | null {
-  if (new TextEncoder().encode(raw).length > 1_000_000) return null
+  if (draftTooLarge(raw)) return null
   try {
     const value = JSON.parse(raw) as Partial<StoredCreateDraft>
     const metadata = value.metadata
@@ -249,6 +256,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
         setDraftStatus('credential')
         return
       }
+      if (draftTooLarge(serialized)) { setDraftStatus('error'); return }
       try {
         window.localStorage.setItem(draftStorageKey, serialized)
         setDraftStatus('saved')
@@ -518,13 +526,14 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-11 select-none overflow-hidden border-r border-aurora-border-subtle bg-aurora-page-bg text-right font-mono text-[12.5px] leading-[1.7] tabular-nums text-aurora-text-muted"><div ref={gutterRef} className="whitespace-pre py-3.5 pr-2.5 opacity-70">{Array.from({ length: content.split('\n').length }, (_, index) => index + 1).join('\n')}</div></div>
               <pre ref={highlightRef} aria-hidden="true" className="pointer-events-none absolute inset-0 ml-11 overflow-hidden whitespace-pre py-3.5 pl-3.5 pr-[18px] font-mono text-[12.5px] leading-[1.7] text-aurora-text-primary"><HighlightedArtifactSource content={content} /></pre>
               <textarea ref={contentRef} aria-label="Artifact content" wrap="off" spellCheck={false} placeholder="Write the instructions…" value={content} onScroll={event => { if (gutterRef.current) gutterRef.current.style.transform = `translateY(-${event.currentTarget.scrollTop}px)`; if (highlightRef.current) highlightRef.current.style.transform = `translate(${-event.currentTarget.scrollLeft}px, ${-event.currentTarget.scrollTop}px)` }} onKeyDown={event => {
-                if (event.key !== 'Tab' || isComposing(event)) return
+                if (event.key !== 'Tab' || event.shiftKey || isComposing(event)) return
                 event.preventDefault()
-                const start = event.currentTarget.selectionStart
-                const end = event.currentTarget.selectionEnd
-                markDraftDirty()
-                setContent(`${content.slice(0, start)}  ${content.slice(end)}`)
-                requestAnimationFrame(() => { contentRef.current?.focus(); contentRef.current?.setSelectionRange(start + 2, start + 2) })
+                const editor = event.currentTarget
+                const start = editor.selectionStart
+                const end = editor.selectionEnd
+                // Render now: a caret set in a later frame would move under the next key, or pull focus back.
+                flushSync(() => { markDraftDirty(); setContent(`${content.slice(0, start)}  ${content.slice(end)}`) })
+                editor.setSelectionRange(start + 2, start + 2)
               }} onChange={(event)=>{ markDraftDirty(); setContent(event.target.value) }} className="aurora-scrollbar relative block min-h-[360px] w-full resize-y overflow-x-auto whitespace-pre bg-transparent pb-[18px] pl-3.5 pr-[18px] pt-3.5 font-mono text-[12.5px] leading-[1.7] text-transparent caret-aurora-text-primary outline-none [tab-size:2] selection:bg-aurora-accent-primary/30"/>
             </div>
             </div>

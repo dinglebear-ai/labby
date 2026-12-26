@@ -275,7 +275,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list but can no longer go on. The history in a Codex home goes with it; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
+        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list. Those that are running go on with the login until their agent stops; after that none can go on. The history in a Codex home goes with it, and what a running agent writes there later is deleted when the last one stops; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],
@@ -1250,7 +1250,8 @@ pub async fn installation_host(
             ..defaults
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
-        let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let runtime = AcpProviderRuntime::new(config, events.clone());
+        let runtime = Arc::new(runtime.with_accounts(Accounts::clone(&accounts)));
         let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
             preferences.limits(),
@@ -1529,6 +1530,7 @@ fn tool_error(error: AgentHostError) -> ToolError {
 
 /// The pasted token, or the value of its 1Password reference.
 async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
+    let token = token.trim();
     if !crate::config::onepassword::is_reference(token) {
         return Ok(SecretValue::new(token));
     }
@@ -1784,6 +1786,40 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.kind(), "not_found");
+    }
+
+    #[tokio::test]
+    async fn a_token_that_only_resembles_a_reference_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(&dir);
+        let add = |token: &str| {
+            let params = json!({ "provider": "claude", "label": "x", "token": token });
+            dispatch(&context, "agent_host.accounts.add", params)
+        };
+        // Read as a reference with the space around it gone, so its shape is
+        // refused before `op` runs.
+        for reference in [" op://Pool/item", "op://Pool/item\r\n"] {
+            let error = add(reference).await.unwrap_err();
+            let ToolError::InvalidParam { message, param } = &error else {
+                panic!("{reference:?}: {error:?}");
+            };
+            assert_eq!(param, "token");
+            assert!(message.starts_with("not a 1Password secret reference"));
+        }
+        for typo in [
+            "OP://Pool/item/field",
+            "op:/Pool",
+            "\"op://Pool/item/field\"",
+        ] {
+            let error = add(typo).await.unwrap_err();
+            assert_eq!(error.kind(), "invalid_param", "{typo}");
+            assert!(!format!("{error:?}").contains("Pool"), "{error:?}");
+        }
+        let listed = dispatch(&context, "agent_host.accounts.list", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed, json!([]));
+        add(&format!(" {NOT_A_REAL_TOKEN}\n")).await.unwrap();
     }
 
     #[tokio::test]

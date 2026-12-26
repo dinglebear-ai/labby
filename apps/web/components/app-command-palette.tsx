@@ -79,6 +79,7 @@ import {
 } from '@/lib/api/service-action-client'
 import { buildFleetModel, devicePlatform } from '@/lib/fleet/fleet-model'
 import type { ConnectedClient, CreateGatewayInput, Gateway } from '@/lib/types/gateway'
+import { isComposing, keepOpenWhileComposing } from '@/lib/composing'
 import { isCommandK, OPEN_COMMAND_PALETTE_EVENT, OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
@@ -378,6 +379,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     function onKeyDown(event: KeyboardEvent) {
       if (!isCommandK(event)) return
       event.preventDefault()
+      if (event.repeat) return // A held key is still the first press.
       if (open) {
         dismissPalette()
       } else {
@@ -760,7 +762,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
 
   // ⌘↵ / Ctrl+↵ inspects the highlighted server on the map instead of running the row.
   function handleCommandKeyDown(event: React.KeyboardEvent) {
-    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
+    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || isComposing(event)) return
     const row = visibleRows.find((candidate) => candidate.id === activeItemId)
     if (!row?.gateway) return
     event.preventDefault()
@@ -803,6 +805,8 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
         <DialogPrimitive.Content
           data-slot="dialog-content"
           data-palette="1"
+          // A held Escape may already have closed the confirmation above.
+          onEscapeKeyDown={keepOpenWhileComposing((event) => { if (event.repeat) event.preventDefault() })}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             const opener = openerRef.current

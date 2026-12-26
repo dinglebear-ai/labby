@@ -1,7 +1,7 @@
 ---
 title: "Snippets Service"
 created: "2026-08-18"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # Snippets Service
@@ -52,6 +52,10 @@ long only after 5 minutes. While one of them cannot be read or checked,
 the file.
 These actions (`snippets.exec`, `snippets.create`, `snippets.validate`, and
 `snippets.test`) do not need `lab:admin`. A read-only caller cannot create a snippet.
+The same rules apply on every remote route: `/v1/snippets`,
+`/v1/palette/execute`, the MCP `snippets` router and Code Mode. The CLI on the
+server's own store and stdio MCP act as the local owner; a CLI that targets a
+remote Labby gets the authority of the credential it sends.
 
 A snippet grants nothing the caller does not already have. Every `callTool()`
 call in a snippet runs with the caller's own identity, capabilities, and route
@@ -91,8 +95,16 @@ The binary includes the shipped snippets and their JSON fixtures. User snippets 
 
 ## Selected-Daemon CLI Execution
 
-`labby snippet run` keeps selecting source from the CLI's local snippet store
-when a daemon is selected. It sends that source to native `snippets.exec` with
+A configured Labby server (`--server`, `--context`, a selected context, or
+`LABBY_SERVER_URL`) owns the snippet store. Every `labby snippet` command then
+works on that server: `list`, `get`, `add`, `validate`, `remove`, `run`, `test`
+and `fixture`. The commands neither read nor change this machine's snippets, and
+the confirmation question, the dry-run preview and the result name the server
+(`server` in JSON output).
+
+With no configured server the commands use the local store. If a Labby daemon
+runs on this machine, `labby snippet run` (and `test --live`) then executes there
+but keeps selecting source from the CLI's local snippet store. It sends that source to native `snippets.exec` with
 an optional `body`, rather than using generic `codemode`. `source_format` is
 `markdown` by default or `javascript` for legacy bare `.js` files; frontmatter
 declarations remain authoritative in either format. The daemon validates

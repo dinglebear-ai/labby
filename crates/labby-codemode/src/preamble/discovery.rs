@@ -39,9 +39,24 @@ pub(crate) fn generate_discovery_js_from_json(
     Ok(format!(
         concat!(include_str!("search.js.fmt"), "{}"),
         concat!(include_str!("describe.js"), include_str!("helpers.js")),
-        json = json,
+        json = catalog_literal(json)?,
         withheld_json = withheld_json,
         advice_json = advice_json,
         blend_weight = blend_weight,
     ))
+}
+
+/// The compact catalog JSON as a JavaScript expression.
+///
+/// An object literal treats a `__proto__` key as its prototype, so a catalog
+/// that holds one (a snippet input default may) goes through `JSON.parse`,
+/// which keeps it as ordinary data. Every other catalog stays a literal: the
+/// extra quoting would count against the preamble budget.
+fn catalog_literal(json: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+    if !json.contains("\"__proto__\":") {
+        return Ok(json.into());
+    }
+    let quoted = serde_json::to_string(json)
+        .map_err(|err| format!("failed to quote Code Mode discovery catalog: {err}"))?;
+    Ok(format!("JSON.parse({quoted})").into())
 }

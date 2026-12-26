@@ -7,7 +7,7 @@ use crate::gateway::types::{
 use crate::gateway::view_models::{
     ServerConfigSummaryView, ServerView, SurfaceStateView, SurfaceStatesView,
 };
-use crate::upstream::pool::{UpstreamCachedSummary, UpstreamPool};
+use crate::upstream::pool::{UpstreamCachedSummary, UpstreamPool, classify_upstream_error};
 use crate::upstream::types::{UpstreamCapability, UpstreamHealth};
 use labby_runtime::gateway_config::{CodeModeConfig, UpstreamConfig, normalize_code_mode_hint};
 use labby_runtime::redact::{
@@ -393,31 +393,7 @@ pub(super) fn upstream_warning_code(message: &str) -> &'static str {
     if dependency_hint_from_error(message).is_some() {
         return "dependency_missing";
     }
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("auth required")
-        || lower.contains("unauthorized")
-        || lower.contains("forbidden")
-        || lower.contains("invalid_token")
-        || lower.contains("oauth")
-    {
-        "auth_failed"
-    } else if lower.contains("bearer")
-        || lower.contains("token")
-        || lower.contains("api key")
-        || lower.contains("api_key")
-    {
-        "auth_required"
-    } else if lower.contains("timed out") || lower.contains("timeout") {
-        "timeout"
-    } else if lower.contains("response_too_large") {
-        "response_too_large"
-    } else if lower.contains("dns") || lower.contains("name or service not known") {
-        "dns_error"
-    } else if lower.contains("connection refused") {
-        "connection_refused"
-    } else {
-        "connection_error"
-    }
+    classify_upstream_error(message)
 }
 
 pub(super) fn dependency_hint_from_error(message: &str) -> Option<DependencyHintView> {
@@ -595,7 +571,9 @@ pub(super) async fn server_view_from_upstream(
     // actively exposing capabilities or healthy. The health term keeps lazily
     // discovered upstreams — whose catalog stays empty until their first use —
     // from rendering as "Disconnected" at rest, while upstreams with stale
-    // exposed counts plus a current error still surface as down.
+    // exposed counts plus a current error still surface as down. An upstream
+    // that is ready but was never tried carries the `catalog_warming` warning,
+    // which clients render as not contacted yet rather than as connected.
     let exposing_capabilities = summary.exposed_tool_count > 0
         || summary.exposed_resource_count > 0
         || summary.exposed_prompt_count > 0
@@ -637,7 +615,7 @@ pub(super) async fn server_view_from_upstream(
     if catalog_warming {
         warnings.push(super::view_models::ServerWarningView {
             code: "catalog_warming".to_string(),
-            message: "upstream is healthy but its capability catalog has not been materialized yet; counts are provisional until discovery or refresh completes".to_string(),
+            message: "upstream has not been contacted yet, so its capability catalog is empty and its counts are provisional until first use or a refresh".to_string(),
         });
     }
     let (command, args) = redacted_stdio_command(upstream);
@@ -967,6 +945,25 @@ mod tests {
             upstream_warning_code("response_too_large: received more than 10485760 bytes"),
             "response_too_large"
         );
+    }
+
+    #[tokio::test]
+    async fn server_view_warns_of_a_missing_command_as_a_connection_error() {
+        for command in ["oauth-proxy", "token-server"] {
+            let pool = UpstreamPool::new();
+            let upstream = stdio_upstream(command, &[]);
+            pool.seed_lazy_upstreams(std::slice::from_ref(&upstream))
+                .await;
+            pool.record_failure(
+                &upstream.name,
+                format!("sandboxed stdio executable {command} was not found on PATH"),
+            )
+            .await;
+            let view = server_view_from_upstream(Some(&pool), &upstream).await;
+            assert!(!view.connected);
+            assert_eq!(view.warnings[0].code, "connection_error", "{command}");
+        }
+        assert_eq!(upstream_warning_code("401 Unauthorized"), "auth_failed");
     }
 
     #[tokio::test]

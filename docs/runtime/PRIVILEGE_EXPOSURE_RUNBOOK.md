@@ -138,8 +138,10 @@ If the owner identity itself was changed or lost, follow
 
 ## Config rollback
 
-`labby host service rollback` restores the binary and service unit state only. It does not restore `config.toml` or `.env`. Labby has no
-config-restore command today. To roll back configuration by hand:
+`labby host service rollback` restores the binary and service unit state only.
+It does not touch `config.toml`, `.env`, the `.env` backups or the drop-ins in
+`/etc/systemd/system/labby.service.d`, so a rotated credential stays rotated.
+Labby has no config-restore command today. To roll back configuration by hand:
 
 1. Stop the service.
 2. Copy the chosen `config.toml.bak.*` (and `.env` backup) over the live file.

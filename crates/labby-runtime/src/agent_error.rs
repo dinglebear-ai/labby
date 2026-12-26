@@ -431,6 +431,9 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         "feature_not_compiled" => AgentErrorOrigin::Policy,
         "rate_limited"
         | "queue_saturated"
+        // A capacity permit was not free, so the call was turned away before it
+        // committed anything.
+        | "busy"
         | "quota_exceeded"
         | "budget_exceeded"
         | "call_budget_exceeded"
@@ -450,7 +453,8 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         // the `Runtime` catch-all it would otherwise land in.
         | "route_not_found" => AgentErrorOrigin::Discovery,
         "invalid_cursor" => AgentErrorOrigin::Discovery,
-        "tool_error" => AgentErrorOrigin::ToolExecution,
+        // `tool_failed`: a browser page tool ran and reported a failure.
+        "tool_error" | "tool_failed" => AgentErrorOrigin::ToolExecution,
         // `timeout` means no completed result arrived from the dependency or
         // sandbox; treat it as transport-family so side-effect guidance stays
         // conservative (`possible`) instead of the runtime catch-all.
@@ -485,7 +489,8 @@ pub fn side_effects_for_kind(kind: &str) -> AgentSideEffectRisk {
     // Budget origin alone does not establish pre-execution rejection.
     // `authority_changed` is a policy outcome observed mid-execution: the run
     // may already have reached its provider before the fence closed.
-    if kind == "upstream_connect_error" {
+    // `daemon_unavailable` means that no daemon was found to send the action to.
+    if matches!(kind, "upstream_connect_error" | "daemon_unavailable") {
         return AgentSideEffectRisk::NoneExpected;
     }
     if matches!(
@@ -540,6 +545,20 @@ pub fn recovery_for_kind(
             guidance: "Inspect the preserved upstream error and current operation status. Check whether partial effects committed before revising the command or parameters; resume only unfinished work. Consult existing operation records and reuse an idempotency key only for the same operation and arguments when supported.".to_string(),
             retry_after_ms: None,
         },
+        "tool_failed" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::InspectAndEscalate,
+            same_arguments: AgentSameArgumentsRetry::Discouraged,
+            guidance: "The page tool may have already acted before it failed. Check the page or the site's own records for partial effects before calling it again, and repeat only unfinished work.".to_string(),
+            retry_after_ms: None,
+        },
+        // These report the browser side's view of a page that can change during
+        // a call, so they do not prove that the page tool never ran.
+        "stale_document" | "stale_catalog" | "tool_not_found" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::Rediscover,
+            same_arguments: AgentSameArgumentsRetry::Never,
+            guidance: "List the browser sessions, read the current one with `browser.session.get`, and have its catalog reviewed and enabled before calling a tool with the new document and catalog values. The earlier call may have already acted on the page; check that before repeating a change.".to_string(),
+            retry_after_ms: None,
+        },
         "invalid_cursor" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::Rediscover,
             same_arguments: AgentSameArgumentsRetry::Never,
@@ -573,7 +592,7 @@ pub fn recovery_for_kind(
             guidance: "List or search the available actions, tools, prompts, or resources, then retry with a valid identifier.".to_string(),
             retry_after_ms: None,
         },
-        "rate_limited" | "queue_saturated" => AgentRecoveryAdvice {
+        "rate_limited" | "queue_saturated" | "busy" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::RetryLater,
             same_arguments: AgentSameArgumentsRetry::Conditional,
             guidance: "Wait for the supplied retry interval when present, reduce concurrency, and retry after the limit clears.".to_string(),
@@ -645,7 +664,7 @@ pub fn recovery_for_kind(
             action: AgentRecoveryAction::StartDependency,
             same_arguments: AgentSameArgumentsRetry::Never,
             guidance: format!(
-                "Labby's durable access store is not set up, so no authorization decision can be made and nothing ran. Do not run setup yourself. {ACCESS_SETUP_OPERATOR_GUIDANCE} {} Retry only after setup succeeds; do not retry unchanged before then.",
+                "Labby's durable access store is not set up, so no authorization decision can be made and nothing ran. Do not run setup yourself. If the message names a schema migration, ask the operator for that migration only; owner setup does not apply. Otherwise: {ACCESS_SETUP_OPERATOR_GUIDANCE} {} Retry only after setup succeeds; do not retry unchanged before then.",
                 pending_access_bootstrap_operator_guidance("")
             ),
             retry_after_ms: None,
@@ -735,6 +754,12 @@ pub fn recovery_for_kind(
             guidance: "The caller lacks permission for this operation. Use an authorized route or ask the user or operator to grant access.".to_string(),
             retry_after_ms: None,
         },
+        "daemon_unavailable" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::StartDependency,
+            same_arguments: AgentSameArgumentsRetry::Conditional,
+            guidance: "Nothing was sent. If Labby is not running, start it with `labby serve`. If it is running here, check that LABBY_MCP_HTTP_TOKEN holds its token. If it runs elsewhere, name it with `--server URL`. Then run this again.".to_string(),
+            retry_after_ms: None,
+        },
         "bridge_transport_error" => AgentRecoveryAdvice {
             action: AgentRecoveryAction::StartDependency,
             same_arguments: AgentSameArgumentsRetry::Conditional,
@@ -785,6 +810,15 @@ pub fn recovery_for_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_is_a_retryable_admission_limit() {
+        let busy = metadata_for_kind("busy", Some(250));
+        assert_eq!(busy, metadata_for_kind("queue_saturated", Some(250)));
+        assert_eq!(busy.origin, AgentErrorOrigin::Budget);
+        assert_eq!(busy.side_effects, AgentSideEffectRisk::NoneExpected);
+        assert_eq!(busy.recovery.action, AgentRecoveryAction::RetryLater);
+    }
 
     #[test]
     fn agent_execution_kinds_are_classified() {
@@ -944,6 +978,50 @@ mod tests {
     }
 
     #[test]
+    fn page_tool_failures_never_promise_that_nothing_ran() {
+        let failed = metadata_for_kind("tool_failed", None);
+        assert_eq!(failed.origin, AgentErrorOrigin::ToolExecution);
+        assert_eq!(failed.side_effects, AgentSideEffectRisk::Possible);
+        assert!(failed.recovery.guidance.contains("Check the page"));
+        for kind in [
+            "tool_failed",
+            "stale_document",
+            "stale_catalog",
+            "tool_not_found",
+            "webmcp_unavailable",
+            "browser_call_capacity_exhausted",
+            "renderer_crashed",
+            "worker_crashed",
+            "tool_timeout",
+            "cancelled",
+        ] {
+            let value = metadata_for_kind(kind, None);
+            assert_ne!(
+                value.side_effects,
+                AgentSideEffectRisk::NoneExpected,
+                "{kind}"
+            );
+            assert!(
+                matches!(
+                    value.recovery.same_arguments,
+                    AgentSameArgumentsRetry::Discouraged | AgentSameArgumentsRetry::Never
+                ),
+                "{kind}"
+            );
+            assert!(
+                value.recovery.guidance.contains("effects")
+                    || value.recovery.guidance.contains("already acted"),
+                "{kind}"
+            );
+        }
+        for kind in ["stale_document", "stale_catalog", "tool_not_found"] {
+            let recovery = recovery_for_kind(kind, None, false);
+            assert_eq!(recovery.action, AgentRecoveryAction::Rediscover, "{kind}");
+            assert!(recovery.guidance.contains("browser.session.get"), "{kind}");
+        }
+    }
+
+    #[test]
     fn post_execution_limits_preserve_partial_effect_risk() {
         for kind in [
             "result_too_large",
@@ -1065,6 +1143,21 @@ mod tests {
             "labby auth bootstrap cleanup",
         ] {
             assert!(value.recovery.guidance.contains(phrase), "{phrase}");
+        }
+    }
+
+    #[test]
+    fn a_missing_daemon_got_no_request_and_has_to_be_started() {
+        let value = metadata_for_kind("daemon_unavailable", None);
+        assert_eq!(value.side_effects, AgentSideEffectRisk::NoneExpected);
+        assert_eq!(value.recovery.action, AgentRecoveryAction::StartDependency);
+        assert_eq!(
+            value.recovery.same_arguments,
+            AgentSameArgumentsRetry::Conditional
+        );
+        // A daemon that refuses the token is not found either.
+        for expected in ["`labby serve`", "LABBY_MCP_HTTP_TOKEN", "`--server URL`"] {
+            assert!(value.recovery.guidance.contains(expected), "{expected}");
         }
     }
 

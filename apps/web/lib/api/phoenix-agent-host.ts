@@ -287,7 +287,7 @@ export class PhoenixAgentHost {
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
       if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(`${envelope.channel} ${action.requestId}`, envelope.rejectionReason)
-      if (action.type === 'chat/toolCallConfirmed' && action.toolCallId) this.rejected.set(`${envelope.channel} ${action.toolCallId}`, envelope.rejectionReason)
+      if ((action.type === 'chat/toolCallConfirmed' || action.type === 'chat/toolCallResultConfirmed') && action.toolCallId) this.rejected.set(`${envelope.channel} ${action.toolCallId}`, envelope.rejectionReason)
       if (action.type === 'session/configChanged') this.settingErrors.set(envelope.channel, envelope.rejectionReason)
       this.changed()
       return
@@ -357,6 +357,11 @@ export class PhoenixAgentHost {
   /** The agent a watched session runs. */
   agentOf(sessionId: string): string | undefined {
     return this.mirror.getSession(sessionId)?.provider
+  }
+
+  /** The name the host has for a watched session, empty when it has none. */
+  titleOf(sessionId: string): string | undefined {
+    return this.mirror.getSession(sessionId)?.title
   }
 
   /** What a watched session can change now. The same object until it differs. */
@@ -736,14 +741,17 @@ export class PhoenixAgentHost {
     })
   }
 
-  /** Answers a tool call's approval with what the operator picked of its options. Rejects with the reason when the agent host refuses the answer. */
+  /** Answers a tool call's approval, or its result's, with what the operator picked of its options. Rejects with the reason when the agent host refuses the answer. */
   async confirm(sessionId: string, approval: PhoenixPendingApproval, option: PhoenixApprovalOption): Promise<void> {
     const { asker, toolCallId } = approval
     const base = { type: 'chat/toolCallConfirmed', turnId: approval.turnId, toolCallId, ...(option.id === undefined ? {} : { selectedOptionId: option.id }) }
-    const action = option.kind === 'deny'
+    const result = approval.result !== undefined
+    const action = result
+      ? { type: 'chat/toolCallResultConfirmed', turnId: approval.turnId, toolCallId, approved: option.kind === 'approve' }
+      : option.kind === 'deny'
       ? { ...base, approved: false, reason: 'denied' }
       : { ...base, approved: true, confirmed: 'user-action' }
-    await this.answer(sessionId, asker, toolCallId, action, ({ approvals }) => approvals?.some((each) => each.toolCallId === toolCallId && each.asker?.chat === asker?.chat) === true)
+    await this.answer(sessionId, asker, toolCallId, action, ({ approvals }) => approvals?.some((each) => each.toolCallId === toolCallId && (each.result !== undefined) === result && each.asker?.chat === asker?.chat) === true)
   }
 
   /** Answers a question, says that a link was opened, or declines either. Rejects with the reason when the agent host refuses the answer. */
@@ -776,7 +784,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
 let testHost: PhoenixHost | undefined

@@ -1,12 +1,12 @@
 ---
 title: "CI/CD"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # CI/CD
 
-Last updated: 2026-11-13
+Last updated: 2026-12-25
 
 This document is the authoritative contract for CI, release, and artifact delivery in Labby. All pipeline implementations must conform to this spec.
 
@@ -50,7 +50,8 @@ fails T0. This is model-only evidence, not backend proof or product conformance.
 The unconditional reusable `verification-t1.yml` call runs bounded Stateright
 search outside `ci-gate` while runtime stability is established. It audits the
 same isolated lockfile, gives compilation 12 minutes separately, and caps model
-execution at 290 seconds plus five seconds of kill grace inside a 25-minute job.
+execution and then the bounded Loom lifecycle schedules at 290 seconds plus five
+seconds of kill grace each, inside a 30-minute job.
 An incomplete/error/falsified result fails that advisory job; it is never
 converted to a successful bounded result. T0 and T1 retain evidence-separated
 JSON, text, Markdown and HTML reports and publish a job summary without changing
@@ -118,6 +119,22 @@ Git stores it. A moved file counts under both its old and its new path, so movin
 a file out of a routed tree runs that tree's jobs just as deleting it does. Names
 with non-ASCII or special characters route like any other name.
 
+The npm launcher package ships copies of the root `README.md` and `LICENSE*`
+files. Edits to either enable `npm`, as `packages/labby-mcp/` and `server.json`
+do, so a stale copy fails the change that caused it. Refresh the copies with
+`node packages/labby-mcp/scripts/sync-readme.js`.
+
+Rust sources also include some files from outside `crates/`, or read them in a
+test: the root `README.md`, a few guides and contracts under `docs/`, installer
+scripts, and the web console's action clients and page directories. An edit to one
+of them can fail a Rust test, so `RUST_TEST_INPUTS` in `changed_paths.py` lists them
+and enables `rust_test`. Other prose keeps its light routing. When you add an
+`include_str!` or `include_bytes!` of a file outside `crates/`, add the file there;
+`crates/labby/tests/ci_changed_paths.rs` compares the list with the macros and names
+any file that is missing. Two groups need only `docs_check`: files under
+`docs/generated/`, which that job compares with the Rust sources, and the workflows
+and CI scripts that `ci_changed_paths.rs` itself reads, because the job runs it.
+
 The independent `tools/verification/` Cargo workspace has its own build, lint, test,
 and dependency-audit job. Changes under that tree enable `verification` without
 enabling the product Rust matrix. Its inherited `rust-toolchain.toml`,
@@ -141,7 +158,9 @@ caller makes the runner boundary visible and testable in this repository.
 The caller checkout lives in `caller/`, not `target/` or `vendor/`: the pinned
 checker excludes Cargo manifests beneath those build/dependency directory names.
 
-The repository-contract job runs `scripts/ci/check_repository_contract.py`
+The repository-contract job first runs `scripts/ci/test_environment_gated_tests.py`:
+a Rust test that waits for a `LABBY_*` variable nobody sets has to be `#[ignore]`d
+(see [Testing](../dev/TESTING.md#tests-that-need-an-operators-setup)). It then runs `scripts/ci/check_repository_contract.py`
 against that immutable fleet implementation. The adapter verifies the checker
 SHA-256 before loading it, executes the complete fleet check driver, and retains
 every finding except the two exact legacy symlink-direction diagnostics. It
@@ -157,6 +176,14 @@ the ADR-0001 LLVM miscompilation floor. Other toolchain findings, such as
 missing components, still fail. The job runs the adapter regression suite
 before validation, and the `Repository Contract` aggregate still requires the
 contract job to succeed.
+
+The same job runs `scripts/ci/check_installer_pin.py` on the installer commit
+that the README install command pins. The pinned commit must be in main's
+history, its installer must choose the newest stable release over a newer
+prerelease, and it may be at most one revision behind: a change to
+`scripts/install.sh` moves the pin to the main commit that last changed it.
+A commit cannot pin itself, so after such a change merges, main reports a
+warning until a follow-up moves the pin to the new revision.
 
 Pinning the classifier to the base commit leaves a window: `ci.yml` always comes
 from the merge ref, so a pull request that adds a routing key gates on a key the
@@ -237,11 +264,14 @@ Protected historical work products are enforced separately by
 `.github/workflows/protected-docs.yml`. It runs on `pull_request_target`, checks
 out only the trusted base revision, and queries the pull request file list
 through the read-only GitHub token. Any change below `docs/sessions/` or
-`docs/superpowers/` fails `Protected docs guard` unless a maintainer explicitly
-applies the `protected-docs-approved` label. Label and unlabel events rerun the
-guard. The guard is a separate required branch-protection context because it
-must remain anchored to the base workflow rather than the pull request's
-branch-controlled `ci.yml`.
+`docs/superpowers/`, including moving a file into, within, or out of them, fails
+`Protected docs guard` unless a maintainer explicitly applies the
+`protected-docs-approved` label. The guard also fails when it cannot read the
+complete file list: an unusable GitHub answer, a file entry without a valid
+path, or a pull request at GitHub's 3,000-file listing limit. Label and unlabel
+events rerun the guard. The guard is a separate required branch-protection
+context because it must remain anchored to the base workflow rather than the
+pull request's branch-controlled `ci.yml`.
 
 If you add another normal CI job that must block merges, wire it into `ci-gate`
 rather than adding another required context. Separate required contexts are
@@ -280,8 +310,15 @@ smoke, or `CodeQL` fails on main, it opens one issue per workflow (marked
 `<!-- merge-path-failure:<workflow id> -->`), comments on it for each further
 failure, and closes it when a later main-branch run passes. It runs from the
 default branch with `actions: read` and `issues: write`, and never checks out
-code. To run the
-extended set for a pull request before merge, dispatch `CI` on its branch:
+code.
+
+Every workflow that keeps such an alert issue (this one, the release publish
+reminder, its release incident, and `MCP upstream drift`) reuses, comments on,
+or closes only an open issue that `github-actions[bot]` opened. An issue anyone
+else opened with the same title or marker is left alone, and the workflow opens
+its own.
+
+To run the extended set for a pull request before merge, dispatch `CI` on its branch:
 
 ```bash
 gh workflow run ci.yml --ref <branch>
@@ -300,31 +337,32 @@ jobs when their changed-path category is enabled:
 
 | Check | Category | Command |
 |-------|----------|---------|
-| Unraid plugin checksums | `unraid` | `scripts/ci/unraid-plugin-checksums.sh` — fails if `unraid/labby.plg`'s companion-file `<MD5>` entities drift from `unraid/source/`. The `--tag`/`--tarball` form (checking `labbyVersion` and the release-tarball `<MD5>`) is a manual tool run when deliberately re-pointing `labbyVersion` at a new release — not a CI gate, since a freshly-built tarball's MD5 isn't reproducible run-to-run |
+| Unraid plugin checksums | `unraid` | The plugin sources left this repository, so the job finds no `unraid/labby.plg`, says so, and passes without checking anything. When that file is present, it runs `scripts/ci/unraid-plugin-checksums.sh`, which fails if `unraid/labby.plg`'s companion-file `<MD5>` entities drift from `unraid/source/`. The `--tag`/`--tarball` form (checking `labbyVersion` and the release-tarball `<MD5>`) is a manual tool run when deliberately re-pointing `labbyVersion` at a new release — not a CI gate, since a freshly-built tarball's MD5 isn't reproducible run-to-run |
 | Protected docs guard | separate required `pull_request_target` workflow | blocks `docs/sessions/**` and `docs/superpowers/**` changes unless a maintainer applies `protected-docs-approved` |
 | Workflow lint | `workflow` | `actionlint` over `.github/workflows/` |
 | Frontend build | `rust_compile`, `rust_test`, `docs_check`, `web`, or `release` | `./.github/actions/build-gateway-admin` (`pnpm install --frozen-lockfile && pnpm build` in `apps/web`); the aggregate requires this prerequisite on every routed path |
 | Gateway Admin browser tests | `web` | frozen install, pinned Playwright Chromium provisioning, and `pnpm test:browser`; explicitly aggregated by `ci-gate` |
 | Browser extension | `browser_extension` | frozen npm install, Node tests, and TypeScript type-check for extension and shared Browser Bridge protocol changes; explicitly aggregated by `ci-gate` |
-| Compile | `rust_compile` | `cargo check --workspace --all-features` |
+| npm launcher | `npm` | `npm test`, `npm run check`, and `npm pack --dry-run` for `packages/labby-mcp`; the check compares the packaged README and license files with the root copies; aggregated by `ci-gate` |
+| Generated client plugins | `native_plugins` | runs `scripts/generate-native-plugins.py` and fails when the output differs from the checked-in plugin files |
+| Verification workspace | `verification` or `workflow` | `just verify-lint`, `just verify-check`, `just verify-test`, and pinned `cargo deny` for `tools/verification/` |
 | MSRV | `rust_features`, or `extended` with `rust_compile` | `cargo +1.99.1 check --workspace --all-features --all-targets --locked`; the pin is the MSRV, so on ordinary pull requests Clippy's all-target passes compile the same code with the same compiler |
 | Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; skills retains focused runtime tests |
 | Gateway-only compile | `rust_compile` | required by `ci-gate`; `cargo check -p labby --no-default-features --features gateway,proxy-testkit --all-targets --locked` after a product-only warm-up |
 | Gateway-only runtime suite | `extended` with `rust_compile` | required by `ci-gate` when routed; four unit partitions and five integration-target shards cover the `gateway,proxy-testkit` suite in parallel; shared embedded harness tests run once in their dedicated target |
 | Extracted crate slices | `rust_features`, or `extended` with `rust_compile` | crate-specific `cargo check` commands for extracted runtime crates |
-| Generated docs freshness | `docs_check` (documentation paths, `rust_api`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
+| Generated docs freshness | `docs_check` (documentation paths, `rust_api`, `.github/workflows/`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
 | Rustdoc | `rust_api` | strict `just rustdoc` build; doctests run in the `doctests` job |
 | Format | `rust_compile` | `cargo fmt --all -- --check` |
-| Lint | `rust_compile` | warm `labby` lib/bins first (which warms normal gateway dependencies), lint extracted workspace all-targets, then run `cargo clippy -p labby --all-features --all-targets --locked -- -D warnings` at unchanged Cargo concurrency |
+| Lint | `rust_compile` | warm `labby` lib/bins first (which warms normal gateway dependencies), lint extracted workspace all-targets, then run `cargo clippy -p labby --all-features --all-targets --locked -- -D warnings` at unchanged Cargo concurrency; this is also the all-feature workspace compile check |
 | Deny | `security` | `cargo deny check` on pushes, nightly, and dispatch; on pull requests `check bans licenses sources` plus `check advisories` compared against the base commit by `scripts/ci/cargo_deny_advisory_delta.py` |
 | JavaScript advisories | `javascript_advisories` | lockfile-aware `npm audit`/`pnpm audit` across every committed JavaScript dependency graph, with a checked, expiring exception policy; on pull requests a failing audit is rerun with `--baseline-root` against the base commit so only introduced advisories and audit errors block |
 | Live E2E | separate push-to-main, weekly, or manual workflow | hermetic browser/product shards and evidence uploads run beside required CI; pull requests do not run it, and a manual dispatch on a branch qualifies one before merge |
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
 | Test archive | `rust_test` | required by `ci-gate`; `test-build` adds 4 GB of best-effort swap headroom, warms every dependency and binary with the archive's exact selection (`cargo test --workspace --all-features --no-run --bins`, so feature resolution matches and nothing is rebuilt), builds the lib-test harnesses one at a time (`--lib -j 1`; the Labby harness alone peaks near 10 GB), then runs `cargo nextest archive --workspace --all-features`, which only builds the integration binaries, and uploads the archive. Each of those steps has its own timeout, so a memory stall fails with logs instead of hitting the job limit; it restores `apps/web/out` from the Actions cache that `frontend-assets` saves (building it in-job on a miss) instead of waiting for that job |
-| Tests (Linux) | `rust_test` | required by `ci-gate`; ten shards download the archive and run `scripts/ci/run-test-shard.sh <shard> archive` without compiling: four hash partitions of every lib/bin harness, five hash partitions of `crates/labby/tests`, and the extracted crates' integration tests. The archive is extracted into the checkout so compile-time `CARGO_BIN_EXE_*` paths stay valid |
+| Tests (Linux) | `rust_test` | required by `ci-gate`, for fork pull requests too; ten shards download the archive and run `scripts/ci/run-test-shard.sh <shard> archive` without compiling: four hash partitions of every lib/bin harness, five hash partitions of `crates/labby/tests`, and the extracted crates' integration tests. The archive is extracted into the checkout so compile-time `CARGO_BIN_EXE_*` paths stay valid |
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
-| Tests (Linux fork PR fallback) | fork PRs with `rust_test` | credentialless all-feature workspace nextest; `changes` runs on every event, and `ci-gate` requires this job when a fork PR routes Rust tests |
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | shell installer contracts plus focused Rust self-update and gateway recovery tests on the native macOS runner; required by `ci-gate` |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | two lanes, `auth` (Labby auth core, MCP authorization, OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
 | MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
@@ -370,12 +408,12 @@ setup, parse failures, warnings, and errors all fail the stable `ci-gate`.
 
 Live E2E precompiles the all-feature CLI, the separate OpenAPI MCP executable,
 and every shard/coverage test target
-under a separate 20-minute build cap. Local non-prebuilt runs warm the same
+under a separate 35-minute build cap. Local non-prebuilt runs warm the same
 all-feature browser test targets before recording executable digests.
 Qualification uses those artifacts with
 an explicit 1,800-second harness deadline and unchanged 900-second shard caps.
 The qualification step allows 31 minutes, including cleanup and coverage
-report generation; the 60-minute job cap leaves setup and evidence-upload
+report generation; the 75-minute job cap leaves setup and evidence-upload
 margin outside both bounded phases. The aggregate deadline is stricter than
 the local harness default and applies to every hosted tier. A failed or timed-out shard fails the run;
 this budget separation does not waive any declared shard or evidence check.
@@ -397,9 +435,12 @@ The advisory `MCP upstream drift` workflow watches both the MCP specification
 repository and the latest rmcp release. Its pinned inputs live in
 `tools/verification/conformance/upstream-baseline.json`; `scripts/ci/mcp_upstream_drift.py`
 translates upstream file/release changes into the Labby modules and validation
-commands that must be reviewed. It updates a stable issue rather than creating
-notification spam. Never advance the baseline merely to silence the issue:
-land the required code/tests and the baseline update together.
+commands that must be reviewed. For a renamed upstream file the report lists the
+old and the new path, and both count for that mapping. On the Skills extension's
+branch only the baseline's `watched_paths` count as drift, and a rename from or
+to one of them does. The workflow updates a stable issue rather than creating
+notification spam. Never advance the baseline merely to silence the issue: land
+the required code/tests and the baseline update together.
 
 ## CI Platform
 
@@ -438,7 +479,7 @@ every merge; every release also builds ARM64 natively.
 
 ## GitHub-hosted runners
 
-Repository-defined Linux jobs use GitHub-hosted `ubuntu-24.04`; native ARM64
+Product Linux jobs use GitHub-hosted `ubuntu-24.04`; native ARM64
 release builds use `ubuntu-24.04-arm`.
 Native macOS product jobs use GitHub-hosted Apple Silicon runners. Product CI,
 release jobs, and merge gates do not select self-hosted runners or custom labels.
@@ -475,7 +516,20 @@ repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. The fallback uses Swatinem/rust-cache: the
 heavy `test-build`, `clippy`, `doctests`, and `rustdoc` jobs pass their own
 `cache-key`, every other job shares `labby-credentialless-fallback`, and caches
-are saved only on `main`, so pull requests restore but never write. A future shared writer must use a separately
+are saved only on `main`, so pull requests restore but never write.
+
+Release builds use no such cache. `release.yml` jobs call the
+`setup-rust-kache` and `build-gateway-admin` actions with
+`enable-cache: "false"` and `setup-node` with `package-manager-cache: false`,
+so the published archives and the web UI inside them come from the tagged
+source and freshly downloaded, lockfile-checked dependencies. Linux release
+binaries therefore compile cold, as macOS already did; the added time has not
+been measured, and each build job keeps its 90-minute limit.
+`scripts/ci/test_release_hardening.py` fails when a job in a signing or
+publishing workflow turns a cache on or uses an action it does not list as
+cache-free.
+
+A future shared writer must use a separately
 protected environment whose deployment-branch policy permits only `main`, plus
 server-enforced least-privilege credentials; a client-side prefix is not an
 authorization boundary.
@@ -520,6 +574,8 @@ just test-integration
 ```
 
 Integration tests must be marked `#[ignore]` so `cargo nextest run` skips them without explicit opt-in.
+Each fails when what it needs is missing. See
+[Testing](../dev/TESTING.md#tests-that-need-an-operators-setup) for how to run one by name.
 
 ## Release Process
 
@@ -600,8 +656,10 @@ also requires this opt-in. The installer saves the channel beside the binary in
 `.labby-update-channel` as part of its rollback transaction.
 
 Use `labby host update --channel dev --version latest` for a manual dev update.
-For scheduled updates, use `labby host update auto enable --channel dev`. Automatic
-checks use the saved channel. Select `--channel stable` to return to stable.
+For scheduled updates, use `labby host update auto enable --channel dev`. Manual
+updates without `--channel` and automatic checks use the saved channel. Select
+`--channel stable` to return to stable. With neither `--channel` nor `--version`,
+`labby host update` refuses to replace the installed version with an older one.
 A dry run does not change the saved selection. The npm launcher uses its
 package version to select the matching channel and saves that selection with
 the installed binary.
@@ -668,7 +726,8 @@ the installed binary.
    releases cannot resolve state outside the fixture. Config bytes and the
    original credential must survive; startup may add unrelated dotenv keys.
 5. The final gated job verifies archive checksums and creates one SPDX JSON SBOM
-   for each archive and installer. It records every
+   for each archive and installer, with bytes that depend only on the tag, the
+   subject, and the pinned Syft version. It records every
    subject digest in `release-manifest.json`, records every published checksum
    as an auxiliary subject, and attests the archives, checksums, SBOMs, and
    manifest.
@@ -730,6 +789,40 @@ than clobbering it. Publishers are idempotent and the aggregate
 incident remains open until observations match the manifest. Never create a
 replacement tag or bump the version merely to hide partial publication.
 
+Which rerun to choose when the `Publish validated release` job fails:
+
+- **Re-run failed jobs** is the normal choice. The job downloads the archives of
+  the same workflow run and produces every other asset again with the same
+  bytes: an SBOM carries the release commit's time and its subject's digest
+  instead of the scan time and a random namespace, and a provenance bundle
+  already on the draft is kept when it verifies for that exact file. Missing
+  assets are added.
+- **Re-run all jobs**, or a rerun of a build job, packages the archives again.
+  Their file times change, so their digests do too, and the upload step stops
+  with `immutable release asset differs from existing bytes` (exit 73) when the
+  draft already holds the archive. The same stop follows when an SBOM scan has
+  another result.
+
+After such a stop, empty the draft by hand. This is allowed only while none of
+its bytes were ever public: the release is still a draft, and the step `Publish
+qualified draft release` started in no attempt of the run (a rollback turns a
+published release back into a draft). If that step did start, do not delete
+anything; ship the next version. The npm package and the MCP Registry entry hold
+no archive digests, so they stay valid. SBOMs, the manifest, and the bundles
+belong to the old archives, so remove all assets, not only the archives:
+
+```bash
+tag=vX.Y.Z
+repo=dinglebear-ai/labby
+gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft   # must print true
+gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' |
+  xargs -I{} gh release delete-asset "$tag" {} --repo "$repo" --yes
+```
+
+Then choose **Re-run failed jobs**, which uploads the archives of the latest
+build. A rerun uses the scripts of its tag: for a tag made before SBOMs were
+repeatable, empty the draft before every rerun that follows an upload.
+
 Six releases from `v1.17.3` to `v2.3.2` carry an Incus image asset and a release
 manifest. Labby no longer builds one. The reconciler still checks those published assets against
 their manifests.
@@ -758,7 +851,7 @@ unbound source still fails; the immutable release manifest is never rewritten.
 - **SBOMs:** one identity-bound SPDX JSON document per archive and installer
 - **Manifest:** `release-manifest.json` binds every promoted subject name, size,
   and SHA-256 digest to its SBOM for reconciliation
-- **Package registries:** the `@dinglebear/labby` npm launcher and `server.json` MCP Registry metadata publish from the same validated version.
+- **Package registries:** no container image or GitHub Packages upload is part of a release; the `@dinglebear/labby` npm launcher and `server.json` MCP Registry metadata publish from the same validated version.
 
 Before activating a downloaded archive, consumers run the repository helper so
 the subject digest, source repository, signer workflow, tag ref, and hosted
@@ -805,8 +898,8 @@ side or print the private key in a workflow log.
 ## Test Reports
 
 CI uses the `ci` nextest profile in `.config/nextest.toml`. The test job
-uploads `target/nextest/ci/junit.xml` as `nextest-junit-<shard>` for the
-Linux matrix and `nextest-junit` for the fork fallback, so failed runs can be
+uploads `target/nextest/ci/junit.xml` as `nextest-junit-<shard>` for each
+shard of the Linux matrix, fork pull requests included, so failed runs can be
 inspected without scraping logs.
 
 ## Cargo Deny Advisories

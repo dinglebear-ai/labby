@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Co
 import { usePathname } from 'next/navigation'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { isComposing } from '@/lib/composing'
 import { isCommandK, OPEN_COMMAND_PALETTE_EVENT } from '@/lib/command-palette-events'
 import { getBrowserSessionContextIdentity, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import type { AppCommandPaletteProps } from '@/components/app-command-palette'
@@ -71,9 +72,10 @@ export function AppCommandPaletteEntry({ load = loadPalette }: { load?: () => Pr
     function keydown(event: KeyboardEvent) {
       if (isCommandK(event)) {
         event.preventDefault()
+        if (event.repeat) return // A held key is still the first press.
         if (intent.current) cancel()
         else request()
-      } else if (event.key === 'Escape' && intent.current) {
+      } else if (event.key === 'Escape' && intent.current && !isComposing(event)) {
         event.preventDefault()
         cancel()
       }

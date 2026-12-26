@@ -167,9 +167,9 @@ continue to require staged route actions and a restart.
 `gateway.mcp.restart` replaces one enabled upstream's live connection without
 touching its desired configuration. It is one transaction on that upstream's
 connect gate: the owned connection is shut down, stale runtime processes left by
-earlier gateway generations are reaped with the same process matching as
-`gateway.mcp.cleanup` (`aggressive` widens the match to the upstream name), and
-the replacement connects. The response is `{completed, gateway, cleanup}`: the
+earlier gateway generations are reaped by the same
+[ownership rule](#runtime-process-cleanup) as `gateway.mcp.cleanup`, and the
+replacement connects. The response is `{completed, gateway, cleanup}`: the
 scoped `GatewayView` plus the `GatewayCleanupView` for that reap. When the
 restart is still running after the 20-second wait, the action returns
 `{completed: false}` and the restart finishes in the background; a later
@@ -194,12 +194,34 @@ under the connect gate, an HTTP 429
 [holds new connects](./UPSTREAM.md#rate-limits-http-429) (kind `rate_limited`;
 nothing is stopped), or the process cleanup failed.
 
-On Linux, cleanup snapshots registered runtime ownership after scanning
-processes. It excludes another live upstream's PID, process group, and
-descendants even when command fragments overlap, including aggressive cleanup.
-Persisted runtime identities also record process start ticks to fence PID reuse; older
-journal rows retain the PID/PGID fallback until rewritten. Source:
-[gateway runtime](../../crates/labby-gateway/src/gateway/runtime.rs).
+### Runtime Process Cleanup
+
+`gateway.mcp.restart`, `gateway.mcp.cleanup`, and `gateway.mcp.disable` with
+`cleanup` signal only processes Labby can prove it started. The proof is the
+runtime journal (`config.runtime.json` beside the configuration), which records
+each registered stdio runtime's PID, process group, start ticks, and the gateway
+process that started it whenever a reload, restart, cleanup, or
+`gateway.mcp.list` observes it. Command lines and server names are never
+matched, so another program is out of reach even when it runs the same command.
+
+A recorded process is stopped, with the process group Labby created for it, when
+all of these hold:
+
+- its PID still has the recorded start ticks and still leads its own group;
+- the gateway that started it is this one or has exited (another running Labby
+  that shares the configuration keeps its children);
+- it is not registered to another upstream.
+
+`aggressive` also stops descendants of those processes that moved to a process
+group of their own. `dry_run` lists the same processes without signalling them,
+and `likely_stale_count` in `gateway.mcp.list` counts exactly the leftovers a
+cleanup would stop. A process that Labby did not record, or an older journal row
+without a complete identity, is reported by neither and must be stopped by hand.
+The `local_*` fields of the cleanup result are retained for clients and are
+always zero.
+
+Process identity is available on Linux only; elsewhere cleanup signals nothing.
+Source: [owned processes](../../crates/labby-gateway/src/gateway/runtime/owned_process.rs).
 
 OAuth upstreams are projected per calling subject: `gateway.get`,
 `gateway.list`, and `gateway.mcp.list` report that subject's connection,
@@ -848,12 +870,19 @@ every one of them and each answered HTTP 429. Tool calls still resolve the targe
 live, so a stale cache can only change which `codemode.*` helpers are offered,
 never what a call executes.
 
-The long-lived MCP Code Mode catalog refresh uses the same half-timeout
-wall-clock budget. If that budget expires, already healthy real upstreams remain
-available and unfinished upstreams are omitted for that run with a warning. If
-no real upstream is usable when the budget expires, proxy generation fails
-closed with `upstream_connect_error` instead of spending the sandbox's entire
-deadline or silently serving only builtin helpers.
+The long-lived MCP Code Mode catalog refresh, used while `auto_reconnect` is off
+or no upstream has tools yet, has the same half-timeout wall-clock budget but
+rarely waits that long. Once any real upstream has tools, a run waits only for an
+upstream it is the first to contact, up to that upstream's
+[discovery limit](UPSTREAM.md#discovery). Upstreams contacted before are
+re-checked for at most 250 ms; a check that takes longer finishes in the
+background and serves a later run. An upstream that fails is recorded with its
+`last_error`, named in a warning, and omitted; after three consecutive failures
+it is checked again only after 30 seconds, then at most every 60. While no real
+upstream has tools, every enabled one is tried and waited for within the budget;
+if none is usable at its end, proxy generation fails closed with
+`upstream_connect_error` instead of spending the sandbox's entire deadline or
+silently serving only builtin helpers.
 
 The local `GatewayManager` these CLI commands fall back to is built lazily --
 only if remote detection genuinely fails -- so a successful remote dispatch
@@ -895,9 +924,16 @@ labby server set remote-lab --proxy-resources true
 labby server set remote-lab --command local-mcp-server --arg=--stdio
 labby server set local-tools --url https://lab2.example.com/mcp
 labby server set remote-lab --clear-bearer-token-env
-labby server remove remote-lab
+labby server remove remote-lab --dry-run
+labby server remove remote-lab --yes
 labby gateway reload
 ```
+
+`labby server remove` asks for confirmation on a terminal. Without one, or with
+`--json` or `--no-input`, it changes nothing and fails with
+`confirmation_required` unless `-y`/`--yes` is passed. `--dry-run` prints the
+request without sending it. `labby route remove` and `labby loadout remove`
+do not ask.
 
 ### MCP
 
@@ -1021,7 +1057,7 @@ Fields:
 | `public_host` | Public host, with an optional port (for example `mcp.example.com` or `mac.example.ts.net:5300`). Do not include a scheme, path, or user info. `:443` is folded into the bare host. The route's OAuth `resource` is `https://<public_host><public_path>`, port included, and Labby issues tokens only for that exact URL. Request routing: a route with a port matches only requests for that port; a route without one keeps matching its host on any port. |
 | `public_path` | Public MCP path prefix. Must include a service segment and cannot use Labby-reserved paths like `/.well-known/*` or `/v1/*`. |
 | `upstream` | Optional named Gateway upstream to publish at this path. If the upstream uses OAuth, Labby uses the shared Gateway upstream OAuth credential when proxying. Mutually exclusive with `backend_url`; when set, `backend_url` is intentionally empty. |
-| `backend_url` | Full backend Streamable HTTP MCP endpoint URL, for example `http://node.internal.example:3100/mcp`. Origin-only URLs are accepted as legacy input and default to `/mcp`. Mutually exclusive with `upstream`. |
+| `backend_url` | Full backend Streamable HTTP MCP endpoint URL, for example `http://node.internal.example:3100/mcp`. Origin-only URLs are accepted as legacy input and default to `/mcp`. Loopback, link-local, multicast and unspecified addresses are refused, also as `localhost.`, `*.localhost` or an IPv4-mapped IPv6 address; publish a local server through `upstream`. Mutually exclusive with `upstream`. |
 | `backend_mcp_path` | Deprecated compatibility field for older configs. New routes should put the path in `backend_url`. |
 | `scopes` | OAuth scopes advertised and enforced for this route. Defaults to `mcp:read` and `mcp:write`. |
 | `health_path` | Optional backend health path used by route test actions. |
@@ -1520,4 +1556,4 @@ peer must not be able to grow this list, or any one field in it, unbounded.
   for authenticated, contract-checked upstream execution; it is not a generic
   URL-selectable upstream proxy.
 - Runtime counts depend on current discovery state; an unreachable upstream can remain configured while reporting zero discovered items.
-- Gateway mutations replace gateway-owned TOML sections using `toml_edit` and preserve supported foreign top-level tables. Formatting or comments inside replaced owned sections may change. Unknown owned fields and foreign top-level scalars are rejected; see [configuration ownership](../runtime/CONFIG.md).
+- Gateway mutations write only the values that changed, using `toml_edit`. The file header, comments, unset defaults, ignored unknown keys and foreign top-level tables stay as written; a section that cannot be edited in place is rewritten without its comments and unknown keys. Each mutation first saves a numbered `config.toml.bak.*` recovery copy. Foreign top-level scalars are rejected; see [configuration ownership](../runtime/CONFIG.md).

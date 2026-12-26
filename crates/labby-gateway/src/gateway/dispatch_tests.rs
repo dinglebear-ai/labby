@@ -1664,6 +1664,75 @@ async fn gateway_code_mode_set_accepts_all_public_config_fields() {
 }
 
 #[tokio::test]
+async fn overlapping_code_mode_updates_each_keep_the_fields_the_other_set() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut initial = labby_runtime::gateway_config::GatewayConfig::default();
+    initial.code_mode.enabled = true;
+    crate::gateway::config::write_gateway_config(&path, &initial).expect("seed disk");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("initial load");
+
+    // Hold the mutation lease until all three requests have been dispatched.
+    let lease = manager.acquire_config_mutation().await.expect("lease");
+    let updates: Vec<_> = [
+        json!({"enabled": false}),
+        json!({"timeout_ms": 32_000}),
+        json!({"max_log_entries": 77}),
+    ]
+    .into_iter()
+    .map(|params| {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            dispatch_with_manager(&manager, "gateway.code_mode.set", params).await
+        })
+    })
+    .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    drop(lease);
+    for update in updates {
+        update.await.expect("task").expect("update accepted");
+    }
+
+    let durable = crate::gateway::config::load_gateway_config(&path).expect("reload disk");
+    for config in [durable.code_mode, manager.code_mode_config().await] {
+        assert!(!config.enabled, "switching Code Mode off must stick");
+        assert_eq!(config.timeout_ms, 32_000);
+        assert_eq!(config.max_log_entries, 77);
+    }
+}
+
+#[tokio::test]
+async fn code_mode_update_keeps_settings_another_writer_saved_to_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let mut config = labby_runtime::gateway_config::GatewayConfig::default();
+    crate::gateway::config::write_gateway_config(&path, &config).expect("seed disk");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("initial load");
+    config.code_mode.max_log_entries = 77;
+    crate::gateway::config::write_gateway_config(&path, &config).expect("save settings");
+
+    dispatch_with_manager(
+        &manager,
+        "gateway.code_mode.set",
+        json!({"timeout_ms": 32_000}),
+    )
+    .await
+    .expect("update accepted");
+
+    let durable = crate::gateway::config::load_gateway_config(&path).expect("reload disk");
+    assert_eq!(durable.code_mode.timeout_ms, 32_000);
+    assert_eq!(durable.code_mode.max_log_entries, 77);
+}
+
+#[tokio::test]
 async fn gateway_code_mode_set_rejects_out_of_range_programmatic_ceiling() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(
@@ -3383,57 +3452,49 @@ async fn supported_services_payload_is_an_array() {
     let _services = value.as_array().expect("array");
 }
 
-// CANNOT be re-fixtured without a production change (out of test-only scope): it
-// relies on `filter_built_in_upstream_apis(reg, false)` removing `deploy`/`setup`,
-// but post-pivot that filter is a documented no-op — no `BuiltInUpstreamApi`
-// services remain (all surviving services are `BootstrapOperator`). See
-// `registry::tests::upstream_api_filter_is_noop_after_gateway_pivot`. So `deploy`
-// and `setup` are never omitted and the assertions can't hold. Re-enabling needs a
-// real `BuiltInUpstreamApi` service to exist again — a production change.
+/// Switching the built-in upstream APIs off gives a running manager a registry
+/// without them (`refresh_built_in_upstream_registry` in the `labby` crate). What
+/// that registry leaves out is tested there, in `registry::tests`.
 #[tokio::test]
-#[ignore = "filter_built_in_upstream_apis is a no-op post-pivot (no BuiltInUpstreamApi services left); deploy/setup are never omitted — prod change required"]
-async fn supported_services_omits_upstreams_when_policy_disabled() {
-    // NOTE: the default-registry builder + upstream-API filter live in the `lab`
-    // binary, not `labby-gateway`. This test is permanently `#[ignore]`d (the filter
-    // is a no-op post-pivot), so an `EmptyServiceRegistry` keeps it compiling here.
-    let registry = std::sync::Arc::new(crate::gateway::service_registry::EmptyServiceRegistry);
-    let manager = test_manager().with_builtin_service_registry(registry);
-    let value = dispatch_with_manager(&manager, "gateway.supported_services", json!({}))
+async fn supported_services_omits_services_a_replaced_registry_lacks() {
+    let manager = test_manager();
+    let listed = async || {
+        let services = dispatch_with_manager(&manager, "gateway.supported_services", json!({}))
+            .await
+            .expect("supported services");
+        services
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|service| service["key"].as_str().expect("key").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, ["deploy", "fixture-service"]);
+
+    manager.set_builtin_service_registry(std::sync::Arc::new(
+        crate::gateway::service_registry::EmptyServiceRegistry,
+    ));
+    assert_eq!(listed().await, Vec::<String>::new());
+}
+
+/// See `supported_services_omits_services_a_replaced_registry_lacks`.
+#[tokio::test]
+async fn service_actions_rejects_a_service_a_replaced_registry_lacks() {
+    let manager = test_manager();
+    let params = json!({"service": "deploy"});
+    dispatch_with_manager(&manager, "gateway.service_actions", params.clone())
         .await
-        .expect("supported services");
+        .expect("a registered service lists its actions");
 
-    let services = value.as_array().expect("array");
-    assert!(!services.iter().any(|service| service["key"] == "deploy"));
-    assert!(!services.iter().any(|service| service["key"] == "setup"));
+    manager.set_builtin_service_registry(std::sync::Arc::new(
+        crate::gateway::service_registry::EmptyServiceRegistry,
+    ));
+    let error = dispatch_with_manager(&manager, "gateway.service_actions", params)
+        .await
+        .expect_err("a service the registry lacks is unknown");
+    assert_eq!(error.kind(), "invalid_param");
 }
 
-// CANNOT be re-fixtured without a production change (out of test-only scope): same
-// root cause as `supported_services_omits_upstreams_when_policy_disabled` —
-// `filter_built_in_upstream_apis(reg, false)` is a no-op post-pivot, so `deploy`
-// stays in the registry and `service_actions` returns its catalog instead of
-// erroring. Re-enabling needs a real `BuiltInUpstreamApi` service.
-#[tokio::test]
-#[ignore = "filter_built_in_upstream_apis is a no-op post-pivot; deploy is never filtered out so service_actions does not error — prod change required"]
-async fn service_actions_rejects_disabled_upstream_service() {
-    // See note above: builder + filter live in `lab`; permanently ignored here.
-    let registry = std::sync::Arc::new(crate::gateway::service_registry::EmptyServiceRegistry);
-    let manager = test_manager().with_builtin_service_registry(registry);
-    let err = dispatch_with_manager(
-        &manager,
-        "gateway.service_actions",
-        json!({"service": "deploy"}),
-    )
-    .await
-    .expect_err("disabled service should be unknown");
-
-    assert_eq!(err.kind(), "invalid_param");
-}
-
-// CANNOT be re-fixtured without a production change (out of test-only scope):
-// `gateway.service_config.set` with `GATEWAY_ALPHA_*` requires a service_meta-resolvable
-// service that declares those env fields. Only `deploy` resolves post-pivot and it
-// declares none, so the write is rejected. Needs a service_meta service with env
-// fields.
 #[tokio::test]
 async fn setting_service_config_writes_canonical_env_backed_fields() {
     let manager = test_manager();
@@ -3838,7 +3899,11 @@ async fn gateway_mcp_cleanup_dispatch_returns_cleanup_payload() {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let manager = test_manager();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
     let upstream_name = "cleanup-dispatch";
     let runtime_arg = "cleanup-dispatch-mcp";
     let script_dir = tempfile::tempdir().expect("sleep script directory");
@@ -3889,8 +3954,7 @@ async fn gateway_mcp_cleanup_dispatch_returns_cleanup_payload() {
     command.process_group(0);
     let mut child = command.spawn().expect("spawn github chat stand-in");
 
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    wait_for_cleanup_match(&manager, upstream_name).await;
+    journal_runtime(dir.path(), upstream_name, child.id());
 
     let value = dispatch_with_manager(
         &manager,
@@ -3931,7 +3995,11 @@ async fn gateway_mcp_disable_with_cleanup_returns_gateway_and_cleanup_payload() 
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    let manager = test_manager();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
     let upstream_name = "disable-dispatch";
     let runtime_arg = "disable-dispatch-mcp";
     let script_dir = tempfile::tempdir().expect("sleep script directory");
@@ -3981,8 +4049,7 @@ async fn gateway_mcp_disable_with_cleanup_returns_gateway_and_cleanup_payload() 
     command.process_group(0);
     let mut child = command.spawn().expect("spawn github chat stand-in");
 
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    wait_for_cleanup_match(&manager, upstream_name).await;
+    journal_runtime(dir.path(), upstream_name, child.id());
 
     let value = dispatch_with_manager(
         &manager,
@@ -4698,9 +4765,7 @@ async fn gateway_mcp_restart_cleans_the_old_runtime_and_returns_enabled() {
         )))
         .await;
 
-    // A stray runtime from an earlier gateway generation: not owned by this
-    // pool, but it has the exact configured argv and therefore matches the
-    // hardened cleanup signature. Keep stdin open so the MCP stand-in blocks
+    // A stray runtime the journal still records but no pool owns. Keep stdin open so the MCP stand-in blocks
     // waiting for input instead of exiting before cleanup can observe it.
     let mut command = Command::new("python3");
     command
@@ -4712,9 +4777,8 @@ async fn gateway_mcp_restart_cleans_the_old_runtime_and_returns_enabled() {
     // Cleanup kills process groups; keep the stand-in out of the test's group.
     command.process_group(0);
     let mut stray = command.spawn().expect("spawn stray stand-in");
-    tokio::time::sleep(Duration::from_millis(150)).await;
     #[cfg(target_os = "linux")]
-    wait_for_cleanup_match(&manager, upstream_name).await;
+    journal_runtime(dir.path(), upstream_name, stray.id());
 
     let value = dispatch_with_manager(
         &manager,
@@ -4756,33 +4820,28 @@ async fn gateway_mcp_restart_cleans_the_old_runtime_and_returns_enabled() {
     }
 }
 
+/// Journal PID as a runtime of UPSTREAM_NAME that this process started, as a
+/// reconcile does; the test owns the stand-in, so it is the recorded gateway.
 #[cfg(target_os = "linux")]
-async fn wait_for_cleanup_match(manager: &GatewayManager, upstream_name: &str) {
-    use std::time::Duration;
-
-    for _ in 0..40 {
-        let value = dispatch_with_manager(
-            manager,
-            "gateway.mcp.cleanup",
-            json!({
-                "name": upstream_name,
-                "aggressive": false,
-                "dry_run": true
-            }),
-        )
-        .await
-        .expect("cleanup dry-run dispatch");
-        if value["gateway_matched"]
-            .as_u64()
-            .expect("gateway_matched as u64")
-            >= 1
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    panic!("stand-in process was not visible to cleanup matcher");
+fn journal_runtime(dir: &std::path::Path, upstream_name: &str, pid: u32) {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("stand-in stat");
+    let ticks: u64 = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse().ok())
+        .expect("start ticks");
+    std::fs::write(
+        dir.join("config.runtime.json"),
+        json!({"entries": [{
+            "upstream": upstream_name,
+            "pid": pid,
+            "pgid": pid,
+            "process_start_ticks": ticks,
+            "gateway_pid": std::process::id(),
+        }]})
+        .to_string(),
+    )
+    .expect("write runtime journal");
 }
 
 #[test]

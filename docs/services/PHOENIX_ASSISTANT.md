@@ -24,7 +24,8 @@ scrolls inside the card, which then gives its length, and the answers stay below
 it. Input that its fields cannot show exactly, such as text that is not JSON or a
 number too large for the browser, shows as it was sent. The card also lists the
 file changes that a host announces for the call, with their old and new text when
-the announcement holds it, and says so when no input came at all. Everything on it
+the announcement holds it, and says so when no input came at all. It names
+what the agent sent that it cannot show, such as an image or a link. Everything on it
 is the agent's text and is never read as markup. Characters that draw nothing or
 change the direction of text show by their code, such as `[U+202E]`. The row of the call in the timeline stays a one-line summary.
 
@@ -34,6 +35,13 @@ host says that an approval [has to name an option](AGENT_HOST.md#answers-to-a-pe
 and offers none, or when none of its options approves in a way that Phoenix knows. The
 card then says that the request can only be denied.
 When no option denies, the card adds Deny, so every approval can be turned down.
+
+A client that lends the agent a tool can ask that its result is looked at first (see
+[What clients lend a session](AGENT_HOST.md#what-clients-lend-a-session)). The card of such a
+result says that the tool already ran and shows the whole result above the input,
+with whether the tool succeeded. Approve gives the agent the result. Deny keeps it
+back, and the agent is told that it was refused. A call that was approved to run can
+ask again this way.
 
 An approval or a question comes into view once, a question first when both wait, and
 the conversation then stays where the operator scrolls it until the answer is given.
@@ -56,6 +64,9 @@ as it runs, with its approvals and questions, and can be steered, stopped and
 answered in Phoenix. What another client answers goes from the panel. A chat that
 another client closes stops waiting for its turn, keeps its transcript and takes no
 more messages, also when other chats of its session go on.
+The panel's title is the name the host has for the open chat. It follows a new name from
+the agent or another client, except while the title is being typed. A name given to a new
+chat before its first message is saved when that message starts the chat.
 A closed panel watches the chat only while a turn it sent itself runs.
 
 Closing the panel gives the keyboard back to the control it was opened from, unless it
@@ -205,7 +216,8 @@ The focused suite covers:
 - turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
 - a dropped connection during a turn, in an idle chat, over and over, and to a host that stays away (same file);
 - approvals and questions of a subagent, answered in its own chat, refused, during a dropped connection and in an idle chat (same file);
-- approvals without options, or without one that denies (same file).
+- approvals without options, or without one that denies (same file);
+- a tool result that waits for approval, in the open chat and of a subagent (same file).
 
 Browser regression coverage should additionally exercise paste, steering while
 streaming, expansion and collapse, keyboard focus, and screenshot comparison

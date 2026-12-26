@@ -20,6 +20,7 @@
 
 mod borrowed;
 mod codex;
+mod homes;
 mod lending;
 mod login;
 mod machine;
@@ -183,6 +184,7 @@ pub struct Accounts {
     lender: borrowed::LenderSlot,
     /// Told when something that can be shared changed.
     changed: tokio::sync::watch::Sender<()>,
+    in_use: homes::InUse,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -214,8 +216,9 @@ impl Accounts {
         codex_root: PathBuf,
         sealer: Arc<dyn SecretSealer>,
     ) -> Result<Self> {
-        store::migrate(&mut connection)?;
+        store::migrate(&mut connection, || homes::found(&codex_root))?;
         codex::remove_left_behind(&codex_root);
+        homes::clear_at_start(&connection, &codex_root);
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             codex_root,
@@ -228,6 +231,7 @@ impl Accounts {
             refused: Arc::default(),
             lender: Arc::new(OnceLock::new()),
             changed: tokio::sync::watch::Sender::new(()),
+            in_use: homes::InUse::default(),
         })
     }
 
@@ -366,7 +370,8 @@ impl Accounts {
     /// Remove an account, its sealed token and, for Codex, its home. The
     /// machine's own login only stops being an account: its folder stays.
     /// The Codex home goes first, so a failed cleanup leaves the row in place
-    /// and the removal can be retried.
+    /// and the removal can be retried. Agents that run on it go on until they
+    /// stop, and [`homes`] clears what they leave.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
         let record = self.owned(owner, account).await?;
         // Before its login is deleted.
@@ -388,9 +393,9 @@ impl Accounts {
         }
         self.changed.send_replace(());
         if has_home {
-            // A sign-in that was just being stored can have made it again.
-            let home = codex::home(&self.codex_root, account)?;
-            crate::remove_tree(&home).await.ok();
+            // An agent, or a sign-in that was just being stored, can have made
+            // it again.
+            self.clear_removed(account).await;
         }
         log(&removed, "removed an agent account");
         Ok(removed)
@@ -498,7 +503,7 @@ impl Accounts {
                         accounts.owned(&owner, &account).await
                     {
                         // Removed meanwhile, so what Codex wrote must not stay.
-                        tokio::fs::remove_dir_all(&home).await.ok();
+                        accounts.clear_removed(&account).await;
                         return Err(gone);
                     }
                     Ok(reading)
@@ -604,6 +609,11 @@ impl Accounts {
     /// A Claude token as it is stored for account `id`.
     fn sealed(&self, id: &AccountId, token: &SecretValue) -> Result<Vec<u8>> {
         let token = token.expose().trim();
+        if reads_as_reference(token) {
+            return Err(AgentHostError::InvalidRequest(
+                "that is a link or a 1Password reference and not a token; a reference is written op://vault/item/field, in small letters and without quotes".into(),
+            ));
+        }
         if token.is_empty() || token.len() > MAX_TOKEN_BYTES || token.contains(char::is_whitespace)
         {
             return Err(AgentHostError::InvalidRequest(
@@ -621,7 +631,8 @@ impl Accounts {
                 login::sign_in_again(&record.account)
             ))
         })?;
-        self.sealer
+        let token = self
+            .sealer
             .open(&aad(&record.account.id), sealed)
             .map_err(|error| {
                 tracing::warn!(
@@ -636,7 +647,16 @@ impl Accounts {
                     record.account.label,
                     login::sign_in_again(&record.account)
                 ))
-            })
+            })?;
+        // One stored before these were refused.
+        if reads_as_reference(token.expose()) {
+            return Err(AgentHostError::Conflict(format!(
+                "the Claude account `{}` holds a link or a 1Password reference and not a token; {}",
+                record.account.label,
+                login::sign_in_again(&record.account)
+            )));
+        }
+        Ok(token)
     }
 
     async fn blocking<T: Send + 'static>(
@@ -689,6 +709,7 @@ impl AccountResolver for Accounts {
             return Ok(());
         };
         let from = PathBuf::from(home.expose());
+        let account = to;
         let to = codex::home(&self.codex_root, to)?;
         if !to.is_dir() {
             return Err(AgentHostError::NotFound(
@@ -696,9 +717,13 @@ impl AccountResolver for Accounts {
             ));
         }
         let session = session.to_owned();
-        tokio::task::spawn_blocking(move || codex::copy_session(&from, &to, &session))
+        let copy = move || codex::copy_session(&from, &to, &session);
+        let copied = tokio::task::spawn_blocking(copy)
             .await
-            .map_err(join_error)?
+            .map_err(join_error)?;
+        // The next account can have been removed meanwhile.
+        self.clear_removed(account).await;
+        copied
     }
 
     async fn login_refused(
@@ -940,6 +965,18 @@ fn refuse_machine_login(account: &Account) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Whether `token` is a link or a 1Password reference, also a mistyped or
+/// quoted one. No token has these shapes.
+fn reads_as_reference(token: &str) -> bool {
+    let text = token.trim_start_matches(['"', '\'', '`']);
+    let after_op = text
+        .get(..2)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("op"))
+        .map(|_| &text[2..]);
+    text.contains("://")
+        || after_op.is_some_and(|rest| rest.starts_with(':') || rest.starts_with("//"))
 }
 
 fn valid_label(label: &str) -> Result<String> {

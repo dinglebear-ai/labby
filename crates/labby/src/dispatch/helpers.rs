@@ -227,6 +227,19 @@ pub fn estimate_tokens_args(arguments: &serde_json::Map<String, Value>) -> usize
     serialized_json_bytes(arguments).div_ceil(4)
 }
 
+/// Check the `params` of an `action` + `params` request: an object, or absent
+/// (`null`). Param parsers read missing keys as defaults, so any other value
+/// would run the action as if nothing had been passed.
+pub fn require_params_object(params: &Value) -> Result<(), ToolError> {
+    if params.is_null() || params.is_object() {
+        return Ok(());
+    }
+    Err(ToolError::InvalidParam {
+        message: "params must be an object".to_string(),
+        param: "params".to_string(),
+    })
+}
+
 /// Extract a required string parameter from a JSON object.
 pub fn require_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     params

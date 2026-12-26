@@ -5,6 +5,10 @@ use super::secure_file::{publish_new, read_private};
 
 pub(crate) const INSTALLATION_ID_FILE: &str = "installation-id";
 
+pub(crate) fn installation_id_path(paths: &InstallationPaths) -> std::path::PathBuf {
+    paths.root().join(INSTALLATION_ID_FILE)
+}
+
 /// Load the one durable installation identity. Daemon callers hold the existing
 /// installation lifecycle lock; atomic publication also handles concurrent creators.
 pub(crate) fn installation_id(paths: &InstallationPaths) -> anyhow::Result<String> {
@@ -68,7 +72,7 @@ fn read_identity_with_sharing_retry(
 
 /// The identity, when the installation has one.
 pub(crate) fn existing_installation_id(paths: &InstallationPaths) -> std::io::Result<String> {
-    let path = paths.root().join(INSTALLATION_ID_FILE);
+    let path = installation_id_path(paths);
     #[cfg(windows)]
     let bytes = read_identity_with_sharing_retry(|| read_private(&path))?;
     #[cfg(not(windows))]

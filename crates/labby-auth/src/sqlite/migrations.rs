@@ -3,10 +3,10 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{info, warn};
 
-use super::{add_column_if_missing, hash_token, sqlite_error};
+use super::{add_column_if_missing, hash_token, sqlite_error, write_transaction};
 use crate::error::AuthError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 20;
+pub(crate) const SCHEMA_VERSION: i64 = 22;
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<(), AuthError> {
     run_migrations_inner(conn, None)
@@ -176,7 +176,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         repair_falsely_stamped_v8(conn)?;
     }
     if current < 9 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS google_provider_revocations (
@@ -197,7 +197,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 10 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(
             &transaction,
             "authorization_requests",
@@ -231,7 +231,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 11 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS refresh_token_replays (
@@ -259,7 +259,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 12 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(
             &transaction,
             "upstream_oauth_state",
@@ -297,7 +297,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
     // migration even if the binding column was not durably installed.
     add_column_if_missing(conn, "browser_sessions", "project_binding_json", "TEXT")?;
     if current < 13 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction.execute_batch(
             "CREATE TABLE IF NOT EXISTS reauth_proofs (
                nonce_hash BLOB PRIMARY KEY NOT NULL CHECK(length(nonce_hash) = 32),
@@ -323,7 +323,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 14 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction.execute_batch(
             "CREATE TABLE IF NOT EXISTS browser_reauth_challenges (
                state TEXT PRIMARY KEY NOT NULL,
@@ -352,7 +352,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         migrate_v15(conn, current, fault)?;
     }
     if current < 16 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_authorization_requests_expiry
@@ -380,7 +380,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         transaction.commit().map_err(sqlite_error)?;
     }
     if current < 17 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS desktop_login_states (
@@ -417,7 +417,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         migrate_v18(conn)?;
     }
     if current < 19 {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(&transaction, "refresh_tokens", "grant_family", "TEXT")?;
         transaction
             .execute_batch(
@@ -434,10 +434,40 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
     if current < 20 {
         // v20: personal upstream OAuth may carry a validated browser return
         // URL from authorization start to its callback.
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         add_column_if_missing(&transaction, "upstream_oauth_state", "return_to", "TEXT")?;
         transaction
             .execute_batch("PRAGMA user_version = 20;")
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+    }
+    if current < 21 {
+        // v21: tell clients that somebody signed in with from registrations
+        // that were never used, which are bounded.
+        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        add_column_if_missing(&transaction, "registered_clients", "used_at", "INTEGER")?;
+        transaction
+            .execute_batch(
+                "UPDATE registered_clients SET used_at = created_at
+                  WHERE used_at IS NULL
+                    AND (client_id IN (SELECT client_id FROM refresh_tokens)
+                      OR client_id IN (SELECT client_id FROM authorization_codes));
+                 CREATE INDEX IF NOT EXISTS idx_registered_clients_unused
+                   ON registered_clients(created_at) WHERE used_at IS NULL;
+                 PRAGMA user_version = 21;",
+            )
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+    }
+    if current < 22 {
+        // v22: a pending sign-in names the network it came from, so callers
+        // can share the limit on them fairly.
+        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        for table in ["authorization_requests", "browser_login_states"] {
+            add_column_if_missing(&transaction, table, "requested_from", "TEXT")?;
+        }
+        transaction
+            .execute_batch("PRAGMA user_version = 22;")
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
     }
@@ -453,7 +483,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
 /// never admitted; rather than widen it to `member` or drop it, the migration
 /// refuses and names the table so the operator corrects the row.
 fn migrate_v18(conn: &Connection) -> Result<(), AuthError> {
-    let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+    let transaction = write_transaction(conn)?;
     let definition: Option<String> = transaction
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'allowed_users'",
@@ -733,7 +763,7 @@ fn repair_falsely_stamped_v8(conn: &Connection) -> Result<(), AuthError> {
         "repairing legacy falsely stamped auth schema"
     );
     let repair_result = (|| {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         if assertion_jtis_missing {
             transaction
                 .execute_batch(
@@ -861,7 +891,7 @@ pub(super) fn migrate_v4(conn: &Connection) -> Result<(), AuthError> {
     conn.execute_batch("PRAGMA foreign_keys = OFF;")
         .map_err(sqlite_error)?;
     let result = (|| {
-        let transaction = conn.unchecked_transaction().map_err(sqlite_error)?;
+        let transaction = write_transaction(conn)?;
         transaction
             .execute_batch(
                 "CREATE TABLE refresh_tokens_new (

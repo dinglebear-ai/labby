@@ -25,6 +25,16 @@ Relative or insecure state roots fail closed. Keep the database and its
 `-wal`/`-shm` sidecars together under a service-owned directory; there is no
 separate access-database path override.
 
+The root may live wherever the host keeps persistent data, including `/root`,
+`/var/lib`, `/opt`, `/srv`, `/data`, `/config`, and `/mnt`. It must belong to
+the user that runs Labby and must not be writable by group or others, and the
+root itself must not be a symbolic link. System directories (`/etc`, `/usr`,
+`/bin`, `/sbin`, `/lib`, `/lib64`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`)
+are refused after links are resolved: `labby serve` exits with an error that
+names the path and the reason, and `labby setup check` reports the same reason
+under `lab_home`. This choice applies only to Labby's own state. Artifact
+exports still refuse the shared roots above as destinations.
+
 Runtime precedence is:
 
 1. CLI flags
@@ -64,23 +74,52 @@ remain accepted and are preserved by supported gateway/settings mutations.
 `setup check` and Doctor report each one as a non-fatal `config_key_ignored`
 problem.
 
+The same warnings report retired sections left in an upgraded config:
+`[dev_containers]`, `[phoenix]`, `[tailcat]`, `[workspace]`,
+`[[virtual_servers]]`, and `[[quarantined_virtual_servers]]`. Labby leaves them
+in the file. An empty `virtual_servers = []` or
+`quarantined_virtual_servers = []`, which older releases wrote by themselves,
+is not reported. A `[[virtual_servers]]` entry that hid a built-in service is an
+error, not a warning; see [Supported Sections](#supported-sections).
+A `config_version` above the one this Labby reads fails with
+`config_version 2 was written by a newer Labby; this version reads 1`, ahead of
+any error about settings that newer version added. Run that newer Labby, or
+restore a `config.toml` this version wrote.
+
 A value of the wrong type, a missing required field or an unknown enum value
 fails with the dotted key, its line and column, and the expected type, for
 example ``key `mcp.port` (line 2, column 8): wrong type, expected u16``.
-`labby config check` never repeats the rejected value, because `config.toml`
-can hold secrets. Range checks, such as `upstream_request_timeout_ms` in
+No command, log line or API answer repeats the rejected value or the text around
+it, because `config.toml` can hold secrets. A `.env` line that does not parse is
+reported the same way, by file, line and key. Range checks, such as `upstream_request_timeout_ms` in
 `1..=300000` and `upstream_relay_timeout_ms` in `1..=1800000`, run at startup
 and on every gateway reload. A bad value stops most commands. A reload that
 finds one, from `gateway.reload` or `SIGUSR1`, fails with the key and the file,
 and the running gateway keeps its previous configuration.
 
 `labby serve` and `labby mcp` copy `config.toml` to `config.toml.last-good`,
-with the same private permissions, each time it loads cleanly: at startup and
-after every successful reload, whether a file save, `SIGUSR1`, `gateway.reload`
-or a gateway mutation started it. If `config.toml` is invalid when either one starts, it
+with the same private permissions, once they accepted it: at startup after the
+gateway validated it, and after every successful reload, whether a file save,
+`SIGUSR1`, `gateway.reload` or a gateway mutation started it. A start that fails
+leaves the copy alone. If `config.toml` is invalid when either one starts, it
 starts on that copy instead, prints a warning to stderr and logs one with the
-error. `config.toml` is left as it is until you fix it. Other commands, such as
-`labby doctor` and `labby config check`, still report the broken file.
+error. That includes a file that loads but that the gateway refuses, such as an
+upstream command outside the allowed list. `config.toml` is left as it is until
+you fix it. Other commands, such as `labby doctor` and `labby config check`,
+still report the broken file.
+
+A blank `config.toml` beside a `config.toml.last-good` with content counts as a
+failed save, for example on a full disk. It is invalid like any broken file: the
+running gateway keeps its servers, no command writes over it, and the copy stays.
+To start from defaults on purpose, delete `config.toml` or leave a comment line
+in it.
+
+An enabled protected route or a Loadout that still lists a built-in service an
+earlier release removed (`agents`, `artifact_publish`, `bundles`,
+`dev_containers`, `fs`, `jobs`, `projects`, `sources`, `tasks`, `uploads`) keeps
+working for the rest of what it lists. The name matches nothing; serve logs a
+warning at startup, and `config check`, `setup check` and Doctor report it. Any
+other unknown service in an enabled route is still an error.
 
 Gateway bearer-token mutations commit the selected `.env` key with their
 configuration transaction and restore that key on failure, preserving unrelated
@@ -91,11 +130,31 @@ A key supplied by the external process environment
 before startup dotenv loading remains authoritative until process restart;
 gateway mutations do not overwrite that environment authority.
 
-Supported settings mutations create a mode-`0600` recovery copy beside
-`config.toml` before replacing it. Labby retains at most 10 copies, 30 days,
-and 64 MiB, while always preserving the newest recovery point. A successful
-mutation can therefore return `maintenance_warning` when the new configuration
-was durably committed but backup pruning or directory synchronization failed;
+Settings mutations and gateway edits (adding, updating or removing a server,
+Loadout, protected route or Code Mode setting) create a mode-`0600` recovery
+copy, `config.toml.bak.<nanos>.<pid>.<counter>`, beside `config.toml` before
+replacing it. Both share one retention: at most 10 copies, 30 days, and 64 MiB,
+while always preserving the newest recovery point. An edit that starts from the
+same text as the newest copy reuses that copy. Keep a hand-written original
+that must outlive ten edits under another name, outside `config.toml.bak.*`. A
+single `config.toml.bak` left by an earlier release is no longer written or
+pruned.
+
+A gateway edit writes only the values it changes. The file header (the leading
+comments up to their last blank line), other comments, unset defaults and
+unknown keys stay as written. A removed entry takes the comments that touch it,
+above or below, with it; comments between blank lines stay. If a changed
+section is spelled in a way Labby cannot edit in place, such as
+`upstream = [{ ... }]`, or its entries change order, that section alone is
+rewritten without its comments and unknown keys. If the running gateway cannot
+apply an edit, Labby puts the previous text back, or, when something else saved
+the file in the meantime, the previous gateway values only.
+
+A removed server's settings stay in the numbered copies until retention drops
+them. Delete those copies yourself if they hold a secret that must go at once.
+
+A successful settings mutation can return `maintenance_warning` when the new
+configuration was durably committed but backup pruning or directory synchronization failed;
 do not retry the mutation as though it were unapplied. Verify the active file,
 run `labby doctor system --json`, preserve the newest
 `config.toml.bak.*`, then correct directory permissions/capacity and remove only
@@ -108,6 +167,28 @@ file at a time: with edits for both, it writes nothing and names the edits that
 belong to each file. Put the edits for one file back, or press **Reset**, save,
 and then change the others.
 
+### Temporary files
+
+Labby writes `config.toml`, its last-good and recovery copies, `.env` and the
+gateway runtime state to a temporary file named `.labby-tmp-XXXXXX` beside the
+target, then renames it into place. A process killed in between leaves that
+file behind, with mode `0600`. The next `labby serve` or standalone `labby mcp`
+that starts on the same `LABBY_HOME` removes it and logs how many it removed.
+
+On Linux and macOS a writer holds a lock on its temporary file, so a write that
+another Labby process has in progress is never touched. Where no lock can show
+that the writer has ended, the file is kept until it is 24 hours old: on
+Windows, for an empty file, and for leftovers of the signing key, the restore
+journal, `codemode-catalog.json` and `execution-loadouts.json`. The cleanup
+looks only at regular files directly in `LABBY_HOME` that belong to its owner,
+and never follows a link.
+
+Earlier versions named these files `.tmpXXXXXX`, which other programs use too.
+Labby cannot tell whose they are, so it keeps them and logs a warning with
+their number at startup. They can hold an old copy of `config.toml` or `.env`:
+list them with `ls -la "$LABBY_HOME"/.tmp*` and delete the ones you do not need
+while no older Labby version is running.
+
 ## Live reload
 
 `labby serve` and `labby mcp` watch `config.toml` and the `.env` beside it.
@@ -116,6 +197,8 @@ editors that write in several steps are applied once. A save that leaves both
 files unchanged does nothing. `SIGUSR1` (`systemctl reload labby` for the host
 service), `labby gateway reload` and `gateway.reload` remain available; set
 `LABBY_CONFIG_WATCH=0` to turn the watcher off.
+A `SIGUSR1` that arrives while `labby serve` is still starting does not stop
+it; the reload runs once the listener is ready.
 
 A file-save reload first validates the whole file exactly as startup does. If
 any section is invalid, nothing is applied, the running configuration stays in
@@ -257,7 +340,12 @@ Credentials come from the host's git setup, such as a credential helper or SSH
 agent; never put a token in `url`. Git never prompts, runs no hooks, and may not
 use the `ext::` remote helper. A failed fetch logs a warning and keeps the last
 fetched commit live, and a restart serves the cached commit before the first
-fetch, so a git host outage never removes skills. Saved edits to
+fetch, so a git host outage never removes skills. All first-party skills share the
+limits in [Skills](../services/SKILLS.md#storage-and-recovery). A new commit that
+exceeds them is refused and the previous one stays live. When the cached commits
+do not all fit at a restart or after an edit of the list, Labby serves the
+sources that fit, in the order they are listed, and holds the others back; each
+held source is tried again on every sync. Saved edits to
 `[[skills.sources]]` apply without a restart: added sources start syncing and
 removed ones stop being served and lose their cache.
 
@@ -271,7 +359,7 @@ skills, and last sync result; `skill_sources.sync` fetches now;
 Phoenix runs on the [agent host](../services/AGENT_HOST.md) and has no
 configuration section of its own. `[phoenix]` configured the retired Codex App
 Server and OpenAI-compatible backends; a config file that still has the table
-loads, and Labby ignores it.
+loads, and Labby ignores it with a [warning](#files-and-precedence).
 
 ## Artifact Sources
 
@@ -731,7 +819,10 @@ The remaining keys are bounded resource controls: `max_file_bytes`,
 `max_header_bytes`, `grant_recipients_page_size`, `max_mcp_read_bytes`,
 `queue_capacity`, `database_deadline_ms`, upload/download/MCP concurrency
 limits, upload and download idle/total deadlines, pending-upload TTL, and janitor batch/backoff/interval
-limits. Defaults and accepted maxima are defined in
+limits. `download_idle_seconds` (default 30, 1 to 30) ends an HTTP download whose
+client stops reading, and `download_total_seconds` (default 600, at most 600 and
+at least the idle value) ends any download still running. Defaults and accepted
+maxima are defined in
 [the File Stash service contract](../services/STASH.md). Invalid or internally
 inconsistent values fail configuration validation; there are no environment
 aliases for these settings.

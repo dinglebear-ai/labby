@@ -15,6 +15,7 @@ mod client;
 pub mod code_mode;
 pub mod config;
 mod config_mutation;
+pub mod config_render;
 pub mod config_store;
 pub mod discovery;
 mod dispatch;

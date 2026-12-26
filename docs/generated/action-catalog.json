@@ -3417,7 +3417,7 @@
   {
     "service": "gateway",
     "action": "gateway.mcp.cleanup",
-    "description": "Kill or preview running processes associated with one upstream MCP server",
+    "description": "Stop or preview the processes Labby started for one upstream MCP server",
     "destructive": false,
     "requires_admin": true,
     "required_scopes": [
@@ -3437,7 +3437,7 @@
         "name": "aggressive",
         "ty": "boolean",
         "required": false,
-        "description": "When true, use broader host-wide process matching during cleanup"
+        "description": "When true, cleanup also stops processes that a leftover runtime started outside its own process group"
       },
       {
         "name": "dry_run",
@@ -3487,7 +3487,7 @@
         "name": "aggressive",
         "ty": "boolean",
         "required": false,
-        "description": "When true, use broader host-wide process matching during cleanup"
+        "description": "When true, cleanup also stops processes that a leftover runtime started outside its own process group"
       }
     ],
     "returns": "GatewayView + optional cleanup result",
@@ -3589,7 +3589,7 @@
         "name": "aggressive",
         "ty": "boolean",
         "required": false,
-        "description": "When true, use broader host-wide process matching during cleanup"
+        "description": "When true, cleanup also stops processes that a leftover runtime started outside its own process group"
       },
       {
         "name": "wait_ms",
@@ -4286,7 +4286,7 @@
       "cli": true,
       "mcp": true,
       "api": true,
-      "web_ui": false
+      "web_ui": true
     },
     "requires_http_subject": false,
     "auth_posture": "requires lab:admin in addition to the selected transport authentication",
@@ -5299,7 +5299,7 @@
   {
     "service": "setup",
     "action": "bootstrap",
-    "description": "Create ~/.labby/.env with a generated token + loopback defaults when absent (first-run)",
+    "description": "Create ~/.labby/.env with a generated bearer token when absent (first-run)",
     "destructive": true,
     "requires_admin": true,
     "required_scopes": [

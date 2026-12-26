@@ -1,7 +1,7 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # File Stash
@@ -192,8 +192,9 @@ WAL/SHM files, `blobs/`, `tmp/`, and `snapshot-id`. Retain the previous binary.
 Copying the database alone does not provide a restorable Stash snapshot.
 
 Start the qualified new binary while client traffic remains blocked and wait
-for Stash readiness. Run the following read-only comparison, replacing both
-absolute paths with the upgraded and preserved roots. This procedure requires
+until `/ready` answers 200 without `file_stash_unavailable` in `degraded`; with
+that code the Stash is blocked although the process serves. Run the following
+read-only comparison, replacing both absolute paths with the upgraded and preserved roots. This procedure requires
 zero pending uploads so restart recovery cannot change the baseline. Every
 difference count must be zero; version must be `3`, integrity must be `ok`, and
 the foreign-key check must return no rows.
@@ -257,8 +258,8 @@ cmp /absolute/stash/snapshot-id /absolute/backup/snapshot-id
 Verify authenticated listing and an existing binary resource before reopening
 client traffic. If verification fails, stop the new service, preserve the
 upgraded root separately, restore the complete matching backup, restore the
-previous binary, then start it and verify readiness. Never point an older
-binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
+previous binary, then start it and verify readiness the same way. Never point an
+older binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
 discards subsequent changes; preserve the upgraded state for recovery.
 
 ## Operations and metadata
@@ -330,7 +331,30 @@ are rejected. The runtime reserves exactly the declared bytes transactionally,
 checks the incremental byte count while reading, and compares the final persisted
 byte count exactly to `Content-Length` before publication. Upload and download
 idle and total deadlines default to 30 seconds and 10 minutes, respectively.
-Pending reservations expire after 30 minutes. A
+
+Both download deadlines run beside the response, so they also end a download
+whose client has stopped reading. An HTTP download is idle when, for
+`download_idle_seconds`, the HTTP layer has taken no more of the file and the
+client has acknowledged none of what is still queued on its connection. The
+check runs every tenth of that period, so a stalled download ends at most about
+a tenth late. A slow client that keeps reading is not idle; only the total
+deadline bounds it. The client's queue is visible on Linux for HTTP/1.1 over
+TCP. For HTTP/2, Unix-socket listeners, and clients behind a reverse proxy,
+progress is what the connection's other end takes: over a Unix socket, a client
+too slow to make room in the socket buffer for a whole idle period is ended.
+
+A deadline closes the file and returns the download's concurrency slots at once,
+even if the connection stays open because the client still does not read. The
+status and `Content-Length` are already sent, so there is no error response: a
+client that resumes receives what was buffered, fewer bytes than declared, and
+the connection closes. A download also returns its file and slots as soon as its
+last byte is handed to the HTTP layer.
+
+Pending reservations expire after 30 minutes. An upload that fails does not wait
+for that: it releases its name and quota before the error is returned, or leaves
+them to the next janitor pass if the metadata writer stays unavailable. Finishing
+or releasing an admitted upload waits at least five seconds for that writer
+before it gives up as `busy`. A
 bounded janitor processes at most 100 expired items per pass with exponential
 backoff capped at five minutes; the cap cannot be shorter than the normal
 janitor interval. Permit or queue saturation returns a retryable
@@ -358,7 +382,9 @@ Only `committed` rows with a verified regular blob are readable. Restart recover
 reconciles pending publication state before readiness: it completes or rolls back
 pending rows, releases orphaned reservations, and fails closed on ambiguous state.
 After readiness, a cancellation-aware background scrub checks committed blobs and
-removes unreferenced temp/blob files in bounded batches. Reads independently verify
+removes unreferenced temp/blob files in bounded batches. A missing, resized, or
+unreadable blob, an unremovable file, or an entry Labby did not create is logged
+by its ID or name and skipped; it does not stop the pass. Reads independently verify
 the selected blob before opening it, so a database/blob mismatch remains an
 `integrity_error`, never an empty or missing file, while the scrub is in progress.
 
@@ -372,6 +398,17 @@ as non-critical background work; opened blobs still verify their expected size.
 Synchronous descriptor-relative filesystem batches run on the blocking pool.
 A recovery error changes the runtime to a blocked state and prevents the janitor
 from starting.
+
+Metadata is created only while `blobs/` is empty; any entry there counts. If
+`metadata.sqlite3` is missing, zero-length, or has no schema while `blobs/` is
+not empty, the Stash stays blocked and removes nothing: starting empty would
+leave every blob unreferenced, and the scrub would remove them. `snapshot-id` is
+created only together with new metadata, so metadata without it is blocked too.
+[Restoring a blocked Stash](#restoring-a-blocked-stash) describes the way back.
+
+`/ready` answers 503 while recovery runs. A blocked Stash does not hold the rest
+of the gateway back: `/ready` answers 200 with `status: "degraded"` and the code
+`file_stash_unavailable`, and Stash operations answer `service_unavailable`.
 
 SQLite mutations retain one serialized transactional writer. Query-only work is
 distributed across a bounded four-connection read pool, with shared queue and
@@ -389,6 +426,35 @@ Policy of `default-src 'none'; sandbox`, private no-store caching, and a generic
 binary media type. Header construction replaces control characters, quotes, and
 path separators that cannot be represented safely. The web UI never executes,
 frames, or previews uploaded content inline.
+
+### Restoring a blocked Stash
+
+The startup log names the reason: `file stash runtime initialization blocked`
+with `MetadataMissing`, `Corrupt`, `BackupMismatch`, or another cause. The stored
+files are still in `blobs/`. Keep them there until the Stash is ready again:
+
+1. Stop Labby.
+2. Copy the **entire** Stash root somewhere outside it, with ownership and
+   permissions preserved. Metadata from a backup does not list blobs stored after
+   that backup, and once the Stash is ready the scrub removes blobs that
+   metadata does not list. This copy is then the only place that has them.
+3. Restore the complete Stash root from one backup: `metadata.sqlite3`, its
+   WAL/SHM files if the backup has them, `snapshot-id`, `blobs/`, and `tmp/`. Leave no
+   other `metadata.sqlite3-wal` or `metadata.sqlite3-shm` beside the restored
+   database, because SQLite could apply a leftover WAL to it. `labby state restore`
+   does all of this for a root beneath `LABBY_HOME`, and also returns the rest of the
+   installation to the backup time.
+4. Start Labby, wait for readiness, and check a listing and a download.
+5. Compare `blobs/` with the copy. A blob that only the copy has was stored, or
+   not yet deleted, after the backup. Its name is an opaque ID and its bytes are
+   the unmodified file, so it can be identified by content and uploaded again.
+
+Restoring only `metadata.sqlite3` and `snapshot-id` beside the current blobs also
+works, but Labby cannot tell older metadata from current metadata: it removes
+every blob the restored database does not list. Without any backup, the files can
+still be read from the copy by content; names, owners, and folders were only in the
+metadata. To start empty, move the whole Stash root aside, never only the
+database.
 
 ## Surfaces and errors
 
@@ -417,3 +483,40 @@ of another principal's object or grant use the same non-enumerating `not_found`
 shape. Authentication failures occur before service dispatch. Every error keeps
 the shared agent error envelope and HTTP mapping; raw paths, identity material,
 filenames, authorization values, and file content are excluded from logs.
+
+Each HTTP download request that reaches the handler writes one terminal
+`action=stash.download` event:
+
+| Outcome | `result` | `kind` | `byte_count` |
+|---|---|---|---|
+| every declared byte was handed to the HTTP layer (0 for an empty file) | `success` | none | file size |
+| `HEAD` request | `success` | none | 0 |
+| client left, or the response was dropped, before the last byte was handed over | `error` | `cancelled` | bytes handed over |
+| idle or total deadline passed | `error` | `timeout` | bytes handed over |
+| stored blob is shorter or longer than its declared size | `error` | `integrity_error` | bytes accepted before the mismatch |
+| request refused before streaming | `error` | the returned error kind | none |
+
+`success` means Labby handed the declared `Content-Length` bytes to its HTTP
+layer. It does not confirm receipt: the last bytes can still be in HTTP or
+socket buffers when a connection breaks, and a file small enough to fit in those
+buffers is recorded as `success` even if the client left while it was being
+sent. A blob that grew after it was opened is detected only when the extra bytes
+arrive in the same read as the last declared ones. Otherwise the download ends at
+the declared size as a `success`; the extra bytes are never sent. Downloads always
+return the whole file; `Range` headers are ignored.
+A failed MCP `resources/read` carries the same envelope in the JSON-RPC error
+`data`, with the requested URI as `uri` and `resource` and with
+`side_effects: none_expected`:
+
+| `kind` | When | `recovery.action` |
+| --- | --- | --- |
+| `not_found` | the URI is malformed, the file does not exist, or the caller may not read it | `rediscover` |
+| `quota_exceeded` | the file is over the MCP read limit | `reduce_work` |
+| `busy` | no read capacity became free in time | `retry_later` |
+| `integrity_error` | the stored bytes do not match the file's metadata | `inspect_and_escalate` |
+| `service_unavailable` | any other storage failure | `retry_later` |
+| `access_setup_required` | owner setup is not complete (this answer has no `uri` or `resource`) | `start_dependency` |
+
+The three `not_found` cases have the same code, message, and data apart from the
+caller's own URI, so a read does not reveal whether a file exists. A failed
+`resources/list` or `resources/templates/list` carries the envelope without a URI.

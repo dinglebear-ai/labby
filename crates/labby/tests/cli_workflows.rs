@@ -168,22 +168,50 @@ name = "secret-fixture"
 url = "https://user:url-password@example.invalid/mcp?api_key=query-secret"
 headers = { X_Arbitrary_Credential = "header-secret" }
 env = { STRANGE_PRIVATE_VALUE = "env-secret" }
+
+[[upstream]]
+name = "postgres"
+command = "npx"
+args = ["-y", "server-postgres", "postgres://reader:database-password@db.invalid/app", "sk-ant-api03-provider-key", "ghp_repository_token"]
+
+[[upstream_pending]]
+name = "socket"
+url = "wss://user:socket-password@example.invalid/mcp?token=socket-token"
 "#;
     std::fs::write(&path, content).unwrap();
     let before = std::fs::read(&path).unwrap();
     let shown = run(home.path(), &["--json", "config", "show"]).await;
-    success(&shown);
+    let snapshot = success(&shown);
+    assert_eq!(
+        snapshot["config"]["upstream"][1]["args"],
+        json!([
+            "-y",
+            "server-postgres",
+            "[REDACTED]db.invalid/app",
+            "[REDACTED]",
+            "[REDACTED]"
+        ])
+    );
+    let text = run(home.path(), &["config", "show"]).await;
+    assert!(text.status.success());
     assert!(!String::from_utf8_lossy(&shown.stdout).contains("do-not-print-config-secret"));
     for secret in [
         "url-password",
         "query-secret",
         "header-secret",
         "env-secret",
+        "database-password",
+        "provider-key",
+        "repository_token",
+        "socket-password",
+        "socket-token",
     ] {
-        assert!(
-            !String::from_utf8_lossy(&shown.stdout).contains(secret),
-            "config show leaked a credential fixture"
-        );
+        for output in [&shown.stdout, &text.stdout] {
+            assert!(
+                !String::from_utf8_lossy(output).contains(secret),
+                "config show leaked a credential fixture"
+            );
+        }
     }
     assert_eq!(
         success(&run(home.path(), &["--json", "config", "check"]).await)["valid"],
@@ -437,6 +465,165 @@ async fn discovery_and_import_flags_reach_the_shared_gateway_actions() {
         .await,
     );
     assert_eq!(preview["imported"], json!([]));
+}
+
+/// Only the shared action metadata decides which removals ask first: a server
+/// removal does, and the route and Loadout removals beside it do not.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn server_removal_waits_for_confirmation_and_previews_without_dispatch() {
+    let home = tempfile::tempdir().unwrap();
+    let gateway = daemon().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/gateway"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"removed":true})))
+        .mount(&gateway)
+        .await;
+    let uri = gateway.uri();
+    let invoke = async |args: &[&str]| {
+        let args = [&["--json", "--server", uri.as_str()], args].concat();
+        run(home.path(), &args).await
+    };
+    let dispatched = async || {
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path() == "/v1/gateway")
+            .map(|request| request.body_json::<Value>().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let unconfirmed = invoke(&["server", "remove", "docs"]).await;
+    assert_eq!(dispatched().await, Vec::<Value>::new());
+    assert!(!unconfirmed.status.success());
+    assert_eq!(unconfirmed.stdout, Vec::<u8>::new());
+    let error: Value = serde_json::from_slice(&unconfirmed.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "confirmation_required");
+    assert!(error.to_string().contains("--yes"), "{error}");
+
+    for args in [
+        &["server", "remove", "docs", "--dry-run"][..],
+        &["server", "remove", "docs", "--dry-run", "--yes"],
+    ] {
+        let preview = success(&invoke(args).await);
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["executed"], false);
+        assert_eq!(preview["action"], "gateway.remove");
+        assert_eq!(preview["params"]["name"], "docs");
+    }
+    assert_eq!(dispatched().await, Vec::<Value>::new());
+
+    for (args, action) in [
+        (&["server", "remove", "docs", "--yes"][..], "gateway.remove"),
+        (&["server", "remove", "docs", "-y"], "gateway.remove"),
+        (
+            &["server", "remove", "docs", "--no-confirm"],
+            "gateway.remove",
+        ),
+        (
+            &["route", "remove", "docs"],
+            "gateway.protected_route.remove",
+        ),
+        (
+            &["route", "remove", "docs", "--stage-for-restart"],
+            "gateway.protected_route.stage_remove",
+        ),
+        (&["loadout", "remove", "docs"], "gateway.loadout.remove"),
+        (
+            &["loadout", "remove", "docs", "--stage-for-restart"],
+            "gateway.loadout.stage_remove",
+        ),
+    ] {
+        let before = dispatched().await.len();
+        assert_eq!(success(&invoke(args).await)["removed"], true);
+        let requests = dispatched().await;
+        assert_eq!(requests.len(), before + 1, "{args:?}");
+        assert_eq!(requests[before]["action"], action);
+        assert_eq!(requests[before]["params"]["name"], "docs");
+    }
+}
+
+/// On a terminal the removal asks, and only a yes sends it. A no is reported as
+/// the person's own cancellation, not as a failure with unknown effects.
+#[cfg(all(feature = "gateway", target_os = "linux"))]
+#[tokio::test]
+async fn declining_the_server_removal_prompt_is_a_cancellation() {
+    const TERMINAL: &str = r#"
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+seen = b""
+answered = False
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    seen += chunk
+    if not answered and b"Continue?" in seen:
+        os.write(fd, sys.argv[1].encode())
+        answered = True
+sys.stdout.buffer.write(seen)
+sys.stdout.flush()
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if answered else 99)
+"#;
+    let home = tempfile::tempdir().unwrap();
+    let gateway = daemon().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/gateway"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"removed":true})))
+        .mount(&gateway)
+        .await;
+    let answer = async |keys: &str| {
+        let mut terminal = Command::new("python3");
+        terminal
+            .args(["-c", TERMINAL, keys, env!("CARGO_BIN_EXE_labby")])
+            .args(["--server", &gateway.uri(), "server", "remove", "docs"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("TERM", "xterm")
+            .env("HOME", home.path())
+            .env("LABBY_HOME", home.path().join(".labby"))
+            .env("XDG_CONFIG_HOME", home.path())
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(30), terminal.output())
+            .await
+            .expect("the prompt must accept the answer")
+            .unwrap();
+        let removals = gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == "/v1/gateway")
+            .count();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            removals,
+        )
+    };
+
+    for keys in ["n", "\r"] {
+        let (code, screen, removals) = answer(keys).await;
+        assert_eq!((code, removals), (Some(1), 0), "{screen}");
+        for expected in [
+            "Error [cancelled]: You cancelled `gateway.remove`. Nothing was changed.",
+            "No operation side effects are expected.",
+            "Run the command again only if you still want it.",
+        ] {
+            assert!(screen.contains(expected), "{screen}");
+        }
+    }
+    let (code, screen, removals) = answer("y").await;
+    assert_eq!((code, removals), (Some(0), 1), "{screen}");
 }
 
 #[cfg(feature = "gateway")]
@@ -695,4 +882,113 @@ async fn explicit_remote_target_is_rejected_for_local_host_operations() {
             .contains("local")
     );
     assert_eq!(error["error"]["side_effects"], "none_expected");
+}
+
+/// A stopped installation holding one file, and what `labby state` needs.
+#[cfg(unix)]
+struct StateFixture {
+    home: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl StateFixture {
+    fn new() -> Self {
+        let fixture = Self {
+            home: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir(fixture.path(".labby")).unwrap();
+        fixture.set_mode(".labby", 0o700);
+        fixture.write(".labby/.env", "A=backup\n");
+        fixture
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.home.path().join(name)
+    }
+
+    fn set_mode(&self, name: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(self.path(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.path(name), text).unwrap();
+        self.set_mode(name, 0o600);
+    }
+
+    fn write_key(&self) {
+        self.write("recovery.key", "0123456789abcdef0123456789abcdef");
+    }
+
+    /// `Ok(stdout)` or `Err(stderr)`.
+    async fn run(&self, args: &[&str]) -> Result<String, String> {
+        let mut command = command(self.home.path(), args);
+        command.env("LABBY_RECOVERY_KEY_PATH", self.path("recovery.key"));
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("command must terminate without an interactive prompt")
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        if output.status.success() {
+            Ok(text(&output.stdout))
+        } else {
+            Err(text(&output.stderr))
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_export_takes_any_path_form_and_a_failure_leaves_nothing_in_the_way() {
+    let fixture = StateFixture::new();
+    let first = ["state", "export", "--output", "backup"];
+    let error = fixture.run(&first).await.expect_err("there is no key yet");
+    assert!(!fixture.path("backup").exists(), "{error}");
+
+    fixture.write_key();
+    for name in ["backup", "slash/", "./dot", "new/nested"] {
+        let args = ["state", "export", "--output", name];
+        fixture.run(&args).await.expect(name);
+        assert!(fixture.path(name).join("manifest.hmac").is_file(), "{name}");
+    }
+
+    let error = fixture.run(&first).await.expect_err("never overwritten");
+    assert!(
+        error.contains("already exists") && error.contains("backup"),
+        "{error}"
+    );
+    assert!(fixture.path("backup/manifest.hmac").is_file());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_restore_names_what_it_removes_and_waits_for_a_yes() {
+    let fixture = StateFixture::new();
+    fixture.write_key();
+    let export = ["state", "export", "--output", "backup"];
+    fixture.run(&export).await.unwrap();
+    fixture.write(".labby/.env", "A=backup\nB=newer\n");
+    fixture.write(".labby/newer.txt", "newer");
+    let dotenv = || std::fs::read_to_string(fixture.path(".labby/.env")).unwrap();
+
+    let mut restore = vec!["state", "restore", "--bundle", "backup"];
+    let error = fixture
+        .run(&restore)
+        .await
+        .expect_err("no terminal to ask on");
+    assert!(
+        error.contains("newer.txt") && error.contains("--yes"),
+        "{error}"
+    );
+    assert!(fixture.path(".labby/newer.txt").is_file());
+    assert_eq!(dotenv(), "A=backup\nB=newer\n");
+
+    let verify = ["state", "verify", "--bundle", "backup"];
+    let verified = fixture.run(&verify).await.unwrap();
+    restore.push("--yes");
+    let restored = fixture.run(&restore).await.unwrap();
+    assert_ne!(restored, verified);
+    assert!(restored.contains("removed 1"), "{restored}");
+    assert!(!fixture.path(".labby/newer.txt").exists());
+    assert_eq!(dotenv(), "A=backup\n");
 }

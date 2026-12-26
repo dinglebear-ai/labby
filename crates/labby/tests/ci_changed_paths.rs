@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
@@ -260,10 +260,10 @@ fn linux_build_preflight_installs_nothing_when_prerequisites_are_present() {
 #[test]
 fn shared_rust_setup_does_not_require_desktop_packages() {
     // `setup-rust-kache` runs on every Rust job, so anything it installs has to
-    // exist on every image behind the `ci-pool-rust` label. That pool mixes
-    // runner images, and `libwebkit2gtk-4.1-dev` is absent on Ubuntu focal —
-    // when a job landed there, apt exited 100 and the job died in setup before
-    // compiling anything. No job builds a GUI, so none of these belong here.
+    // exist on every runner image those jobs use. `libwebkit2gtk-4.1-dev` is
+    // absent on Ubuntu focal: apt exited 100 there and the job died in setup
+    // before compiling anything. No job builds a GUI, so none of these belong
+    // here.
     let action =
         fs::read_to_string(repo_root().join(".github/actions/setup-rust-kache/action.yml"))
             .expect("read setup-rust-kache action");
@@ -357,6 +357,238 @@ fn docs_only_changes_skip_expensive_runtime_categories() {
     // Canonical prose participates in docs-check because the recipe also
     // validates repository-local Markdown links.
     assert_eq!(out["docs_check"], "true");
+}
+
+/// Build scripts choose their inputs at build time, so no macro names them.
+/// A new one needs its inputs routed in `scripts/ci/changed_paths.py` first.
+const BUILD_SCRIPTS: [&str; 2] = [
+    // Embeds `docs/snippets/*.{md,js,json}`, which route to `rust_compile`.
+    "crates/labby-codemode/build.rs",
+    // Embeds the generated, untracked `apps/web/out`.
+    "crates/labby-web/build.rs",
+];
+
+/// The arguments of every `include!`, `include_str!`, `include_bytes!` and
+/// `include_dir!` in Rust source, with line comments left out.
+fn include_arguments(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (start, _) in source.match_indices("include") {
+        let line = source[..start].rsplit('\n').next().unwrap_or_default();
+        if line.trim_start().starts_with("//")
+            || line.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let rest = &source[start + "include".len()..];
+        let name = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let Some((suffix, rest)) = name.map(|end| rest.split_at(end)) else {
+            continue;
+        };
+        if !matches!(suffix, "" | "_str" | "_bytes" | "_dir") {
+            continue;
+        }
+        let Some(body) = rest
+            .trim_start()
+            .strip_prefix('!')
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix(['(', '[', '{']))
+        else {
+            continue;
+        };
+        let (mut depth, mut quoted) = (1, false);
+        let end = body
+            .find(|c: char| {
+                match c {
+                    '"' => quoted = !quoted,
+                    '(' | '[' | '{' if !quoted => depth += 1,
+                    ')' | ']' | '}' if !quoted => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .expect("include macro closes");
+        found.push(body[..end].trim().trim_end_matches(',').trim().to_owned());
+    }
+    found
+}
+
+/// The repository path an include argument names, or `None` for a file that a
+/// build script writes to `OUT_DIR`. A form it cannot read is an error, so an
+/// input can never drop out of the routing check unseen.
+fn included_path(file: &str, argument: &str) -> Result<Option<String>, String> {
+    let literals: Vec<&str> = argument.split('"').skip(1).step_by(2).collect();
+    let crate_dir = file.splitn(3, '/').take(2).collect::<Vec<_>>().join("/");
+    let glue: String = argument.split('"').step_by(2).collect();
+    let glue: String = glue.split_whitespace().collect();
+    let joined = match (glue.as_str(), literals.as_slice()) {
+        ("", [path]) => format!(
+            "{}/{path}",
+            file.rsplit_once('/').expect("file in a crate").0
+        ),
+        ("concat!(env!(),)", ["CARGO_MANIFEST_DIR", path]) => format!("{crate_dir}{path}"),
+        ("concat!(env!(),)", ["OUT_DIR", _]) => return Ok(None),
+        _ => {
+            return Err(format!(
+                "{file}: cannot tell which file `{argument}` includes"
+            ));
+        }
+    };
+    let mut parts = Vec::new();
+    for part in joined.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop().expect("include stays inside the repository");
+            }
+            part => parts.push(part),
+        }
+    }
+    Ok(Some(parts.join("/")))
+}
+
+#[test]
+fn include_reader_understands_every_supported_form() {
+    let source = r#"
+        // include_str!("../comment.md")
+        const A: &str = include_str!("../../../a.md");
+        const B: &[u8] = include_bytes!(
+            "../b(1).png",
+        );
+        const C: &str = include_str! [concat!(env!("CARGO_MANIFEST_DIR"), "/../../c.md")];
+        include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+        fn include_strings() { reinclude!("no.md"); }
+    "#;
+    let paths: Vec<_> = include_arguments(source)
+        .iter()
+        .map(|argument| included_path("crates/demo/src/lib.rs", argument).expect("known form"))
+        .collect();
+    let path = |value: &str| Some(value.to_owned());
+    assert_eq!(
+        paths,
+        [
+            path("a.md"),
+            path("crates/demo/b(1).png"),
+            path("c.md"),
+            None
+        ]
+    );
+    included_path("crates/demo/src/lib.rs", "PATH").expect_err("unreadable form");
+}
+
+#[test]
+fn files_included_by_product_crates_run_the_rust_tests() {
+    let root = repo_root();
+    let mut pending = vec![root.join("crates")];
+    let mut build_scripts = Vec::new();
+    // Included file outside `crates/` -> the sources that include it.
+    let mut included: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("read crate directory") {
+            let path = entry.expect("directory entry").path();
+            let file_name = path.file_name().and_then(|name| name.to_str());
+            if path.is_dir() {
+                if !matches!(file_name, Some("target" | "node_modules")) {
+                    pending.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let file = path
+                .strip_prefix(&root)
+                .expect("path under the repository")
+                .to_str()
+                .expect("UTF-8 source path")
+                .replace('\\', "/");
+            if file_name == Some("build.rs") {
+                build_scripts.push(file);
+                continue;
+            }
+            let source = fs::read_to_string(&path).expect("read Rust source");
+            for argument in include_arguments(&source) {
+                let Some(target) = included_path(&file, &argument).expect("known form") else {
+                    continue;
+                };
+                if !target.starts_with("crates/") && root.join(&target).is_file() {
+                    included.entry(target).or_default().insert(file.clone());
+                }
+            }
+        }
+    }
+    build_scripts.sort();
+    assert_eq!(
+        build_scripts, BUILD_SCRIPTS,
+        "route a new build script's inputs"
+    );
+    assert!(
+        included.contains_key("README.md") && included.len() > 30,
+        "the scan must find the included files, found {included:?}"
+    );
+
+    let mut unrouted = Vec::new();
+    for (path, sources) in &included {
+        let out = classify("pull_request", &[path]);
+        // Generated docs change only with the Rust sources they come from, and
+        // docs-check rejects any other edit. It also runs this test file.
+        let docs_check_covers = path.starts_with("docs/generated/")
+            || sources
+                .iter()
+                .all(|source| source == "crates/labby/tests/ci_changed_paths.rs");
+        let covered =
+            out["rust_test"] == "true" || docs_check_covers && out["docs_check"] == "true";
+        if !covered {
+            unrouted.push(format!("{path} (included by {sources:?})"));
+        }
+    }
+    assert!(
+        unrouted.is_empty(),
+        "add these files to RUST_TEST_INPUTS in scripts/ci/changed_paths.py:\n{}",
+        unrouted.join("\n")
+    );
+}
+
+#[test]
+fn files_read_by_rust_tests_at_run_time_route_to_them() {
+    // The router test requires a navigation route for each page directory here.
+    for path in [
+        "apps/web/app/(admin)/gateways/page.tsx",
+        "apps/web/app/(admin)/new-page/page.tsx",
+    ] {
+        assert_eq!(
+            classify("pull_request", &[path])["rust_test"],
+            "true",
+            "{path}"
+        );
+    }
+    // This file reads these; docs-check runs it.
+    for path in [
+        ".github/workflows/release.yml",
+        ".github/workflows/mcp-registry.yml",
+        "release-please-config.json",
+        "scripts/ci/promote-release.sh",
+        "scripts/ci/run-test-shard.sh",
+    ] {
+        assert_eq!(
+            classify("pull_request", &[path])["docs_check"],
+            "true",
+            "{path}"
+        );
+    }
+    // Neighbours that no Rust source reads keep their light routing.
+    for path in [
+        "apps/web/app/(admin)/page.tsx",
+        "apps/web/app/(admin)/gateways/page.test.tsx",
+        "apps/web/lib/api/gateway-client.test.ts",
+        "docs/README.md",
+        "docs/services/README.md",
+        "docs/access-control/README.md",
+        "CHANGELOG.md",
+    ] {
+        let out = classify("pull_request", &[path]);
+        assert_eq!(out["rust_test"], "false", "{path}");
+        assert_eq!(out["rust_compile"], "false", "{path}");
+    }
 }
 
 #[test]
@@ -456,6 +688,50 @@ fn generated_client_plugin_inputs_route_to_drift_check() {
     }
     let unrelated = classify("pull_request", &["docs/runtime/CONFIG.md"]);
     assert_eq!(unrelated["native_plugins"], "false");
+}
+
+#[test]
+fn licensed_manifests_route_to_the_docs_check_that_validates_them() {
+    for path in [
+        "plugins/install-labby/.claude-plugin/plugin.json",
+        "plugins/labby/.claude-plugin/plugin.json",
+        "plugins/labby/codex/plugin.json",
+        "plugins/labby/apm.yml",
+        "apm.yml",
+        "apps/web/package.json",
+        "packages/labby-mcp/package.json",
+    ] {
+        let out = classify("pull_request", &[path]);
+        assert_eq!(out["docs_check"], "true", "{path}");
+        assert_eq!(out["rust_compile"], "false", "{path}");
+    }
+    for path in ["plugins/labby/codex/mcp.json", "apps/chrome/package.json"] {
+        let unlicensed = classify("pull_request", &[path]);
+        assert_eq!(unlicensed["docs_check"], "false", "{path}");
+    }
+}
+
+#[test]
+fn docs_check_test_modules_route_to_the_docs_check_that_runs_them() {
+    let justfile = std::fs::read_to_string(repo_root().join("Justfile")).unwrap();
+    let recipe = justfile
+        .split_once("\ndocs-check:\n")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .expect("docs-check recipe")
+        .0;
+    let mut modules: Vec<_> = recipe
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .filter(|word| word.starts_with("test_") && word.ends_with(".py"))
+        .collect();
+    assert!(modules.len() >= 5, "{modules:?}");
+    // Reached through scripts/tests/bin_link_claude_mds_test.sh.
+    modules.push("test_agent_instructions.py");
+    for module in modules {
+        let path = format!("scripts/ci/{module}");
+        assert!(repo_root().join(&path).is_file(), "{path}");
+        let out = classify("pull_request", &[path.as_str()]);
+        assert_eq!(out["docs_check"], "true", "{path}");
+    }
 }
 
 #[test]
@@ -967,7 +1243,12 @@ fn optional_pull_request_lanes_route_on_their_own_inputs() {
             &["installer"],
             &["lifecycle_conformance"],
         ),
-        ("scripts/install.sh", &["installer"], &["rust_test"]),
+        // The binary embeds the installer, so its Rust tests run with it.
+        (
+            "scripts/install.sh",
+            &["installer", "rust_test"],
+            &["rust_compile"],
+        ),
     ];
     for (path, enabled, disabled) in cases {
         let out = classify("pull_request", &[path]);

@@ -213,19 +213,60 @@ async function main() {
     return;
   }
 
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "labby-mcp-install-"));
-  const archive = path.join(tempDir, target.asset);
-
+  for (const signal of SIGNALS) process.on(signal, interrupt);
+  let tempDir;
   try {
+    tempDir = makeTemporary(path.join(os.tmpdir(), "labby-mcp-install-"));
+    const archive = path.join(tempDir, target.asset);
     const url = downloadUrl(target);
     log(`downloading ${shown(parseUrl(url, undefined, "invalid download address, check LABBY_RELEASE_BASE_URL"))}`);
     await download(url, archive);
     await verifyChecksum(url, archive);
-    installArchive(archive, installRoot(), target, version);
+    await installArchive(archive, installRoot(), target, version);
     log(`installed ${destination}`);
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir) removeTemporary(tempDir);
+    await receiveSignals();
+    stopListening();
   }
+}
+
+// The launcher passes these on to the installer.
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
+// What an interrupted installation must not leave behind.
+const temporary = new Set();
+
+function makeTemporary(prefix) {
+  const directory = fs.mkdtempSync(prefix);
+  temporary.add(directory);
+  return directory;
+}
+
+function removeTemporary(directory) {
+  fs.rmSync(directory, { recursive: true, force: true });
+  temporary.delete(directory);
+}
+
+function stopListening() {
+  for (const signal of SIGNALS) process.removeListener(signal, interrupt);
+}
+
+// Clean up, then end by the same signal. The listeners stay until the end,
+// because Ctrl-C arrives twice: from the terminal and from the launcher.
+function interrupt(signal) {
+  try {
+    for (const directory of temporary) removeTemporary(directory);
+  } finally {
+    stopListening();
+    process.kill(process.pid, signal);
+  }
+}
+
+// Node holds a signal back while synchronous work runs, extraction included,
+// and drops it if the listener is gone by then. The second turn of the event
+// loop is the first one sure to have looked for signals.
+async function receiveSignals() {
+  for (let turn = 0; turn < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
 const RELEASE_MARKER = ".labby-release-version";
@@ -247,12 +288,14 @@ function recoverInstallation(root) {
   if (!fs.existsSync(root) && fs.existsSync(backup)) fs.renameSync(backup, root);
 }
 
-function installArchive(archive, root, target, version) {
+async function installArchive(archive, root, target, version) {
   fs.mkdirSync(path.dirname(root), { recursive: true });
-  const stage = fs.mkdtempSync(path.join(path.dirname(root), ".labby-install-"));
+  const stage = makeTemporary(path.join(path.dirname(root), ".labby-install-"));
   const backup = root + ".previous";
   try {
     extract(archive, stage, target.archiveType);
+    // Last chance to stop before the existing installation is replaced.
+    await receiveSignals();
     requireReleaseBinary(stage, target);
     fs.chmodSync(path.join(stage, target.binary), 0o755);
     // Publish the selected channel with the verified binary directory, so a
@@ -266,7 +309,7 @@ function installArchive(archive, root, target, version) {
     try { fs.renameSync(stage, root); }
     catch (error) { recoverInstallation(root); throw error; }
     fs.rmSync(backup, { recursive: true, force: true });
-  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
+  } finally { removeTemporary(stage); }
 }
 
 if (require.main === module) {

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::config::FileStashPreferences;
 #[cfg(unix)]
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -19,6 +19,9 @@ pub(crate) enum FileStashBlockedReason {
     UnsafeRoot,
     Permission,
     Corrupt,
+    /// Blobs are stored but the metadata that describes them is missing or
+    /// empty.
+    MetadataMissing,
     NewerSchema,
     BackupMismatch,
     Unavailable,
@@ -291,16 +294,14 @@ fn spawn_recovery_and_janitor(
                 () = tokio::time::sleep(delay) => {
                     let Ok(_permit) = Arc::clone(&admission).try_acquire_owned() else { continue };
                     match blobs.cleanup_expired().await {
-                        Ok(_) => {
-                            if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
-                                tracing::warn!(?error, "file stash background hygiene pass failed");
-                            }
-                            delay = interval;
-                        }
+                        Ok(_) => delay = interval,
                         Err(error) => {
                             tracing::warn!(?error, "file stash janitor pass failed");
                             delay = next_janitor_delay(delay, interval, max_backoff);
                         }
+                    }
+                    if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
+                        tracing::warn!(?error, "file stash background hygiene pass failed");
                     }
                 }
             }
@@ -337,13 +338,33 @@ async fn initialize_owned(
     let verified = tokio::task::spawn_blocking(move || prepare_root(&owned))
         .await
         .map_err(|_| FileStashBlockedReason::Unavailable)??;
+    let blobs = open_private_directory(&verified.handle, "blobs")?;
+    // Metadata is created only for a Stash that stores nothing. Otherwise the
+    // hygiene pass would find every stored blob unreferenced. Decide before any
+    // file is created or opened: SQLite discards a WAL beside an empty database.
+    let may_initialize = !has_entries(&blobs)?;
+    let has_metadata = has_metadata(&verified.handle)?;
+    if !may_initialize && !has_metadata {
+        tracing::error!(
+            "file stash metadata is missing or empty while blobs/ is not; nothing was changed; copy the whole Stash root aside before restoring a backup, because blobs that restored metadata does not list are removed"
+        );
+        return Err(FileStashBlockedReason::MetadataMissing);
+    }
     prepare_database_files(&verified.handle).map_err(|_| FileStashBlockedReason::UnsafeRoot)?;
-    let marker =
-        read_or_create_marker(&verified.handle).map_err(|_| FileStashBlockedReason::UnsafeRoot)?;
+    // The marker is written before the first schema, so existing metadata
+    // without one is an incomplete copy. A new marker would never match it.
+    let marker = read_or_create_marker(&verified.handle, !has_metadata).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            FileStashBlockedReason::BackupMismatch
+        } else {
+            FileStashBlockedReason::UnsafeRoot
+        }
+    })?;
     let database = anchored_child_path(&verified.handle, &verified.path, "metadata.sqlite3")?;
     let store = FileStashStore::open_with_limits(
         database,
         marker,
+        may_initialize,
         preferences.queue_capacity,
         std::time::Duration::from_millis(preferences.database_deadline_ms),
     )
@@ -351,7 +372,6 @@ async fn initialize_owned(
     .map_err(map_store_error)?;
     verify_database_identity(&verified.handle, store.path())?;
     let tmp = open_private_directory(&verified.handle, "tmp")?;
-    let blobs = open_private_directory(&verified.handle, "blobs")?;
     Ok((store, verified.handle, tmp, blobs))
 }
 fn map_store_error(error: FileStashStoreError) -> FileStashBlockedReason {
@@ -387,6 +407,41 @@ fn open_private_directory(root: &File, name: &str) -> Result<File, FileStashBloc
 
 #[cfg(not(target_os = "linux"))]
 fn open_private_directory(_: &File, _: &str) -> Result<File, FileStashBlockedReason> {
+    Err(FileStashBlockedReason::UnsafeRoot)
+}
+
+/// Whether a directory holds anything at all. An unexpected entry counts:
+/// the answer decides whether starting empty could cost stored data.
+#[cfg(target_os = "linux")]
+fn has_entries(directory: &File) -> Result<bool, FileStashBlockedReason> {
+    let entries =
+        rustix::fs::Dir::read_from(directory).map_err(|_| FileStashBlockedReason::Unavailable)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| FileStashBlockedReason::Unavailable)?;
+        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+#[cfg(not(target_os = "linux"))]
+fn has_entries(_: &File) -> Result<bool, FileStashBlockedReason> {
+    Err(FileStashBlockedReason::UnsafeRoot)
+}
+
+/// Whether `metadata.sqlite3` exists with content. Later steps check that it
+/// is a safe regular file and a valid database.
+#[cfg(target_os = "linux")]
+fn has_metadata(root: &File) -> Result<bool, FileStashBlockedReason> {
+    use rustix::fs::{AtFlags, statat};
+    match statat(root, "metadata.sqlite3", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(stat.st_size > 0),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(_) => Err(FileStashBlockedReason::Unavailable),
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn has_metadata(_: &File) -> Result<bool, FileStashBlockedReason> {
     Err(FileStashBlockedReason::UnsafeRoot)
 }
 
@@ -478,69 +533,57 @@ fn validate_private_directory(file: &File) -> Result<(), FileStashBlockedReason>
     Ok(())
 }
 
+/// Read the snapshot marker, creating it only when `may_create`. A first start
+/// that stopped before the marker was complete leaves a short or blank file;
+/// it is written again under the same condition, since nothing refers to it.
 #[cfg(unix)]
-fn read_or_create_marker(root: &File) -> std::io::Result<String> {
+fn read_or_create_marker(root: &File, may_create: bool) -> std::io::Result<String> {
     use rustix::fs::{Mode, OFlags, openat};
-    let opened = openat(
-        root,
-        "snapshot-id",
-        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    );
-    match opened {
+    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut file = match openat(root, "snapshot-id", flags, Mode::empty()) {
         Ok(fd) => {
             let mut file = File::from(fd);
-            let id = ulid::Ulid::new().to_string();
-            file.write_all(id.as_bytes())?;
-            file.sync_all()?;
-            Ok(id)
-        }
-        Err(rustix::io::Errno::EXIST) => {
-            let fd = openat(
-                root,
-                "snapshot-id",
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(std::io::Error::from)?;
-            let mut file = File::from(fd);
-            validate_private_marker(&file)?;
+            validate_private_regular(&file)?;
             let mut id = String::new();
             (&mut file).take(27).read_to_string(&mut id)?;
-            if id.len() != 26 || !id.bytes().all(valid_ulid_byte) {
+            if id.len() == 26 && id.bytes().all(valid_ulid_byte) {
+                return Ok(id);
+            }
+            if !may_create || id.trim_end_matches('\0').len() >= 26 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "invalid snapshot marker",
                 ));
             }
-            Ok(id)
+            file.set_len(0)?;
+            file.rewind()?;
+            file
         }
-        Err(error) => Err(std::io::Error::from(error)),
-    }
+        Err(rustix::io::Errno::NOENT) if may_create => File::from(
+            openat(
+                root,
+                "snapshot-id",
+                flags | OFlags::CREATE | OFlags::EXCL,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(std::io::Error::from)?,
+        ),
+        Err(error) => return Err(std::io::Error::from(error)),
+    };
+    let id = ulid::Ulid::new().to_string();
+    file.write_all(id.as_bytes())?;
+    file.sync_all()?;
+    root.sync_all()?;
+    Ok(id)
 }
 #[cfg(not(unix))]
-fn read_or_create_marker(_: &File) -> std::io::Result<String> {
+fn read_or_create_marker(_: &File, _: bool) -> std::io::Result<String> {
     Err(std::io::Error::other("unsupported File Stash platform"))
 }
 fn valid_ulid_byte(byte: u8) -> bool {
     byte.is_ascii_digit()
         || matches!(byte, b'A'..=b'H' | b'J'..=b'K' | b'M'..=b'N' | b'P'..=b'T' | b'V'..=b'Z')
 }
-#[cfg(unix)]
-fn validate_private_marker(file: &File) -> std::io::Result<()> {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.nlink() != 1
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.permissions().mode() & 0o777 != 0o600
-        || metadata.len() != 26
-    {
-        return Err(std::io::Error::other("unsafe File Stash snapshot marker"));
-    }
-    Ok(())
-}
-
 #[cfg(unix)]
 fn prepare_database_files(root: &File) -> std::io::Result<()> {
     use rustix::fs::{Mode, OFlags, openat};
@@ -590,7 +633,7 @@ fn validate_private_regular(file: &File) -> std::io::Result<()> {
         || metadata.uid() != rustix::process::geteuid().as_raw()
         || metadata.permissions().mode() & 0o777 != 0o600
     {
-        return Err(std::io::Error::other("unsafe File Stash database file"));
+        return Err(std::io::Error::other("unsafe File Stash file"));
     }
     Ok(())
 }
@@ -688,6 +731,356 @@ mod tests {
             FileStashStatus::Blocked(FileStashBlockedReason::BackupMismatch)
         );
     }
+    /// Store one file and stop, leaving a populated root behind.
+    #[cfg(target_os = "linux")]
+    async fn populated(root: &Path) -> String {
+        let runtime = FileStashRuntime::initialize(root.to_path_buf()).await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let owner = super::super::PrincipalId::for_test("owner");
+        let (reservation, admission) = blobs
+            .reserve(&owner, "a.txt".into(), "a.txt".into(), 4)
+            .await
+            .unwrap();
+        let id = blobs
+            .write_reserved(
+                reservation,
+                admission,
+                &b"kept"[..],
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        runtime.shutdown().await;
+        id
+    }
+
+    #[cfg(target_os = "linux")]
+    fn private(path: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// Settle a start whose hygiene passes run every second, and give the first
+    /// pass time to finish.
+    #[cfg(target_os = "linux")]
+    async fn settled(root: &Path) -> (FileStashRuntime, FileStashStatus) {
+        let runtime = FileStashRuntime::initialize_with_interval(
+            root.to_path_buf(),
+            std::time::Duration::from_secs(1),
+        )
+        .await;
+        let status = runtime.wait_for_recovery().await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        (runtime, status)
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn stored_blobs_survive_missing_or_empty_metadata() {
+        for case in [
+            "missing",
+            "zero-length",
+            "blank",
+            "uninitialized",
+            "missing-and-unmarked",
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let root = root(&temp, "stash");
+            let id = populated(&root).await;
+            let metadata = root.join("metadata.sqlite3");
+            let marker = std::fs::read(root.join("snapshot-id")).unwrap();
+            let backup = std::fs::read(&metadata).unwrap();
+            std::fs::remove_file(&metadata).unwrap();
+            match case {
+                "missing" => {}
+                "missing-and-unmarked" => {
+                    std::fs::remove_file(root.join("snapshot-id")).unwrap();
+                }
+                "zero-length" => {
+                    std::fs::write(&metadata, b"").unwrap();
+                    private(&metadata);
+                }
+                "blank" => {
+                    std::fs::write(&metadata, vec![0; backup.len()]).unwrap();
+                    private(&metadata);
+                }
+                _ => {
+                    // A database whose first migration never reached the main
+                    // file: valid SQLite, no schema.
+                    let connection = rusqlite::Connection::open(&metadata).unwrap();
+                    connection
+                        .execute_batch("CREATE TABLE t(x); DROP TABLE t;")
+                        .unwrap();
+                    drop(connection);
+                    private(&metadata);
+                    assert!(std::fs::metadata(&metadata).unwrap().len() > 0);
+                }
+            }
+            let wal = root.join("metadata.sqlite3-wal");
+            std::fs::write(&wal, b"leftover").unwrap();
+            private(&wal);
+
+            let (runtime, status) = settled(&root).await;
+            assert_eq!(
+                std::fs::read(root.join("blobs").join(&id)).ok().as_deref(),
+                Some(&b"kept"[..]),
+                "{case}: the stored blob must survive"
+            );
+            assert!(
+                matches!(
+                    status,
+                    FileStashStatus::Blocked(
+                        FileStashBlockedReason::MetadataMissing | FileStashBlockedReason::Corrupt
+                    )
+                ),
+                "{case}: {status:?}"
+            );
+            assert_eq!(
+                metadata.exists(),
+                !case.starts_with("missing"),
+                "{case}: a refused start must not create metadata"
+            );
+            if case.starts_with("missing") || case == "zero-length" {
+                assert_eq!(
+                    status,
+                    FileStashStatus::Blocked(FileStashBlockedReason::MetadataMissing)
+                );
+                assert_eq!(
+                    std::fs::read(&wal).ok().as_deref(),
+                    Some(&b"leftover"[..]),
+                    "{case}: a refused start must not touch the WAL"
+                );
+            }
+            assert_eq!(
+                root.join("snapshot-id").exists(),
+                case != "missing-and-unmarked",
+                "{case}: a refused start must not create a marker"
+            );
+            runtime.shutdown().await;
+
+            // Restoring the matching metadata brings the file back.
+            let _missing = std::fs::remove_file(&wal);
+            std::fs::write(&metadata, &backup).unwrap();
+            private(&metadata);
+            std::fs::write(root.join("snapshot-id"), &marker).unwrap();
+            private(&root.join("snapshot-id"));
+            let restored = FileStashRuntime::initialize(root.clone()).await;
+            assert_eq!(
+                restored.wait_for_recovery().await,
+                FileStashStatus::Ready,
+                "{case}"
+            );
+            restored
+                .store()
+                .await
+                .unwrap()
+                .authorized_file("owner".into(), id)
+                .await
+                .unwrap();
+            restored.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn an_interrupted_first_start_still_initializes_an_empty_stash() {
+        // Every state a stop can leave between creating the files and finishing
+        // the first migration.
+        let blank = "\0".repeat(26);
+        for (marker, migrating) in [
+            (None, false),
+            (Some(""), false),
+            (Some("01J0000"), false),
+            (Some(blank.as_str()), false),
+            (None, true),
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let root = root(&temp, "stash");
+            let verified = prepare_root(&root).unwrap();
+            prepare_database_files(&verified.handle).unwrap();
+            let metadata = root.join("metadata.sqlite3");
+            assert_eq!(std::fs::metadata(&metadata).unwrap().len(), 0);
+            if migrating {
+                read_or_create_marker(&verified.handle, true).unwrap();
+                rusqlite::Connection::open(&metadata)
+                    .unwrap()
+                    .pragma_update(None, "journal_mode", "WAL")
+                    .unwrap();
+                assert!(std::fs::metadata(&metadata).unwrap().len() > 0);
+            } else if let Some(torn) = marker {
+                std::fs::write(root.join("snapshot-id"), torn).unwrap();
+                private(&root.join("snapshot-id"));
+            }
+            let (runtime, status) = settled(&root).await;
+            assert_eq!(status, FileStashStatus::Ready, "{marker:?} {migrating}");
+            runtime.shutdown().await;
+            let (runtime, status) = settled(&root).await;
+            assert_eq!(status, FileStashStatus::Ready, "{marker:?} {migrating}");
+            runtime.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn an_empty_stash_without_metadata_starts_again_under_the_same_marker() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = root(&temp, "stash");
+        settled(&root).await.0.shutdown().await;
+        let marker = std::fs::read(root.join("snapshot-id")).unwrap();
+        std::fs::remove_file(root.join("metadata.sqlite3")).unwrap();
+        std::fs::write(root.join("metadata.sqlite3-wal"), b"leftover").unwrap();
+        private(&root.join("metadata.sqlite3-wal"));
+        let (runtime, status) = settled(&root).await;
+        assert_eq!(status, FileStashStatus::Ready);
+        runtime.shutdown().await;
+        assert_eq!(std::fs::read(root.join("snapshot-id")).unwrap(), marker);
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn an_unrecognized_blob_entry_prevents_starting_empty() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = root(&temp, "stash");
+        drop(prepare_root(&root).unwrap());
+        std::fs::write(root.join("blobs/moved-aside"), b"kept").unwrap();
+        let (_runtime, status) = settled(&root).await;
+        assert_eq!(
+            status,
+            FileStashStatus::Blocked(FileStashBlockedReason::MetadataMissing)
+        );
+        assert!(root.join("blobs/moved-aside").exists());
+        assert!(!root.join("metadata.sqlite3").exists());
+        assert!(!root.join("snapshot-id").exists());
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn metadata_without_its_marker_is_a_mismatch_and_gets_no_new_marker() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = root(&temp, "stash");
+        let id = populated(&root).await;
+        let marker = root.join("snapshot-id");
+        let original = std::fs::read(&marker).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        let (_blocked, status) = settled(&root).await;
+        assert_eq!(
+            status,
+            FileStashStatus::Blocked(FileStashBlockedReason::BackupMismatch)
+        );
+        assert!(!marker.exists());
+        // A damaged marker beside metadata is never replaced either.
+        std::fs::write(&marker, b"").unwrap();
+        private(&marker);
+        let (_blocked, status) = settled(&root).await;
+        assert_eq!(
+            status,
+            FileStashStatus::Blocked(FileStashBlockedReason::UnsafeRoot)
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), b"");
+        std::fs::write(&marker, original).unwrap();
+        let (runtime, status) = settled(&root).await;
+        assert_eq!(status, FileStashStatus::Ready);
+        assert!(root.join("blobs").join(&id).exists());
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn a_populated_stash_from_an_older_schema_keeps_its_blobs() {
+        const TO_V2: &str = "
+ALTER TABLE files DROP COLUMN folder; ALTER TABLE files DROP COLUMN content_type;
+ALTER TABLE pending_uploads DROP COLUMN folder; ALTER TABLE pending_uploads DROP COLUMN content_type;
+UPDATE stash_metadata SET schema_version=2,schema_fingerprint='labby-file-stash-v2-20260906-quota-counters';
+PRAGMA user_version=2;";
+        const TO_V1: &str = "
+DROP TRIGGER stash_pending_usage_insert; DROP TRIGGER stash_pending_usage_delete;
+DROP TRIGGER stash_file_usage_insert; DROP TRIGGER stash_file_usage_delete;
+DROP TABLE stash_usage; DROP TABLE stash_instance_usage; DROP TABLE stash_recovery;
+UPDATE stash_metadata SET schema_version=1,schema_fingerprint='labby-file-stash-v1-20260905-service-3';
+PRAGMA user_version=1;";
+        for downgrade in [TO_V2.to_owned(), format!("{TO_V2}{TO_V1}")] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let root = root(&temp, "stash");
+            let id = populated(&root).await;
+            rusqlite::Connection::open(root.join("metadata.sqlite3"))
+                .unwrap()
+                .execute_batch(&downgrade)
+                .unwrap();
+            let (runtime, status) = settled(&root).await;
+            assert_eq!(status, FileStashStatus::Ready);
+            assert_eq!(
+                std::fs::read(root.join("blobs").join(&id)).unwrap(),
+                b"kept"
+            );
+            runtime
+                .store()
+                .await
+                .unwrap()
+                .authorized_file("owner".into(), id)
+                .await
+                .unwrap();
+            runtime.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn metadata_emptied_while_running_never_costs_a_blob() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = root(&temp, "stash");
+        let id = populated(&root).await;
+        let runtime = FileStashRuntime::initialize(root.clone()).await;
+        let blobs = runtime.blob_store().await.unwrap();
+        runtime.stop_janitor_for_test().await;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(root.join("metadata.sqlite3"))
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        let _outcome = blobs
+            .scrub_integrity(tokio_util::sync::CancellationToken::new())
+            .await;
+        assert!(root.join("blobs").join(&id).exists());
+        runtime.shutdown().await;
+        let (_restarted, status) = settled(&root).await;
+        assert!(matches!(status, FileStashStatus::Blocked(_)), "{status:?}");
+        assert!(root.join("blobs").join(&id).exists());
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn hygiene_still_runs_when_expired_upload_cleanup_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = root(&temp, "stash");
+        let runtime = FileStashRuntime::initialize_with_interval(
+            root.clone(),
+            std::time::Duration::from_secs(1),
+        )
+        .await;
+        let store = runtime.store().await.unwrap();
+        let stuck = store
+            .reserve_upload("owner".into(), "a".into(), "a".into(), 1, 0, 16, 32, 10)
+            .await
+            .unwrap();
+        super::super::store::inject_cancel_failure(stuck.upload_id, u32::MAX);
+        // Let the pass that follows readiness finish, so that only a janitor
+        // tick can reclaim the orphan.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let orphan = root.join("blobs/01J00000000000000000000000");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        std::fs::set_permissions(&orphan, std::fs::Permissions::from_mode(0o600)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while orphan.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a failing cleanup pass must not stop hygiene");
+        runtime.shutdown().await;
+    }
+
     #[tokio::test]
     #[cfg(target_os = "linux")]
     async fn background_recovery_is_observable_and_fails_closed_until_complete() {
@@ -879,7 +1272,7 @@ mod tests {
         let stash_root = root(&temp, "stash");
         let verified = prepare_root(&stash_root).unwrap();
         prepare_database_files(&verified.handle).unwrap();
-        let marker = read_or_create_marker(&verified.handle).unwrap();
+        let marker = read_or_create_marker(&verified.handle, true).unwrap();
 
         let displaced = temp.path().join("verified-root");
         std::fs::rename(&stash_root, &displaced).unwrap();

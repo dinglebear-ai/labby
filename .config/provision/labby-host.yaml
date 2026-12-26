@@ -7,7 +7,7 @@
 packages:
   # android-sdk is intentionally NOT in this list — it pulls ~300 MiB of JVM +
   # java deps that only the claude-in-mobile MCP server needs. It installs via
-  # the LABBY_PROVISION_ACTION: android-sdk block when LABBY_ENABLE_ANDROID_SDK=1.
+  # the LABBY_PROVISION_ACTION: android-sdk block when the operator opts in.
   sets:
     - action: install
       packages:
@@ -31,8 +31,20 @@ actions:
       #!/usr/bin/env bash
       set -euo pipefail
       # LABBY_PROVISION_ACTION: labby-user
+      # zsh is present only when the package step above ran or the host already
+      # had it, so fall back to a shell that exists.
+      login_shell=/bin/sh
+      for candidate in /usr/bin/zsh /bin/bash; do
+        if [ -x "$candidate" ]; then
+          login_shell="$candidate"
+          break
+        fi
+      done
       if ! id -u labby >/dev/null 2>&1; then
-        useradd --create-home --shell /usr/bin/zsh labby
+        useradd --create-home --shell "$login_shell" labby
+      elif [ ! -x /usr/bin/zsh ] && grep -q '^labby:.*:/usr/bin/zsh$' /etc/passwd; then
+        # Any other shell is the operator's choice and stays as it is.
+        usermod --shell "$login_shell" labby
       fi
       mkdir -p \
         /home/labby/.labby \
@@ -224,12 +236,8 @@ actions:
       # LABBY_PROVISION_ACTION: android-sdk
       # Opt-in capability for the claude-in-mobile MCP server. android-sdk drags
       # in ~300 MiB of JVM + java deps that the gateway core does not need.
-      # provision.rs gates the plan on LABBY_ENABLE_ANDROID_SDK=1, and the block
-      # guards itself on the same variable.
-      case "${LABBY_ENABLE_ANDROID_SDK:-0}" in
-        1|true|yes|on|TRUE|YES|ON) ;;
-        *) echo "android-sdk: skipping (set LABBY_ENABLE_ANDROID_SDK=1 to install)"; exit 0 ;;
-      esac
+      # provision.rs adds this step only when LABBY_ENABLE_ANDROID_SDK=1 or
+      # [setup].install_android_sdk enables it, so the block has no gate itself.
       apt-get update
       apt-get install -y adb android-sdk android-sdk-platform-tools android-sdk-platform-tools-common android-sdk-build-tools
 

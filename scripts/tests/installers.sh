@@ -71,11 +71,13 @@ file_mode() {
 }
 
 make_release() {
-    local fixtures=$1 tag=$2 body=$3
+    # $4 replaces the generated program, which reports its tag as a version.
+    local fixtures=$1 tag=$2 body=$3 program=${4:-}
     local release_dir="$fixtures/releases/$tag"
     local archive_root="$test_root/archive-$tag"
     mkdir -p "$release_dir" "$archive_root"
-    printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$(printf %q "$body")" >"$archive_root/labby"
+    [ -n "$program" ] || printf -v program '#!/bin/sh\n[ "${1:-}" != --version ] || { echo "labby %s"; exit 0; }\nprintf "%%s\\n" %q\n' "${tag#v}" "$body"
+    printf '%s' "$program" >"$archive_root/labby"
     chmod 755 "$archive_root/labby"
     tar -czf "$release_dir/lab-x86_64-unknown-linux-gnu.tar.gz" -C "$archive_root" labby
     shasum -a 256 "$release_dir/lab-x86_64-unknown-linux-gnu.tar.gz" |
@@ -122,6 +124,7 @@ case "$url" in
 esac
 case "$url" in
     */cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_amd64.tar.gz) source_path="$LABBY_TEST_FIXTURES/verifier.tar.gz" ;;
+    */cli/cli/releases/download/v2.102.0/gh_2.102.0_macOS_arm64.zip) source_path="$LABBY_TEST_FIXTURES/verifier.zip" ;;
     */jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64) source_path="$LABBY_TEST_FIXTURES/jq" ;;
     https://api.github.com/repos/*/releases\?per_page=100\&page=*)
         # Discovery must disable curl configuration and never supply credentials.
@@ -856,7 +859,7 @@ test_expected_installation_guard() {
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
     cp "$home/bin/.labby-install/receipt" "$case_root/receipt.before"
     for condition in version channel empty partial; do
-        local expected_version=release-v1 expected_channel=stable
+        local expected_version="labby 1.0.0" expected_channel=stable
         case "$condition" in version) expected_version=stale ;; channel) expected_channel=dev ;; empty) expected_version= ;; partial) expected_channel= ;; esac
         if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0-dev.1 LABBY_INSTALL_CHANNEL=dev \
             LABBY_INSTALL_EXPECTED_VERSION="$expected_version" LABBY_INSTALL_EXPECTED_CHANNEL="$expected_channel" >"$case_root/out" 2>"$case_root/err"; then fail "accepted stale/invalid expected state: $condition"; fi
@@ -866,7 +869,7 @@ test_expected_installation_guard() {
     done
     rm "$home/bin/.labby-update-channel"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0-dev.1 LABBY_INSTALL_CHANNEL=dev \
-        LABBY_INSTALL_EXPECTED_VERSION=release-v1 LABBY_INSTALL_EXPECTED_CHANNEL=stable >"$case_root/out" 2>"$case_root/err"
+        LABBY_INSTALL_EXPECTED_VERSION="labby 1.0.0" LABBY_INSTALL_EXPECTED_CHANNEL=stable >"$case_root/out" 2>"$case_root/err"
     [ "$("$home/bin/labby")" = release-dev ] || fail "matching guard blocked installation"
     [ "$(cat "$home/bin/.labby-update-channel")" = dev ] || fail "matching guard failed to publish new marker"
 }
@@ -1076,33 +1079,11 @@ test_launchd_uses_stable_labby_home_not_installer_working_directory() {
     mkdir -p "$fake_bin" "$home/.local/bin" "$disposable"
     printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"
     chmod 755 "$home/.local/bin/labby"
-    cat >"$fake_bin/uname" <<'EOF'
-#!/bin/sh
-echo Darwin
-EOF
-    cat >"$fake_bin/id" <<'EOF'
-#!/bin/sh
-echo 501
-EOF
-    cat >"$fake_bin/plutil" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-    cat >"$fake_bin/launchctl" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-    cat >"$fake_bin/curl" <<'EOF'
-#!/bin/sh
-[ "${LABBY_TEST_CURL_FAIL:-}" != 1 ] || exit 22
-exit 0
-EOF
-    chmod 755 "$fake_bin"/*
+    make_fake_launchd_tools "$fake_bin"
 
     (
         cd "$disposable"
-        env HOME="$home" PATH="$fake_bin:/usr/bin:/bin" LABBY_HOME="$labby_home" \
-            bash "$repo_root/scripts/install-macos-service.sh" install >/dev/null
+        run_macos_service "$home" "$fake_bin" install LABBY_HOME="$labby_home" >/dev/null
     )
 
     plist="$home/Library/LaunchAgents/ai.dinglebear.labby.plist"
@@ -1152,8 +1133,11 @@ grep -q '<plist version="1.0">' "$2"
 EOF
     cat >"$fake_bin/curl" <<'EOF'
 #!/bin/sh
+for url in "$@"; do :; done
+printf '%s\n' "$url" >>"$LABBY_TEST_HEALTH_URL_LOG"
 [ "${LABBY_TEST_CURL_FAIL:-}" != 1 ] || exit 22
-exit 0
+body='{"status":"ok","pid":4242,"uptime_s":1}'
+printf '%s\n' "${LABBY_TEST_HEALTH_BODY-$body}"
 EOF
     cat >"$fake_bin/launchctl" <<'EOF'
 #!/bin/sh
@@ -1170,7 +1154,10 @@ case "$command" in
   bootout) rm -f "$LABBY_TEST_LAUNCHCTL_STATE" ;;
   print)
     [ -f "$LABBY_TEST_LAUNCHCTL_STATE" ] || exit 113
-    printf '%s\n' "$*"
+    printf '%s = {\n' "$*"
+    printf '\tendpoints = {\n\t\tpid = 7\n\t}\n'
+    [ -z "${LABBY_TEST_JOB_PID-4242}" ] || printf '\tpid = %s\n' "${LABBY_TEST_JOB_PID-4242}"
+    printf '}\n'
     ;;
   kickstart) [ -f "$LABBY_TEST_LAUNCHCTL_STATE" ] || exit 113 ;;
   *) exit 64 ;;
@@ -1186,6 +1173,7 @@ run_macos_service() {
         LABBY_TEST_LAUNCHCTL_LOG="$home/launchctl.log" \
         LABBY_TEST_LAUNCHCTL_STATE="$home/launchctl.state" \
         LABBY_TEST_LAUNCHCTL_FAIL_MARKER="$home/launchctl.fail-marker" \
+        LABBY_TEST_HEALTH_URL_LOG="$home/health-urls.log" \
         "$@" bash "$repo_root/scripts/install-macos-service.sh" "$action"
 }
 
@@ -1209,6 +1197,127 @@ test_launchd_full_lifecycle_and_repeated_install() {
     if run_macos_service "$home" "$fake_bin" status >"$case_root/out" 2>"$case_root/err"; then
         fail "status succeeded after uninstall"
     fi
+}
+
+test_launchd_health_must_come_from_the_service() {
+    local case_root="$test_root/launchd-health-owner"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home"
+    local plist="$home/Library/LaunchAgents/ai.dinglebear.labby.plist"
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    # Process 4243 is a child of the launchd job, 4999 is unrelated.
+    cat >"$fake_bin/ps" <<'EOF'
+#!/bin/sh
+for pid in "$@"; do :; done
+case "$pid" in 4243) echo ' 4242' ;; 4999) echo '    1' ;; *) exit 1 ;; esac
+EOF
+    chmod 755 "$fake_bin/ps"
+
+    local index=0
+    local response
+    for response in \
+        'LABBY_TEST_HEALTH_BODY=<html>ok</html>' \
+        'LABBY_TEST_HEALTH_BODY=' \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":7}' \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":42}' \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":4999,"uptime_s":4242}' \
+        'LABBY_TEST_JOB_PID='; do
+        index=$((index + 1))
+        if run_macos_service "$home" "$fake_bin" install LABBY_TEST_HEALTH_ATTEMPTS=1 "$response" \
+            >"$case_root/out" 2>"$case_root/err"; then
+            fail "install accepted a health response from another process ($index)"
+        fi
+        assert_contains "$case_root/err" \
+            "http://127.0.0.1:8765/health is answered by another process, not by gui/501/ai.dinglebear.labby"
+        [ ! -e "$plist" ] || fail "failed first install retained the plist ($index)"
+        [ ! -e "$home/launchctl.state" ] || fail "failed first install retained the launchd job ($index)"
+    done
+
+    # A launcher that keeps the server as a child process is still the service.
+    run_macos_service "$home" "$fake_bin" install LABBY_TEST_HEALTH_ATTEMPTS=1 \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":4243}' >"$case_root/out"
+    assert_contains "$case_root/out" "Labby macOS service is running: gui/501/ai.dinglebear.labby"
+
+    if run_macos_service "$home" "$fake_bin" restart LABBY_TEST_HEALTH_ATTEMPTS=1 \
+        'LABBY_TEST_HEALTH_BODY={"status":"ok","pid":4999}' >"$case_root/out" 2>"$case_root/err"; then
+        fail "restart accepted a health response from another process"
+    fi
+    if grep -Fq 'service restarted' "$case_root/out"; then fail "failed restart reported success"; fi
+}
+
+test_launchd_health_wait_outlasts_a_stopping_process() {
+    local case_root="$test_root/launchd-health-handover"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home"
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    # The previous process answers once more, then nothing, then the new one.
+    cat >"$fake_bin/curl" <<'EOF'
+#!/bin/sh
+echo check >>"$LABBY_TEST_HEALTH_URL_LOG"
+case "$(grep -c . "$LABBY_TEST_HEALTH_URL_LOG")" in
+  1) echo '{"status":"ok","pid":4999}' ;;
+  2) exit 7 ;;
+  *) echo '{"status":"ok","pid":4242}' ;;
+esac
+EOF
+    printf '#!/bin/sh\necho 1\n' >"$fake_bin/ps"
+    printf '#!/bin/sh\nexit 0\n' >"$fake_bin/sleep"
+    chmod 755 "$fake_bin/curl" "$fake_bin/ps" "$fake_bin/sleep"
+    run_macos_service "$home" "$fake_bin" install LABBY_TEST_HEALTH_ATTEMPTS=3 >"$case_root/out"
+    assert_contains "$case_root/out" "Labby macOS service is running: gui/501/ai.dinglebear.labby"
+    [ "$(grep -c . "$home/health-urls.log")" = 3 ] || fail "install did not wait for the new process"
+}
+
+test_launchd_health_wait_is_bounded() {
+    local case_root="$test_root/launchd-health-wait"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home" checks
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    # Fail the test instead of waiting forever if the attempts are not counted.
+    cat >"$fake_bin/sleep" <<'EOF'
+#!/bin/sh
+[ "$(wc -l <"$LABBY_TEST_HEALTH_URL_LOG")" -lt 40 ] || kill "$PPID"
+EOF
+    chmod 755 "$fake_bin/sleep"
+    if run_macos_service "$home" "$fake_bin" install LABBY_TEST_CURL_FAIL=1 \
+        >"$case_root/out" 2>"$case_root/err"; then
+        fail "install succeeded without a healthy service"
+    fi
+    checks=$(wc -l <"$home/health-urls.log")
+    [ "$checks" -eq 30 ] || fail "unhealthy install made $checks health checks instead of 30"
+    assert_contains "$case_root/err" "Labby did not become healthy at http://127.0.0.1:8765/health"
+    [ ! -e "$home/launchctl.state" ] || fail "unhealthy first install retained the launchd job"
+}
+
+test_launchd_health_url_reaches_the_bind_host() {
+    local case_root="$test_root/launchd-health-url"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home" host expected
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"; chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    while read -r host expected; do
+        rm -f "$home/health-urls.log"
+        run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_HOST="$host" LABBY_SERVICE_PORT=9123 \
+            >"$case_root/out"
+        [ "$(cat "$home/health-urls.log")" = "http://$expected:9123/health" ] || \
+            fail "host $host was checked at $(cat "$home/health-urls.log")"
+        assert_contains "$case_root/out" "health: http://$expected:9123/health"
+        # The server itself still binds the configured host.
+        assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" "<string>$host</string>"
+    done <<'EOF'
+127.0.0.1 127.0.0.1
+localhost localhost
+labby.local labby.local
+::1 [::1]
+[::1] [::1]
+fd00::5 [fd00::5]
+0.0.0.0 127.0.0.1
+:: [::1]
+[::] [::1]
+EOF
 }
 
 test_launchd_plist_escapes_all_configured_xml_values() {
@@ -1304,8 +1413,6 @@ printf '%s\n' "$*" >>"$HOME/binary-calls"
 EOF
     chmod 755 "$home/.local/bin/labby"
     make_fake_launchd_tools "$fake_bin"
-    printf '#!/bin/sh\nexit 0\n' >"$fake_bin/gh"
-    chmod 755 "$fake_bin/gh"
     run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 >/dev/null
     assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" '<string>--auto-update</string>'
     assert_contains "$home/binary-calls" 'update --auto-update disable'
@@ -1328,12 +1435,109 @@ exit 0
 EOF
     chmod 755 "$home/.local/bin/labby"
     make_fake_launchd_tools "$fake_bin"
-    printf '#!/bin/sh\nexit 0\n' >"$fake_bin/gh"; chmod 755 "$fake_bin/gh"
     if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 >"$rollback_root/out" 2>"$rollback_root/err"; then
         fail "scheduler handoff failure left the combined service installed"
     fi
     [ ! -e "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" ] || fail "scheduler handoff failure retained the combined plist"
     [ ! -e "$home/launchctl.state" ] || fail "scheduler handoff failure retained the combined launchd job"
+}
+
+# The service needs no GitHub CLI: the update that it runs later fetches the
+# pinned verifier itself, with nothing but the environment in the LaunchAgent.
+test_macos_updates_without_gh_use_the_recorded_environment() {
+    local case_root="$test_root/launchd-update-without-gh"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/fake-bin" home="$case_root/home" sysbin="$case_root/sysbin"
+    local asset=lab-aarch64-apple-darwin.tar.gz member=gh_2.102.0_macOS_arm64/bin/gh
+    local pin=da922c20d1792e5b2cbf375593d7a658acf034c12c84e007e71c76ef959c337e
+    local release="$fixtures/releases/v2.0.0" plist digest gh_mode
+    mkdir -p "$release" "$home/.local/bin" "$case_root/archive" "$case_root/$(dirname "$member")"
+    printf '#!/bin/sh\necho installed\n' >"$home/.local/bin/labby"
+    printf '#!/bin/sh\n[ "${1:-}" != --version ] || { echo "labby 2.0.0"; exit 0; }\necho release-v2\n' >"$case_root/archive/labby"
+    chmod 755 "$home/.local/bin/labby" "$case_root/archive/labby"
+    tar -czf "$release/$asset" -C "$case_root/archive" labby
+    shasum -a 256 "$release/$asset" | awk -v name="$asset" '{print $1 "  " name}' >"$release/$asset.sha256"
+
+    # The pinned verifier in this fixture is not signed in to GitHub.
+    cat >"$case_root/$member" <<'EOF'
+#!/bin/sh
+case "$*" in
+  "--version") echo "gh version 2.102.0" ;;
+  "attestation verify --help") ;;
+  "attestation verify "*) : >"$HOME/verifier-executed" ;;
+  *) exit 1 ;;
+esac
+EOF
+    python3 - "$fixtures/verifier.zip" "$case_root/$member" "$member" <<'PYTHON'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    archive.write(sys.argv[2], sys.argv[3])
+PYTHON
+    digest=$(shasum -a 256 "$fixtures/verifier.zip" | awk '{print $1}')
+    # Substitute the fixture digest in a private copy, never in the reviewed pins.
+    sed "s/$pin/$digest/g" "$repo_root/scripts/install.sh" >"$case_root/installer.sh"
+    assert_contains "$case_root/installer.sh" "$digest"
+
+    make_path_without_gh "$sysbin"
+    ln -s "$(command -v bash)" "$sysbin/bash"
+    make_fake_launchd_tools "$fake_bin"
+    run_macos_service "$home" "$fake_bin" install PATH="$fake_bin:$sysbin" LABBY_SERVICE_AUTO_UPDATE=1 \
+        >"$case_root/service.out" 2>"$case_root/service.err" || {
+        cat "$case_root/service.err" >&2
+        fail "automatic updates could not be enabled without GitHub CLI"
+    }
+    plist="$home/Library/LaunchAgents/ai.dinglebear.labby.plist"
+    assert_contains "$plist" '<string>--auto-update</string>'
+
+    make_fake_tools "$fake_bin" "$fixtures"
+    printf '#!/bin/sh\ncase "${1:-}" in -m) echo arm64 ;; *) echo Darwin ;; esac\n' >"$fake_bin/uname"
+    for gh_mode in missing old; do
+        if [ "$gh_mode" = missing ]; then
+            rm "$fake_bin/gh"
+        else
+            printf '#!/bin/sh\ncase "$*" in "--version") echo "gh version 2.101.0" ;; *) exit 97 ;; esac\n' >"$fake_bin/gh"
+            chmod 755 "$fake_bin/gh"
+        fi
+
+        # Without a public bundle the release needs a GitHub login. The update
+        # stops before the archive and keeps the installed version.
+        rm -rf "$release/$asset.sigstore.jsonl" "$case_root/curl.log"
+        run_update_from_launch_agent "$plist" "$case_root/installer.sh" "$fixtures" "$case_root/curl.log" \
+            >"$case_root/out" 2>"$case_root/err" && fail "release without a bundle was installed without a login ($gh_mode)"
+        assert_contains "$case_root/err" "GitHub CLI must be authenticated"
+        if grep -q "/$asset\$" "$case_root/curl.log"; then fail "archive was downloaded before the login check ($gh_mode)"; fi
+        [ "$("$home/.local/bin/labby")" = installed ] || fail "stopped update changed the binary ($gh_mode)"
+        [ ! -e "$home/verifier-executed" ] || fail "release without a bundle reached verification ($gh_mode)"
+
+        printf '{"fixture":"signed"}\n' >"$release/$asset.sigstore.jsonl"
+        run_update_from_launch_agent "$plist" "$case_root/installer.sh" "$fixtures" "$case_root/curl.log" \
+            >"$case_root/out" 2>"$case_root/err" || { cat "$case_root/err" >&2; fail "update failed ($gh_mode)"; }
+        assert_contains "$case_root/err" "Bootstrapping pinned GitHub verifier"
+        [ -e "$home/verifier-executed" ] || fail "update did not run the pinned verifier ($gh_mode)"
+        [ "$("$home/.local/bin/labby")" = release-v2 ] || fail "update did not install the release ($gh_mode)"
+        rm -rf "$home/verifier-executed" "$home/.local/bin/.labby-install"
+        printf '#!/bin/sh\necho installed\n' >"$home/.local/bin/labby"
+    done
+}
+
+# Run installer $2 as the update job does: only the LaunchAgent's environment
+# plus the variables that `labby serve --auto-update` sets for its installer.
+run_update_from_launch_agent() {
+    python3 - "$@" <<'PYTHON'
+import os, plistlib, sys
+plist, installer, fixtures, curl_log = sys.argv[1:]
+with open(plist, "rb") as source:
+    job = plistlib.load(source)
+env = dict(job["EnvironmentVariables"])
+env.update(
+    LABBY_INSTALL_CHANNEL="stable", LABBY_INSTALL_VERSION="v2.0.0",
+    LABBY_INSTALL_DIR=os.path.dirname(job["ProgramArguments"][0]),
+    LABBY_INSTALL_REPO="example/labby", LABBY_INSTALL_NO_SETUP="1",
+    LABBY_ALLOW_SOURCE_FALLBACK="0",
+    LABBY_TEST_FIXTURES=fixtures, LABBY_TEST_CURL_LOG=curl_log,
+)
+os.chdir(job["WorkingDirectory"])
+os.execve("/bin/sh", ["sh", installer], env)
+PYTHON
 }
 
 test_failed_journal_retirement_preserves_backups() {
@@ -1734,6 +1938,83 @@ EOF
     cmp "$case_root/receipt.before" "$metadata/receipt" || fail "later recovery did not restore the receipt"
 }
 
+test_binary_that_cannot_run_is_never_activated() {
+    local case_root fixtures fake_bin home metadata digest status=0
+    prepare_upgraded_home unrunnable
+    make_release "$fixtures" v3.0.0 '' $'#!/nonexistent/loader\n'
+    make_release "$fixtures" v4.0.0 '' $'#!/bin/sh\necho "labby 3.9.9"\n'
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "installing a binary that cannot start exited $status"
+    assert_contains "$case_root/err" "does not run on this system"
+    assert_contains "$case_root/err" "glibc 2.39"
+    assert_upgraded_home_unchanged "a binary that cannot start"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v4.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "a binary reporting another version was installed"
+    fi
+    assert_contains "$case_root/err" "reports 'labby 3.9.9'"
+    assert_upgraded_home_unchanged "a binary reporting another version"
+
+    printf '#!/nonexistent/loader\n' >"$case_root/local"
+    digest=$(shasum -a 256 "$case_root/local" | awk '{print $1}')
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/local" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>"$case_root/err"; then
+        fail "a local binary that cannot start was installed"
+    fi
+    assert_upgraded_home_unchanged "a local binary that cannot start"
+}
+
+test_rollback_to_a_binary_that_cannot_run_is_refused() {
+    local case_root fixtures fake_bin home metadata prior digest status=0
+    prepare_upgraded_home unrunnable-rollback
+    prior=$(sed -n 's/^artifact_sha256=//p' "$metadata/previous-receipt")
+    printf '#!/nonexistent/loader\n' >"$metadata/artifacts/$prior/labby"
+    digest=$(shasum -a 256 "$metadata/artifacts/$prior/labby" | awk '{print $1}')
+    sed "s/^sha256=.*/sha256=$digest/" "$metadata/previous-receipt" >"$case_root/previous.before"
+    cp "$case_root/previous.before" "$metadata/previous-receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "a rollback to a binary that cannot start exited $status"
+    assert_contains "$case_root/err" "labby v1.0.0 does not run on this system"
+    assert_upgraded_home_unchanged "a rollback to a binary that cannot start"
+}
+
+test_source_fallback_replaces_a_release_binary_that_cannot_run() {
+    local case_root fixtures fake_bin home metadata status=0
+    prepare_upgraded_home unrunnable-fallback
+    make_release "$fixtures" v3.0.0 '' $'#!/nonexistent/loader\n'
+    make_release "$fixtures" v4.0.0 '' $'#!/bin/sh\necho "labby 3.9.9"\n'
+    cat >"$fake_bin/cargo" <<'EOF'
+#!/bin/sh
+while [ "$1" != --root ]; do shift; done
+mkdir -p "$2/bin"; printf '%s' "$LABBY_TEST_PROGRAM" >"$2/bin/labby"
+EOF
+    chmod 755 "$fake_bin/cargo"
+    # Only a binary that cannot run may be replaced, not one of another version.
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v4.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' >"$case_root/out" 2>"$case_root/err"; then
+        fail "a source build replaced a release binary reporting another version"
+    fi
+    assert_upgraded_home_unchanged "a release binary reporting another version"
+    # The result of the source build is checked too.
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/nonexistent/loader\n' >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "a source build that cannot start exited $status"
+    assert_upgraded_home_unchanged "a source build that cannot start"
+    make_failing_tools "$fake_bin"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' LABBY_TEST_FAIL_STATE=binary-activated \
+        >"$case_root/out" 2>"$case_root/err"; then
+        fail "a source build that could not be activated was reported as success"
+    fi
+    assert_contains "$case_root/err" "install.sh: could not activate the source build"
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "a source build that could not be activated replaced the binary"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' >"$case_root/out" 2>"$case_root/err" ||
+        fail "the source fallback did not follow a release binary that cannot start"
+    [ "$("$home/bin/labby")" = built ] || fail "the source build was not installed"
+    assert_contains "$metadata/receipt" "source=source"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "the binary that cannot start was retained"
+}
+
 test_temporary_directory_path_may_contain_spaces() {
     local case_root fixtures fake_bin home metadata
     prepare_upgraded_home temp-spaces
@@ -1793,6 +2074,105 @@ EOF
     mkdir "$case_root/tmp" "$case_root/steps"
 }
 
+test_reinstalling_the_active_version_keeps_the_rollback_version() {
+    local case_root fixtures fake_bin home metadata digest
+    prepare_upgraded_home reinstall
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1
+    # The same bytes from another source are the same version as well.
+    digest=$(shasum -a 256 "$home/bin/labby" | awk '{print $1}')
+    cp "$home/bin/labby" "$case_root/local"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/local" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>&1
+    cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "reinstall replaced the rollback receipt"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "reinstall removed the rollback artifact"
+    cp "$metadata/receipt" "$case_root/receipt.before"
+    # Older installers could retain the active version as its own rollback.
+    cp "$metadata/receipt" "$metadata/previous-receipt"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "rollback to the active version was reported as a restore"
+    fi
+    assert_contains "$case_root/err" "is already installed"
+    cp "$case_root/previous.before" "$metadata/previous-receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback after a reinstall did not restore the prior version"
+}
+
+test_abandoned_transaction_lock_is_reclaimed() {
+    local case_root fixtures fake_bin home metadata lock round admitted pids
+    prepare_upgraded_home abandoned-lock
+    lock="$metadata/transaction-lock"
+    mkdir "$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a new lock without an owner"
+    fi
+    assert_contains "$case_root/err" "remove $lock and retry"
+    touch -t 202001010000 "$lock"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim an old lock without an owner"
+    [ ! -e "$lock" ] || fail "reclaimed lock was not released"
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; touch -t 202001010000 "$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a lock with a live owner"
+    fi
+    assert_contains "$case_root/err" "running (pid $$)"
+    assert_contains "$case_root/err" "remove $lock and retry"
+    [ "$(cat "$lock/pid")" = "$$" ] || fail "refused installer changed another owner's lock"
+    printf '%s\n' 99999999 >"$lock/pid"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim the lock of a dead owner"
+    # Installers that find the same abandoned lock admit one at a time.
+    mkdir "$lock"; touch -t 202001010000 "$lock"
+    for round in 1 2 3 4; do
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 \
+            LABBY_TEST_SYNC_HOLD="$case_root/hold" >"$case_root/out.$round" 2>"$case_root/err.$round" &
+        pids[round]=$!
+    done
+    for _ in $(seq 1 200); do
+        [ "$(grep -l 'another Labby installation' "$case_root"/err.? | wc -l | tr -d ' ')" = 3 ] && break
+        sleep 0.05
+    done
+    : >"$case_root/hold.release"
+    admitted=0
+    for round in 1 2 3 4; do if wait "${pids[round]}"; then admitted=$((admitted + 1)); fi; done
+    [ "$admitted" = 1 ] || fail "$admitted installers entered the transaction of one abandoned lock"
+    [ -z "$(find "$metadata" -name 'transaction-lock*')" ] || fail "lock takeover left files behind"
+    printf 'not a directory' >"$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer ran without a transaction lock"
+    fi
+    assert_contains "$case_root/err" "cannot create the installer lock"
+}
+
+test_inherited_verifier_is_ignored() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home inherited-verifier
+    cp "$fake_bin/gh" "$case_root/accept-everything"
+    printf '#!/bin/sh\ncase "$*" in --version) echo "gh version 2.102.0" ;; "attestation verify --help"|"auth status"*) ;; *) exit 1 ;; esac\n' >"$fake_bin/gh"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
+        GH_VERIFIER="$case_root/accept-everything" >"$case_root/out" 2>"$case_root/err"; then
+        fail "an inherited variable selected the provenance verifier"
+    fi
+    assert_contains "$case_root/err" "provenance verification FAILED"
+    assert_upgraded_home_unchanged "a rejected provenance check"
+}
+
+test_install_names_the_labby_that_wins_on_path() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home path-note
+    assert_contains "$case_root/out" "$home/bin is not on your PATH"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    if grep -Fq NOTE: "$case_root/out"; then fail "installer warned although its binary wins on PATH"; fi
+    printf '#!/bin/sh\necho "labby 0.0.1"\n' >"$fake_bin/labby"; chmod 755 "$fake_bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    assert_contains "$case_root/out" "running labby starts $fake_bin/labby, not $home/bin/labby"
+    ln -sf "$home/bin/labby" "$fake_bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    if grep -Fq NOTE: "$case_root/out"; then fail "installer warned about a link to its own binary"; fi
+}
+
 test_interrupted_download_leaves_no_files() {
     local case_root fixtures fake_bin home metadata signal
     prepare_interrupted_home interrupted-download
@@ -1843,8 +2223,15 @@ test_exit_after_setup_keeps_another_installers_staging
 test_directory_named_labby_is_refused
 test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
+test_binary_that_cannot_run_is_never_activated
+test_rollback_to_a_binary_that_cannot_run_is_refused
+test_source_fallback_replaces_a_release_binary_that_cannot_run
 test_temporary_directory_path_may_contain_spaces
+test_reinstalling_the_active_version_keeps_the_rollback_version
+test_abandoned_transaction_lock_is_reclaimed
 test_interrupted_download_leaves_no_files
+test_inherited_verifier_is_ignored
+test_install_names_the_labby_that_wins_on_path
 test_interrupted_lock_release_leaves_no_lock
 
 test_installers_share_a_process_level_transaction_lock
@@ -1852,6 +2239,7 @@ test_artifact_retention_keeps_only_current_and_rollback
 test_install_removes_only_retired_tailcat_companions
 test_durability_barrier_failure_prevents_activation
 test_launchd_integrates_updates_after_health_check
+test_macos_updates_without_gh_use_the_recorded_environment
 test_root_installer_is_self_contained_when_piped_from_arbitrary_cwd
 test_pinned_verifier_bootstrap_handles_missing_old_and_corrupt_bytes
 test_release_install_fails_before_download_without_gh
@@ -1874,6 +2262,10 @@ test_unprepared_journal_never_changes_live_installation
 test_launchd_uses_stable_labby_home_not_installer_working_directory
 test_launchd_rejects_relative_binary_and_state_paths
 test_launchd_full_lifecycle_and_repeated_install
+test_launchd_health_must_come_from_the_service
+test_launchd_health_wait_outlasts_a_stopping_process
+test_launchd_health_wait_is_bounded
+test_launchd_health_url_reaches_the_bind_host
 test_launchd_plist_escapes_all_configured_xml_values
 test_launchd_propagates_launchctl_failures
 test_checksum_mismatch_fails_closed_and_preserves_prior_binary

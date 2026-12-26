@@ -349,6 +349,10 @@ impl BrowserBridge {
     }
 
     /// Persist an authenticated catalog observation.
+    ///
+    /// An observation outside the protocol bounds returns `InvalidRequest` and
+    /// closes that document's session, because the catalog an operator reviewed
+    /// is no longer the one on the page. Other documents are not affected.
     pub async fn observe(
         &self,
         browser_id: &str,
@@ -367,7 +371,15 @@ impl BrowserBridge {
         self.cancel_document_calls(browser_id, observation.tab_id, |call| {
             call.document_id != observation.document_id || call.catalog_digest != digest
         })?;
-        self.store.observe(browser_id, observation).await
+        match self.store.observe(browser_id, observation).await {
+            Err(refused @ BrowserError::InvalidRequest(_)) => {
+                self.store
+                    .close_document(browser_id, observation.tab_id, &observation.document_id)
+                    .await?;
+                Err(refused)
+            }
+            result => result,
+        }
     }
 
     /// Close one exact document owned by an authenticated browser.
@@ -395,14 +407,11 @@ impl BrowserBridge {
     ) -> Result<bool> {
         let (call_id, outcome) = match message {
             BrowserMessage::ToolResult { call_id, result } => (call_id, Ok(result)),
-            BrowserMessage::ToolError {
-                call_id,
-                kind,
-                message,
-            } => (
-                call_id,
-                Err(BrowserError::InvalidRequest(format!("{kind}: {message}"))),
-            ),
+            // The peer's own message is not carried: it is unbounded text from
+            // the browser side, and the kind already selects Labby's wording.
+            BrowserMessage::ToolError { call_id, kind, .. } => {
+                (call_id, Err(BrowserError::from_page_tool(&kind)))
+            }
             _ => {
                 return Err(BrowserError::InvalidRequest(
                     "expected tool completion".to_string(),
@@ -923,8 +932,10 @@ mod tests {
 
     const EXTENSION_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
 
+    type CapturedEvents = Arc<Mutex<Vec<BTreeMap<String, String>>>>;
+
     #[derive(Clone, Default)]
-    struct EventCapture(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+    struct EventCapture(CapturedEvents);
 
     struct FieldCapture(BTreeMap<String, String>);
 
@@ -962,11 +973,25 @@ mod tests {
         fn exit(&self, _: &span::Id) {}
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn lifecycle_events_are_authoritative_ordered_and_redacted() {
+    /// Record this thread's lifecycle events until the guard drops.
+    ///
+    /// `tracing` caches, for the whole process, whether an event has a listener.
+    /// While only one subscriber exists it asks just the thread that reaches the
+    /// event first, so a test on another thread could switch the event off here.
+    /// A process-wide subscriber that listens to everything prevents that.
+    fn capture_events() -> (CapturedEvents, tracing::subscriber::DefaultGuard) {
+        static LISTENER: std::sync::Once = std::sync::Once::new();
+        LISTENER.call_once(|| {
+            tracing::subscriber::set_global_default(EventCapture::default()).unwrap();
+        });
         let capture = EventCapture::default();
         let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        (events, tracing::subscriber::set_default(capture))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lifecycle_events_are_authoritative_ordered_and_redacted() {
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         let browser_id = connection.browser_id.clone();
@@ -1101,9 +1126,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_events_cover_each_terminal_transition() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         let browser_id = connection.browser_id.clone();
@@ -1204,11 +1227,112 @@ mod tests {
         }
     }
 
+    /// Complete one admitted call with a page-tool failure and return its error.
+    async fn fail_call(kind: &str, message: &str) -> (BrowserError, Vec<(String, Option<String>)>) {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let browser_id = connection.browser_id.clone();
+        let generation = connection.connection_id.clone();
+        enable_tool(&bridge, &browser_id, &generation, 7, 3, "search").await;
+        let digest = current_digest(&bridge).await;
+        let caller = bridge.clone();
+        let call = tokio::spawn(async move {
+            caller
+                .call(
+                    &browser_id,
+                    7,
+                    "doc".into(),
+                    3,
+                    digest,
+                    "search".into(),
+                    Value::Null,
+                    Some(Duration::from_secs(2)),
+                )
+                .await
+        });
+        let BrowserMessage::ToolCall { call_id, .. } =
+            connection.receiver.recv().await.unwrap().0.message
+        else {
+            unreachable!()
+        };
+        assert!(
+            bridge
+                .complete(
+                    &connection.browser_id,
+                    &generation,
+                    BrowserMessage::ToolError {
+                        call_id,
+                        kind: kind.into(),
+                        message: message.into(),
+                    },
+                )
+                .unwrap()
+        );
+        let error = call.await.unwrap().unwrap_err();
+        let audits = bridge
+            .store()
+            .audit_outcomes_for_tool_for_test("search")
+            .await
+            .unwrap();
+        (error, audits)
+    }
+
+    #[tokio::test]
+    async fn page_tool_failures_keep_their_kind_in_the_reply_and_audit() {
+        for (reported, expected) in [
+            ("tool_failed", "tool_failed"),
+            ("permission_denied", "permission_denied"),
+            ("stale_document", "stale_document"),
+            ("stale_catalog", "stale_catalog"),
+            ("webmcp_unavailable", "webmcp_unavailable"),
+            ("tool_not_found", "tool_not_found"),
+            ("result_too_large", "result_too_large"),
+            (
+                "browser_call_capacity_exhausted",
+                "browser_call_capacity_exhausted",
+            ),
+            ("renderer_crashed", "renderer_crashed"),
+            ("worker_crashed", "worker_crashed"),
+            ("AbortError", "cancelled"),
+        ] {
+            let (error, audits) = fail_call(reported, "peer text").await;
+            assert_eq!(error.kind(), expected, "{reported}");
+            assert_eq!(
+                audits,
+                [("failed".to_string(), Some(expected.to_string()))],
+                "{reported}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unrecognized_page_tool_failures_use_one_kind_and_bounded_text() {
+        let long = "k".repeat(200_000);
+        for reported in [
+            "",
+            "tool_failed ",
+            "TOOL_FAILED",
+            "auth_failed",
+            "internal_error",
+            "invalid_request",
+            "line\nbreak",
+            long.as_str(),
+        ] {
+            let (error, audits) = fail_call(reported, &"marker ".repeat(50_000)).await;
+            assert_eq!(error.kind(), "tool_failed");
+            let text = error.to_string();
+            assert!(text.len() < 256, "message length {}", text.len());
+            assert!(!text.contains("marker"));
+            assert_eq!(
+                audits,
+                [("failed".to_string(), Some("tool_failed".to_string()))]
+            );
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn pre_dispatch_failures_are_not_reported_as_dispatch_or_cancellation() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
 
         for expected in ["persistence_failed", "revalidation_failed"] {
             let bridge = BrowserBridge::memory().await.unwrap();
@@ -1317,9 +1441,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn disconnect_is_the_only_terminal_event_for_its_pending_generation() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         enable_tool(
@@ -1373,9 +1495,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn administrative_generation_end_emits_one_authoritative_disconnect() {
         for approve_replacement in [false, true] {
-            let capture = EventCapture::default();
-            let events = capture.0.clone();
-            let _subscriber = tracing::subscriber::set_default(capture);
+            let (events, _subscriber) = capture_events();
             let bridge = BrowserBridge::memory().await.unwrap();
             let mut connection = pair_and_authenticate(&bridge).await;
             enable_tool(
@@ -2079,6 +2199,103 @@ mod tests {
                 .unwrap()
                 .contains(&current.browser_id)
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_observation_closes_that_document_and_leaves_the_rest() {
+        let bridge = BrowserBridge::memory().await.unwrap();
+        let mut connection = pair_and_authenticate(&bridge).await;
+        let observation = |tab_id| CatalogObservation {
+            tab_id,
+            document_id: "doc".into(),
+            origin: "https://example.com".into(),
+            sanitized_path: "/".into(),
+            page_title: "Example".into(),
+            catalog_revision: 1,
+            catalog_fingerprint: "fingerprint".into(),
+            tools: vec![crate::protocol::ToolDescriptor {
+                name: "search".into(),
+                description: String::new(),
+                input_schema: serde_json::json!({"type":"object"}),
+                annotations: Value::Null,
+            }],
+        };
+        for tab_id in [1, 2] {
+            bridge
+                .observe(
+                    &connection.browser_id,
+                    &connection.connection_id,
+                    &observation(tab_id),
+                )
+                .await
+                .unwrap();
+        }
+        let sessions = bridge.store().sessions(None, None).await.unwrap().sessions;
+        for session in &sessions {
+            let digest = bridge.store().session(&session.id).await.unwrap();
+            bridge
+                .store()
+                .set_session_enabled(&session.id, true, &digest.catalog_digest)
+                .await
+                .unwrap();
+        }
+        let on_tab = |tab_id| {
+            let session = sessions.iter().find(|session| session.tab_id == tab_id);
+            session.unwrap().id.clone()
+        };
+        let kept = bridge.store().session(&on_tab(2)).await.unwrap();
+        let task_bridge = bridge.clone();
+        let (browser_id, digest) = (connection.browser_id.clone(), kept.catalog_digest.clone());
+        let call = tokio::spawn(async move {
+            task_bridge
+                .call(
+                    &browser_id,
+                    2,
+                    "doc".into(),
+                    1,
+                    digest,
+                    "search".into(),
+                    Value::Null,
+                    None,
+                )
+                .await
+        });
+        let BrowserMessage::ToolCall { call_id, .. } =
+            connection.receiver.recv().await.unwrap().0.message
+        else {
+            unreachable!("the call is dispatched first");
+        };
+
+        let refused = CatalogObservation {
+            page_title: "x".repeat(10_000),
+            ..observation(1)
+        };
+        let error = bridge
+            .observe(&connection.browser_id, &connection.connection_id, &refused)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), "invalid_request");
+
+        // The catalog the operator reviewed is gone from that page.
+        let closed = bridge.store().session(&on_tab(1)).await.unwrap();
+        assert_eq!(closed.status, "closed");
+        assert!(!closed.enabled);
+        let kept = bridge.store().session(&kept.id).await.unwrap();
+        assert_eq!(kept.status, "active");
+        assert!(kept.enabled);
+        assert!(
+            bridge
+                .complete(
+                    &connection.browser_id,
+                    &connection.connection_id,
+                    BrowserMessage::ToolResult {
+                        call_id,
+                        result: Value::Bool(true),
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(call.await.unwrap().unwrap(), Value::Bool(true));
     }
 
     #[tokio::test]

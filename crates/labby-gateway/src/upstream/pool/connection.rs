@@ -378,7 +378,7 @@ impl UpstreamPool {
     /// requests from opening duplicate connections (mirrors the
     /// `lazy_connect_locks` gate used by the normal non-OAuth pool path).
     /// After acquiring the lock the cache is re-checked, then
-    /// `connect_upstream_with_client` is called and the result is stored.
+    /// `connect_bounded` is called and the result is stored.
     pub(super) async fn acquire_or_connect_subject(
         &self,
         config: &UpstreamConfig,
@@ -460,8 +460,6 @@ impl UpstreamPool {
         rmcp::service::Peer<rmcp::RoleClient>,
         Arc<[rmcp::model::Tool]>,
     )> {
-        use super::connect::connect_upstream_with_client;
-
         anyhow::ensure!(
             self.upstream_config_matches(config),
             "upstream configuration changed before subject connection use"
@@ -527,22 +525,13 @@ impl UpstreamPool {
                 .map_err(anyhow::Error::msg)?;
 
             // Open a new connection, reusing the pool-level shared HTTP client.
-            let connected = connect_upstream_with_client(
-                config,
-                Some(subject),
-                self.oauth_client_cache.as_ref(),
-                self.runtime_origin.as_deref(),
-                self.runtime_owner.as_ref(),
-                Some(&self.shared_http_client),
-                super::transport_config::HttpTransportBudgets {
-                    concurrency: self.call_concurrency,
-                    request_timeout: self.request_timeout,
-                },
-            )
-            .await;
+            let connected = self
+                .connect_bounded(config, Some(subject), self.runtime_owner.as_ref())
+                .await;
             let (conn, tools) = match connected {
                 Ok(connected) => connected,
                 Err(error) => {
+                    let error = error.into_error("subject upstream connect");
                     self.settle_held_connect(config, subject, hold_epoch, Some(&error.to_string()));
                     return Err(error);
                 }

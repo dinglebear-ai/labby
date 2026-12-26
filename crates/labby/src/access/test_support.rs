@@ -1,5 +1,7 @@
 //! Protected store-backed caller fixtures shared by product domain tests.
 
+#[cfg(feature = "gateway")]
+pub(crate) use super::credential_verifier::tests::checked_credential;
 use crate::access::{AccessStore, BootstrapOwnerInput};
 use labby_auth::{Authenticator, VerifiedIdentity};
 

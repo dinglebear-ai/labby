@@ -670,11 +670,24 @@ const TOP_LEVEL_ONLY_KEYS: &[&str] = &[
     "gateway_import_mode",
 ];
 
+/// Former Labby sections that can still be present in an upgraded config. A
+/// name Labby reads again must leave this list.
+const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
+    "dev_containers",
+    "phoenix",
+    "quarantined_virtual_servers",
+    "tailcat",
+    "virtual_servers",
+    "workspace",
+];
+
 /// Dotted paths of keys in a `config.toml` document that `T` does not read.
 ///
-/// Only keys under a top-level name in `owned` are reported, so foreign
-/// extension tables stay quiet. Unparseable input yields nothing; the loader
-/// owns that error.
+/// Reports keys under a top-level name in `owned`, and retired top-level
+/// sections. Foreign extension tables stay quiet, and so does an empty retired
+/// array: older releases wrote `virtual_servers = []` on every gateway write, so
+/// it holds no setting that stopped applying. Unparseable input yields nothing;
+/// the loader owns that error.
 #[must_use]
 pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     raw: &str,
@@ -691,14 +704,27 @@ pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     if parsed.is_err() {
         return Vec::new();
     }
-    ignored.retain(|path| owned.contains(&path.split('.').next().unwrap_or_default()));
+    let table = raw.parse::<toml::Table>().unwrap_or_default();
+    let is_empty_array = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
+    ignored.retain(|path| {
+        (RETIRED_TOP_LEVEL_KEYS.contains(&path.as_str()) && !is_empty_array(path))
+            || owned.contains(&path.split('.').next().unwrap_or_default())
+    });
     ignored
 }
 
-/// Operator-facing explanation for one path [`ignored_config_keys`] returned,
-/// naming the fix when a top-level setting was written inside a table.
+/// Operator-facing explanation for one path [`ignored_config_keys`] returned.
+/// Identifies retired sections and names the fix for misplaced settings.
 #[must_use]
 pub fn ignored_config_key_message(key: &str) -> String {
+    if RETIRED_TOP_LEVEL_KEYS.contains(&key) {
+        return format!("config.toml section `{key}` was removed and is ignored");
+    }
     let leaf = key.rsplit('.').next().unwrap_or(key);
     if key.contains('.') && TOP_LEVEL_ONLY_KEYS.contains(&leaf) {
         format!(
@@ -777,6 +803,36 @@ pub fn describe_config_parse_error<T: serde::de::DeserializeOwned>(raw: &str) ->
         (true, Some(at)) => format!("{at}: {reason}"),
         (true, None) => reason,
     })
+}
+
+/// The copy of `config.toml` that last applied cleanly, kept beside it.
+#[must_use]
+pub fn last_good_config_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension("toml.last-good")
+}
+
+/// Why `raw`, just read from the existing file `path`, must not be used: it is
+/// blank while the last good copy beside it is not.
+///
+/// That is what an interrupted or failed save leaves behind, for example on a
+/// full disk. Reading it as "no configuration" would drop every setting, so
+/// each reader treats it like an unparseable file. A file that only holds a
+/// comment is not blank and does start from defaults.
+#[must_use]
+pub fn emptied_config_problem(path: &std::path::Path, raw: &str) -> Option<String> {
+    if !raw.trim().is_empty() {
+        return None;
+    }
+    let last_good = last_good_config_path(path);
+    let saved = std::fs::read(&last_good).ok()?;
+    if saved.trim_ascii().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} is empty, which looks like a failed save; restore it from {}, or put a comment line in it to start from defaults",
+        path.display(),
+        last_good.display()
+    ))
 }
 
 /// Keep the schema half of a serde message and drop any echoed value.
@@ -2161,6 +2217,22 @@ pub enum ConfigError {
         /// Rejected notification timeout in milliseconds.
         value: u64,
     },
+    #[error("{}", unsupported_config_version_message(*found, *supported))]
+    /// The file declares a schema version this build does not read.
+    UnsupportedConfigVersion {
+        /// `config_version` in the file.
+        found: u32,
+        /// The one version this build reads.
+        supported: u32,
+    },
+    #[error("invalid [{section}] configuration: {reason}")]
+    /// A `config.toml` section without a variant of its own failed validation.
+    InvalidSection {
+        /// Table name, without brackets.
+        section: &'static str,
+        /// Explanation of the validation failure.
+        reason: String,
+    },
     #[error("invalid proxy configuration: {reason}")]
     /// Proxy preferences failed cross-field validation.
     InvalidProxyConfig {
@@ -2237,6 +2309,15 @@ pub enum ConfigError {
         /// Provider label with the invalid OAuth upstream reference.
         label: String,
     },
+}
+
+fn unsupported_config_version_message(found: u32, supported: u32) -> String {
+    let problem = if found > supported {
+        "was written by a newer Labby"
+    } else {
+        "is unsupported"
+    };
+    format!("config_version {found} {problem}; this version reads {supported}")
 }
 
 // ─── Outbound OAuth ──────────────────────────────────────────────────────────
@@ -2719,7 +2800,7 @@ impl GatewayConfig {
                         .map_err(|_| ConfigError::InvalidProtectedRoute {
                             name: route.name.clone(),
                             field: "backend_url",
-                            value: route.backend_url.clone(),
+                            value: crate::redact::redact_url(&route.backend_url),
                         })?;
             }
             route.backend_mcp_path = default_mcp_path();
@@ -2748,6 +2829,23 @@ fn normalize_string_list(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rejected_route_address_is_shown_without_its_credentials() {
+        let mut config: GatewayConfig = toml::from_str(
+            "[[protected_mcp_routes]]\nname = \"r\"\npublic_host = \"mcp.example.com\"\n\
+             public_path = \"/r\"\n\
+             backend_url = \"https://user:unique-pass@h.example/mcp?token=unique-token\"\n",
+        )
+        .unwrap();
+        let error = config
+            .normalize_protected_mcp_routes()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("'r' has invalid backend_url"), "{error}");
+        assert!(error.contains("h.example/mcp"), "{error}");
+        assert!(!error.contains("unique-"), "{error}");
+    }
+
     #[test]
     fn public_host_port_normalizes_host_and_keeps_non_default_ports() {
         use super::normalize_public_host_port as norm;
@@ -2838,6 +2936,74 @@ anything = "goes"
     }
 
     #[test]
+    fn retired_config_sections_are_reported_once_by_name() {
+        let raw = r#"
+[phoenix.provider]
+enabled = true
+
+[workspace]
+enabled = true
+
+[tailcat]
+enabled = true
+
+[dev_containers]
+
+[[virtual_servers]]
+id = "retired"
+
+[[virtual_servers]]
+id = "also-retired"
+
+[[quarantined_virtual_servers]]
+id = "quarantined"
+
+[vendor.phoenix]
+enabled = true
+
+["phoenix.extension"]
+enabled = true
+"#;
+        let mut ignored = ignored_config_keys::<GatewayConfig>(raw, &[]);
+        ignored.sort_unstable();
+        assert_eq!(
+            ignored,
+            [
+                "dev_containers",
+                "phoenix",
+                "quarantined_virtual_servers",
+                "tailcat",
+                "virtual_servers",
+                "workspace",
+            ],
+            "each retired section should be warned about once and extension tables should stay quiet"
+        );
+        assert_eq!(
+            ignored_config_key_message("virtual_servers"),
+            "config.toml section `virtual_servers` was removed and is ignored"
+        );
+        assert_eq!(
+            ignored_config_key_message("gateway.workspace"),
+            "config.toml key `gateway.workspace` is not a Labby setting and is ignored"
+        );
+    }
+
+    /// Older releases wrote both arrays on every gateway write, so an upgraded
+    /// config holds them even when nobody configured a virtual server.
+    #[test]
+    fn empty_retired_arrays_are_not_reported() {
+        let ignored = |raw: &str| ignored_config_keys::<GatewayConfig>(raw, &[]);
+        assert_eq!(
+            ignored("virtual_servers = []\nquarantined_virtual_servers = []\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ignored("virtual_servers = []\n\n[[quarantined_virtual_servers]]\nid = \"radarr\"\n"),
+            ["quarantined_virtual_servers"]
+        );
+    }
+
+    #[test]
     fn describe_config_parse_error_names_key_and_line_but_never_the_value() {
         assert_eq!(
             describe_config_parse_error::<GatewayConfig>("upstream_request_timeout_ms = 60000\n"),
@@ -2866,6 +3032,21 @@ anything = "goes"
             syntax.starts_with("TOML syntax error at line 1"),
             "{syntax}"
         );
+    }
+
+    #[test]
+    fn a_blank_config_is_a_problem_only_beside_a_last_good_copy_with_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(emptied_config_problem(&path, ""), None, "first run");
+        std::fs::write(last_good_config_path(&path), " \n").unwrap();
+        assert_eq!(emptied_config_problem(&path, ""), None, "nothing to lose");
+        std::fs::write(last_good_config_path(&path), "config_version = 1\n").unwrap();
+        for blank in ["", " \r\n\t\n"] {
+            let problem = emptied_config_problem(&path, blank).expect("a failed save");
+            assert!(problem.contains("config.toml.last-good"), "{problem}");
+        }
+        assert_eq!(emptied_config_problem(&path, "# start over\n"), None);
     }
 
     #[test]

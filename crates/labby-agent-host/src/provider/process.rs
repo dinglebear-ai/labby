@@ -885,6 +885,12 @@ impl AdapterProcess {
             .is_ok_and(|seen| seen.is_ok())
     }
 
+    /// Done once it has exited and what it started in its group is killed.
+    pub(super) fn exited(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut exit = self.exit.clone();
+        async move { drop(exit.wait_for(Option::is_some).await) }
+    }
+
     /// Signal the whole process group, so tools the agent started go too.
     /// Uses the system `kill` because this crate keeps no libc binding.
     #[cfg(unix)]
@@ -1120,13 +1126,7 @@ async fn read_stdout(
                 .await;
                 break;
             }
-            Ok(Some((line, false))) => match String::from_utf8(line) {
-                Ok(line) => line,
-                Err(error) => {
-                    tracing::warn!(provider, %error, "adapter stdout read failed");
-                    break;
-                }
-            },
+            Ok(Some((line, false))) => line,
             Ok(None) => break,
             Err(error) => {
                 tracing::warn!(provider, %error, "adapter stdout read failed");
@@ -1134,6 +1134,9 @@ async fn read_stdout(
             }
         };
         process.heard.send_replace(());
+        // Bytes that are not UTF-8 are replaced, as on stderr: they say nothing
+        // about the rest of the line, nor about the adapter's other sessions.
+        let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }

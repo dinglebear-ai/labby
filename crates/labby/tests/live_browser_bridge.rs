@@ -322,6 +322,8 @@ async fn authenticated_socket_pairs_observes_calls_and_revokes_through_real_http
     .await;
     assert_eq!(receive(&mut socket).await["type"], "acknowledged");
     let sessions = success(action(&client, base, &token, "browser.sessions", json!({}))).await;
+    let listed = sessions["sessions"][0]["catalog_fingerprint"].as_str();
+    assert_eq!(listed.map(str::len), Some(43), "listings carry a digest");
     let session = success(action(
         &client,
         base,
@@ -330,6 +332,7 @@ async fn authenticated_socket_pairs_observes_calls_and_revokes_through_real_http
         json!({"session_id": sessions["sessions"][0]["id"]}),
     ))
     .await;
+    assert_eq!(session["catalog_fingerprint"], "fixture-fingerprint");
     assert_eq!(session["enabled"], false);
     assert_eq!(session["tools"][0]["name"], "echo");
     let params = json!({"browser_id":browser_id,"tab_id":7,"document_id":"document-one",
@@ -359,6 +362,30 @@ async fn authenticated_socket_pairs_observes_calls_and_revokes_through_real_http
     // The isolated page callback mutates durable state only after the real
     // authenticated dispatch delivers its exact, consented invocation.
     std::fs::write(&page_record, call["arguments"]["text"].as_str().unwrap()).unwrap();
+    // Messages Labby cannot accept get an error reply of their own. The socket
+    // and the call in flight on the other page are not affected.
+    let refused = json!({
+        "version":2, "request_id":"oversized-title", "type":"observe", "tab_id":8,
+        "document_id":"document-two", "origin":"https://other.example", "sanitized_path":"/",
+        "page_title":"x".repeat(4_096), "catalog_revision":1, "catalog_fingerprint":"other", "tools":[]
+    })
+    .to_string();
+    let undecodable = r#"{"version":2,"request_id":"cut-title","type":"observe","tab_id":8,"document_id":"document-two","origin":"https://other.example","sanitized_path":"/","page_title":"cut \ud83d","catalog_revision":1,"catalog_fingerprint":"other","tools":[]}"#;
+    let unknown = r#"{"version":2,"request_id":"unknown-type","type":"not_a_message"}"#;
+    for (request_id, frame) in [
+        ("oversized-title", refused.as_str()),
+        ("cut-title", undecodable),
+        ("unknown-type", unknown),
+    ] {
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Text(frame.into()))
+            .await
+            .unwrap();
+        let reply = receive(&mut socket).await;
+        assert_eq!(reply["type"], "error", "{reply}");
+        assert_eq!(reply["kind"], "invalid_request");
+        assert_eq!(reply["request_id"], request_id);
+    }
     send(
         &mut socket,
         json!({"type":"tool_result","call_id":call["call_id"],"result":{"echo":"accepted"}}),
@@ -367,6 +394,56 @@ async fn authenticated_socket_pairs_observes_calls_and_revokes_through_real_http
     assert_eq!(pending_call.await.unwrap(), json!({"echo":"accepted"}));
     assert_eq!(std::fs::read_to_string(&page_record).unwrap(), "accepted");
     assert_eq!(receive(&mut socket).await["type"], "acknowledged");
+
+    // The page tool acts and then fails: the caller gets the failure's own kind
+    // and is told the page may have changed.
+    for (reported, status, kind) in [
+        (
+            "tool_failed",
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "tool_failed",
+        ),
+        (
+            "permission_denied",
+            reqwest::StatusCode::FORBIDDEN,
+            "permission_denied",
+        ),
+        (
+            "unlisted_kind",
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "tool_failed",
+        ),
+    ] {
+        let request = action(&client, base, &token, "browser.call", params.clone());
+        let failed_call = tokio::spawn(async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap())
+        });
+        let call = receive(&mut socket).await;
+        assert_eq!(call["type"], "tool_call");
+        send(
+            &mut socket,
+            json!({"type":"tool_error","call_id":call["call_id"],"kind":reported,"message":"fixture peer text"}),
+        )
+        .await;
+        let (actual, body) = failed_call.await.unwrap();
+        assert_eq!(
+            (actual, body["kind"].as_str()),
+            (status, Some(kind)),
+            "{body}"
+        );
+        assert!(
+            !body["message"]
+                .as_str()
+                .unwrap()
+                .contains("fixture peer text")
+        );
+        if kind == "tool_failed" {
+            assert_eq!(body["side_effects"], "possible", "{body}");
+            assert_eq!(body["recovery"]["same_arguments"], "discouraged", "{body}");
+        }
+        assert_eq!(receive(&mut socket).await["type"], "acknowledged");
+    }
 
     // The peer repeats its claimed revision and fingerprint but changes the
     // actual schema. Neither old consent nor an old call may follow that change.

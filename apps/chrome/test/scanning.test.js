@@ -145,3 +145,8 @@ test("active and abandoned discovery limits bound injections for one tab", async
 
   for (const release of releases) release([]);
 });
+
+test("a title is cut at 200 units without splitting a character", () => {
+  assert.equal(sanitizePage("https://example.com/", `${"a".repeat(199)}\u{1f600}`).title, "a".repeat(199));
+  assert.equal(sanitizePage("https://example.com/", "\u4f60".repeat(300)).title, "\u4f60".repeat(200));
+});

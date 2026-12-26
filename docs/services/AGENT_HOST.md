@@ -86,18 +86,26 @@ browser sign-in does not work when Labby runs on Windows.
 Without the browser sign-in (`--no-browser`, or "Paste a token instead" on the
 page), a Claude account takes a token from `claude setup-token` run anywhere,
 or an `op://vault/item/field` reference, in a hidden prompt or from standard
-input, never as an argument. A Codex account returns the command that signs it
+input, never as an argument. A link or a mistyped reference, such as one in
+capitals or in quotes, is refused, and an account that already holds one fails
+its check until you sign in to it again. A Codex account returns the command that signs it
 in, to run on the Labby host. A token is never shown again.
 
 An account belongs to the sign-in that added it. A command that uses the
 server's static token (`LABBY_MCP_HTTP_TOKEN`) files it under that token, where
 a person who signs in does not see it, and says so.
 
-Removing an account keeps its chats in the list, but they can no longer go on once
-their agent stops:
+Removing an account keeps its chats in the list. A chat whose agent is running goes
+on with the login until that agent stops: when nobody has used it for the
+[idle time](#files-and-limits), when the chat is taken out of the list, or when Labby
+stops. After that none of the account's chats can go on:
 
 - **Codex**: their history in the account's `CODEX_HOME` goes with it. A chat that
-  a [pool](#pools) moved here keeps its copy with the account it came from.
+  a [pool](#pools) moved here keeps its copy with the account it came from. An
+  agent that still runs can write its login and more in that folder again, so Labby
+  deletes the folder once more when the last agent on the account has stopped. If
+  Labby itself was stopped before that, it does so when it starts. The log says when
+  there was something to delete, or that it could not be deleted.
 - **Claude**: it keeps their history, but Labby can no longer delete it there, also
   not after the login is added again: that is a new account, and nothing proves
   that it is the same login. A client can delete them first, with
@@ -107,6 +115,20 @@ their agent stops:
   is in no pool then, and not the default, until you say so again. An automation
   that names it works again. While Labby finds the login in another folder than
   when it was added, the account is refused, since other chats are there.
+
+At its start Labby also looks for folders in `codex/` that belong to no account and to
+none it remembers removing, such as one that an older Labby left. It deletes the login
+in them, `auth.json`, and keeps the rest, which can be the chats of accounts that a
+lost `accounts.sqlite3` had. It deletes nothing there when it cannot read that file. When
+the file is missing, Labby makes a new one, says so in the log, and leaves the folders it
+finds then as they are, at later starts too: put the file back to have their accounts
+again, or delete the folders. An older copy of the file does not know the accounts that
+were added after it, so their logins go.
+
+An account that is [shared with your other machines](#share-accounts-with-your-other-machines)
+stops being shared when you remove it. Chats that run there go on in the same way. A Codex
+login that was made on such a machine stays there until you remove the account there too.
+Shared again after that, the account needs a new sign-in there.
 
 ### This machine's own login
 
@@ -209,9 +231,9 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
 | `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
-| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive), so that its chats can no longer go on; this machine's own login stays, and gets them back when it is added again |
+| `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive); chats that are running go on with the login until their agent stops, and after that none of its chats can go on; this machine's own login stays, and gets them back when it is added again |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
-| `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
+| `agent_host.accounts.check` | `account_id` | checks whether a session can start under it; for Claude, that its stored token opens and is not a link or a 1Password reference, since only a session shows whether Claude accepts it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
 | `agent_host.webhooks.open` | `automation`, `trigger_id` | gives a [webhook](#webhooks) its address and a new signing key |
@@ -361,7 +383,9 @@ one. The main Labby's name is `name` under `[agent_host]`, or its host's name.
 Nobody can do that until you allow it, because a chat can run any command on its
 machine and so reach every account there, shared or not. `invite --open-chats`
 lets the machine open chats on the main Labby and on your other machines, and
-`join --open-chats` lets them open chats on this one.
+`join --open-chats` lets them open chats on this one. A connection opened this way
+ends with the sign-in it was opened with: see "Open connections" under
+[Devices](#devices).
 
 When the main Labby is away, chats that run go on. A new chat starts with a login
 the machine still has on loan, for up to 12 hours. Without one, a chat that named
@@ -490,11 +514,11 @@ Everything lives under `<root>/agent-host/`:
 | Path | Holds |
 | --- | --- |
 | `sessions.sqlite3` | the session index, and the [automations](#automations) and their runs |
-| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, and a joined machine's own sealed relay key |
+| `accounts.sqlite3` | accounts, pools and the sealed Claude tokens; what is shared, hashes of join codes and relay keys, a joined machine's own sealed relay key, and the ids of removed Codex accounts, whose folders must not come back, and of folders that a new file found |
 | `usage.sqlite3` | what each turn used and how it went, see [Token use](#token-use) and [Session activity](#session-activity) |
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
-| `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself |
+| `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself; its `tmp/` is not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 
 The first three limits are the defaults of `max_running_sessions`,
@@ -515,8 +539,10 @@ code:
 | `listSessions` page | 100 sessions | the default and largest page |
 | Relay | code 10 minutes, loan 12 hours, 10 seconds to dial back | see [the relay](../design/AGENT_HOST_RELAY.md) |
 | WebSocket message | 4 MiB | the largest message or frame the route accepts |
-| Messages waiting in a chat | 8 MiB of queued and steering messages together | the next one is rejected with the reason; one alone always fits |
-| Client queue | 4,096 messages | a client that falls this far behind is disconnected and must reconnect |
+| Messages waiting in a chat | 1,000 queued and steering messages, and 8 MiB of them together | the next one is rejected with the reason; one alone always fits. One that waits already can still be changed, but not made longer past the 8 MiB. Those a restart brings back all stay. The chat has one draft besides |
+| Client queue | 4,096 messages, or 16 MiB of text besides answers and one larger message | a client that falls this far behind is disconnected and must reconnect |
+| Answers a client has yet to take | 16 MiB | its further requests and actions, stopping a turn among them, wait in order until it reads; the answer that passes the limit, such as a large snapshot, still goes out |
+| Writing one message to a client, or to the other side of a relay | a minute, and a second more for each 32 KiB of it and of what was written just before, for that up to 16 MiB | the connection is closed |
 | Waiting behind windows | 16 MiB of text for a connection, besides snapshots | the same |
 | Forwarded connections | 64 for an owner, over all their clients | a further `createTcpConnection` fails until one is closed |
 | Forwarded connection steps | 10 seconds to open, 30 for the client to subscribe, 10 to write the rest after a close | the connection is refused, closed or reset |
@@ -787,9 +813,16 @@ accept an SSH key of the OS user this Labby runs as. The
   setup.
 - **Open connections.** Removing a device closes them. So does signing out
   here or losing `lab:admin`, within about 30 seconds, as for this host's own
-  socket and linked Labbys. The client gets code 1008, unless it has stopped
-  reading. Chats that run go on. An OAuth client keeps its connection when it
-  renews its token. It loses it when its grant is revoked or runs out, or when
+  socket, linked Labbys and
+  [joined machines](#share-accounts-with-your-other-machines). The client gets
+  code 1008, unless it has stopped reading. Until then Labby carries out what the
+  connection asks for. Chats that run go on, and so does a
+  [terminal](#terminals) until nobody has watched it for 30 minutes.
+  [Automations](#automations) do not depend on a connection: Labby checks before
+  every run whether their owner may still have them. A new static token takes a
+  restart of Labby, which closes every connection. An OAuth client keeps its
+  connection when it renews its token. It loses it when its grant is revoked or
+  runs out, or when
   this Labby would not renew it any more: the address is not allowed, or the
   sign-in is too old. With Linear and OpenID Connect sign-in that includes
   anyone who is no configured administrator, and with OpenID Connect also a
@@ -840,7 +873,7 @@ installation's account file and its sealer.
 | `provider` | adapter processes per account, ACP connections, agent-to-client requests | `ProviderRuntime` |
 | `host/automations` | schedules, what a definition may say and when it is due; `host/server/automations.rs` runs it | uses `OwnerGate`, which the product crate's `dispatch/agent_host/automations.rs` implements |
 | `store` | the session index, automations and runs in SQLite | `SessionStore` |
-| `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker | `AccountResolver` |
+| `accounts` | Claude and Codex logins, health, the per-adapter and per-session picker, and clearing the Codex homes of removed accounts, for which `provider` says when an agent on one has stopped | `AccountResolver` |
 | `map` | AHP to ACP and back, steering, elicitation, history replay, verbatim passthrough | `Mapper` (`AcpMapper`) |
 | `host::resources` | [session files](#session-files): what a request may reach, the file requests, file watching | uses `cap-std`, `notify` and `globset` |
 | `mcp_token` | when a session's MCP endpoint is minted and revoked; the product crate's `dispatch/agent_host/mcp_tokens.rs` mints and checks it | `McpTokens` |
@@ -969,10 +1002,10 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/turnCancelled` | `session/cancel`; what the agent still sends for that turn is dropped, and a turn started meanwhile sends its prompt once the cancelled one settles |
 | `chat/turnResume` | `session/prompt` again with the turn's message, after the host reattached the agent |
 | `chat/pendingMessageSet`, kind `steering` | `_session/steering`; once injected, the running turn completes and a new one carries the message, after any open approval or question is answered and any running tool call finishes; queued messages wait for the prompt to end. With no turn running, the message starts one. One that the agent has and whose turn never came [does not go out again](#messages-that-wait) |
-| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again. The diffs of the call come as `edits`: those in the question, or else those the call had before. The address of each side's content is a `data:` URI (`text/plain`, UTF-8, base64) that holds the text the agent sent, the whole file or the part it changes, and that `resourceRead` serves too; a diff without an old text has no `before`. Text in the question, such as a patch, follows the title in `invocationMessage`, unless the title, the description or the call's input says it already. So does text the call had before, except what came while the call ran: that is output. See [Answers to a permission question](#answers-to-a-permission-question) |
-| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
+| `chat/toolCallReady` with options, answered by `chat/toolCallConfirmed` | `session/request_permission`, answered with the option the client picked. Another request about the same tool call shows once the first is over, and as a call of its own when the call was refused or has ended. One about a client's tool that was refused gets the same answer again. The diffs of the call come as `edits`: those in the question, or else those the call had before. The address of each side's content is a `data:` URI (`text/plain`, UTF-8, base64) that holds the text the agent sent, the whole file or the part it changes, and that `resourceRead` serves too; a diff without an old text has no `before`. Text in the question, such as a patch, follows the title in `invocationMessage`, unless the title, the description or the call's input says it already. So does text the call had before, except what came while the call ran: that is output. What a question has no place for, such as an image, a sound, a link or a file, and a diff that lacks its path or its new text, is named in a list at the end of `invocationMessage`. See [Answers to a permission question](#answers-to-a-permission-question) |
+| `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. A form without properties comes as its `message` alone, and `accept` sends it back with empty `content`. A form with a property of a kind that AHP cannot ask, one with neither properties nor a message, and another kind of address are [answered by the host](#requests-no-chat-can-show) with `cancel`. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
-| `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update` |
+| `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update`. In place of a diff that lacks its path or its new text, the content has a note that says so, beside what the tool gave |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
@@ -999,13 +1032,34 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | a turn with no message from a client | output or a question the agent sends with no prompt open. ACP v1 does not say when such work ends, so the turn ends after 15 seconds without output, unless a question is open or a tool still runs, for up to 30 minutes without output; an [ACP v2](#acp-v2) agent says when. After a client stops such a turn, the agent's output is dropped until it has been quiet for 15 seconds. A question it asks meanwhile is answered as cancelled. A late update to a tool call of an ended turn passes through. A question asked while history replays passes through at once, and shows in the chat when the replay is over |
 | the session config: `mode`, and each config option under its id, all `sessionMutable` | the `modes` and `configOptions` of the agent's session result. When an option has the id or the category `mode`, that option sets the mode and `modes` is ignored |
 | `session/workingDirectory*`, `session/mcpServerStartRequested` and `session/mcpServerStopRequested` | the agent's session opened again with the [folders and MCP servers](#folders-and-mcp-servers) it has now |
-| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. When one change names several settings and one resets another, the reset one is set once more. A message that starts a turn after a change waits for it, and is not sent if any part of the change fails. A steering message for a turn that already runs does not wait |
+| `session/configChanged` from a client | `session/set_mode` or `session/set_config_option`, one at a time; a value the agent does not list is rejected, and a change it refuses or does not answer in 30 seconds goes back to its value, with the reason under `_meta.acp`. When one change names several settings and one resets another, the reset one is set once more. A change of one setting that the agent answers with the value it had is asked for once more too; if it still has that value the change fails, and the old value shows, with the reason under `_meta.acp`. An answer that lists no settings counts as taken, and so does one with a new value: that is what the agent settled on. A message that starts a turn after a change waits for it, and is not sent if any part of the change fails. A steering message for a turn that already runs does not wait |
+| `session/metaChanged` `_meta.account` | nothing: the host's own. The id of the account the session is under, once its agent has started, also when nobody picked one or the pick was a pool. It changes when a [pool](#pools) moves the chat, and stays after a restart. `agent_host.accounts.list` has the name. An agent that brings its own login has none |
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
-| `session/metaChanged` `_meta.acp` | everything else, including any other agent request, which stays open for a client |
+| `session/metaChanged` `_meta.acp` | everything else, including any agent request that [no chat can show](#requests-no-chat-can-show), and the answer the host gave it |
+
+### Requests no chat can show
+
+AHP gives a client no action to answer a request that no chat shows, and the
+agent waits for each answer. So the host answers such a request at once, also
+during the replay of a history, and the turn goes on:
+
+| the agent sends | it gets |
+| --- | --- |
+| `elicitation/create` with a property whose type AHP has no question for, with neither properties nor a message, or with a link that is not `http` or `https` | `{"action": "cancel"}` |
+| `session/request_permission` without a `toolCall.toolCallId` | the outcome `cancelled` |
+| either of them for a chat that is gone, during a replay that then failed, or past 64 that wait behind a question about the same tool call or for the replay | the same |
+| any other request, such as an extension's | the error -32601, Method not found |
+
+Clients hear of both under `_meta.acp`: first the request, as
+`{"method", "params", "requestId"}`, then the answer, with `method`
+`_labby/request_settled` and `params` `{"requestId", "method", "answer"}`, where
+`answer` has a `result` or an `error`. The log has a line for each at `info`. A
+question that comes after its turn was stopped is answered the same way, and
+only its answer is shown.
 
 ### Answers to a permission question
 
@@ -1144,7 +1198,8 @@ runs; one known not to fork is refused at once.
   another provider has a `config.schema` of its own. AHP can send a new one only
   with a move, so clients see a later change when they subscribe again.
 - **`_meta`.** What the agents of the other chats report, such as `acpCursors` and
-  `acpOffers`, is in the session's `_meta.chats`, by chat URI.
+  `acpOffers`, and the `account` each is under, is in the session's `_meta.chats`,
+  by chat URI.
 - **`moveChat`** puts a chat elsewhere in its session, in another session or in
   a new one, which it becomes the first chat of. Its agent goes on
   undisturbed, also in the middle of a turn. A session's first chat and a
@@ -1200,7 +1255,7 @@ A stdio MCP server needs the agent's `session.mcp.stdio` capability in v2.
 
 | Field | Becomes |
 | --- | --- |
-| `config.account` | the Labby account the adapter runs under, fixed for the session. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
+| `config.account` | the id of the Labby account the adapter runs under, or of a [pool](#pools), as `resolveSessionConfig` lists them; without one, or with `null`, the default account. Anything else, an empty string too, is refused with invalid params. The session's `_meta.account` says which account it got. The name is reserved: a custom agent's own option with the id `account` cannot be set here, only once the session is ready |
 | `workingDirectories` | the agent's working folder (`file:` URIs on the host), then any more folders it may work in (ACP `additionalDirectories`), for an agent that [takes them](#folders-and-mcp-servers). With none, the session runs in its own private folder, `agent-host/workspaces/<session id in hex>/` under the installation root, the same on every start and removed when the session is disposed; a new session with that id discards a folder left behind, and one that fails to start removes the folder made for it. Clients get its path under `_meta.acp` (`{"method": "createSession", "workingDirectory", "note"}`). An id over 120 bytes needs a working directory |
 | any other `config` key | the agent's mode or config option of that id, set before the session is ready. One that did not take is under `_meta.refusedConfig` with why, and reaches clients under `_meta.acp` as `{"method": "createSession", "configId", "error"}` |
 | `_meta.acp.sessionId` | `session/load` (or `session/resume`) of that agent session instead of `session/new`, so a session started outside the host continues in it. One that a host session already runs is refused: as not found for another owner, and as a conflict naming that session for its own owner. One that [only read](#webhooks) for a webhook still only reads, so an `activeClient` with tools or plugins is refused. A Claude session that is [open outside the host](#a-claude-session-open-elsewhere) is not started |
@@ -1581,7 +1636,8 @@ client asks or when a [webhook](#webhooks) arrives. Its owner's clients create, 
   agent that cannot open a session again stops after the usual idle time, which
   ends that conversation.
 - **Settings are not optional.** When the agent refuses a value in
-  `session.config`, the run fails and says which, and sends no message.
+  `session.config`, the run fails and says which, and sends no message. An
+  `account` there that is not an id is refused when the automation is saved.
 - **Permissions are not relaxed.** An automation that should not wait for a
   person has to choose a mode for that in its `session.config`.
 - **Labby's tools** come from the owner's OAuth connection to this process, so
@@ -1823,7 +1879,8 @@ with `flowControl`.
   `_meta` field or extension method without a typed AHP mapping goes to clients verbatim as
   `session/metaChanged` under `_meta.acp`. Provider events travel on a bounded
   channel that applies backpressure rather than discarding. Adapter stderr and
-  other non-protocol lines are redacted and cut to 2,048 characters. Lines no
+  other non-protocol lines are redacted and cut to 2,048 characters. Bytes that
+  are not UTF-8 become U+FFFD, and the line then counts like any other. Lines no
   single owner's session may see (written before a session exists, or by a
   Claude or custom adapter that several owners share, or that is opening
   another owner's session) are logged, not forwarded: with their text until the
@@ -1860,14 +1917,16 @@ with `flowControl`.
   it all the same, since nothing should keep a person from saying no.
 - **The host never auto-approves**, with one exception: calls to Labby's own tools, in a Codex session whose client asked for it when the session started, and never in read-only or plan mode.
   See [Tool calls without a client](#tool-calls-without-a-client). All other
-  permission requests, and elicitations, go to clients and wait for an answer.
-  A full-access mode, in which an agent does not ask, is something a client
-  picks.
+  permission requests, and elicitations, go to clients and wait for an answer,
+  but for those that [no chat can show](#requests-no-chat-can-show), which the
+  host never answers with a yes. A full-access mode, in which an agent does not
+  ask, is something a client picks.
 - **Admin only.** An agent session is a shell on a real machine, and so is a
   [terminal](#terminals). The route
   requires Labby authentication with `lab:admin`, and it is never
   reachable through Code Mode or an agent session's own MCP token, so agents
-  cannot start agents through Labby.
+  cannot start agents through Labby. A connection that is open ends with its
+  sign-in or its `lab:admin`: see "Open connections" under [Devices](#devices).
 - **Owner-scoped protocol access, not a sandbox.** Sessions and accounts
   belong to one principal, and every AHP read, action and
   [file request](#session-files) checks the owner, not only listing. The agents themselves share one trust domain: every
@@ -1887,8 +1946,17 @@ with `flowControl`.
   once with the [1Password CLI](../runtime/ENV.md#1password-references) and
   seals the value. Codex keeps its own `auth.json` in each account's
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
-  Labby redacts known secret shapes in adapter output before forwarding or
-  logging it.
+  Labby redacts known secret shapes in adapter output (stderr, other
+  non-protocol lines and error objects, not chat content) before forwarding or
+  logging it. It masks, anywhere in a line: values of secret keys and headers
+  (`token=…`, `"apiKey": "…"`, `Authorization: Bearer …`), values of options
+  such as `--token …`, the `value` beside a `name` like `GITHUB_TOKEN`, a URL's
+  sign-in and its secret query fields, PEM private keys, and words with the
+  prefix of a known token (Claude and OpenAI, GitHub, GitLab, Slack, AWS,
+  Google, npm, Hugging Face, Stripe and Tailscale keys, and JWTs). IPv4
+  addresses and home folders are masked too; other text, paths and ids stay.
+  This is a second guard, not a promise: a secret in a form that Labby does not
+  know passes.
 - **Sign-in over AHP** is for agents whose configuration [asks for
   one](#sign-in-through-a-client). Any other `authenticate` is refused with the
   reason, and the token in it is not used, kept, logged or repeated.
@@ -1956,6 +2024,8 @@ checker, `client-requirements.json` or the host's Rust sources change.
 ACP v2 has no such roster yet. `provider/v2_tests.rs`, `rewind_tests.rs` and
 `session_tests.rs` run the host against a scripted v2 agent (`mock_acp_v2_agent.py`). The
 first reads what the host sends with the v2 types of `agent-client-protocol`.
+Its one test with a real agent needs one you supply: see
+[tests that need an operator's setup](../dev/TESTING.md#tests-that-need-an-operators-setup).
 
 ## AHP shared test cases
 

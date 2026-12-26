@@ -318,6 +318,97 @@ test('draft controls support tag keyboard editing, editor indentation, and truth
   }
 })
 
+test('Shift+Tab leaves the content editor for the control before it, and Tab still indents', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} } })
+  window.localStorage.clear()
+  const view = await renderClient(<ArtifactComposer />)
+  try {
+    const content = view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')!
+    // The test document moves no focus on Tab, so do what a browser does with a key the page left alone.
+    const press = async (shiftKey: boolean) => {
+      const event = new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      await act(async () => {
+        content.dispatchEvent(event as unknown as Event)
+        if (!event.defaultPrevented) {
+          const stops = Array.from(view.container.querySelectorAll<HTMLElement>('button:not([disabled]), input, textarea, a[href]')).filter(node => node.tabIndex >= 0 && !node.closest('[hidden]'))
+          stops[stops.indexOf(content) + (shiftKey ? -1 : 1)]!.focus()
+        }
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      })
+    }
+    const focused = () => document.activeElement?.getAttribute('aria-label')
+    const before = content.value
+    const status = view.container.querySelector('[aria-label="Draft save status"]')!.textContent
+    await act(async () => { content.focus(); content.setSelectionRange(3, 7) })
+
+    await press(true)
+    assert.equal(content.value, before)
+    assert.equal(focused(), 'Insert a section')
+    assert.equal(view.container.querySelector('[aria-label="Draft save status"]')!.textContent, status)
+
+    await act(async () => { content.focus(); content.setSelectionRange(0, 0) })
+    await press(false)
+    assert.equal(content.value, `  ${before}`)
+    assert.equal(focused(), 'Artifact content')
+  } finally { await view.unmount(); window.localStorage.clear() }
+})
+
+test('keys pressed in the content editor before the next frame keep the caret and the focus where they belong', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} } })
+  window.localStorage.clear()
+  const view = await renderClient(<ArtifactComposer />)
+  try {
+    const content = view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')!
+    const tab = () => { content.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }) as unknown as Event) }
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const before = content.value
+    await act(async () => { content.focus(); content.setSelectionRange(3, 3) })
+    await act(async () => { tab(); tab(); await nextFrame() })
+    assert.equal(content.value, `${before.slice(0, 3)}    ${before.slice(3)}`)
+    assert.equal(content.selectionStart, 7)
+    assert.equal(content.selectionEnd, 7)
+
+    const section = view.container.querySelector<HTMLElement>('[aria-label="Insert a section"]')!
+    await act(async () => { tab(); section.focus(); await nextFrame() })
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Insert a section')
+  } finally { await view.unmount(); window.localStorage.clear() }
+})
+
+test('a draft too large to restore is reported as not saved', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} } })
+  window.localStorage.clear()
+  authenticate()
+  const key = createDraftStorageKey(getBrowserSessionContextIdentity())
+  const view = await renderClient(<ArtifactComposer />)
+  try {
+    const content = view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')!
+    const status = () => view.container.querySelector('[aria-label="Draft save status"]')!.textContent
+    const write = async (value: string) => {
+      await act(async () => setControlValue(window, content, value))
+      await act(async () => { await waitForAutosave() })
+    }
+    await write('## Small')
+    assert.equal(status(), 'Saved locally')
+    // Fewer than a million characters, more than a million bytes.
+    await write('あ'.repeat(400_000))
+    assert.equal(status(), 'Draft could not be saved on this device')
+    assert.match(window.localStorage.getItem(key)!, /## Small/)
+    await write('## Small again')
+    assert.equal(status(), 'Saved locally')
+    assert.match(window.localStorage.getItem(key)!, /## Small again/)
+  } finally {
+    await view.unmount()
+    window.localStorage.clear()
+    __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  }
+})
+
 test('a validation row opens the part of the draft it is about and focuses the field', async () => {
   const window = installTestDom()
   Object.defineProperty(globalThis, 'self', { value: window, configurable: true })

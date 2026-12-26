@@ -66,11 +66,13 @@ Download the reviewed installer snapshot over canonical HTTPS, then run it local
 
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fSLo labby-install.sh \
-  https://raw.githubusercontent.com/dinglebear-ai/labby/5ee609bb255bebfbd9eef4d805998ac1e084b878/scripts/install.sh
+  https://raw.githubusercontent.com/dinglebear-ai/labby/a8da5f2042a1b8828d9f16605d4887d327080015/scripts/install.sh
 sh labby-install.sh
 ```
 
 This initial script is trusted through canonical HTTPS delivery and the explicitly reviewed commit snapshot above; the download does not follow a mutable branch. Its reviewed, embedded SHA-256 pins authenticate the verifier bootstrap; the installer never downloads a replacement checksum to decide which verifier to trust. It uses an installed GitHub CLI **2.102.0 or newer**, or downloads and verifies pinned 2.102.0 into a private temporary directory. It does not change your PATH or install that helper globally. Required system tools are `curl`, `tar`, and `sha256sum` or `shasum`; macOS bootstrap also uses `unzip`.
+
+Prebuilt Linux binaries need glibc 2.39 or newer (Ubuntu 24.04, Debian 13 or later). On an older system, [build from source](#build-from-source).
 
 Labby release archives still require checksum and provenance verification against the exact repository, release workflow, immutable tag and hosted-runner policy. Releases with `<archive>.sigstore.jsonl` bundles need no GitHub account: verification runs without tokens and with an empty credential store. Older releases without bundles require your own GitHub authentication; the installer stops before downloading their archive if authentication is unavailable. No privileged credential is supplied or shared. Installing a binary does not establish complete onboarding; the subsequent product-owned setup checks remain required.
 
@@ -101,7 +103,8 @@ get the skills and the MCP registration in one step:
 apm install -g dinglebear-ai/labby
 ```
 
-That deploys `install-labby`, `using-labby`, `using-codemode`, and `using-snippets` into
+That deploys `install-labby`, `using-labby`, `using-codemode`, `using-snippets`,
+and `implement-in-microsandbox` into
 `~/.claude/skills` and `~/.agents/skills` and registers the `labby` stdio MCP
 server (`npx -y @dinglebear/labby mcp`) for Claude Code and Codex; `apm.yml` at
 the repository root is the manifest and `apm outdated -g` reports new
@@ -143,7 +146,10 @@ npx -y @dinglebear/labby mcp
 The launcher passes `TERM`, `INT`, `HUP`, and `QUIT` signals on to Labby, waits
 for it to shut down, and exits with the same status or signal. `npx` itself does
 not pass `TERM` on, so a process supervisor should start an installed `labby`
-command instead of `npx`.
+command instead of `npx`. If one of these signals arrives while the npm package
+is still downloading or extracting the release, the installer removes its
+temporary folders, keeps the binary that was there before, and ends by that
+signal.
 
 The npm launcher is a weaker trust path than the installer scripts. It
 downloads the release archive for the current platform and verifies only the
@@ -177,7 +183,8 @@ skip first-run setup. See the [setup guide](./docs/services/SETUP.md) for exampl
 Override install behavior with `LABBY_INSTALL_DIR`, `LABBY_INSTALL_VERSION`, or
 `LABBY_INSTALL_REPO`. Source fallback is off by default. Opt in with
 `LABBY_ALLOW_SOURCE_FALLBACK=1`; a pinned `LABBY_INSTALL_VERSION` is passed to
-Cargo as the exact tag instead of silently building the default branch.
+Cargo as the exact tag instead of silently building the default branch. The
+fallback also builds from source when the release binary does not run on this system.
 
 Each successful install retains the verified binary by SHA-256 plus an
 owner-only receipt beneath `<install-dir>/.labby-install/`. At least the prior
@@ -196,15 +203,19 @@ Release qualification can install an already-downloaded candidate without
 network or source fallback by setting `LABBY_INSTALL_LOCAL_BINARY` and its exact
 lowercase `LABBY_INSTALL_LOCAL_SHA256`. The installer copies that input once to
 private staging, verifies the staged bytes, and activates those same bytes. It
-also rehashes every existing cached artifact before reuse. Before changing the
+also rehashes every existing cached artifact before reuse. Every install, update,
+and rollback first runs the staged binary with `--version`; a release binary must
+report its own tag. If that check or any write fails, the installer exits with an
+error and keeps the installed version and its rollback copy. Before changing the
 binary or either receipt, the installer writes a recovery journal beneath
 `.labby-install/`; a later invocation restores the complete pre-install
 snapshot when it finds an interrupted activation. If restoration fails, the
 installer stops and retains the journal for diagnosis.
 All Unix installer entry points share a process-level transaction lock and
-flush journal boundaries before advancing them. Successful activation retains
+flush journal boundaries before advancing them. A lock whose owner is gone is
+reclaimed; otherwise the message names the lock directory. Successful activation retains
 only the current artifact and the immediately previous artifact required for
-offline rollback. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
+offline rollback. Reinstalling the active version keeps that previous artifact. An installer stopped by Ctrl-C, a hangup or `SIGTERM` removes
 its own temporary files and staging first; no other directory is touched.
 
 ### Automatic updates on macOS
@@ -227,8 +238,12 @@ labby host update auto status
 labby host update auto disable
 ```
 
-Both modes require Apple Silicon. The installer uses a suitable existing GitHub
-CLI or bootstraps its pinned verifier in a private temporary directory. They skip drafts, prereleases, missing platform assets, and versions
+Both modes require Apple Silicon. Neither needs GitHub CLI installed: the installer
+uses an existing `gh` 2.102.0 or newer, or bootstraps its pinned verifier in a
+private temporary directory. Only a release without a public provenance bundle
+needs an authenticated GitHub CLI; see
+[Release verification](docs/services/SETUP.md#release-verification). Both modes skip
+drafts, prereleases, missing platform assets, and versions
 equal to or older than the installed binary. The installer verifies attestations
 and checksums before atomic replacement. No separate language runtime is required.
 Use `labby host update --automatic --dry-run` to check without installing.
@@ -286,17 +301,19 @@ service is changed.
 
 For loopback development, `labby serve` can bootstrap a missing bearer token for
 you. If `LABBY_MCP_HTTP_TOKEN` is absent and `LABBY_AUTH_MODE` is not `oauth`, it
-generates a token, writes a minimal `~/.labby/.env`, reloads it into the running
+generates a token, saves it in `~/.labby/.env`, uses it in the running
 process, prints configuration guidance, and continues. The token itself is stored in
 `~/.labby/.env` rather than printed.
 
-Bootstrap writes these required `setup` keys if no env exists yet:
+Bootstrap writes these keys, also when the file already exists without a token:
 
 - `LABBY_MCP_HTTP_TOKEN` (generated random 64-character hex token)
-- `LABBY_MCP_TRANSPORT=http`
-- `LABBY_MCP_HTTP_HOST=127.0.0.1`
-- `LABBY_MCP_HTTP_PORT=8765`
 - `LABBY_AUTH_MODE=bearer`
+
+Every other setting in the file stays as it is. The listener comes from
+`config.toml`, or defaults to HTTP on `127.0.0.1:8765`. When the file connects this
+computer to another Labby server (`LABBY_SERVER_URL`), or the token cannot be saved,
+`labby serve` stops with an instruction instead of running without authentication.
 
 It also enforces secure file creation via Labby's `env_merge` path (`0600` perms on
 Unix). This is a minimal loopback bootstrap, not the guided onboarding flow.
@@ -462,29 +479,42 @@ MCP call shapes:
 { "code": "async () => callTool(\"github::search_issues\", {\"query\":\"repo:dinglebear-ai/labby gateway\"})" }
 ```
 
-```json
-{ "code": "async () => codemode.run(\"gateway-summary\", {\"includeHealth\": true})" }
-```
-
 Code Mode can call exposed upstream tools and eligible catalog-admitted
 in-process Labby actions. Route, Loadout, caller, and action policy still
 apply; sandbox access does not grant unrestricted administration.
 
 ### Work With Code Mode Snippets
 
+Create and run a snippet with a gateway-enabled build. This example needs no
+upstream tools. Save a bare async arrow function in `hello-snippet.js`:
+
+```js
+async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })
+```
+
 ```bash
+labby snippet add hello-snippet --file ./hello-snippet.js
 labby snippet list
-labby snippet get gateway-summary
-labby snippet add my-snippet --file ./my-snippet.js
-labby snippet validate my-snippet
-labby snippet run my-snippet
-labby snippet test my-snippet
+labby snippet get hello-snippet
+labby snippet validate hello-snippet
+labby snippet run hello-snippet
+```
+
+The run prints `greeting : Hello, world!` under `result`. Add `--json` for
+machine-readable output, or `--param name=Ada` to pass an input.
+
+To run it through MCP Code Mode, create it in the Labby home used by that
+gateway and call:
+
+```json
+{ "code": "async () => codemode.run(\"hello-snippet\", {})" }
 ```
 
 Snippets are stored per-user under `$LABBY_HOME` and executed through the
 gateway Code Mode runner, so they can reach exposed upstream tools and eligible
 catalog-admitted in-process actions. The `snippets` service is gateway-gated: it is unavailable in builds
-without the `gateway` feature.
+without the `gateway` feature. See the [snippet guide](docs/snippets/README.md)
+for built-in upstream requirements and fixture testing.
 
 ### Audit Health And Logs
 

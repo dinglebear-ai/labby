@@ -9,6 +9,7 @@ import { LoginScreen } from './login-screen.tsx'
 import { OwnerSetupScreen } from './owner-setup-screen.tsx'
 import { shouldBypassBrowserSessionAuth } from '../../lib/auth/auth-mode.ts'
 import { loadBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
+import { takeSetupHandoff } from '../../lib/auth/setup-link.ts'
 
 type AuthBootstrapProps = {
   children: React.ReactNode
@@ -23,6 +24,17 @@ export function AuthBootstrap({ children }: AuthBootstrapProps) {
       void loadBrowserSession()
     }
   }, [bypassBrowserSessionAuth, session.status])
+
+  // The sign-in screen redeems a setup link. A signed-in tab has no use for one,
+  // so it only takes the capability out of the address bar.
+  const signedIn = session.status === 'authenticated'
+  React.useEffect(() => {
+    if (!signedIn) return
+    takeSetupHandoff()
+    // Opening a link to the page this tab already shows changes only the fragment.
+    window.addEventListener('hashchange', takeSetupHandoff)
+    return () => window.removeEventListener('hashchange', takeSetupHandoff)
+  }, [signedIn])
 
   // An effect here runs after the page's own Toaster has mounted, so the
   // notice also shows on the first paint after a reload.

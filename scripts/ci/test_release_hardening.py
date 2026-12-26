@@ -37,6 +37,81 @@ def release_row(tag: str, *, draft: bool = False, prerelease: bool = False,
     }
 
 
+# Actions a published build may use because, called as below, they restore
+# nothing from the GitHub Actions cache or a shared compiler cache. Check a new
+# action's inputs and defaults before adding it.
+CACHE_FREE_ACTIONS = {
+    "actions/checkout", "actions/download-artifact", "actions/upload-artifact",
+    "actions/attest-build-provenance", "anchore/sbom-action/download-syft",
+    "dtolnay/rust-toolchain", "pnpm/action-setup", "actions/setup-node",
+    "dinglebear-ai/workflows/.github/workflows/mcp-registry-publish.yml",
+}
+CACHE_GATE = "inputs.enable-cache == 'true'"
+
+
+def publishing_workflows() -> set[str]:
+    """Workflows that sign or publish, plus the local workflows they call."""
+    workflows = {
+        path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        for path in (ROOT / ".github/workflows").glob("*.y*ml")
+    }
+    found = set()
+    for name, workflow in workflows.items():
+        jobs = workflow["jobs"].values()
+        for permissions in (workflow.get("permissions"), *(job.get("permissions") for job in jobs)):
+            granted = permissions if isinstance(permissions, dict) else {}
+            if permissions == "write-all" or "write" in (
+                granted.get(scope) for scope in ("id-token", "attestations", "packages")
+            ):
+                found.add(name)
+        scripts = "\n".join(step.get("run", "") for job in jobs for step in job.get("steps", []))
+        if re.search(r"(npm|cargo) publish|gh release (create|upload)|upload-immutable-release-assets", scripts):
+            found.add(name)
+    pending = list(found)
+    while pending:
+        for job in workflows[pending.pop()]["jobs"].values():
+            use = job.get("uses", "")
+            called = Path(use).name
+            if use.startswith("./") and called not in found:
+                found.add(called)
+                pending.append(called)
+    return found
+
+
+def restored_caches(steps: list[dict], gated_off: bool = False) -> list[str]:
+    """Name every way these steps, or the local actions they call, turn a cache on."""
+    problems = []
+    for step in steps:
+        condition = " ".join(step.get("if", "").split())
+        # Without its parenthesised groups the condition must stay a plain
+        # conjunction, or another alternative could run the step.
+        plain = re.sub(r"\([^()]*\)", "", condition)
+        if gated_off and condition.startswith(CACHE_GATE) and "||" not in plain:
+            continue
+        use = step.get("uses", "")
+        inputs = {
+            key: "" if gated_off and re.fullmatch(
+                r"\$\{\{ " + re.escape(CACHE_GATE) + r" && '[^']*' \|\| '' \}\}", value) else value
+            for key, value in (step.get("with") or {}).items()
+        }
+        if use.startswith("./"):
+            action = yaml.load((ROOT / use / "action.yml").read_text(), Loader=yaml.BaseLoader)
+            off = inputs.get("enable-cache") == "false"
+            if not off:
+                problems.append(f"{use} is not called with enable-cache: \"false\"")
+            problems += restored_caches(action["runs"]["steps"], gated_off=off)
+        elif use:
+            action = use.split("@")[0]
+            if action not in CACHE_FREE_ACTIONS:
+                problems.append(f"{use} is not a reviewed cache-free action")
+            if inputs.get("cache", "false") not in ("", "false"):
+                problems.append(f"{use} sets cache: {inputs['cache']}")
+            # setup-node also turns its npm cache on by itself, from package.json.
+            if action == "actions/setup-node" and inputs.get("package-manager-cache") != "false":
+                problems.append(f"{use} leaves package-manager-cache on")
+    return problems
+
+
 def resolve_baseline(releases: list, merged: list[str], candidate: str = "v1.16.1",
                      assets: tuple[str, ...] = LINUX_ASSETS) -> subprocess.CompletedProcess:
     with tempfile.TemporaryDirectory() as tmp:
@@ -372,7 +447,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         # v1.13.3's `setup host-service status` rejects -y.
         self.assertIn("local prefix=(host service)", host_service)
         self.assertIn("prefix=(setup host-service)", host_service)
-        self.assertIn('sudo /usr/local/bin/labby "${prefix[@]}" status', host_service)
+        self.assertIn('sudo /usr/local/bin/labby "${prefix[@]}" status --json', host_service)
         self.assertIn('"$candidate" host service install --install-self -y', host_service)
         # v1.13.3's unit refuses to start unless every ReadWritePaths entry exists.
         self.assertIn("/home/labby/{.labby,.local,.cache,.config,.npm,.codex,.claude,.gemini,downloads}", host_install)
@@ -675,9 +750,9 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             for name in list(work.iterdir()):
                 (work / f"{name.name}.sha256").write_text(f"{'0' * 64}  {name.name}\n")
             syft = work / "fake-syft"
-            syft.write_text('#!/usr/bin/env bash\nfor arg; do [[ "$arg" == spdx-json=* ]] && printf "{}" > "${arg#spdx-json=}"; done\n')
+            syft.write_text('#!/usr/bin/env bash\nfor arg; do [[ "$arg" == spdx-json=* ]] && printf \'{"creationInfo":{}}\' > "${arg#spdx-json=}"; done\n')
             syft.chmod(0o755)
-            env = os.environ | {"SYFT_BIN": str(syft)}
+            env = os.environ | {"SYFT_BIN": str(syft), "RELEASE_TAG": "v1.2.3", "GITHUB_REPOSITORY": "acme/labby"}
             subprocess.run(["bash", str(ROOT / "scripts/ci/generate-release-sboms.sh")], cwd=work, env=env, check=True)
             for sbom in ("lab-x86_64-unknown-linux-gnu.spdx.json", "lab-aarch64-unknown-linux-gnu.spdx.json", "lab-aarch64-apple-darwin.spdx.json",
                          "labby-install.sh.spdx.json"):
@@ -694,6 +769,155 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 cwd=work, text=True, capture_output=True, check=False,
             )
             self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_release_job_rerun_reuses_uploaded_assets_and_still_rejects_drift(self) -> None:
+        # Syft stamps a new time and namespace on every scan and names the
+        # document after the scanned path unless --source-name is given. Every
+        # job attempt adds one attestation for the same digest.
+        syft_source = '''#!/usr/bin/env python3
+import datetime, json, os, sys, uuid
+args = sys.argv[1:]
+path = args[0].removeprefix("dir:")
+name = args[args.index("--source-name") + 1] if "--source-name" in args else path
+output = next(arg for arg in args if arg.startswith("spdx-json=")).removeprefix("spdx-json=")
+json.dump({"spdxVersion": "SPDX-2.3", "name": name,
+           "documentNamespace": f"https://anchore.com/syft/dir/{name}-{uuid.uuid4()}",
+           "creationInfo": {"created": datetime.datetime.now().isoformat(), "creators": ["Tool: syft"]},
+           "packages": [{"name": item, "versionInfo": os.environ["CATALOG"]} for item in sorted(os.listdir(path))]},
+          open(output, "w"))
+'''
+        gh_source = '''#!/usr/bin/env python3
+import hashlib, os, pathlib, shutil, sys, uuid
+args = sys.argv[1:]
+work = pathlib.Path(os.environ["FIXTURE"])
+digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+option = lambda name: args[args.index(name) + 1]
+if args == ["--version"]:
+    print("gh version 2.102.0")
+elif args == ["attestation", "verify", "--help"]:
+    pass
+elif args[:2] == ["release", "download"]:
+    asset = work / "remote" / option("--pattern")
+    if not asset.is_file():
+        sys.exit(1)
+    shutil.copy(asset, option("--dir"))
+elif args[:2] == ["release", "upload"]:
+    target = work / "remote" / pathlib.Path(args[3]).name
+    if target.exists():
+        sys.exit("asset already exists")
+    shutil.copy(args[3], target)
+elif args[:2] == ["attestation", "download"]:
+    shutil.copy(work / "attested" / digest(args[2]), f"sha256-{digest(args[2])}.jsonl")
+elif args[:2] == ["attestation", "verify"]:
+    if digest(args[2]) not in pathlib.Path(option("--bundle")).read_text():
+        sys.exit("bundle does not attest this artifact")
+else:
+    sys.exit(f"unexpected call: {args}")
+'''
+        archive = "lab-x86_64-unknown-linux-gnu.tar.gz"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            remote = fixture / "remote"; remote.mkdir()
+            attested = fixture / "attested"; attested.mkdir()
+            tools = fixture / "bin"; tools.mkdir()
+            for name, source in (("syft", syft_source), ("gh", gh_source)):
+                (tools / name).write_text(source); (tools / name).chmod(0o755)
+            built = fixture / "built"; built.mkdir()
+
+            def package(mtime: int) -> None:
+                (built / "labby").write_text("binary")
+                os.utime(built / "labby", (mtime, mtime))
+                with tarfile.open(built / archive, "w:gz") as tar:
+                    tar.add(built / "labby", arcname="labby")
+                value = hashlib.sha256((built / archive).read_bytes()).hexdigest()
+                (built / f"{archive}.sha256").write_text(f"{value}  {archive}\n")
+
+            def attempt(catalog: str = "1.0") -> subprocess.CompletedProcess:
+                # The steps of the release job from the SBOMs to the bundles.
+                with tempfile.TemporaryDirectory() as checkout:
+                    work = Path(checkout)
+                    for name in (archive, f"{archive}.sha256"):
+                        (work / name).write_bytes((built / name).read_bytes())
+                    (work / "labby-install.sh").write_text("installer")
+                    (work / "labby-install.sh.sha256").write_text("digest")
+                    env = os.environ | {
+                        "PATH": f"{tools}:{os.environ['PATH']}", "GH_VERIFIER": str(tools / "gh"),
+                        "FIXTURE": str(fixture), "CATALOG": catalog, "SYFT_BIN": str(tools / "syft"),
+                        "RELEASE_TAG": "v1.2.3", "GITHUB_REPOSITORY": "acme/labby",
+                    }
+                    script = f'''set -euo pipefail
+ci={ROOT}/scripts/ci
+"$ci/generate-release-sboms.sh"
+files=(lab-*.tar.gz lab-*.sha256 lab-*.spdx.json labby-install.sh labby-install.sh.sha256 labby-install.sh.spdx.json)
+python3 "$ci/create-release-manifest.py" --tag v1.2.3 --repository acme/labby \\
+  --mcp-manifest-sha256 {"b" * 64} "${{files[@]}}"
+files+=(release-manifest.json)
+"$ci/upload-immutable-release-assets.sh" -- "${{files[@]}}"
+for file in "${{files[@]}}"; do
+  digest=$(sha256sum "$file" | cut -d" " -f1)
+  echo "$digest $RANDOM$RANDOM$RANDOM" >> "$FIXTURE/attested/$digest"
+done
+"$ci/export-release-attestation-bundles.sh" "${{files[@]}}"
+"$ci/upload-immutable-release-assets.sh" -- *.sigstore.jsonl
+'''
+                    return subprocess.run(["bash", "-c", script], cwd=work, env=env, text=True, capture_output=True)
+
+            def assets() -> dict[str, bytes]:
+                return {path.name: path.read_bytes() for path in remote.iterdir()}
+
+            package(1_000_000_000)
+            first = attempt()
+            self.assertEqual(0, first.returncode, first.stderr)
+            uploaded = assets()
+            self.assertEqual(14, len(uploaded))
+
+            # The failed job runs again, after a complete and a partial upload.
+            again = attempt()
+            self.assertEqual(0, again.returncode, again.stderr)
+            self.assertEqual(uploaded, assets())
+            for name in ("release-manifest.json", "labby-install.sh.spdx.json"):
+                (remote / name).unlink()
+            partial = attempt()
+            self.assertEqual(0, partial.returncode, partial.stderr)
+            self.assertEqual(uploaded, assets())
+
+            digest = hashlib.sha256(uploaded[archive]).hexdigest()
+            sbom = json.loads(uploaded["lab-x86_64-unknown-linux-gnu.spdx.json"])
+            self.assertIn(digest, sbom["documentNamespace"])
+            self.assertRegex(sbom["creationInfo"]["created"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+            self.assertEqual([{"name": "labby", "versionInfo": "1.0"}], sbom["packages"])
+
+            # A scan with another result is drift, not noise.
+            drift = attempt(catalog="2.0")
+            self.assertEqual(73, drift.returncode)
+            self.assertIn(".spdx.json", drift.stderr)
+            # An uploaded bundle that does not attest the artifact is not reused.
+            bundle = remote / f"{archive}.sigstore.jsonl"
+            bundle.write_text("other")
+            foreign = attempt()
+            self.assertEqual(73, foreign.returncode)
+            self.assertIn(bundle.name, foreign.stderr)
+            self.assertEqual("other", bundle.read_text())
+            bundle.write_bytes(uploaded[bundle.name])
+
+            # A rebuilt archive never replaces the uploaded one, and one that
+            # does go up never keeps the SBOM of the archive it replaced.
+            package(1_100_000_000)
+            rebuilt = attempt()
+            self.assertEqual(73, rebuilt.returncode)
+            self.assertIn(archive, rebuilt.stderr)
+            self.assertEqual(uploaded, assets())
+            for name in (archive, f"{archive}.sha256"):
+                (remote / name).unlink()
+            stale = attempt()
+            self.assertEqual(73, stale.returncode)
+            self.assertIn("lab-x86_64-unknown-linux-gnu.spdx.json", stale.stderr)
+
+            # The documented way out: empty the draft, then run again.
+            for path in remote.iterdir():
+                path.unlink()
+            emptied = attempt()
+            self.assertEqual(0, emptied.returncode, emptied.stderr)
 
     def test_only_stable_preflight_requires_the_registry_key(self) -> None:
         release = yaml.load(self.text(".github/workflows/release.yml"), Loader=yaml.BaseLoader)
@@ -888,6 +1112,51 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertIn("KACHE_S3_PREFIX_ENFORCED", workflow)
         self.assertIn("KACHE_S3_PREFIX_ENFORCED", self.text("scripts/ci/check-cache-boundary.py"))
 
+    def test_published_builds_restore_no_cache(self) -> None:
+        names = publishing_workflows()
+        self.assertLessEqual({"release.yml", "mcp-registry.yml"}, names)
+        for name in sorted(names):
+            for job_name, job in yaml.load(self.text(f".github/workflows/{name}"), Loader=yaml.BaseLoader)["jobs"].items():
+                steps = job.get("steps", [])
+                if job.get("uses") and not job["uses"].startswith("./"):
+                    steps = [{"uses": job["uses"]}]
+                with self.subTest(workflow=name, job=job_name):
+                    self.assertEqual([], restored_caches(steps))
+
+    def test_ordinary_ci_keeps_its_caches(self) -> None:
+        for name in ("setup-rust-kache", "build-gateway-admin"):
+            with self.subTest(action=name):
+                action = yaml.load(self.text(f".github/actions/{name}/action.yml"), Loader=yaml.BaseLoader)
+                self.assertEqual("true", action["inputs"]["enable-cache"]["default"])
+        for job in yaml.load(self.text(".github/workflows/ci.yml"), Loader=yaml.BaseLoader)["jobs"].values():
+            for step in job.get("steps", []):
+                if step.get("uses") == "./.github/actions/build-gateway-admin":
+                    self.assertNotIn("enable-cache", step.get("with", {}))
+
+    def test_cache_check_recognises_each_way_to_turn_a_cache_on(self) -> None:
+        node = "actions/setup-node@" + "0" * 40
+        on = {
+            "cache action": {"uses": "actions/cache/restore@" + "0" * 40},
+            "Cargo cache": {"uses": "Swatinem/rust-cache@" + "0" * 40},
+            "setup-node pnpm": {"uses": node, "with": {"cache": "pnpm", "package-manager-cache": "false"}},
+            "setup-node default": {"uses": node, "with": {"node-version": "24"}},
+            "pnpm store": {"uses": "pnpm/action-setup@" + "0" * 40, "with": {"cache": "true"}},
+            "Rust action default": {"uses": "./.github/actions/setup-rust-kache"},
+            "web action default": {"uses": "./.github/actions/build-gateway-admin"},
+            "computed switch": {
+                "uses": "./.github/actions/setup-rust-kache",
+                "with": {"enable-cache": "${{ runner.os == 'Linux' }}"},
+            },
+        }
+        for label, step in on.items():
+            with self.subTest(label):
+                self.assertTrue(restored_caches([step]))
+        gated = {"uses": "Swatinem/rust-cache@" + "0" * 40, "if": CACHE_GATE + " && runner.os == 'Linux'"}
+        self.assertEqual([], restored_caches([gated], gated_off=True))
+        self.assertTrue(restored_caches([gated], gated_off=False))
+        gated["if"] += " || runner.os == 'macOS'"
+        self.assertTrue(restored_caches([gated], gated_off=True))
+
     def test_pull_request_workflow_has_no_repository_cache_secret_reference(self) -> None:
         workflows = "\n".join(path.read_text() for path in (ROOT / ".github/workflows").glob("*.yml"))
         self.assertNotIn("secrets.KACHE_S3_ACCESS_KEY", workflows)
@@ -1036,14 +1305,14 @@ class ReleaseHelperTests(unittest.TestCase):
             (
                 "update exact issue",
                 "false",
-                '[{"number":9,"title":"Release publication is incomplete soon"}]\n[{"number":17,"title":"Release publication is incomplete"}]',
+                '[{"number":9,"title":"Release publication is incomplete soon"}]\n[{"number":17,"title":"Release publication is incomplete","user":{"login":"github-actions[bot]"}}]',
                 ("api|--method|PATCH|repos/acme/labby/issues/17", "FIELD|body=The aggregate release reconciler found a mismatch."),
                 ("api|--method|POST|repos/acme/labby/issues",),
             ),
             (
                 "close exact issue",
                 "true",
-                '[{"number":17,"title":"Release publication is incomplete"}]',
+                '[{"number":17,"title":"Release publication is incomplete","user":{"login":"github-actions[bot]"}}]',
                 (
                     "api|--method|POST|repos/acme/labby/issues/17/comments",
                     "api|--method|PATCH|repos/acme/labby/issues/17",
@@ -1055,7 +1324,7 @@ class ReleaseHelperTests(unittest.TestCase):
             (
                 "create when only fuzzy issue and exact-title pull request exist",
                 "false",
-                '[{"number":21,"title":"Release publication is incomplete soon"},{"number":22,"title":"Release publication is incomplete","pull_request":{"url":"https://example.test/pr/22"}}]',
+                '[{"number":21,"title":"Release publication is incomplete soon"},{"number":22,"title":"Release publication is incomplete","user":{"login":"github-actions[bot]"},"pull_request":{"url":"https://example.test/pr/22"}}]',
                 (
                     "api|--method|POST|repos/acme/labby/issues",
                     "FIELD|title=Release publication is incomplete",
@@ -1370,6 +1639,82 @@ sudo() { test "$*" = 'systemctl reset-failed labby.service'; record reset; }
         self.assertLess(upgrade.index("recover_state restore"), upgrade.index("begin_candidate_phase"))
         self.assertLess(upgrade.index("begin_candidate_phase"), upgrade.index('-- sudo "$candidate"'))
 
+    def test_host_service_verify_stages_require_a_running_service(self) -> None:
+        running = {"installed": True, "active_state": "active", "local_ready": True, "local_ready_error": None}
+        absent = {"installed": False, "active_state": None, "local_ready": None, "local_ready_error": "no answer"}
+        down = "labby.service is not running: "
+        reports = {
+            "running": (running, 0, None),
+            "absent": (absent, 0, down + 'installed is false, expected true; active_state is null, expected "active"; '
+                       "local_ready is null, expected true (no answer)"),
+            "stopped": ({**running, "active_state": "inactive"}, 0, down + 'active_state is "inactive"'),
+            "not-ready": ({**running, "local_ready": False}, 0, down + "local_ready is false"),
+            "wrong-type": ({**running, "local_ready": 1.5}, 0, down + "local_ready is 1.5"),
+            "field-missing": ({"installed": True, "local_ready": True}, 0, down + "active_state is null"),
+            "empty": ("", 0, "labby.service status is not JSON"),
+            "text": ("installed : yes", 0, "labby.service status is not JSON"),
+            "list": ([], 0, "labby.service status is not a JSON object"),
+            "command-failed": (running, 1, "labby.service status command failed"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            scripts, commands = work / "scripts/ci", work / "commands"
+            home, state = work / "labby-home", work / "labby-n-minus-one/host-service"
+            for directory in (scripts / "n-minus-one", commands, home, state):
+                directory.mkdir(parents=True)
+            # Run whole stages of the real adapter against a stub binary and home.
+            adapter = scripts / "n-minus-one/host-service"
+            adapter.write_text(self.text("scripts/ci/n-minus-one/host-service")
+                               .replace("/usr/local/bin/labby", str(commands / "labby"))
+                               .replace("/home/labby/.labby", str(home)))
+            (scripts / "n-minus-one-token.sh").write_text(self.text("scripts/ci/n-minus-one-token.sh"))
+            (scripts / "n-minus-one-durable-state.py").write_text("")
+            stubs = {
+                "uname": "echo Linux",
+                "ps": "echo systemd",
+                "systemctl": "exit 97",
+                "sudo": 'exec "$@"',
+                # HTTP keeps answering: only the status fields tell the cases apart.
+                "curl": 'case "$*" in *snippets.get*) echo preserved-state;; esac',
+                "labby": """case "$*" in
+  --version) echo "labby $VERSION" ;;
+  'host service --help') test "$GRAMMAR" = current ;;
+  'host service status --json') test "$GRAMMAR" = current && cat "$REPORT" && exit "$STATUS_EXIT" ;;
+  'setup host-service status --json') test "$GRAMMAR" = older && cat "$REPORT" && exit "$STATUS_EXIT" ;;
+  *) exit 98 ;;
+esac""",
+            }
+            for name, body in stubs.items():
+                (commands / name).write_text(f"#!/bin/sh\n{body}\n")
+                (commands / name).chmod(0o755)
+            # verify-rollback also requires the setting that the rollback stage adds.
+            (home / ".env").write_text("LABBY_MCP_HTTP_TOKEN=fixture\nN_MINUS_ONE_OPERATOR_SETTING=kept\n")
+            (home / "config.toml").write_text("config_version = 1\n")
+            (state / "baseline-token").write_text("fixture\n")
+            (state / "full-durable-state.tar.gz").write_text("fixture")
+            digest = hashlib.sha256((home / "config.toml").read_bytes()).hexdigest()
+            (state / "state.sha256").write_text(f"{digest}  config.toml\n")
+            report = work / "report"
+            stages = (("verify-previous", "2.9.1", "current"), ("verify-previous", "1.13.3", "older"),
+                      ("verify-candidate", "3.0.0", "current"), ("verify-restart", "3.0.0", "current"),
+                      ("verify-rollback", "2.9.1", "current"))
+            for stage, version, grammar in stages:
+                for case, (body, status_exit, message) in reports.items():
+                    with self.subTest(stage=stage, grammar=grammar, case=case):
+                        report.write_text(body if isinstance(body, str) else json.dumps(body))
+                        result = subprocess.run(
+                            ["bash", str(adapter), stage], text=True, capture_output=True, timeout=30,
+                            env={**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "RUNNER_TEMP": str(work),
+                                 "VERSION": version, "GRAMMAR": grammar, "REPORT": str(report),
+                                 "STATUS_EXIT": str(status_exit), "LABBY_PREVIOUS_VERSION": f"v{version}",
+                                 "LABBY_CANDIDATE_VERSION": f"v{version}"},
+                        )
+                        if message is None:
+                            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                        else:
+                            self.assertNotEqual(0, result.returncode)
+                            self.assertIn(message, result.stderr)
+
     def test_baseline_credentials_survive_formatting_but_reject_rotation(self) -> None:
         for adapter in ("host-service",):
             with self.subTest(adapter=adapter), tempfile.TemporaryDirectory() as tmp:
@@ -1598,7 +1943,7 @@ if authenticated_action; then exit 93; fi
             restored = subprocess.run(["bash", str(helper), "restore", str(binary), str(state), str(recovery)],
                                       env=env, capture_output=True, text=True)
             self.assertEqual(0, restored.returncode, restored.stderr)
-            self.assertEqual([f"state export --output {recovery}/bundle", f"state restore --bundle {recovery}/bundle"],
+            self.assertEqual([f"state export --output {recovery}/bundle", f"state restore --bundle {recovery}/bundle --yes"],
                              (root / "calls").read_text().splitlines())
 
     def test_recovery_capture_repairs_inherited_write_bits(self) -> None:

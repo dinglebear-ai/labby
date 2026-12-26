@@ -97,8 +97,20 @@ def api_json(url: str, token: str | None) -> Any:
         return json.load(response)
 
 
-def changed_files(compare: dict[str, Any]) -> list[str]:
-    return [entry["filename"] for entry in compare.get("files", [])]
+def changed_files(compare: dict[str, Any], watched: set[str] | None = None) -> list[str]:
+    """List each changed path once, limited to entries that touch `watched` if given.
+
+    GitHub reports a rename under its new path and keeps the old one in
+    `previous_filename`; both count as changed. A copy leaves its source alone.
+    """
+    paths: dict[str, None] = {}
+    for entry in compare.get("files", []):
+        names = [entry["filename"]]
+        if entry["status"] == "renamed":
+            names.insert(0, entry["previous_filename"])
+        if watched is None or watched.intersection(names):
+            paths.update(dict.fromkeys(names))
+    return list(paths)
 
 
 def map_ownership(paths: list[str], release_text: str = "") -> tuple[list[str], list[str]]:
@@ -158,10 +170,9 @@ def generate_report(baseline: dict[str, Any], token: str | None) -> tuple[str, b
             skills_compare = api_json(
                 compare_url(skills["repository"], skills["commit"], skills_head), token
             )
-            watched = set(skills.get("watched_paths", ()))
-            skills_files = [
-                path for path in changed_files(skills_compare) if path in watched
-            ]
+            skills_files = changed_files(
+                skills_compare, set(skills.get("watched_paths", ()))
+            )
 
     drift = (
         spec_head != spec["commit"]

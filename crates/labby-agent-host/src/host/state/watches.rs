@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ahp_types::errors::ahp_error_codes as ahp_codes;
 use serde_json::{Value, json};
@@ -242,16 +243,16 @@ impl Core {
             return true;
         }
         self.seq += 1;
-        let message = notification(
+        let message = Arc::new(notification(
             "action",
             json!({
                 "channel": uri,
                 "action": {"type": "resourceWatch/changed", "changes": {"items": changes}},
                 "serverSeq": self.seq,
             }),
-        );
+        ));
         for conn in subscribers {
-            self.send_on(conn, uri, message.clone(), None);
+            self.send_on(conn, uri, Arc::clone(&message), None);
         }
         true
     }

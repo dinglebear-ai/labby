@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import React from 'react'
 import { act } from 'react'
 
@@ -465,7 +466,7 @@ test('user snippets can be removed after confirmation; built-ins offer no Remove
     'built-in snippets must not offer a Remove button',
   )
 
-  const betaRow = Array.from(view.container.querySelectorAll('[role="button"]')).find((row) =>
+  const betaRow = Array.from(view.container.querySelectorAll('.orbit-tr button[aria-pressed]')).find((row) =>
     row.textContent?.includes('beta-sweep'),
   )
   assert.ok(betaRow, 'expected a beta-sweep row to select it')
@@ -834,7 +835,7 @@ test('guided edit waits for the newly selected workflow body', async () => {
   }) as typeof fetch)
   try {
     await waitFor(() => assert.ok(buttonNamed('Edit workflow')))
-    const row = Array.from(view.container.querySelectorAll('[role="button"]')).find(row => row.textContent?.includes('beta'))!
+    const row = Array.from(view.container.querySelectorAll('.orbit-tr button[aria-pressed]')).find(row => row.textContent?.includes('beta'))!
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })))
     const edit = Array.from(document.body.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Edit workflow')
     assert.ok(!edit || edit.disabled, 'old workflow must not remain editable under beta selection')
@@ -1092,6 +1093,7 @@ const receiptOf = (snippet_name: string, at: number, failed = false) => ({
 })
 
 const snippetRow = (name: string) => [...document.body.querySelectorAll<HTMLElement>('.orbit-tr')].find((row) => row.textContent?.includes(name))!
+const snippetToggle = (name: string) => snippetRow(name).querySelector<HTMLButtonElement>('button[aria-pressed]')!
 const filterChip = (label: string) => [...document.body.querySelectorAll<HTMLElement>('[aria-label="Filter"] button')].find((button) => button.textContent?.startsWith(label))!
 
 test('the run columns come from recent receipts read in pages the server allows', async () => {
@@ -1556,10 +1558,14 @@ async function resultPage({ refuse }: { refuse?: string } = {}) {
   let user = 'first'
   const finish: Record<string, () => void> = {}
   const executed: string[] = []
+  let listHeld = false
   const view = await remediationPage((async (url, init) => {
     if (String(url).includes('/auth/session')) return jsonResponse({ authenticated: true, user: { sub: user }, expires_at: 9999999999, csrf_token: 'csrf' })
     const { action, params } = JSON.parse(String(init?.body))
-    if (action === 'snippets.list') return jsonResponse({ snippets })
+    if (action === 'snippets.list') {
+      if (listHeld) await new Promise<void>((resolve) => { finish.list = resolve })
+      return jsonResponse({ snippets })
+    }
     if (action === 'snippets.get') return jsonResponse(snippets.find(({ name }) => name === params.name))
     if (action === 'snippets.validate') {
       await new Promise<void>((resolve) => { finish[params.name] = resolve })
@@ -1568,6 +1574,7 @@ async function resultPage({ refuse }: { refuse?: string } = {}) {
     }
     if (action === 'snippets.remove') { snippets = snippets.filter(({ name }) => name !== params.name); return jsonResponse({ removed: true }) }
     if (action === 'snippets.preview') return jsonResponse({ name: params.name, mode: 'metadata', coverage: 'declared_tools_only', can_execute: true, preview_fingerprint: 'p', drift: [], declared_tools: [], warnings: [] })
+    if (action === 'snippets.create') return jsonResponse(make(params.name))
     if (action === 'snippets.exec') { executed.push(params.name); return jsonResponse({ result: { ok: true }, ran: params.name }) }
     return jsonResponse({ receipts: [] })
   }) as typeof fetch)
@@ -1575,7 +1582,7 @@ async function resultPage({ refuse }: { refuse?: string } = {}) {
   const signIn = async (sub: string) => { user = sub; const { loadBrowserSession } = await import('@/lib/auth/session-store'); await act(async () => { await loadBrowserSession() }) }
   const select = (name: string) => act(async () => snippetRow(name).click())
   const done = (name: string) => act(async () => { finish[name](); await new Promise((resolve) => setTimeout(resolve, 20)) })
-  return { view, select, done, signIn, executed, restore: (name: string) => { snippets = [...snippets, make(name)] } }
+  return { view, select, done, signIn, executed, holdList: () => { listHeld = true }, restore: (name: string) => { snippets = [...snippets, make(name)] } }
 }
 const pageText = () => document.body.textContent ?? ''
 
@@ -1619,10 +1626,10 @@ test('executing from a row that is not selected reports under that row', async (
     await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, 'many'))
     await select('alpha')
     await act(async () => buttonNamed('Execute beta').click())
-    assert.equal(snippetRow('beta').getAttribute('aria-pressed'), 'true')
+    assert.equal(snippetToggle('beta').getAttribute('aria-pressed'), 'true')
     assert.match(pageText(), /Execute failed[^]*must be an integer/)
     await act(async () => buttonNamed('Execute beta').click())
-    assert.equal(snippetRow('beta').getAttribute('aria-pressed'), 'true')
+    assert.equal(snippetToggle('beta').getAttribute('aria-pressed'), 'true')
   } finally { await view.unmount() }
 })
 
@@ -1670,7 +1677,7 @@ test('a snippet saved again under a removed name starts without the old result',
     // Removing the other snippet reloads the list, which then holds `alpha` again.
     restore('alpha')
     await remove()
-    await waitFor(() => assert.equal(snippetRow('beta') === undefined && snippetRow('alpha').getAttribute('aria-pressed') === 'true', true))
+    await waitFor(() => assert.equal(snippetRow('beta') === undefined && snippetToggle('alpha').getAttribute('aria-pressed') === 'true', true))
     assert.doesNotMatch(pageText(), /Validate completed/)
   } finally { await view.unmount() }
 })
@@ -1680,12 +1687,12 @@ test('a run confirmed from a row that is not selected opens that row, and a canc
   try {
     await press('Execute beta')
     await press('Cancel')
-    assert.equal(snippetRow('alpha').getAttribute('aria-pressed'), 'true')
+    assert.equal(snippetToggle('alpha').getAttribute('aria-pressed'), 'true')
     await press('Execute beta')
     await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
     await press('Run now')
     await waitFor(() => assert.match(pageText(), /Execute completed[^]*"ran": "beta"/))
-    assert.deepEqual([executed, snippetRow('beta').getAttribute('aria-pressed')], [['beta'], 'true'])
+    assert.deepEqual([executed, snippetToggle('beta').getAttribute('aria-pressed')], [['beta'], 'true'])
   } finally { await view.unmount() }
 })
 
@@ -1733,4 +1740,266 @@ test('an action the server refuses reports its error under its own snippet', asy
     assert.match(pageText(), /Validate failed[^]*gateway is busy/)
     assert.equal(buttonNamed('Validate').disabled, false)
   } finally { await view.unmount() }
+})
+
+test('a snippet row is opened by a button of its own that holds no other control', async () => {
+  const { view } = await resultPage()
+  const click = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  const pressed = () => ['alpha', 'beta'].map((name) => snippetToggle(name).getAttribute('aria-pressed'))
+  try {
+    const list = view.container.querySelector('[aria-label="Snippet list"]')!
+    const nested = Array.from(list.querySelectorAll('button, [role="button"]')).filter((control) => control.querySelector('button, a, input, [role="button"], [tabindex]'))
+    assert.deepEqual(nested.map((control) => control.textContent), [])
+    assert.equal(snippetToggle('beta').tagName, 'BUTTON')
+    assert.equal(snippetToggle('beta').textContent, 'beta beta', 'the name and the description are read as separate words')
+
+    // The button and any other place in the row each toggle it once.
+    await click(snippetToggle('beta'))
+    assert.deepEqual(pressed(), ['false', 'true'])
+    const styles = readFileSync(new URL('../../app/orbit/catalog.css', import.meta.url), 'utf8')
+    const selectedStyle = styles.match(/\[data-catalog-page\] (\.orbit-tr[^{]*aria-pressed='true'[^{]*?) \{/)?.[1]
+    assert.deepEqual(Array.from(view.container.querySelectorAll(selectedStyle ?? 'none'), (row) => row === snippetRow('beta')), [true], 'the selected row has its own look')
+    await click(snippetToggle('beta'))
+    assert.deepEqual(pressed(), ['false', 'false'])
+    const lastRun = snippetRow('beta').children[3]
+    await click(lastRun)
+    assert.deepEqual(pressed(), ['false', 'true'])
+    await click(lastRun)
+    assert.deepEqual(pressed(), ['false', 'false'])
+
+    // Execute asks for its own confirmation and leaves the row as it was.
+    await click(buttonNamed('Execute beta'))
+    assert.deepEqual(pressed(), ['false', 'false'])
+    await waitFor(() => assert.match(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /beta/))
+  } finally { await view.unmount() }
+})
+
+const builderAlerts = () => Array.from(document.body.querySelectorAll('[role="dialog"] [role="alert"]')).map((alert) => alert.textContent)
+
+test('going back in the snippet builder leaves the error of the later step behind', async () => {
+  const { view } = await resultPage()
+  try {
+    await press('New snippet')
+    await press('Use this pattern')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
+    await press('Build draft')
+    assert.match(builderAlerts().join(), /Workflow name must contain/)
+    await press('Back')
+    assert.deepEqual(builderAlerts(), [])
+    await press('Use this pattern')
+    assert.doesNotMatch(builderAlerts().join(), /Workflow name must contain/)
+    await press('Build draft')
+    assert.match(builderAlerts().join(), /Workflow name must contain/, 'the draft is checked again')
+  } finally { await view.unmount() }
+})
+
+for (const during of ['the check', 'the reload'] as const) {
+  test(`a new snippet whose save is overtaken during ${during} by another sign-in leaves that user's draft alone`, async () => {
+    const { view, done, holdList, signIn } = await resultPage()
+    const start = async (name: string) => {
+      await press('New snippet')
+      await act(async () => Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.startsWith('Start from code'))!.click())
+      await press('Use this pattern')
+      await setField('snippet-name', name)
+    }
+    try {
+      await signIn('first')
+      await start('gamma')
+      await press('Review code')
+      await press('Validate and save')
+      if (during === 'the reload') { holdList(); await done('gamma') }
+      await signIn('second')
+      await waitFor(() => assert.equal(draftDialogs(), 0))
+      await start('delta')
+      await done(during === 'the reload' ? 'list' : 'gamma')
+      assert.equal(document.body.querySelector<HTMLInputElement>('#snippet-name')?.value, 'delta')
+      assert.deepEqual(builderAlerts(), [])
+    } finally { await view.unmount() }
+  })
+
+  test(`an edited snippet whose save is overtaken during ${during} by another sign-in leaves that user's editor alone`, async () => {
+    const { view, done, holdList, signIn } = await resultPage()
+    try {
+      await signIn('first')
+      await press('Edit')
+      await setField('snippet-edit-description', 'Changed')
+      await press('Validate and save')
+      if (during === 'the reload') { holdList(); await done('alpha') }
+      await signIn('second')
+      await waitFor(() => assert.equal(draftDialogs(), 0))
+      await press('Edit')
+      assert.equal(draftDialogs(), 1)
+      await done(during === 'the reload' ? 'list' : 'alpha')
+      assert.equal(draftDialogs(), 1)
+      assert.deepEqual(builderAlerts(), [])
+    } finally { await view.unmount() }
+  })
+}
+
+/** Opens the saved workflow `flow` in the builder, against a store that saves by the native create action's rules. */
+async function savedWorkflows(run: (store: Map<string, string>, writes: Array<Record<string, unknown>>) => Promise<void>, builtins: string[] = []) {
+  const flow = await draftSnippet()
+  const store = new Map([['flow', flow.body], ['taken', 'async () => "theirs"']])
+  const writes: Array<Record<string, unknown>> = []
+  const digest = (name: string) => `digest of ${store.get(name)}`
+  const snippet = (name: string) => ({ ...flow, name, path: `/${name}.md`, body: store.get(name)!, content_digest: digest(name) })
+  const refuse = (kind: string, message: string) => new Response(JSON.stringify({ kind, message }), { status: kind === 'conflict' ? 409 : 422, headers: { 'content-type': 'application/json' } })
+  const view = await remediationPage((async (_url, init) => {
+    const { action, params } = JSON.parse(String(init?.body))
+    if (action === 'snippets.list') return jsonResponse({ snippets: [
+      ...[...store.keys()].map(snippet), ...builtins.map((name) => ({ ...snippet(name), source: 'builtin', shadowed: store.has(name) }))] })
+    if (action === 'snippets.get') return jsonResponse(snippet(params.name))
+    if (action === 'snippets.validate' || action === 'snippets.create') {
+      const declared = /^---\n[^]*?^name: (.*)$/m.exec(params.body)?.[1]
+      if (declared !== undefined && declared !== params.name) return refuse('invalid_param', `frontmatter name \`${declared}\` does not match snippet name \`${params.name}\``)
+    }
+    if (action === 'snippets.create') {
+      writes.push(params)
+      if (builtins.includes(params.name) && !params.shadow_builtin) return refuse('confirmation_required', `snippet \`${params.name}\` matches a built-in snippet; pass shadow_builtin:true to create a user override`)
+      if (store.has(params.name) && !params.force) return refuse('conflict', `user snippet \`${params.name}\` already exists`)
+      if (params.expected_digest !== undefined && (!store.has(params.name) || digest(params.name) !== params.expected_digest))
+        return refuse('conflict', `snippet \`${params.name}\` changed since it was read; reload before editing`)
+      store.set(params.name, params.body)
+      return jsonResponse(snippet(params.name))
+    }
+    return jsonResponse({ valid: true, receipts: [] })
+  }) as typeof fetch)
+  try {
+    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
+    await press('Edit workflow')
+    await run(store, writes)
+  } finally { await view.unmount() }
+}
+const draftText = () => document.body.querySelector('[role="dialog"]')?.textContent ?? ''
+const startFromCode = async () => {
+  await press('Back')
+  await act(async () => Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!.click())
+  await press('Use this pattern')
+  await press('Review code')
+}
+
+test('a workflow saved under a new name becomes a copy and the original stays', async () => {
+  await savedWorkflows(async (store, writes) => {
+    const original = store.get('flow')!
+    assert.doesNotMatch(draftText(), /copy/)
+    await setField('snippet-name', ' flow-copy ')
+    assert.match(draftText(), /Saves a copy as flow-copy\. flow stays unchanged\./)
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(store.get('flow'), original)
+    assert.equal(store.get('flow-copy'), original.replace('name: flow', 'name: flow-copy').replace('---\n\n```', 'tools:\n  - "host::read"\n---\n\n```'))
+    assert.equal('force' in writes[0]! || 'expected_digest' in writes[0]!, false)
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Created flow-copy/))
+  })
+})
+
+test('a workflow copy never replaces the snippet that has the name', async () => {
+  await savedWorkflows(async (store) => {
+    const before = [...store]
+    await setField('snippet-name', 'taken')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.match(document.body.querySelector('[role="dialog"] [role="alert"]')?.textContent ?? '', /`taken` already exists/))
+    assert.deepEqual([...store], before)
+    await press('Back')
+    await setField('snippet-name', 'free')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.deepEqual([...store.keys()], ['flow', 'taken', 'free'])
+    assert.deepEqual([...store].slice(0, 2), before)
+  })
+})
+
+test('a workflow that gets its own name back is saved over the original', async () => {
+  await savedWorkflows(async (store, writes) => {
+    await setField('snippet-name', 'other')
+    await press('Build draft')
+    await press('Back')
+    await setField('snippet-name', 'flow')
+    await setField('snippet-description', 'Changed')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(writes[0]!.force, true)
+    assert.match(store.get('flow')!, /description: Changed/)
+    assert.deepEqual([...store.keys()], ['flow', 'taken'])
+  })
+})
+
+test('a copy started from the saved source follows the workflow name', async () => {
+  await savedWorkflows(async (store) => {
+    const original = store.get('flow')!
+    await setField('snippet-name', 'taken')
+    await startFromCode()
+    await press('Validate and save')
+    await waitFor(() => assert.match(draftText(), /`taken` already exists/))
+    await press('Back')
+    await setField('snippet-name', 'free')
+    await press('Review code')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.equal(store.get('free'), original.replace('name: flow', 'name: free'))
+    assert.equal(store.get('flow'), original)
+  })
+})
+
+test('typed code that is kept follows a new workflow name, but a name typed in the source is left alone', async () => {
+  await savedWorkflows(async (store) => {
+    const original = store.get('flow')!
+    await press('Build draft')
+    await press('Edit code')
+    await typeSource(`${source()!.value}\n\nMy note.`)
+    await press('Back')
+    await setField('snippet-name', 'copy')
+    await press('Build draft')
+    await press('Keep my code')
+    await press('Back')
+    await press('Build draft')
+    assert.ok(discardQuestion(), 'the kept code still counts as typed')
+    await press('Keep my code')
+    assert.match(source()!.value, /^---\nname: copy\n[^]*My note\.$/)
+    await typeSource(source()!.value.replace('name: copy', 'name: mine'))
+    await press('Back')
+    await setField('snippet-name', 'flow')
+    await press('Build draft')
+    await press('Keep my code')
+    await press('Validate and save')
+    await waitFor(() => assert.match(draftText(), /name `mine` does not match snippet name `flow`/))
+    assert.equal(store.get('flow'), original)
+  })
+})
+
+test('a snippet that overrides a built-in is saved in both editors, and stays an override', async () => {
+  await savedWorkflows(async (store, writes) => {
+    await setField('snippet-description', 'Guided')
+    await press('Build draft')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.match(store.get('flow')!, /description: Guided/)
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Saved flow/))
+    await waitFor(() => assert.equal(buttonNamed('Edit').disabled, false))
+    await press('Edit')
+    await setField('snippet-edit-description', 'By hand')
+    await press('Validate and save')
+    await waitFor(() => assert.equal(draftDialogs(), 0))
+    assert.match(store.get('flow')!, /description: By hand/)
+    assert.deepEqual(writes.map(({ force, shadow_builtin }) => [force, shadow_builtin]), [[true, true], [true, true]])
+  }, ['flow'])
+})
+
+test('a workflow copy never takes the name of a built-in snippet, overridden or not', async () => {
+  await savedWorkflows(async (store, writes) => {
+    const before = [...store]
+    for (const name of ['shipped', 'taken']) {
+      await setField('snippet-name', name)
+      await press('Build draft')
+      await press('Validate and save')
+      await waitFor(() => assert.ok(draftText().includes(`${name} is the name of a built-in snippet. Choose another name.`)))
+      await press('Back')
+    }
+    assert.deepEqual([...store], before)
+    assert.equal(writes.some((params) => 'force' in params || 'shadow_builtin' in params), false)
+  }, ['shipped', 'taken'])
 })

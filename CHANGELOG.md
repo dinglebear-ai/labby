@@ -68,6 +68,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
   configuration, environment, service, action, CLI, API, and OpenAPI inventory
   coverage with drift tests.
 
+### Fixed
+
+- **config:** an enabled protected route that still lists a built-in service
+  removed in this release (`agents`, `artifact_publish`, `bundles`,
+  `dev_containers`, `fs`, `jobs`, `projects`, `sources`, `tasks`, `uploads`) no
+  longer stops Labby from starting. The name is ignored, as in a Loadout, and
+  startup, `config check`, `setup check` and Doctor name what to remove.
+
 ### Removed
 
 - **gateway (breaking):** virtual servers are gone: the eight
@@ -98,6 +106,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Changed
 
+- **code-mode:** every `codemode` and `codemode_ui` call now executes on its own,
+  so identical write-capable runs sent together each take effect. Identical
+  in-flight `codemode_read` runs still share one execution, and cancelling the
+  request that runs it no longer cancels the ones waiting for it.
 - **auth/cli:** remote stdio MCP bridges share the CLI's encrypted session and
   refresh rotated grants during long-running connections. Client setup registers
   this shared bridge by default for saved OAuth and bearer connections; direct
@@ -137,9 +149,30 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Fixed
 
+- **auth:** `auth.db` is owner-only (`0600`) from the moment it is created, and a start after an interrupted first start replaces the empty file left behind instead of stopping with an insecure-permissions error.
+- **gateway:** connect to `initialize`-only upstreams that answer
+  `server/discover` with JSON-RPC code `-32601` and their own message wording.
+- **codemode:** a `git.*` call that fails always says why. `git.commit` with
+  nothing to commit now reports Git's `nothing to commit` text instead of an
+  empty reason.
+- **gateway:** adding, updating or removing a server now writes only what changed
+  in `config.toml`, keeping its comments and unset defaults, and saves numbered
+  `config.toml.bak.*` copies with the same retention as settings changes instead
+  of overwriting one `config.toml.bak`.
+- **skills:** `skills/list` and `resources/directory/read` now reject a malformed or stale cursor with `invalid_cursor` and restart-the-listing guidance, like the other MCP lists.
+  `server/discover` with JSON-RPC code `-32601` and their own message wording, say so when an
+  upstream knows neither handshake method, and probe a stdio upstream again when it
+  stops knowing `initialize`.
+- **codemode:** a `git_failed` error always says why. `git.commit` with nothing
+  to commit now reports Git's `nothing to commit` text instead of an empty
+  reason or an unrelated warning.
 - **security:** pin patched npm dependencies across the root toolchain, Gateway Admin, and Palette to clear all open Dependabot alerts and current `brace-expansion` and Hono audit findings.
 - **auth:** replace per-client copies of Google refresh tokens with one encrypted, subject-scoped provider credential. Google `invalid_grant` responses now compare-and-delete the rejected credential, revoke every dependent local grant, and force the next authorization through fresh consent instead of trapping ChatGPT in an hourly reconnect loop.
 - **auth:** reuse the sole allowed Google account credential across DCR/CIMD clients, preventing dynamic client churn from minting hundreds of duplicate Google refresh tokens and evicting older credentials.
+- **auth:** removing a user from the allowlist waits its turn while another
+  sign-in or token refresh is being saved, instead of failing with
+  `database is locked`. Binding the login provider at startup and auth database
+  upgrades wait the same way.
 - **agents:** expose one versioned, course-correcting error contract across MCP tools and protocol errors, direct upstream proxying, HTTP/OpenAPI, JSON CLI failures, Code Mode, and its trace inspector.
 - **code-mode:** preserve completed MCP tool failures as a versioned, model-actionable error contract with tool identity, recovery guidance, side-effect risk, all sanitized content blocks, structured evidence, and original upstream error kinds.
 - **gateway:** classify valid MCP tool failures as non-retryable `tool_error`
@@ -150,6 +183,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
   rereads an initially empty catalog after a concurrent healthy connect and marks
   still-unmaterialized lazy catalogs with `catalog_warming`, so a provisional
   `connected: true` / zero-capability snapshot is never presented as authoritative.
+- **code-mode:** upstreams, tools, and snippet input defaults that use a name
+  JavaScript objects already know, such as `__proto__`, stay ordinary
+  properties of the generated `codemode` helpers and catalog.
+- **code-mode:** an upstream named `sandbox` no longer hides the built-in
+  `codemode.sandbox.run()`; its helpers are listed under `codemode.sandbox_`.
 - **code-mode:** reconcile failed Microsandbox cleanup records against the live
   labeled guest inventory before opening the creation circuit permanently, and
   repair active-runner accounting when a previously failed cleanup is proven
@@ -163,9 +201,21 @@ identifiers were removed. Commit links remain the authoritative historical recor
   Code Mode executions, and exponentially quarantine persistently broken peers.
 - **code-mode:** cancel outstanding host work and evict runners that fail to settle
   promptly after every upstream call has completed.
+- **code-mode:** a `code` argument that is not a string is now reported as
+  `code must be a string` instead of as empty, and `code` argument errors carry a
+  plain `error.message` instead of a nested JSON envelope.
 - **stdio:** log child PID, connection generation, exit code or signal, redacted
   stderr tail, and the exact in-flight requests invalidated by child termination.
+- **gateway:** move a `config.runtime.json` that is not valid UTF-8 aside, as
+  already done for invalid JSON, so that server changes and reloads work again
+  on the next attempt instead of failing until the file is deleted by hand.
 
+- **access:** repeating a Team suspend or activate, or a member role, suspend, or
+  remove that is already in place, now succeeds for an authorized caller instead
+  of answering `forbidden`. The repeat records no epoch, revision, or audit change.
+- **mcp:** under Code Mode, a direct `tools/call` for a name that does not exist
+  now says the tool was not found, instead of saying it is hidden. A tool that
+  exists for the caller but is folded into Code Mode keeps the "hidden" message.
 
 ### Licensing
 

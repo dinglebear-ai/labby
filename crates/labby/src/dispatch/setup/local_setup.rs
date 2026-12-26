@@ -90,7 +90,7 @@ fn run_for_paths_with(
     access_store: PathBuf,
     config_candidates: Option<&[PathBuf]>,
 ) -> Result<SetupReport, ToolError> {
-    let mut checks = Vec::with_capacity(4);
+    let mut checks = Vec::with_capacity(5);
     let mut changed = false;
 
     checks.push(check_lab_home(mode, &lab_home, &mut changed)?);
@@ -98,6 +98,7 @@ fn run_for_paths_with(
     checks.push(check_access_store(&access_store));
     if let Some(candidates) = config_candidates {
         checks.push(check_config(candidates));
+        checks.push(check_state_files(&lab_home));
     }
 
     let blocking_failures = checks
@@ -145,6 +146,7 @@ fn check_config(candidates: &[PathBuf]) -> SetupCheck {
     let mut problems = crate::composition::config_check::check_config_candidates(candidates);
     problems
         .extend(crate::composition::config_check::check_runtime_guard_candidates(candidates, None));
+    problems.extend(crate::composition::config_check::auth_problem(candidates));
     let has_fatal = problems.iter().any(|problem| problem.fatal);
     SetupCheck {
         name: "config",
@@ -169,12 +171,39 @@ fn check_config(candidates: &[PathBuf]) -> SetupCheck {
     }
 }
 
+/// Open the other files that `labby serve` needs at startup.
+fn check_state_files(lab_home: &Path) -> SetupCheck {
+    use crate::dispatch::doctor::state_files;
+    let problems = crate::installation::InstallationPaths::from_root(lab_home)
+        .map(|paths| state_files::problems(&paths, state_files::installed_auth().as_ref()))
+        .unwrap_or_default();
+    SetupCheck {
+        name: "state_files",
+        ok: problems.is_empty(),
+        severity: if problems.iter().any(|problem| problem.blocks_serve) {
+            SetupSeverity::Blocking
+        } else {
+            SetupSeverity::Advisory
+        },
+        path: lab_home.display().to_string(),
+        repaired: None,
+        message: (!problems.is_empty()).then(|| {
+            problems
+                .iter()
+                .map(|problem| problem.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }),
+    }
+}
+
 fn check_access_store(path: &Path) -> SetupCheck {
     let health = inspect_health(path);
     let (ok, severity) = match health.status {
         AccessHealthStatus::Ready => (true, SetupSeverity::Advisory),
         AccessHealthStatus::Missing
         | AccessHealthStatus::Uninitialized
+        | AccessHealthStatus::MigrationRequired { .. }
         | AccessHealthStatus::Prepared => (false, SetupSeverity::Advisory),
         AccessHealthStatus::Insecure
         | AccessHealthStatus::Corrupt
@@ -189,13 +218,32 @@ fn check_access_store(path: &Path) -> SetupCheck {
         severity,
         path: path.display().to_string(),
         repaired: None,
-        message: (!ok).then(|| health.detail.to_string()),
+        message: match health.status {
+            AccessHealthStatus::MigrationRequired { found } => Some(format!(
+                "{}: {}",
+                health.detail,
+                crate::access::migration_guidance(found)
+            )),
+            _ => (!ok).then(|| health.detail.to_string()),
+        },
     }
 }
 
 fn check_lab_home(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCheck, ToolError> {
     if path.is_dir() {
-        return Ok(ok_check("lab_home", path, None));
+        return Ok(
+            match crate::composition::config_check::installation_root_problem(path) {
+                None => ok_check("lab_home", path, None),
+                Some(problem) => {
+                    let severity = if problem.fatal {
+                        SetupSeverity::Blocking
+                    } else {
+                        SetupSeverity::Advisory
+                    };
+                    failed_check("lab_home", path, severity, &problem.message)
+                }
+            },
+        );
     }
     if path.exists() {
         return Ok(failed_check(
@@ -204,6 +252,19 @@ fn check_lab_home(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCh
             SetupSeverity::Blocking,
             "path exists but is not a directory",
         ));
+    }
+    // serve does not start on a root that its Artifact store may not live in:
+    // report that here with the same reason, and never create such a root.
+    if let Err(error) = labby_runtime::path_safety::resolve_store_root(&path.join("artifacts")) {
+        return Ok(failed_check(
+            "lab_home",
+            path,
+            SetupSeverity::Blocking,
+            error.user_message(),
+        ));
+    }
+    if path.is_dir() {
+        return Ok(ok_check("lab_home", path, None));
     }
     if mode == Mode::Repair {
         create_lab_home(path).map_err(|error| io_error("lab_home", path, error))?;
@@ -233,7 +294,13 @@ fn create_lab_home(path: &Path) -> std::io::Result<()> {
 
 fn check_env_file(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCheck, ToolError> {
     if path.is_file() {
-        return Ok(ok_check("env_file", path, None));
+        // Repair creates what is missing; it does not chmod an operator's file.
+        return Ok(
+            match crate::config::secret_files::shared_secret_file_warning(path) {
+                None => ok_check("env_file", path, None),
+                Some(warning) => failed_check("env_file", path, SetupSeverity::Advisory, &warning),
+            },
+        );
     }
     if path.exists() {
         return Ok(failed_check(
@@ -247,11 +314,7 @@ fn check_env_file(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCh
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| io_error("env_file", parent, error))?;
         }
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|error| io_error("env_file", path, error))?;
+        create_env_file(path).map_err(|error| io_error("env_file", path, error))?;
         *changed = true;
         return Ok(ok_check("env_file", path, Some(true)));
     }
@@ -261,6 +324,18 @@ fn check_env_file(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCh
         SetupSeverity::Advisory,
         "file is missing; process env can supply setup values",
     ))
+}
+
+/// Create the empty secrets file, readable and writable by its owner only.
+fn create_env_file(path: &Path) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path).map(drop)
 }
 
 fn ok_check(name: &'static str, path: &Path, repaired: Option<bool>) -> SetupCheck {
@@ -278,7 +353,7 @@ fn failed_check(
     name: &'static str,
     path: &Path,
     severity: SetupSeverity,
-    message: &'static str,
+    message: &str,
 ) -> SetupCheck {
     SetupCheck {
         name,
@@ -329,6 +404,38 @@ mod tests {
         assert_eq!(report.advisory_failures, ["env_file", "access_store"]);
         assert!(!home.exists());
         assert!(!env.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_serve_refuses_is_reported_and_never_created() {
+        let home = PathBuf::from("/dev/labby-setup-check");
+        for mode in [Mode::Check, Mode::Repair] {
+            let mut changed = false;
+            let check = check_lab_home(mode, &home, &mut changed).expect("lab_home check");
+            assert!(!check.ok);
+            assert_eq!(check.severity, SetupSeverity::Blocking);
+            let message = check.message.expect("reason");
+            assert!(
+                message.contains("/dev/labby-setup-check/artifacts")
+                    && message.contains("system directory `/dev`"),
+                "{message}"
+            );
+            assert!(!changed);
+            assert!(!home.exists());
+        }
+    }
+
+    #[test]
+    fn a_file_in_place_of_the_root_keeps_its_own_message() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("lab-home");
+        fs::write(&home, "").expect("file");
+        let check = check_lab_home(Mode::Repair, &home, &mut false).expect("lab_home check");
+        assert_eq!(
+            check.message.as_deref(),
+            Some("path exists but is not a directory")
+        );
     }
 
     #[test]
@@ -440,5 +547,75 @@ mod tests {
         assert!(!report.ok);
         assert_eq!(report.blocking_failures, ["access_store"]);
         assert_eq!(fs::read(&access).expect("access bytes"), before);
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn env_check(report: &SetupReport) -> &SetupCheck {
+        report
+            .checks
+            .iter()
+            .find(|check| check.name == "env_file")
+            .expect("env_file check")
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn repair_creates_an_owner_only_env_file_in_an_open_home() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("lab-home");
+        let env = home.join(".env");
+        fs::create_dir_all(&home).expect("lab home");
+        secure(&home, 0o755);
+        let report = run_for_paths(
+            Mode::Repair,
+            home.clone(),
+            env.clone(),
+            home.join("access.db"),
+        )
+        .expect("repair report");
+        assert!(report.changed);
+        assert!(env_check(&report).ok);
+        assert_eq!(mode_of(&env), 0o600);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_env_file_open_to_other_users_is_an_advisory_failure() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("lab-home");
+        let env = home.join(".env");
+        fs::create_dir_all(&home).expect("lab home");
+        fs::write(&env, "TOKEN=value\n").expect("env file");
+        for run_mode in [Mode::Check, Mode::Repair] {
+            for mode in [0o640, 0o620, 0o604, 0o602, 0o666] {
+                secure(&env, mode);
+                let report =
+                    run_for_paths(run_mode, home.clone(), env.clone(), home.join("access.db"))
+                        .expect("report");
+                let check = env_check(&report);
+                assert!(!check.ok, "{mode:o}");
+                assert_eq!(check.severity, SetupSeverity::Advisory);
+                let message = check.message.as_deref().expect("message");
+                assert!(message.contains(&format!("{mode:04o}")), "{message}");
+                assert!(message.contains("chmod 600"), "{message}");
+                assert!(report.ok, "an open file must not block setup");
+                assert!(report.advisory_failures.contains(&"env_file".to_string()));
+                assert!(!report.changed);
+                assert_eq!(mode_of(&env), mode, "the existing file keeps its mode");
+            }
+            for mode in [0o600, 0o400] {
+                secure(&env, mode);
+                let report =
+                    run_for_paths(run_mode, home.clone(), env.clone(), home.join("access.db"))
+                        .expect("report");
+                assert!(env_check(&report).ok, "{mode:o}");
+            }
+        }
     }
 }

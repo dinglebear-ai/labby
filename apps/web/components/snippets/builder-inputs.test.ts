@@ -122,3 +122,35 @@ test('an input declared from a tool schema keeps its description on one line', (
   assert.match(inputSpecsFrontmatter({ host: spec }).join('\n'), /\n {4}description: Node" to read\. Use a "short name$/)
   assert.deepEqual(inputSpecFromSchema({ type: 'string', description: ' \n' }), { ty: 'string', required: true })
 })
+
+test('without a tool schema only an unchanged default that nothing marks as sensitive is kept', () => {
+  const plan = { version: 1 as const, steps: [
+    { id: 'read', tool: 'host::read', dependsOn: [], mapping: { hosts: ['$input.host'], filter: '$input.filter', password: '$input.phrase', note: '$input.shared' } },
+    { id: 'send', tool: 'host::send', dependsOn: [], mapping: { body: '$input.shared' } },
+  ] }
+  const optional = (value: unknown) => ({ ty: 'json' as const, required: false, default: value })
+  const required = { ty: 'json' as const, required: true }
+  const existing = { host: optional(null), filter: optional({ a: [1] }), phrase: optional('synthetic-private'), shared: optional('synthetic-private') }
+  const loaded = { send: { type: 'object', properties: { body: { type: 'string', writeOnly: true } } } }
+  const build = (examples: Record<string, unknown>) => builderInputSpecs(existing, examples, inheritedInputSchema(plan, loaded), inheritedInputSchema(plan, loaded, 'ignore'))
+  assert.deepEqual(build({ host: null, filter: { a: [1] }, phrase: 'synthetic-private', shared: 'synthetic-private' }), {
+    host: { ...existing.host, nullable: true }, filter: existing.filter, phrase: required, shared: required,
+  })
+  assert.deepEqual(build({ host: 'new', filter: { a: [2] }, added: 1 }), {
+    host: required, filter: required, phrase: required, shared: required, added: { ty: 'integer', required: false, default: 1 },
+  })
+})
+
+test('an unchanged default is still judged by the descendants of a loaded tool schema', () => {
+  const plan = { version: 1 as const, steps: [
+    { id: 'read', tool: 'host::read', dependsOn: [], mapping: { options: '$input.settings' } },
+    { id: 'send', tool: 'host::send', dependsOn: [], mapping: { config: '$input.settings' } },
+  ] }
+  const existing = { settings: { ty: 'json' as const, required: false, default: { value: 'synthetic-private' } } }
+  const build = (value: { type: string; format?: string }) => {
+    const loaded = { send: { type: 'object', properties: { config: { type: 'object', properties: { value } } } } }
+    return builderInputSpecs(existing, { settings: { value: 'synthetic-private' } }, inheritedInputSchema(plan, loaded), inheritedInputSchema(plan, loaded, 'ignore'))
+  }
+  assert.deepEqual(build({ type: 'string', format: 'password' }), { settings: { ty: 'json', required: true } })
+  assert.deepEqual(build({ type: 'string' }), existing)
+})

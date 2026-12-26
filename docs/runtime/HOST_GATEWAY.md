@@ -43,7 +43,11 @@ Provisioning runs as root. Root actions are limited to:
   `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, `ffmpeg`, and
   `libcap-ng0`);
 - creating the `labby` user, its home directories, and the managed `PATH` block in
-  its `.zprofile`, and giving that user ownership of everything in `/home/labby`;
+  its `.zprofile`, and giving that user ownership of everything in `/home/labby`.
+  The user logs in with zsh when `/usr/bin/zsh` exists, and otherwise with
+  `/bin/bash` or `/bin/sh`: `--skip-deps` and `labby setup --deployment native`
+  do not install zsh. An existing `labby` user keeps its login shell, unless that
+  is `/usr/bin/zsh` and zsh is not installed; it then gets the same fallback;
 - installing Go: `/usr/local/go` is deleted and replaced, and `go` and `gofmt` are
   linked into `/usr/local/bin`. The plan prints this step as `[labby]` together
   with Rust;
@@ -52,6 +56,7 @@ Provisioning runs as root. Root actions are limited to:
 - cache cleanup: all downloaded apt packages and package lists of the host, and
   the `labby` user's npm download cache;
 - the optional Android package step;
+- installing the running binary as `/usr/local/bin/labby` when that file is absent;
 - writing `/etc/systemd/system/labby.service`, and enabling and restarting the
   service. `LABBY_HOST_WATCHDOG=1` adds the watchdog units described under
   [System Service](#system-service). Two checks before the restart can change an
@@ -64,9 +69,11 @@ User-space actions run as `labby` and install Node v24.x, `uv` (Python itself is
 the Ubuntu `python3` package), Rust, `claude`, `codex`, `gemini`, mise, chezmoi,
 and crgx.
 
-Provisioning does not install the optional Android SDK or `adb` by default, or
-expose root package/user/systemd mutation through
-MCP, HTTP, Code Mode, or remote admin actions.
+Provisioning does not install the optional Android SDK or `adb` by default. To
+add them, set `install_android_sdk = true` under `[setup]` in `config.toml`, or
+set `LABBY_ENABLE_ANDROID_SDK=1`; either one is enough. Provisioning does not
+expose root package/user/systemd mutation through MCP, HTTP, Code Mode, or
+remote admin actions.
 
 ### What Provisioning Trusts
 
@@ -121,6 +128,17 @@ enable, restart, or readiness failure restores that snapshot. A failed restore
 is reported together with the original activation error and requires operator
 reconciliation.
 
+Neither that restore nor a later rollback writes `.env`, its backups,
+`config.toml` or the service drop-ins. A failed activation can therefore leave a
+newly generated `LABBY_TOKEN_ENCRYPTION_KEY` or a pinned Microsandbox image in
+place. Both stay valid for the restored release, and stored provider credentials
+can already depend on the key.
+
+An older Labby can refuse the recovery journal of a newer one. When a rollback
+is cut off right after it put such a release back, `labby host service restart`
+stops with an error and changes nothing. Run `host service restart -y` once with
+the newer binary to settle the journal.
+
 A successful `--install-self` upgrade retains the verified prior binary and its
 exact service state. Roll it back through the same host-service transaction:
 
@@ -128,17 +146,32 @@ exact service state. Roll it back through the same host-service transaction:
 labby host service rollback -y
 ```
 
+An upgrade or rollback can be cut off, for example by a dropped SSH session.
+`labby host service status` then reports `unfinished_change`. The next host-service
+command does not undo it: the installed release stays, also after a plain
+`restart`, and the release before it is retained. `labby host service install -y`
+completes the change, and `labby host service rollback -y` returns to the retained
+release.
+
 Set `LABBY_HOST_WATCHDOG=1` during installation to opt into an external bounded
-readiness owner. Its three-second active probe runs every 30 seconds and pauses
+readiness owner. It probes the same listen address as the host-service commands:
+the unit reads `.env` on every run, and `labby host service install` and `restart`
+copy a changed `[mcp]` host or port from `config.toml` into an installed watchdog.
+Its three-second active probe runs every 30 seconds and pauses
 while `/run/labby-maintenance` exists. A failed probe waits five seconds,
 synchronously requests a restart, and probes completion with bounded 1, 2, 4,
 and 8 second backoff. Restart rejection, start-limit exhaustion, or continued
 unreadiness triggers `labby-watchdog-escalation.service`, which appends service
 state and the last 100 journal lines to
-`/home/labby/.labby/watchdog/recovery-failures.log` and emits the
+`/var/lib/labby/watchdog/recovery-failures.log` and emits the
 `labby-watchdog-escalation` journal tag. The deployment's external notification
 owner must alert on that tag. The main unit's five-crash start limit prevents an
 unbounded restart loop.
+
+`labby host service uninstall -y` stops, disables, and removes the watchdog
+timer, probe, and escalation units before it removes `labby.service`. It also
+removes watchdog units on a host where `labby.service` is already gone. The
+recovery log stays in place.
 
 The stock unit limits the service to 4 GiB of memory and 1,000 tasks. Five
 starts within 60 seconds can exhaust its restart allowance. When the memory runs
@@ -178,18 +211,53 @@ address families, and explicit `ReadWritePaths` for the `labby` user's runtime
 state.
 
 Readiness verification requires both an active `labby.service` unit and a
-successful loopback `/ready` response. This prevents stale processes from
-masking failed service restarts.
+successful `/ready` response. The probe uses the configured listen address
+(`LABBY_MCP_HTTP_HOST`, then `mcp.host`), or loopback when that is a wildcard or
+unset. This prevents stale processes from masking failed service restarts.
+
+`labby host service status` reports state and is not a check. It exits 0 when it
+can read the state, also for a service that is not installed, stopped, or not
+ready. It exits nonzero only when it cannot read the state, for example when
+`systemctl` fails. A script reads the fields of `labby host service status --json`:
+
+| Field | Value for a running service | Otherwise |
+|---|---|---|
+| `installed` | `true` | `false` when the unit file is absent |
+| `active_state` | `"active"` | another systemd state such as `"inactive"` or `"failed"`, or `null` when not installed |
+| `local_ready` | `true` | `false` when `/ready` refuses or another process answers it, `null` when there is no answer or its owner is unknown |
+| `local_ready_error` | `null` | the reason, when one is known |
+
+```bash
+sudo labby host service status --json |
+  jq -e '.installed and .active_state == "active" and .local_ready == true' >/dev/null
+```
+
+`local_ready` is a single probe. After `systemctl start`, wait for `/ready` first.
+A degraded process counts as ready here, as it does for `curl -f`.
 
 `/ready` returns 503 with `status: "not_ready"` and `pending` until the
 readiness predicates pass. After that it returns 200 with `status: "ready"`
 only when nothing is degraded. It returns 200 with `status: "degraded"` and a
 `degraded` list of stable codes when an optional subsystem is unavailable. The
-codes are `artifacts_unavailable`, `access_setup_pending`, and
-`access_blocked`. `curl -f` accepts a degraded process. A gate that must refuse
-degraded deploys checks `status == "ready"`. For the cause, run
-`doctor system.checks` (`subsystem:<code>` findings) or `labby setup check`
-(`config` check).
+codes are:
+
+- `access_setup_pending` and `access_blocked`, read from the access store on
+  each probe;
+- `file_stash_unavailable`, for an enabled [File Stash](../services/STASH.md)
+  whose store is blocked. While its startup recovery runs, `/ready` is 503;
+- the codes recorded when a subsystem failed during startup, which are defined
+  in `crates/labby/src/runtime_health.rs`, for example `artifacts_unavailable`,
+  `access_unavailable`, `usage_telemetry_unavailable`,
+  `browser_sessions_unavailable`, `agent_notifications_unavailable`,
+  `log_file_unavailable`, and `gateway_import_degraded`;
+- `state_storage_unwritable`, which is checked while the server runs and clears
+  once the state directories accept writes again.
+
+`curl -f` accepts a degraded process. A gate that must refuse degraded deploys
+checks `status == "ready"`. For the cause, run `doctor system.checks`
+(`capability:<code>` findings) or `labby setup check` (`config` check). A File
+Stash that recovery blocked after startup has no finding there; its cause is in
+the server log.
 
 ### Restarts
 
@@ -250,7 +318,9 @@ labby host update
 sudo "$HOME/.local/bin/labby" host service restart --install-self --yes
 ```
 
-Add `--channel dev` to the first command for the dev channel. The second command
+Add `--channel dev` to the first command for the dev channel. That choice is saved
+beside the binary, and later updates keep it until you pass another `--channel`.
+The second command
 copies that binary to `/usr/local/bin/labby`, restarts the service, waits for
 `/ready`, and restores the previous binary and unit if any step fails. After a
 successful update, `sudo labby host service rollback --yes` returns to the

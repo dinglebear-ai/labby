@@ -295,6 +295,7 @@ impl GatewayManager {
             code_mode_source_store: Arc::new(Mutex::new(CodeModeSourceStore::default())),
             in_process_connector: None,
             code_mode_refresh_flights: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            code_mode_upstream_checks: Arc::default(),
             code_mode_cache_sync_after: Arc::new(Mutex::new(None)),
             code_mode_warm_up_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
@@ -650,6 +651,13 @@ impl GatewayManager {
 
     pub async fn current_pool(&self) -> Option<Arc<UpstreamPool>> {
         self.runtime.current_pool().await
+    }
+
+    /// Stop every upstream of a process that is about to end, in bounded time.
+    pub async fn shutdown_upstream_pool(&self) {
+        if let Some(pool) = self.current_pool().await {
+            pool.drain_for_exit().await;
+        }
     }
 
     /// Execute a caller-selected exact Prompt target only while the manager

@@ -649,6 +649,224 @@ async fn call_tool_server_logs_requires_admin_scope() {
     assert!(text.contains("lab:admin"));
 }
 
+const ECHO_ACTIONS: &[ActionSpec] = &[ActionSpec {
+    name: "echo.run",
+    description: "Return the received params",
+    destructive: false,
+    requires_admin: false,
+    params: &[],
+    returns: "object",
+    output_schema: Some(labby_primitives::action::schema_for::<Value>),
+}];
+
+fn echo_dispatch(
+    action: String,
+    params: Value,
+) -> Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send>> {
+    Box::pin(async move { Ok(serde_json::json!({ "action": action, "received": params })) })
+}
+
+fn envelope_arguments(action: Value, params: Option<Value>) -> serde_json::Map<String, Value> {
+    let mut arguments = serde_json::Map::from_iter([("action".to_string(), action)]);
+    if let Some(params) = params {
+        arguments.insert("params".to_string(), params);
+    }
+    arguments
+}
+
+fn result_envelope(result: &rmcp::model::CallToolResult) -> Value {
+    serde_json::from_str(&result.content[0].as_text().expect("text").text).expect("envelope")
+}
+
+#[tokio::test]
+async fn service_tool_params_must_be_an_object_or_absent() {
+    let mut registry = ToolRegistry::new();
+    registry.register(RegisteredService {
+        name: "echo",
+        description: "Echo",
+        category: "test",
+        kind: crate::registry::RegisteredServiceKind::BootstrapOperator,
+        status: "available",
+        actions: ECHO_ACTIONS,
+        dispatch: echo_dispatch,
+    });
+    registry.set_tool_projection_mode(crate::mcp::permanent_tools::ToolProjectionMode::Both);
+    let server = test_server(registry, None, crate::mcp::route_scope::McpRouteScope::Root);
+    let (transport, _client) = tokio::io::duplex(64 * 1024);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let call = |tool: &'static str, arguments| {
+        Box::pin(running.service().call_tool_impl(
+            CallToolRequestParams::new(tool).with_arguments(arguments),
+            scoped_context(running.peer().clone(), &["lab"]),
+        ))
+    };
+
+    for params in [
+        serde_json::json!("{\"limit\":1}"),
+        serde_json::json!(""),
+        serde_json::json!([]),
+        serde_json::json!([{ "limit": 1 }]),
+        serde_json::json!(1),
+        serde_json::json!(false),
+    ] {
+        let result = call(
+            "echo",
+            envelope_arguments(serde_json::json!("echo.run"), Some(params.clone())),
+        )
+        .await
+        .expect("call tool result");
+        assert!(result.is_error.unwrap_or(false), "accepted params {params}");
+        let envelope = result_envelope(&result);
+        assert_eq!(envelope["service"], "echo");
+        assert_eq!(envelope["action"], "echo.run");
+        assert_eq!(envelope["error"]["kind"], "invalid_param", "{envelope}");
+        assert_eq!(envelope["error"]["param"], "params");
+        assert_eq!(envelope["error"]["message"], "params must be an object");
+    }
+
+    for params in [
+        None,
+        Some(Value::Null),
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({ "params": "text" })),
+    ] {
+        let result = call(
+            "echo",
+            envelope_arguments(serde_json::json!("echo.run"), params.clone()),
+        )
+        .await
+        .expect("call tool result");
+        assert!(!result.is_error.unwrap_or(false), "refused {params:?}");
+        assert_eq!(
+            result_envelope(&result)["data"]["received"],
+            params.unwrap_or(Value::Null)
+        );
+    }
+
+    let result = call("echo", envelope_arguments(serde_json::json!(5), None))
+        .await
+        .expect("call tool result");
+    let envelope = result_envelope(&result);
+    assert_eq!(envelope["error"]["kind"], "forbidden", "{envelope}");
+
+    let result = Box::pin(
+        running.service().call_tool_impl(
+            CallToolRequestParams::new("echo")
+                .with_arguments(envelope_arguments(serde_json::json!(5), None)),
+            scoped_context(running.peer().clone(), &["lab:admin"]),
+        ),
+    )
+    .await
+    .expect("call tool result");
+    let envelope = result_envelope(&result);
+    assert_eq!(envelope["error"]["kind"], "invalid_param", "{envelope}");
+    assert_eq!(envelope["error"]["param"], "action");
+
+    // An atomic tool has no envelope: `action` and `params` are its own arguments.
+    let own = envelope_arguments(serde_json::json!(5), Some(serde_json::json!("text")));
+    let result = call("echo.echo.run", own.clone())
+        .await
+        .expect("atomic result");
+    assert!(!result.is_error.unwrap_or(false));
+    assert_eq!(
+        result_envelope(&result)["data"]["received"],
+        Value::Object(own)
+    );
+}
+
+/// What a caller may not reach answers the same whatever `params` holds.
+#[tokio::test]
+async fn mistyped_params_do_not_change_the_answer_about_an_unreachable_service() {
+    let elsewhere = || {
+        crate::mcp::route_scope::McpRouteScope::protected_subset(
+            "team",
+            Vec::<String>::new(),
+            ["gateway".to_string()],
+            false,
+        )
+    };
+    let root = || crate::mcp::route_scope::McpRouteScope::Root;
+    for (label, route, code_mode, tool, scopes) in [
+        ("route", elsewhere(), false, "server_logs", ["lab:admin"]),
+        ("scope", root(), false, "server_logs", ["lab"]),
+        ("code mode", root(), true, "server_logs", ["lab:admin"]),
+        ("unknown", root(), false, "no_such_tool", ["lab:admin"]),
+    ] {
+        let server = test_server(
+            crate::registry::build_default_registry(),
+            Some(code_mode_manager(code_mode).await),
+            route,
+        );
+        let (transport, _client) = tokio::io::duplex(64 * 1024);
+        let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+            server, transport, None,
+        );
+        let mut answers = Vec::new();
+        for params in [serde_json::json!({}), serde_json::json!("{}")] {
+            let result = Box::pin(running.service().call_tool_impl(
+                CallToolRequestParams::new(tool).with_arguments(envelope_arguments(
+                    serde_json::json!("server_logs.query"),
+                    Some(params),
+                )),
+                scoped_context(running.peer().clone(), &scopes),
+            ))
+            .await
+            .expect("call tool result");
+            assert!(result.is_error.unwrap_or(false), "{label}");
+            answers.push(result_envelope(&result)["error"].clone());
+        }
+        assert_ne!(answers[0]["kind"], "invalid_param", "{label}");
+        assert_eq!(answers[0], answers[1], "{label}");
+    }
+}
+
+#[tokio::test]
+async fn app_tools_refuse_mistyped_action_and_params() {
+    let server = test_server(
+        crate::registry::build_default_registry(),
+        Some(code_mode_manager(true).await),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client) = tokio::io::duplex(64 * 1024);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    for tool in [
+        ADD_SERVER_TOOL_NAME,
+        GATEWAY_STATUS_TOOL_NAME,
+        SETTINGS_TOOL_NAME,
+    ] {
+        for (action, params, param) in [
+            (serde_json::json!("open"), serde_json::json!("{}"), "params"),
+            (serde_json::json!(5), serde_json::json!({}), "action"),
+        ] {
+            let request = CallToolRequestParams::new(tool)
+                .with_arguments(envelope_arguments(action, Some(params)));
+            let result = Box::pin(running.service().call_tool_impl(
+                request.clone(),
+                scoped_context(running.peer().clone(), &["lab:admin"]),
+            ))
+            .await
+            .expect("call tool result");
+            assert!(result.is_error.unwrap_or(false), "{tool} accepted {param}");
+            let envelope = result_envelope(&result);
+            assert_eq!(envelope["error"]["kind"], "invalid_param", "{envelope}");
+            assert_eq!(envelope["error"]["param"], param, "{envelope}");
+
+            // A caller Labby does not serve this app to gets no answer about it.
+            let hidden = Box::pin(running.service().call_tool_impl(
+                request,
+                scoped_context(running.peer().clone(), &["lab:read"]),
+            ))
+            .await
+            .expect("call tool result");
+            assert_ne!(result_envelope(&hidden)["error"]["kind"], "invalid_param");
+        }
+    }
+}
+
 #[tokio::test]
 async fn call_tool_add_server_opens_for_admin_without_reserving_hidden_name() {
     let server = test_server(
@@ -3582,8 +3800,9 @@ impl ServerHandler for ColdSubsetUpstream {
     }
 }
 
-#[tokio::test]
-async fn protected_subset_first_list_tools_discovers_its_allowed_upstream() {
+async fn cold_subset_upstream(
+    name: &str,
+) -> (crate::config::UpstreamConfig, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
@@ -3601,9 +3820,79 @@ async fn protected_subset_first_list_tools_discovers_its_allowed_upstream() {
             .expect("upstream server");
     });
 
-    let mut upstream = fixture_upstream_config("cold-subset");
+    let mut upstream = fixture_upstream_config(name);
     upstream.url = Some(format!("http://{address}/mcp"));
     upstream.proxy_resources = false;
+    (upstream, upstream_task)
+}
+
+#[tokio::test]
+async fn root_first_list_tools_discovers_upstreams_without_waiting_for_a_silent_one() {
+    let (upstream, upstream_task) = cold_subset_upstream("cold").await;
+    let silent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut silent = fixture_upstream_config("silent");
+    silent.url = Some(format!(
+        "http://{}/mcp",
+        silent_listener.local_addr().unwrap()
+    ));
+    let pool = Arc::new(UpstreamPool::new());
+    pool.seed_lazy_upstreams(&[silent.clone(), upstream.clone()])
+        .await;
+    let manager = code_mode_manager_with_pool_multi(false, vec![silent, upstream], pool).await;
+    let mut config = manager.current_config().await;
+    config.gateway.mcp_list_warm_timeout_ms = Some(2_000);
+    manager.seed_config_unchecked_for_tests(config).await;
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        running
+            .service()
+            .list_tools_impl(None, scoped_context(running.peer().clone(), &["mcp:read"])),
+    )
+    .await
+    .expect("the listing is bounded by the warm-up budget")
+    .expect("list tools");
+    assert!(
+        result
+            .tools
+            .iter()
+            .any(|tool| tool.name.as_ref() == "cold_subset_tool"),
+        "{:?}",
+        result.tools
+    );
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn calling_a_tool_nobody_offers_is_an_unknown_tool_error() {
+    let pool = Arc::new(UpstreamPool::new());
+    let upstreams = vec![
+        fixture_upstream_config("first"),
+        fixture_upstream_config("second"),
+    ];
+    let manager = code_mode_manager_with_pool_multi(false, upstreams, pool).await;
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let text = call_tool_error_text(server, "no_such_tool").await;
+    let envelope: Value = serde_json::from_str(&text).expect("error envelope");
+    assert_eq!(envelope["error"]["kind"], "unknown_tool", "{envelope}");
+}
+
+#[tokio::test]
+async fn protected_subset_first_list_tools_discovers_its_allowed_upstream() {
+    let (upstream, upstream_task) = cold_subset_upstream("cold-subset").await;
     let pool = Arc::new(UpstreamPool::new());
     let manager = code_mode_manager_with_pool(false, upstream, pool).await;
     let server = test_server(
@@ -4284,20 +4573,18 @@ async fn app_callback_markers_without_ui_owner_stay_hidden_and_uncallable() {
             "{name} must not escape raw-tool suppression without an exposed UI owner"
         );
 
-        let result = Box::pin(running.service().call_tool_impl(
-            CallToolRequestParams::new(name),
-            scoped_context(running.peer().clone(), &["lab:read"]),
-        ))
-        .await
-        .expect("call tool result");
-        assert!(result.is_error.unwrap_or(false));
-        let text = result.content[0].as_text().expect("text").text.as_str();
-        let envelope: Value = serde_json::from_str(text).expect("error envelope");
-        assert_eq!(envelope["error"]["kind"], "not_found");
-        assert!(
-            text.contains("hidden while code_mode mode is enabled"),
-            "callback-only metadata must not create an app-call bypass, got {text}"
-        );
+        // Neither tool declares itself read-only, so a read-only caller gets the
+        // answer for an unknown name instead of learning that the tool exists.
+        for (scopes, expected) in [
+            (&["lab:read"][..], TOOL_NOT_AVAILABLE),
+            (&["lab"][..], HIDDEN_BY_CODE_MODE),
+        ] {
+            assert_eq!(
+                code_mode_not_found_message(&running, name, scopes).await,
+                expected,
+                "callback-only metadata must not create an app-call bypass for {scopes:?}"
+            );
+        }
     }
 }
 
@@ -4348,7 +4635,7 @@ async fn call_tool_rejects_priority_zero_direct_mcp_app_ui_callbacks() {
     let envelope: Value = serde_json::from_str(text).expect("error envelope");
     assert_eq!(envelope["error"]["kind"], "not_found");
     assert!(
-        text.contains("hidden while code_mode mode is enabled"),
+        text.contains("was not found among the tools available to this caller"),
         "priority-zero upstream must not be callable through the UI callback bypass, got {text}"
     );
 }
@@ -4404,7 +4691,7 @@ async fn call_tool_rejects_priority_zero_mcp_app_sibling_callbacks() {
     let envelope: Value = serde_json::from_str(text).expect("error envelope");
     assert_eq!(envelope["error"]["kind"], "not_found");
     assert!(
-        text.contains("hidden while code_mode mode is enabled"),
+        text.contains("was not found among the tools available to this caller"),
         "priority-zero upstream must not be callable through the sibling callback bypass, got {text}"
     );
 }
@@ -4460,7 +4747,7 @@ async fn call_tool_rejects_disabled_mcp_app_sibling_callbacks() {
     let envelope: Value = serde_json::from_str(text).expect("error envelope");
     assert_eq!(envelope["error"]["kind"], "not_found");
     assert!(
-        text.contains("hidden while code_mode mode is enabled"),
+        text.contains("was not found among the tools available to this caller"),
         "disabled upstream must not be callable through the sibling callback bypass, got {text}"
     );
 }
@@ -6033,6 +6320,367 @@ async fn call_tool_rejects_hidden_tool_without_ui_sibling_in_code_mode() {
     assert!(
         text.contains("hidden while code_mode mode is enabled"),
         "hidden non-UI tool must be refused, got {text}"
+    );
+}
+
+/// `not_found` message of a refused `tools/call`, with the called name replaced
+/// by `<tool>` so that answers for different names can be compared.
+async fn code_mode_not_found_message(
+    running: &rmcp::service::RunningService<rmcp::RoleServer, LabMcpServer>,
+    tool: &str,
+    scopes: &[&str],
+) -> String {
+    let result = Box::pin(running.service().call_tool_impl(
+        CallToolRequestParams::new(tool.to_string()),
+        scoped_context(running.peer().clone(), scopes),
+    ))
+    .await
+    .expect("call tool result");
+    assert_eq!(result.is_error, Some(true));
+    let envelope = result.structured_content.expect("error envelope");
+    assert_eq!(envelope["error"]["kind"], "not_found", "{envelope}");
+    envelope["error"]["message"]
+        .as_str()
+        .expect("message")
+        .replace(tool, "<tool>")
+}
+
+const HIDDEN_BY_CODE_MODE: &str = "tool `<tool>` is hidden while code_mode mode is enabled";
+const TOOL_NOT_AVAILABLE: &str =
+    "tool `<tool>` was not found among the tools available to this caller";
+
+#[tokio::test]
+async fn code_mode_says_hidden_only_for_tools_that_exist() {
+    let upstream_name: Arc<str> = Arc::from("plain");
+    let plain = fixture_upstream_tool(&upstream_name, "plain_probe", None);
+    let pool = Arc::new(UpstreamPool::new());
+    pool.insert_entry_for_test(
+        "plain",
+        fixture_upstream_entry("plain", HashMap::from([("plain_probe".to_string(), plain)])),
+    )
+    .await;
+    let manager = code_mode_manager_with_pool(true, fixture_upstream_config("plain"), pool).await;
+    for manager in [Some(manager), Some(code_mode_manager(true).await)] {
+        let has_upstream = manager
+            .as_ref()
+            .expect("manager")
+            .upstream_config("plain")
+            .await
+            .is_some();
+        let server = test_server(
+            completion_test_registry(),
+            manager,
+            crate::mcp::route_scope::McpRouteScope::Root,
+        );
+        let (transport, _client_transport) = tokio::io::duplex(64);
+        let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+            server, transport, None,
+        );
+
+        for unknown in [
+            "no_such_tool",
+            "plain::no_such_tool",
+            "none::plain_probe",
+            "a::b::c",
+        ] {
+            assert_eq!(
+                code_mode_not_found_message(&running, unknown, &["lab:admin"]).await,
+                TOOL_NOT_AVAILABLE,
+                "{unknown}"
+            );
+        }
+        // A registered service router that Code Mode folds away.
+        assert_eq!(
+            code_mode_not_found_message(&running, "gateway-alpha", &["lab:admin"]).await,
+            HIDDEN_BY_CODE_MODE
+        );
+        for upstream_tool in ["plain_probe", "plain::plain_probe"] {
+            assert_eq!(
+                code_mode_not_found_message(&running, upstream_tool, &["lab:admin"]).await,
+                if has_upstream {
+                    HIDDEN_BY_CODE_MODE
+                } else {
+                    TOOL_NOT_AVAILABLE
+                },
+                "{upstream_tool}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn code_mode_answers_out_of_scope_tools_like_unknown_names() {
+    let mut read_only = fixture_upstream_tool(&Arc::from("allowed"), "allowed_read", None);
+    read_only.tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
+    let pool = Arc::new(UpstreamPool::new());
+    pool.insert_entry_for_test(
+        "allowed",
+        fixture_upstream_entry(
+            "allowed",
+            HashMap::from([
+                ("allowed_read".to_string(), read_only),
+                (
+                    "allowed_write".to_string(),
+                    fixture_upstream_tool(&Arc::from("allowed"), "allowed_write", None),
+                ),
+            ]),
+        ),
+    )
+    .await;
+    pool.insert_entry_for_test(
+        "outside",
+        fixture_upstream_entry(
+            "outside",
+            HashMap::from([(
+                "outside_probe".to_string(),
+                fixture_upstream_tool(&Arc::from("outside"), "outside_probe", None),
+            )]),
+        ),
+    )
+    .await;
+    let mut unexposed = fixture_upstream_entry(
+        "filtered",
+        HashMap::from([(
+            "filtered_probe".to_string(),
+            fixture_upstream_tool(&Arc::from("filtered"), "filtered_probe", None),
+        )]),
+    );
+    unexposed.exposure_policy =
+        ToolExposurePolicy::from_patterns(vec!["something_else".to_string()]).expect("policy");
+    pool.insert_entry_for_test("filtered", unexposed).await;
+    let manager = code_mode_manager_with_pool_multi(
+        true,
+        vec![
+            fixture_upstream_config("allowed"),
+            fixture_upstream_config("filtered"),
+            fixture_upstream_config("outside"),
+        ],
+        pool,
+    )
+    .await;
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::protected_subset(
+            "allowed-only",
+            ["allowed", "filtered"],
+            ["gateway"],
+            true,
+        ),
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+
+    for (tool, scopes, expected) in [
+        ("allowed_read", &["lab"][..], HIDDEN_BY_CODE_MODE),
+        ("allowed_write", &["lab"][..], HIDDEN_BY_CODE_MODE),
+        ("allowed_read", &["lab:read"][..], HIDDEN_BY_CODE_MODE),
+        // Above a read-only caller's ceiling, so not listed for it either.
+        ("allowed_write", &["lab:read"][..], TOOL_NOT_AVAILABLE),
+        // On an upstream this route does not serve, or not exposed by it.
+        ("outside_probe", &["lab"][..], TOOL_NOT_AVAILABLE),
+        ("outside::outside_probe", &["lab"][..], TOOL_NOT_AVAILABLE),
+        ("filtered_probe", &["lab"][..], TOOL_NOT_AVAILABLE),
+        ("no_such_tool", &["lab"][..], TOOL_NOT_AVAILABLE),
+    ] {
+        assert_eq!(
+            code_mode_not_found_message(&running, tool, scopes).await,
+            expected,
+            "{tool} for {scopes:?}"
+        );
+    }
+}
+
+#[tokio::test]
+#[cfg(feature = "proxy-testkit")]
+async fn code_mode_says_hidden_for_the_callers_own_oauth_tools() {
+    let upstream = fixture_oauth_upstream_config("oauth_plain");
+    let pool = Arc::new(UpstreamPool::new());
+    pool.install_test_subject_tools_for_upstream(
+        &upstream,
+        "reader",
+        vec![fixture_upstream_tool(&Arc::from("oauth_plain"), "private_probe", None).tool],
+    )
+    .await;
+    let manager = code_mode_manager_with_pool(true, upstream, pool).await;
+    assert!(
+        manager
+            .published_upstream_tool_candidates_scoped("private_probe", None, Some("someone-else"))
+            .await
+            .is_empty(),
+        "another subject's catalog must not be consulted"
+    );
+    assert!(
+        manager
+            .published_upstream_tool_candidates_scoped("private_probe", None, None)
+            .await
+            .is_empty()
+    );
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+
+    assert_eq!(
+        code_mode_not_found_message(&running, "private_probe", &["lab"]).await,
+        HIDDEN_BY_CODE_MODE
+    );
+    assert_eq!(
+        code_mode_not_found_message(&running, "no_such_tool", &["lab"]).await,
+        TOOL_NOT_AVAILABLE
+    );
+}
+
+#[tokio::test]
+#[cfg(feature = "proxy-testkit")]
+async fn code_mode_says_hidden_for_team_tools_only_while_the_credential_is_bound() {
+    use crate::mcp::route_scope::McpRouteScope;
+
+    let (directory, store, _) = crate::access::test_support::fixture().await;
+    let team = "bootstrap-initial-team";
+    let binding = store
+        .put_team_gateway_credential_binding(crate::access::PutTeamCredentialBinding {
+            binding_id: "team-binding".into(),
+            team_id: team.into(),
+            upstream_name: "team_oauth".into(),
+            custodian_principal_id: "bootstrap-owner".into(),
+            rotated_at_millis: 1,
+        })
+        .await
+        .expect("bind Team credential");
+    let mut route =
+        McpRouteScope::protected_subset("team", ["plain", "team_oauth"], ["gateway"], true);
+    let McpRouteScope::ProtectedSubset {
+        team_id,
+        credential_bindings,
+        ..
+    } = &mut route
+    else {
+        unreachable!()
+    };
+    *team_id = Some(team.into());
+    credential_bindings.insert(
+        "team_oauth".into(),
+        ("team-binding".into(), binding.generation),
+    );
+
+    let oauth = fixture_oauth_upstream_config("team_oauth");
+    let pool = Arc::new(UpstreamPool::new());
+    pool.install_test_subject_tools_for_upstream(
+        &oauth,
+        &format!("team:{team}"),
+        vec![fixture_upstream_tool(&Arc::from("team_oauth"), "team_probe", None).tool],
+    )
+    .await;
+    pool.insert_entry_for_test(
+        "plain",
+        fixture_upstream_entry(
+            "plain",
+            HashMap::from([(
+                "plain_probe".to_string(),
+                fixture_upstream_tool(&Arc::from("plain"), "plain_probe", None),
+            )]),
+        ),
+    )
+    .await;
+    let manager = code_mode_manager_with_pool_multi(
+        true,
+        vec![oauth, fixture_upstream_config("plain")],
+        pool,
+    )
+    .await;
+    let mut server = test_server(completion_test_registry(), Some(manager), route);
+    server.access_runtime = Arc::new(
+        crate::access::AccessRuntime::initialize(directory.path().join("access.db")).await,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+
+    for (tool, expected) in [
+        ("team_probe", HIDDEN_BY_CODE_MODE),
+        ("plain_probe", HIDDEN_BY_CODE_MODE),
+        ("no_such_tool", TOOL_NOT_AVAILABLE),
+    ] {
+        assert_eq!(
+            code_mode_not_found_message(&running, tool, &["lab"]).await,
+            expected,
+            "{tool} with a current Team credential"
+        );
+    }
+
+    store
+        .revoke_team_gateway_credential_binding(team.into(), "team_oauth".into(), 2)
+        .await
+        .expect("revoke Team credential");
+    for (tool, expected) in [
+        ("team_probe", TOOL_NOT_AVAILABLE),
+        ("team_oauth::team_probe", TOOL_NOT_AVAILABLE),
+        // An upstream without OAuth has no Team credential to lose.
+        ("plain_probe", HIDDEN_BY_CODE_MODE),
+    ] {
+        assert_eq!(
+            code_mode_not_found_message(&running, tool, &["lab"]).await,
+            expected,
+            "{tool} after the Team credential was revoked"
+        );
+    }
+}
+
+#[tokio::test]
+async fn explaining_a_refused_call_does_not_connect_to_an_upstream() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let url = format!("http://{}/mcp", listener.local_addr().expect("address"));
+    let mut plain = fixture_upstream_config("cold");
+    plain.url = Some(url.clone());
+    let mut oauth = fixture_oauth_upstream_config("cold_oauth");
+    oauth.url = Some(url);
+    let manager =
+        code_mode_manager_with_pool_multi(true, vec![plain, oauth], Arc::new(UpstreamPool::new()))
+            .await;
+
+    for tool in ["cold_probe", "cold::cold_probe", "cold_oauth::cold_probe"] {
+        assert!(
+            manager
+                .published_upstream_tool_candidates_scoped(tool, None, Some("reader"))
+                .await
+                .is_empty(),
+            "{tool}"
+        );
+    }
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::protected_subset(
+            "cold-only",
+            ["cold"],
+            ["gateway"],
+            true,
+        ),
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    assert_eq!(
+        code_mode_not_found_message(&running, "cold_probe", &["lab"]).await,
+        TOOL_NOT_AVAILABLE
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "a refused call must not reach an upstream that has not connected yet"
     );
 }
 
@@ -7627,7 +8275,7 @@ async fn code_mode_stash_native_discovery_matches_retained_contract_and_dispatch
     }
     assert!(
         !listed.tools.iter().any(|tool| tool.name == atomic_name),
-        "Stash atomic actions remain hidden in Code Mode"
+        "Stash atomic actions are not listed in Code Mode"
     );
     let mut atomic_caller = scoped_context(peer.clone(), &["lab:read"]);
     atomic_caller
@@ -7645,8 +8293,8 @@ async fn code_mode_stash_native_discovery_matches_retained_contract_and_dispatch
             .as_text()
             .unwrap()
             .text
-            .contains("hidden while code_mode"),
-        "native exception applies only to the service router"
+            .contains("was not found among the tools available to this caller"),
+        "native exception applies only to the service router: Stash has no atomic tools"
     );
     assert!(retained.audience.native_stash_caller);
     assert_eq!(
@@ -7800,7 +8448,9 @@ async fn code_mode_stash_exception_does_not_admit_in_process_peers() {
     );
 }
 
+mod codemode_arguments;
 mod codemode_notices;
+mod codemode_shared_runs;
 mod snippet_authority;
 
 #[tokio::test]

@@ -125,8 +125,8 @@ In ChatGPT web, create a custom MCP app in the workspace's developer/app setting
 On Apple Silicon, the persistent server can own its update schedule. This uses
 one per-user LaunchAgent for both the server and its daily update check.
 
-After installing the Labby binary and GitHub CLI (`gh`), run this command from
-a trusted repository checkout:
+After installing the Labby binary, run this command from a trusted repository
+checkout. You do not need to install GitHub CLI (`gh`) first:
 
 ```bash
 LABBY_SERVICE_AUTO_UPDATE=1 bash scripts/install-macos-service.sh install
@@ -134,11 +134,20 @@ bash scripts/install-macos-service.sh status
 ```
 
 The installer enables `labby serve --auto-update`, preserves a stable `LABBY_HOME`
-(default `~/.labby`), and records the executable search path for release verification.
+(default `~/.labby`), and records the executable search path. An update looks for
+GitHub CLI there and follows [Release verification](#release-verification).
 After the server passes its health check, it removes `net.labby.auto-update`, the
 standalone updater job. Existing user configuration and durable state remain in
 `LABBY_HOME`. If startup or the scheduler handoff fails, the installer removes
 the new combined service and restores the prior service state.
+
+`install` and `restart` succeed only when the launchd job itself answers
+`/health`: the process ID in the response must be the job's process or one of its
+children. If another program answers on the port, for example a Labby server
+started by hand, the command fails and names the address. Stop that program or
+set `LABBY_SERVICE_PORT`. `LABBY_SERVICE_HOST` accepts an IPv6 address such as
+`::1` with or without brackets. A wildcard bind (`0.0.0.0` or `::`) is checked
+over loopback.
 
 The server checks 60 seconds after startup and then every 24 hours. An unsuccessful
 check leaves the server running until the next check. Installation has a 15-minute
@@ -157,8 +166,9 @@ its rollback receipt under `<install-dir>/.labby-install/`. Manual, automatic,
 and direct installer entry points share one process-level transaction lock. The
 installer flushes each activation boundary before advancing the journal and
 retains only the current and immediately previous verified executable artifacts.
-If a write fails, for example on a full disk, the installer exits with an error
-and keeps the installed version and its rollback copy. If it is stopped by Ctrl-C,
+If a write fails, for example on a full disk, or the new executable does not run
+on the host, the installer exits with an error and keeps the installed version
+and its rollback copy. If it is stopped by Ctrl-C,
 a hangup or `SIGTERM`, it removes its temporary files and releases the lock first.
 
 To disable automatic updates while keeping the server:
@@ -184,7 +194,19 @@ Local host mutations are additionally constrained by the product's local-action 
 
 ### Config validation
 
-`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
+`setup check` and `setup repair` include a blocking `lab_home` check. It fails when the state root is missing, is not a directory, or lies in a directory that `labby serve` refuses for state, and names the path and the reason. `setup repair` creates a missing root, but never a refused one. See [Files and precedence](../runtime/CONFIG.md#files-and-precedence).
+
+`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the gateway's own validation of upstreams, Loadouts and protected routes, `[openapi]` specs, the authentication settings from `config.toml` and `.env`, the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
+
+### Startup files
+
+`setup check` and the check phase of `setup repair` include a `state_files` check: the read-only `state:<file>` findings of `doctor system.checks`. It is blocking when `labby serve` would refuse to start or never become ready, and advisory when one feature would be off.
+
+### Secrets file permissions
+
+`setup repair` creates a missing `.env` with mode `0600`. On Unix, `setup check` and `setup repair` report the `env_file` check as an advisory failure when group or other users have any access to an existing `.env`; `message` gives its mode, and the exit status does not change. Repair creates only what is missing, so it does not change the mode of an existing file: run `chmod 600` on it. `labby serve` also restores `0600` on `.env` and its backups when it starts. `doctor system.checks` reports the same condition as `config:installation-root/.env:permissions`.
+
+Commands that use the installation read `.env` at startup. When it cannot be read, for example because a container bind mount left a directory in its place, the command exits with status 2 and an error that names the path.
 
 ### Access-store projection
 
@@ -192,6 +214,7 @@ Local host mutations are additionally constrained by the product's local-action 
 
 - `ready` passes.
 - `missing` and `uninitialized` are advisory while access enforcement is disabled; the operator must use the explicit owner-bootstrap workflow before enabling enforcement.
+- `migration_required` (a valid store of an older schema) is advisory too. The message names `labby state access migrate` and both schema versions; owner bootstrap does not apply.
 - `insecure`, `corrupt`, `newer_schema`, `locked`, `read_only`, and `unavailable` are blocking failures.
 
 `setup repair` never creates, migrates, bootstraps, chmods, checkpoints, or repairs `access.db` or its SQLite sidecars. Access-store recovery requires an explicit access-control workflow so setup repair cannot silently change authorization state or ownership.
@@ -268,8 +291,37 @@ OS-assigned port if that port is occupied. Setup persists and reports the
 selected port. Existing configuration keeps its recorded port, and explicit
 port choices remain authoritative.
 Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
+
+Choosing another sign-in clears every setting of the providers it does not use,
+not only their credentials. That covers Google, Authelia, Linear and generic
+OpenID Connect (`oidc`), so setup can also move a server away from a provider it
+does not configure itself. Cleared variables stay in `.env` as blank entries,
+which also override a value in `config.toml`. Setup keeps the settings of the
+chosen provider, `LABBY_PUBLIC_URL` and the variables of other features. It also
+keeps a provider variable that `config.toml` names, for example in an upstream
+with `client_secret_env = "LABBY_GOOGLE_CLIENT_SECRET"`.
+
+The previous file, with the old values, stays beside `.env` as an owner-only
+`.env.bak.*` backup; Labby keeps at most the 10 newest. Delete those if the old
+credentials must not stay on the host. `--dry-run` prints the chosen setup and
+clears nothing.
+
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
-token.
+token. It saves the connection only after the browser sign-in succeeds, so a
+failed attempt leaves the previous settings unchanged.
+
+A saved `LABBY_MCP_HTTP_TOKEN` belongs to one server. Client setup takes a bearer
+token from the caller's environment or the prompt, and reuses the one saved in
+`.env` only for the server it was saved for. One `.env` cannot hold both a local
+server's token and a different token for another gateway: client setup refuses to
+replace a local server's token, configuration-only server setup refuses a file
+that connects to another server, and `labby serve` does not save a generated
+token there. Use a separate `LABBY_HOME` for each. A managed native installation
+instead moves the local connection to the installed server.
+
+`--public-url` must be a full `https://` or `http://` URL. OAuth additionally
+requires HTTPS except for a loopback address. Setup checks it before it writes
+anything, and names the key and file when a saved URL is invalid.
 
 For a fresh bearer-only server, explicit setup creates the durable first owner
 for its static credential, with or without `--deployment`. A Labby that is already
@@ -294,7 +346,8 @@ When local setup opens the browser, its link signs in without the bearer. The
 link lasts 60 seconds and works once. It also works in a tab that already shows
 the sign-in screen. That screen removes the link's secret from the address bar
 before it redeems the link. A refused link shows an error; run setup again for a
-new one.
+new one. A tab that is already signed in removes the secret as well, does not
+redeem the link, and stays signed in as it was.
 
 Run setup as your ordinary user. Native Linux setup requests elevation for the
 service portion.
@@ -345,7 +398,7 @@ already installed can no longer sign in; delete it by hand:
   `~/Library/Application Support/tv.tootie.labby.desktop`
 
 The Linux/macOS release installer invokes this same setup flow after verifying
-and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. The verified installer also requires an attestation-capable, authenticated GitHub CLI; Ubuntu 26.04's packaged `gh 2.46.0` is too old. Verify `gh attestation verify --help` and `gh auth status --hostname github.com` before bootstrap. Unattended callers must select `LABBY_SETUP_ROLE`;
+and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. Unattended callers must select `LABBY_SETUP_ROLE`;
 other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 `LABBY_SETUP_PORT`, `LABBY_SETUP_SERVER_URL`, `LABBY_SETUP_PUBLIC_URL`,
 `LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, and
@@ -353,6 +406,23 @@ other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 Provider/client secrets use the normal credential environment variables, not
 command-line arguments. Set `LABBY_INSTALL_NO_SETUP=1` to install only the binary.
 Updates set this flag automatically so they cannot restart onboarding.
+
+### Release verification
+
+The Linux/macOS release installer, `labby host update`, and both macOS automatic
+update jobs verify a release in the same way:
+
+- GitHub CLI does not have to be installed. The installer uses an installed `gh`
+  2.102.0 or newer. If `gh` is missing or older, such as the `gh 2.46.0` that
+  Ubuntu 26.04 packages, it downloads pinned 2.102.0, checks its SHA-256, and
+  runs it from a private temporary directory. On macOS this also uses `unzip`,
+  which is part of the system.
+- A release that publishes an `<archive>.sigstore.jsonl` bundle needs no GitHub
+  account.
+- An older release without that bundle needs an authenticated GitHub CLI. Without
+  a login the installer stops before it downloads the archive and keeps the
+  installed version. Automatic updates do not receive `GH_TOKEN` from your shell,
+  so sign in with `gh auth login` as the user that runs the job.
 
 ## Related Docs
 

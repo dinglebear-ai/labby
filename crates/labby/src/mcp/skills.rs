@@ -601,6 +601,9 @@ pub(crate) fn skill_read_error(error: ToolError) -> ErrorData {
     if kind == "invalid_param" {
         return ErrorData::invalid_params("Invalid skill request", data);
     }
+    if kind == "invalid_cursor" {
+        return ErrorData::invalid_params("Skill listing cursor is invalid or stale", data);
+    }
     if kind == "not_found" {
         return ErrorData::invalid_params("Unknown skill resource", None);
     }
@@ -824,6 +827,16 @@ mod serve_tests {
         .await
         .unwrap_err();
         assert_eq!(invalid_cursor.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = invalid_cursor.data.unwrap();
+        let other_lists = crate::mcp::pagination::invalid_cursor("cursor is malformed")
+            .data
+            .unwrap();
+        assert_eq!(data["kind"], "invalid_cursor");
+        assert_eq!(data["recovery"]["action"], "rediscover");
+        assert_eq!(data["recovery"]["same_arguments"], "never");
+        for field in ["kind", "origin", "recovery", "side_effects"] {
+            assert_eq!(data[field], other_lists[field], "{field}");
+        }
 
         let got = dispatch_native_with_registry(
             &CustomRequest::new(
@@ -873,6 +886,128 @@ mod serve_tests {
         .unwrap();
         assert_eq!(current_file.text(), Some("support-new\n"));
         assert_ne!(current_file.digest, resource_file.digest);
+    }
+
+    #[tokio::test]
+    async fn only_a_cursor_from_the_same_current_listing_is_accepted() {
+        use crate::skills::directory::{DirectoryPage, DirectoryParams, directory_page};
+        use crate::skills::facade::first_party_skill_listing;
+        use crate::skills::registry::{FirstPartyGenerationManager, GenerationLimits};
+
+        let temp = tempfile::tempdir().unwrap();
+        write_native_skill(temp.path(), "old");
+        for index in 0..140 {
+            let name = format!("page-{index:03}");
+            let dir = temp.path().join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Fixture\n---\n\nRead only.\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                temp.path().join(format!("native-race/file-{index:03}.md")),
+                "Read only.\n",
+            )
+            .unwrap();
+        }
+        let manager = FirstPartyGenerationManager::new(
+            temp.path().to_path_buf(),
+            GenerationLimits::default(),
+        );
+        let current = SkillRegistryContext::from_generation(manager.generation());
+        let list = async |registry: &SkillRegistryContext, cursor: Option<&str>| {
+            dispatch_native_with_registry(
+                &CustomRequest::new(
+                    SKILLS_LIST_METHOD,
+                    Some(serde_json::json!({ "cursor": cursor })),
+                ),
+                registry,
+            )
+            .await
+            .map(|result| serde_json::from_value::<SkillsListResult>(result.0).unwrap())
+        };
+        let directory = |registry: &SkillRegistryContext,
+                         uri: &str,
+                         cursor: Option<&str>|
+         -> Result<DirectoryPage, ErrorData> {
+            let params = DirectoryParams {
+                uri: uri.to_owned(),
+                cursor: cursor.map(str::to_owned),
+            };
+            directory_page(
+                &first_party_skill_listing(registry),
+                &params,
+                &registry.catalog_visibility_key(),
+            )
+            .map_err(skill_read_error)
+        };
+        let folder = "skill://labby/native-race";
+        let list_cursor = list(&current, None).await.unwrap().next_cursor.unwrap();
+        let directory_cursor = directory(&current, folder, None)
+            .unwrap()
+            .next_cursor
+            .unwrap();
+        list(&current, Some(&list_cursor)).await.unwrap();
+        directory(&current, folder, Some(&directory_cursor)).unwrap();
+
+        let foreign = [
+            String::new(),
+            " ".to_owned(),
+            ":".to_owned(),
+            "0".to_owned(),
+            "v1:100:0000000000000001".to_owned(),
+            "\u{0}\u{1F9EA}:\n".to_owned(),
+            "x".repeat(1 << 20),
+            format!("{list_cursor} "),
+            format!("{list_cursor}:128"),
+            format!("{}:-128", list_cursor.rsplit_once(':').unwrap().0),
+            format!("{}:{}0", list_cursor.rsplit_once(':').unwrap().0, u64::MAX),
+        ];
+        let mut rejected = Vec::new();
+        for cursor in foreign.iter().chain([&directory_cursor]) {
+            rejected.push((list(&current, Some(cursor)).await.err(), cursor));
+        }
+        for cursor in foreign.iter().chain([&list_cursor]) {
+            rejected.push((directory(&current, folder, Some(cursor)).err(), cursor));
+        }
+        rejected.push((
+            directory(
+                &current,
+                "skill://labby/using-labby",
+                Some(&directory_cursor),
+            )
+            .err(),
+            &directory_cursor,
+        ));
+
+        write_native_skill(temp.path(), "new");
+        manager.refresh(None).unwrap();
+        let refreshed = SkillRegistryContext::from_generation(manager.generation());
+        rejected.push((
+            list(&refreshed, Some(&list_cursor)).await.err(),
+            &list_cursor,
+        ));
+        rejected.push((
+            directory(&refreshed, folder, Some(&directory_cursor)).err(),
+            &directory_cursor,
+        ));
+        for (error, cursor) in rejected {
+            let cursor = cursor.chars().take(200).collect::<String>();
+            let error = error.unwrap_or_else(|| panic!("accepted {cursor:?}"));
+            assert_eq!(
+                error.code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{cursor:?}"
+            );
+            let data = error.data.unwrap();
+            assert_eq!(data["kind"], "invalid_cursor", "{cursor:?}");
+            assert_eq!(data["recovery"]["action"], "rediscover", "{cursor:?}");
+            assert!(!data.to_string().contains("xxx"), "cursor echoed back");
+        }
+        // The snapshot the cursors came from still serves them.
+        list(&current, Some(&list_cursor)).await.unwrap();
+        directory(&current, folder, Some(&directory_cursor)).unwrap();
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //! `chat/turnStarted` a `session/prompt`, `chat/turnCancelled` a
 //! `session/cancel`, a steering `chat/pendingMessageSet` a
 //! `_session/steering`, `chat/toolCallConfirmed` and `chat/inputCompleted`
-//! answers to the agent's permission and form requests.
+//! answers to the agent's permission and form requests. The host itself answers
+//! a request that no chat can show, since AHP has no action that would.
 //! Adapter messages become chat actions through a per-session `ChatMapper`, and
 //! state changes always go through the `ahp` crate's reducers. Anything
 //! without a mapping reaches clients verbatim under the session's
@@ -173,6 +174,8 @@ struct Change {
     id: String,
     key: String,
     value: Value,
+    /// What the agent had when it was asked.
+    before: Option<Value>,
     /// Who waits for the answer, for one set on a just-started agent.
     done: Option<oneshot::Sender<Result<(), Unsettled>>>,
 }
@@ -302,6 +305,9 @@ struct Live {
     /// has taken them all: one can reset another, which is then set `again`.
     together: Map<String, Value>,
     again: bool,
+    /// The setting changed by itself that the agent answered with the value it
+    /// had and is asked for once more, with what it had before the change.
+    retried: Option<(String, Option<Value>)>,
     /// Changes counted as refused because the agent was slow. A late answer
     /// still says what the agent has now.
     overdue: HashMap<String, (String, Value)>,
@@ -1624,6 +1630,7 @@ impl AcpMapper {
             for (key, value) in in_order(change) {
                 live.changes.retain(|(waiting, _)| *waiting != key);
                 live.lost.remove(&key);
+                live.retried.take_if(|(retried, _)| *retried == key);
                 live.changes.push_back((key, value));
             }
             if change.len() > 1 {
@@ -1653,6 +1660,7 @@ impl AcpMapper {
             let tag = json!({"id": id, "method": method});
             live.changing = Some(Change {
                 id,
+                before: live.config.get(&key).cloned(),
                 key,
                 value,
                 done: None,
@@ -1694,17 +1702,19 @@ impl AcpMapper {
             // and goes back to this value if the agent refuses it.
             let late = self.with(session, |live| {
                 let (key, value) = live.overdue.remove(id).filter(|_| error.is_none())?;
+                let took = config::took(result, &key, &value, live.config.get(&key));
                 // The waiting message need not fail, unless a newer change of
                 // the setting did.
-                if !live.overdue.values().any(|(newer, _)| *newer == key)
+                if took
+                    && !live.overdue.values().any(|(newer, _)| *newer == key)
                     && live.refused.get(&key).is_some_and(|why| why == NO_ANSWER)
                 {
                     live.refused.remove(&key);
                 }
-                Some((key, value))
+                Some((key, value, took))
             });
-            if let Some((key, value)) = late {
-                self.change_taken(dispatcher, session, &key, &value, result);
+            if let Some((key, value, took)) = late {
+                self.change_taken(dispatcher, session, &key, &value, result, took);
             }
             return;
         }
@@ -1727,6 +1737,9 @@ impl AcpMapper {
         let change = self.with(session, |live| {
             let change = live.changing.take_if(|change| change.id == id)?;
             let mut taken = Map::new();
+            let mut took = error.is_none();
+            let mut kept = None;
+            let retried = live.retried.take_if(|(key, _)| *key == change.key);
             if params.get("timedOut").is_some() {
                 live.overdue
                     .insert(id.to_owned(), (change.key.clone(), change.value.clone()));
@@ -1746,11 +1759,6 @@ impl AcpMapper {
                 None => {
                     // A newer change to the same setting took after all.
                     live.refused.remove(&change.key);
-                    if !live.together.contains_key(&change.key)
-                        && let Some(deferred) = &mut live.deferred
-                    {
-                        deferred.after.remove(&change.key);
-                    }
                     // A setting the agent does not list now has no value, also
                     // when it is the one it says it took.
                     let has = |key: &str| {
@@ -1765,16 +1773,43 @@ impl AcpMapper {
                             .entry(change.key.clone())
                             .or_insert_with(|| change.value.clone());
                     }
+                    let again = retried.is_some();
+                    let before = retried.map_or_else(|| change.before.clone(), |(_, had)| had);
+                    let now = taken.get(&change.key);
+                    took = config::took(result, &change.key, &change.value, before.as_ref());
+                    let newer = live.changes.iter().any(|(key, _)| *key == change.key);
+                    if live.together.contains_key(&change.key) {
+                        // `recheck` looks at it once they all are answered.
+                    } else if took || newer || change.done.is_some() {
+                        if let Some(deferred) = &mut live.deferred {
+                            deferred.after.remove(&change.key);
+                        }
+                    } else if again {
+                        let why = set_instead(now);
+                        if let Some(deferred) = &live.deferred
+                            && deferred.after.contains(&change.key)
+                        {
+                            live.refused.insert(change.key.clone(), why.clone());
+                        }
+                        kept = Some((change.key.clone(), why));
+                    } else {
+                        // Once more, ahead of newer changes: its answer can be
+                        // older than the value the agent then reports.
+                        live.retried = Some((change.key.clone(), before));
+                        let retry = (change.key.clone(), change.value.clone());
+                        live.changes.push_front(retry);
+                    }
                 }
             }
-            let lost = live.recheck(&taken);
+            let mut lost = live.recheck(&taken);
+            lost.extend(kept);
             if !live.is_changing() {
                 match &mut live.deferred {
                     Some(deferred) => deferred.after.clear(),
                     None => live.refused.clear(),
                 }
             }
-            Some((change, lost))
+            Some((change, lost, took))
         });
         // An adapter that stopped meanwhile was settled then.
         let Some((
@@ -1782,14 +1817,16 @@ impl AcpMapper {
                 key, value, done, ..
             },
             lost,
+            took,
         )) = change
         else {
             return;
         };
         if error.is_none() {
-            self.change_taken(dispatcher, session, &key, &value, result);
+            self.change_taken(dispatcher, session, &key, &value, result, took);
         }
         for (key, why) in lost {
+            dispatcher.change_answered(&dispatcher.session_uri(session), &key, false);
             pass_through(
                 dispatcher,
                 session,
@@ -1842,7 +1879,8 @@ impl AcpMapper {
     }
 
     /// The agent took a settings change: its answer lists every option it has
-    /// now, which can include new ones.
+    /// now, which can include new ones. `took` is false when the setting
+    /// is as it was.
     fn change_taken(
         &self,
         dispatcher: &Dispatcher,
@@ -1850,6 +1888,7 @@ impl AcpMapper {
         key: &str,
         value: &Value,
         answer: &Value,
+        took: bool,
     ) {
         let pending = self.with(session, |live| live.pending_keys());
         self.options_listed(dispatcher, session, answer, &pending);
@@ -1857,8 +1896,10 @@ impl AcpMapper {
         confirmed
             .entry(key.to_owned())
             .or_insert_with(|| value.clone());
-        self.config_confirmed(dispatcher, session, confirmed, Some(key));
-        dispatcher.change_answered(&dispatcher.session_uri(session), key, true);
+        self.config_confirmed(dispatcher, session, confirmed, took.then_some(key));
+        if took {
+            dispatcher.change_answered(&dispatcher.session_uri(session), key, true);
+        }
     }
 
     /// The agent refused a settings change: the setting goes back to the value
@@ -1978,6 +2019,7 @@ impl AcpMapper {
         self.with(session, |live| {
             live.changing = Some(Change {
                 id: id.clone(),
+                before: live.config.get(key).cloned(),
                 key: key.to_owned(),
                 value: value.clone(),
                 done: Some(done),
@@ -2320,8 +2362,16 @@ impl AcpMapper {
             method.as_str(),
             "session/request_permission" | "elicitation/create"
         );
+        // Whether a chat has a form for it, now or once its history is in.
+        let has_form = match method.as_str() {
+            "session/request_permission" => {
+                text(field(&params, "toolCall"), "toolCallId").is_some()
+            }
+            "elicitation/create" => elicitation::plan(&params, "").is_some(),
+            _ => false,
+        };
         let hold = self.with(session, |live| {
-            (child.is_some() || asks)
+            has_form
                 && live.held_requests.len() < MAX_HELD_REQUESTS
                 && live.lane(child).is_some_and(|lane| lane.history.is_some())
         });
@@ -2351,7 +2401,7 @@ impl AcpMapper {
                     .get_mut(id)
                     .is_some_and(|child| child.lane.mapper().is_silenced()),
             });
-        if asks && !cancelled {
+        if has_form && !cancelled {
             self.open_for_request(dispatcher, session, child);
         }
         if asks
@@ -2414,40 +2464,76 @@ impl AcpMapper {
             }
             _ => false,
         };
-        let late = !shown && cancelled;
-        if late {
-            // Sent before the agent saw the cancel, after the runtime
-            // settled what was open: ACP has the client answer it as
-            // cancelled, or the cancelled prompt never ends.
-            let answer = crate::provider::cancelled_answer(&method);
-            let settled = crate::provider::settled_params(&request_id, &method, &answer);
-            let provider = context.provider.clone();
-            let (dispatcher, session) = (dispatcher.clone(), session.clone());
-            // Every session's events wait behind this one.
-            run_apart(async move {
-                match provider.respond(&session, request_id, answer).await {
-                    Ok(()) => pass_through(
-                        &dispatcher,
-                        &session,
-                        json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
-                    ),
-                    // NotFound: the runtime settled it already. Anything else
-                    // leaves the cancelled prompt waiting on the agent.
-                    Err(error) => undelivered(
-                        &session,
-                        "the answer to a request of a stopped turn",
-                        &error,
-                    ),
-                }
-            })
-            .await;
-        } else if !shown {
+        if !shown {
+            let request = HeldRequest {
+                request_id,
+                method,
+                params,
+            };
+            self.answer_unshown(context, request, cancelled).await;
+        }
+    }
+
+    /// Answer what no chat shows: AHP gives clients no other way to answer it,
+    /// and the agent waits. Clients hear of the request and of its answer,
+    /// `late` ones, that came after the turn was stopped, only of the answer.
+    async fn answer_unshown<P>(&self, context: &MapContext<'_, P>, request: HeldRequest, late: bool)
+    where
+        P: ProviderRuntime + Clone + 'static,
+    {
+        let (dispatcher, session) = (context.dispatcher.clone(), context.session.clone());
+        let HeldRequest {
+            request_id,
+            method,
+            params,
+        } = request;
+        // A late one is sent before the agent saw the cancel, after the runtime
+        // settled what was open: ACP has the client answer it as cancelled, or
+        // the cancelled prompt never ends.
+        let (kind, answer) = match method.as_str() {
+            asked @ ("session/request_permission" | "elicitation/create") => {
+                (asked, crate::provider::cancelled_answer(asked))
+            }
+            _ => (
+                "other",
+                Err(crate::provider::rpc_error_object(
+                    -32601,
+                    "Method not found",
+                )),
+            ),
+        };
+        if !late {
+            tracing::info!(surface = "agent_host", %session, kind,
+                "an agent asked something that no chat can show, so the host answered it");
             pass_through(
-                dispatcher,
-                session,
+                &dispatcher,
+                &session,
                 json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
             );
         }
+        let settled = crate::provider::settled_params(&request_id, &method, &answer);
+        let provider = context.provider.clone();
+        // Every session's events wait behind this one.
+        run_apart(async move {
+            match provider.respond(&session, request_id, answer).await {
+                Ok(()) => pass_through(
+                    &dispatcher,
+                    &session,
+                    json!({"method": REQUEST_SETTLED_METHOD, "params": settled}),
+                ),
+                // NotFound: the runtime settled it already. Anything else
+                // leaves the agent waiting.
+                Err(error) => {
+                    let what = if late {
+                        "the answer to a request of a stopped turn"
+                    } else {
+                        "the answer to a request no chat shows"
+                    };
+                    undelivered(&session, what, &error);
+                }
+            }
+        })
+        .await;
     }
 
     /// The answer to Codex's question whether a tool of an MCP server may run,
@@ -2597,8 +2683,10 @@ impl AcpMapper {
             let turn_id = lane.mapper().active_turn_id()?.to_owned();
             if let Some(open) = lane.parked.get_mut(call_id)
                 && open.turn_id == turn_id
-                && open.next.len() < MAX_HELD_REQUESTS
             {
+                if open.next.len() >= MAX_HELD_REQUESTS {
+                    return None;
+                }
                 open.next.push(HeldRequest {
                     request_id: request_id.clone(),
                     method: "session/request_permission".to_owned(),
@@ -2824,7 +2912,8 @@ impl AcpMapper {
                     flushed = lane.mapper.as_mut()?.note_form(false);
                     let form = lane.forms.remove(&key)?;
                     let mut answer = json!({"action": "accept"});
-                    if !form.plan.fields.is_empty() {
+                    // Only a link has nothing to fill in.
+                    if form.plan.request.get("url").is_none() {
                         answer["content"] = Value::Object(content);
                     }
                     return Some(Ok((form.request_id, answer)));
@@ -3735,23 +3824,14 @@ impl AcpMapper {
                     let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
                     self.finish_history(dispatcher, session, failed);
                     let held = self.with(session, |live| std::mem::take(&mut live.held_requests));
-                    for HeldRequest {
-                        request_id,
-                        method,
-                        params,
-                    } in held
-                    {
-                        if failed {
-                            // The adapter session it belongs to never opened.
-                            pass_through(
-                                dispatcher,
-                                session,
-                                json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
-                            );
-                        } else {
-                            self.agent_request(context, request_id, method, params)
-                                .await;
+                    if failed {
+                        // Its session may never have opened, but a fork goes on
+                        // without the history.
+                        for request in held {
+                            self.answer_unshown(context, request, false).await;
                         }
+                    } else {
+                        self.ask_next(context, held).await;
                     }
                     self.send_rewind(context.provider, dispatcher, session)
                         .await;

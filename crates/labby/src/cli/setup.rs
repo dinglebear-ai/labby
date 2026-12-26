@@ -316,7 +316,7 @@ pub enum HostServiceCommand {
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
-    /// Stop, disable, and remove labby.service.
+    /// Stop, disable, and remove labby.service and its optional watchdog units.
     Uninstall {
         /// Confirm service removal.
         #[arg(short = 'y', long, alias = "no-confirm")]
@@ -472,7 +472,7 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
         io::stdin().read_line(&mut answer)?;
         yes = matches!(answer.trim(), "y" | "Y" | "yes" | "YES");
         if !yes {
-            anyhow::bail!("setup --provision cancelled");
+            return Err(crate::cli::helpers::cancelled_by_user("`setup --provision`").into());
         }
     }
     let outcome = crate::dispatch::setup::provision::provision(
@@ -601,7 +601,11 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
         }
         SetupCommand::Install => {
             let dest = install_self()?;
-            println!("installed -> {}", dest.display());
+            if format.is_json() {
+                print(&json!({ "path": dest.to_string_lossy() }), format)?;
+            } else {
+                println!("installed -> {}", dest.display());
+            }
         }
     }
     Ok(ExitCode::SUCCESS)

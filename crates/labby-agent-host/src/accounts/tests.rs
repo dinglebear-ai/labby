@@ -146,6 +146,78 @@ async fn a_pick_for_the_wrong_provider_is_refused() {
 }
 
 #[tokio::test]
+async fn a_reference_in_place_of_a_token_is_refused_without_repeating_it() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    for reference in [
+        "op://Pool/item/field",
+        " OP://Pool/item/field\n",
+        "OP://My Pool/item/field",
+        "op:/Pool/item/field",
+        "op:Pool/item/field",
+        "op//Pool/item/field",
+        "op:",
+        "\"op://Pool/item/field\"",
+        "'Op:/Pool/item/field'",
+        "\u{feff}op://Pool/item/field",
+        "https://example.com/Pool",
+    ] {
+        let refused = accounts.add_claude(&jake, "work", token(reference)).await;
+        let Err(AgentHostError::InvalidRequest(why)) = refused else {
+            panic!("{reference:?}: {refused:?}");
+        };
+        assert!(why.contains("op://vault/item/field"), "{why}");
+        assert!(!why.contains("Pool"), "{why}");
+    }
+    assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
+    // Any other single word stays the agent program's to judge.
+    for word in [
+        "sk-ant-oat01-op-made-up",
+        "sk-ant-api03-made-up",
+        "operator",
+        "op/x+y=",
+        "op",
+    ] {
+        accounts.add_claude(&jake, word, token(word)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_stored_reference_is_not_a_ready_account() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let id = AccountId::new("stored");
+    let row = store::NewAccount {
+        id: id.clone(),
+        owner: jake.clone(),
+        provider: ProviderKind::Claude,
+        label: "work".into(),
+        sealed: Some(TestSealer.seal(&aad(&id), b"op:/Pool/item").unwrap()),
+    };
+    accounts
+        .blocking(move |connection| store::insert(connection, &row))
+        .await
+        .unwrap();
+
+    let health = accounts.check(&jake, &id).await.unwrap();
+    assert!(!health.ready);
+    assert!(health.message.contains("not a token"), "{}", health.message);
+    assert!(
+        health.message.contains("auth account login"),
+        "{}",
+        health.message
+    );
+    assert!(!health.message.contains("Pool"), "{}", health.message);
+    assert!(matches!(
+        accounts
+            .resolve(&jake, ProviderKind::Claude, Some(&id))
+            .await,
+        Err(AgentHostError::Conflict(_))
+    ));
+    accounts.remove(&jake, &id).await.unwrap();
+}
+
+#[tokio::test]
 async fn bad_input_and_duplicate_labels_are_refused() {
     let (_dir, accounts) = fixture();
     let jake = owner("user-jake");
@@ -467,7 +539,7 @@ fn a_newer_schema_is_refused() {
     let mut connection = rusqlite::Connection::open_in_memory().unwrap();
     connection.pragma_update(None, "user_version", 99).unwrap();
     assert!(matches!(
-        store::migrate(&mut connection),
+        store::migrate(&mut connection, Vec::new),
         Err(AgentHostError::Conflict(_))
     ));
 }
@@ -508,8 +580,8 @@ fn opening_an_initialized_file_twice_keeps_one_schema() {
     let path = dir.path().join("accounts.sqlite3");
     let mut first = rusqlite::Connection::open(&path).unwrap();
     let mut second = rusqlite::Connection::open(&path).unwrap();
-    store::migrate(&mut first).unwrap();
-    store::migrate(&mut second).unwrap();
+    store::migrate(&mut first, Vec::new).unwrap();
+    store::migrate(&mut second, Vec::new).unwrap();
 }
 
 #[tokio::test]

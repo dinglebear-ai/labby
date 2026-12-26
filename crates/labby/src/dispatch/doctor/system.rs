@@ -687,6 +687,7 @@ pub async fn run_system_checks() -> Vec<Finding> {
     };
     let mut probes = Vec::new();
     if let Some(install_root) = install_root.as_deref() {
+        findings.extend(env_permissions_finding(&install_root.join(".env")));
         let env_path = install_root.join(".env").display().to_string();
         let lab_dir = install_root.display().to_string();
         let config_path = install_root.join("config.toml").display().to_string();
@@ -752,8 +753,8 @@ pub async fn run_system_checks() -> Vec<Finding> {
         "rust:cargo",
         command_available_command("cargo"),
         "`cargo` is available".into(),
-        Severity::Warn,
-        "`cargo` not found on PATH".into(),
+        Severity::Ok,
+        "`cargo` not found on PATH; it is only needed to build Labby from source".into(),
     ));
     let mut disk_command = std::process::Command::new("sh");
     disk_command.args(["-c", "used=$(df -P / | awk 'NR==2 {gsub(/%/, \"\", $5); print $5}'); test -n \"$used\" && test \"$used\" -lt 90"]);
@@ -776,11 +777,38 @@ pub async fn run_system_checks() -> Vec<Finding> {
         )
         .await,
     );
+    if let Some(install_root) = install_root {
+        findings.extend(super::storage::findings(install_root).await);
+        findings.extend(super::state_files::installed_findings().await);
+    }
     findings.extend(run_capability_checks());
     findings.push(log_size_finding(
         crate::dispatch::server_logs::oversized_log_files(),
     ));
     findings
+}
+
+/// Warn when group or other users can access the secrets file. A missing file
+/// has its own finding, and only Unix has file modes to check.
+fn env_permissions_finding(env_path: &std::path::Path) -> Option<Finding> {
+    if !cfg!(unix) || !env_path.is_file() {
+        return None;
+    }
+    let path = env_path.display();
+    let (severity, message) =
+        match crate::config::secret_files::shared_secret_file_warning(env_path) {
+            None => (
+                Severity::Ok,
+                format!("{path} is accessible to its owner only"),
+            ),
+            Some(warning) => (Severity::Warn, format!("{path}: {warning}")),
+        };
+    Some(Finding {
+        service: "lab".into(),
+        check: "config:installation-root/.env:permissions".into(),
+        severity,
+        message,
+    })
 }
 
 /// Warn when a retained daily log is at or above the flood threshold.
@@ -850,7 +878,7 @@ fn config_startup_findings() -> Vec<Finding> {
         .collect()
 }
 
-/// Project subsystems this process recorded as degraded at startup.
+/// Project subsystems this process recorded as degraded.
 ///
 /// Only a serving process records degradations; a standalone CLI run reports
 /// none here and relies on `config:startup-validation` instead.
@@ -862,7 +890,7 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
             service: "lab".into(),
             check: format!("capability:{code}"),
             severity: Severity::Fail,
-            message: format!("Unavailable since startup: {detail}"),
+            message: format!("Unavailable: {detail}"),
         })
         .collect()
 }
@@ -907,6 +935,41 @@ mod subsystem_finding_tests {
             "unknown is not healthy"
         );
         assert_eq!(unreadable.message, "log sizes could not be read: fixture");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn env_permissions_finding_reports_the_mode_of_the_file_that_holds_the_secrets() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("tempdir");
+        let env = root.path().join(".env");
+        assert!(env_permissions_finding(&env).is_none(), "missing file");
+
+        // The mode that counts is the target's, not the link's own 0777.
+        let target = root.path().join("secrets");
+        std::fs::write(&target, "TOKEN=value\n").expect("secrets");
+        std::os::unix::fs::symlink(&target, &env).expect("symlink");
+        for (mode, shared) in [(0o600, false), (0o400, false), (0o640, true), (0o602, true)] {
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
+                .expect("chmod");
+            let finding = env_permissions_finding(&env).expect("finding");
+            assert_eq!(finding.check, "config:installation-root/.env:permissions");
+            assert_eq!(
+                matches!(finding.severity, Severity::Warn),
+                shared,
+                "{mode:o}"
+            );
+            assert_eq!(
+                matches!(finding.severity, Severity::Ok),
+                !shared,
+                "{mode:o}"
+            );
+            assert_eq!(finding.message.contains(&format!("{mode:04o}")), shared);
+        }
+
+        std::fs::remove_file(&env).expect("remove link");
+        std::fs::create_dir(&env).expect("directory");
+        assert!(env_permissions_finding(&env).is_none(), "not a file");
     }
 
     #[test]
@@ -1440,20 +1503,20 @@ fn provider_finding(is_oauth: bool, setting: Option<&str>) -> Finding {
 /// - set + valid → Ok
 /// - set + invalid → Fail (caller validates and supplies `invalid_message`)
 /// - missing + oauth → Fail
-/// - missing + non-oauth → Warn
+/// - missing + non-oauth → Ok, because the setting does not apply
 fn oauth_required_env(
     value: &str,
     is_oauth: bool,
     ok_message: impl Into<String>,
     fail_when_oauth: &str,
-    warn_otherwise: &str,
+    not_needed: &str,
 ) -> (Severity, String) {
     if !value.is_empty() {
         (Severity::Ok, ok_message.into())
     } else if is_oauth {
         (Severity::Fail, fail_when_oauth.to_string())
     } else {
-        (Severity::Warn, warn_otherwise.to_string())
+        (Severity::Ok, not_needed.to_string())
     }
 }
 
@@ -1717,8 +1780,8 @@ pub fn run_auth_checks_with_config(
         )
     } else {
         (
-            Severity::Warn,
-            "LABBY_PUBLIC_URL not set — required if using LABBY_AUTH_MODE=oauth".into(),
+            Severity::Ok,
+            "LABBY_PUBLIC_URL not set — only needed for OAuth".into(),
         )
     };
     findings.push(auth_finding("auth:public-url", url_severity, url_message));
@@ -1733,7 +1796,7 @@ pub fn run_auth_checks_with_config(
             is_oauth && uses_google,
             "LABBY_GOOGLE_CLIENT_ID is set",
             "LABBY_GOOGLE_CLIENT_ID not set — required for LABBY_AUTH_MODE=oauth",
-            "LABBY_GOOGLE_CLIENT_ID not set — required if using LABBY_AUTH_MODE=oauth",
+            "LABBY_GOOGLE_CLIENT_ID not set — only needed for LABBY_AUTH_MODE=oauth",
         );
         findings.push(auth_finding(
             "auth:google-client-id",
@@ -1746,7 +1809,7 @@ pub fn run_auth_checks_with_config(
             is_oauth && uses_google,
             "LABBY_GOOGLE_CLIENT_SECRET is set",
             "LABBY_GOOGLE_CLIENT_SECRET not set — required for LABBY_AUTH_MODE=oauth",
-            "LABBY_GOOGLE_CLIENT_SECRET not set — required if using LABBY_AUTH_MODE=oauth",
+            "LABBY_GOOGLE_CLIENT_SECRET not set — only needed for LABBY_AUTH_MODE=oauth",
         );
         findings.push(auth_finding(
             "auth:google-client-secret",
