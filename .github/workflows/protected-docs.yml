@@ -2,7 +2,8 @@ name: Protected documentation
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+    # `edited` covers a changed base branch, which changes the file list.
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, edited]
 
 permissions:
   contents: read
