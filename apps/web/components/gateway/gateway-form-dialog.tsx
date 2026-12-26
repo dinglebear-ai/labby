@@ -63,6 +63,7 @@ import { useUpstreamOauthStatus } from '@/lib/hooks/use-upstream-oauth'
 import type { OAuthConnectState } from '@/lib/types/upstream-oauth'
 import { formatStdioCommandLine, parseStdioCommandLine } from '@/lib/stdio-command'
 import { Badge } from '@/components/ui/badge'
+import { readJsonHeaders, type JsonBearer } from '@/lib/gateway-json-headers'
 import { SERVICE_ENV_PREFIXES } from '@/lib/service-env-prefixes'
 import {
   gatewayFormUiReducer,
@@ -290,7 +291,18 @@ export function GatewayFormDialog({
   )
   const [jsonText, setJsonText] = useState('')
   const [jsonValid, setJsonValid] = useState(false)
-  const [jsonUnsupportedHeaders, setJsonUnsupportedHeaders] = useState(false)
+  /** Headers of the pasted JSON that this form has no field for; saving waits until they are gone. */
+  const [jsonUnsupportedHeaders, setJsonUnsupportedHeaders] = useState<string[]>([])
+  /** The bearer token taken from the JSON, and the authentication it replaced. */
+  const [jsonAuth, setJsonAuth] = useState<{
+    authorization: string
+    bearer: JsonBearer
+    before: { authMode: GatewayAuthMode; authSource: GatewayAuthSource; bearerTokenEnv: string; bearerTokenValue: string }
+  } | null>(null)
+  // Once the token is changed in the form, it no longer belongs to the JSON.
+  const importedAuth = jsonAuth && transport === 'http' && authMode === 'bearer' && authSource === jsonAuth.bearer.source
+    && (authSource === 'env' ? bearerTokenEnv : bearerTokenValue) === jsonAuth.bearer.value ? jsonAuth : null
+  const jsonBlocked = jsonUnsupportedHeaders.length > 0 && !adapterKind
   const syncingRef = useRef(false)
   const [envText, setEnvText] = useState('')
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -344,10 +356,10 @@ export function GatewayFormDialog({
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
     keepSavedAdapterNotice()
-    if (jsonUnsupportedHeaders) {
+    if (jsonUnsupportedHeaders.length > 0) {
       setJsonText('')
       setJsonValid(false)
-      setJsonUnsupportedHeaders(false)
+      setJsonUnsupportedHeaders([])
     }
     setConfirmDiscard(false)
     onOpenChange(false)
@@ -362,7 +374,7 @@ export function GatewayFormDialog({
     (initialValuesRef.current !== null && initialValuesRef.current !== formValues)
     || protectedPublicPath.trim() !== protectedRoutePathInputValue(existingProtectedRoute)
     || (authModeTouchedRef.current && authMode !== (gateway ? initialGatewayAuthMode(gateway, existingProtectedRoute) : 'none'))
-    || jsonUnsupportedHeaders
+    || jsonBlocked
     || (jsonDrawerOpen && jsonText.trim().length > 0 && !jsonValid)
     // A line that is not KEY=VALUE yet reaches no other field.
     || (envText !== buildEnvTextFromGatewayForm({ name, transport, url, stdioEnv }) && hasUnfinishedEnvLine(envText))
@@ -565,7 +577,8 @@ export function GatewayFormDialog({
     if (!open || wasOpen) return
 
     setJsonDrawerOpen(false)
-    setJsonUnsupportedHeaders(false)
+    setJsonUnsupportedHeaders([])
+    setJsonAuth(null)
     setJsonText('')
     setJsonValid(false)
     setAdapterKind(null)
@@ -1051,6 +1064,7 @@ export function GatewayFormDialog({
       const u = url.trim()
       if (u) cfg.url = u
       if (Object.keys(stdioEnv).length > 0) cfg.env = stdioEnv
+      if (importedAuth) cfg.headers = { Authorization: importedAuth.authorization }
     } else {
       const trimmed = command.trim()
       if (trimmed) {
@@ -1070,7 +1084,7 @@ export function GatewayFormDialog({
     cfg.expose_skills = exposeAllSkills ? null : (parseSkillPatternsText(skillPatternsText) ?? [])
     cfg.proxy_apps = proxyApps
     return { [n]: cfg }
-  }, [command, exposeAllSkills, name, proxyApps, proxyPrompts, proxyResources, proxySkills, skillPatternsText, stdioEnv, transport, url])
+  }, [command, exposeAllSkills, importedAuth, name, proxyApps, proxyPrompts, proxyResources, proxySkills, skillPatternsText, stdioEnv, transport, url])
 
   const isJsonEditorFocused = useCallback(() => (
     jsonDrawerOpen &&
@@ -1079,7 +1093,7 @@ export function GatewayFormDialog({
   ), [jsonDrawerOpen])
 
   const onFormChange = useCallback(() => {
-    if (syncingRef.current || jsonUnsupportedHeaders || !jsonDrawerOpen || isJsonEditorFocused()) return
+    if (syncingRef.current || jsonUnsupportedHeaders.length > 0 || !jsonDrawerOpen || isJsonEditorFocused()) return
     syncingRef.current = true
     const json = buildJsonFromForm()
     if (json) {
@@ -1111,15 +1125,31 @@ export function GatewayFormDialog({
       }
       const gatewayName = entry.name
       const cfg = entry.config
-      if (Object.prototype.hasOwnProperty.call(cfg, 'headers')) {
-        // There is no field for headers in this form. Keep the original JSON without importing or losing it.
-        setJsonUnsupportedHeaders(true)
-        setJsonValid(false)
-        return
-      }
-      setJsonUnsupportedHeaders(false)
-      setJsonValid(true)
+      const headers = readJsonHeaders(cfg)
+      // The JSON stays as it was pasted while it holds a header that would be lost.
+      setJsonUnsupportedHeaders(headers.unsupported)
+      setJsonValid(headers.unsupported.length === 0)
       syncingRef.current = true
+      if (headers.bearer && headers.authorization !== null) {
+        const before = importedAuth?.before ?? { authMode, authSource, bearerTokenEnv, bearerTokenValue }
+        setJsonAuth({ authorization: headers.authorization, bearer: headers.bearer, before })
+        setAuthMode('bearer')
+        setAuthSource(headers.bearer.source)
+        if (headers.bearer.source === 'env') {
+          setBearerTokenEnv(headers.bearer.value)
+          setBearerTokenValue(before.bearerTokenValue)
+        } else {
+          setBearerTokenEnv(before.bearerTokenEnv)
+          setBearerTokenValue(headers.bearer.value)
+        }
+      } else if (importedAuth) {
+        // The token left with its header: another server's entry must not inherit it.
+        setJsonAuth(null)
+        setAuthMode(importedAuth.before.authMode)
+        setAuthSource(importedAuth.before.authSource)
+        setBearerTokenEnv(importedAuth.before.bearerTokenEnv)
+        setBearerTokenValue(importedAuth.before.bearerTokenValue)
+      }
       setName(gatewayName)
       if (typeof cfg.url === 'string') {
         setTransport('http')
@@ -1144,7 +1174,7 @@ export function GatewayFormDialog({
       // flushes the setName/setUrl/setTransport calls; guard must still be true then.
       setTimeout(() => { syncingRef.current = false }, 0)
     } catch {
-      if (!text.trim()) setJsonUnsupportedHeaders(false)
+      if (!text.trim()) setJsonUnsupportedHeaders([])
       setJsonValid(false)
     }
   }
@@ -1160,7 +1190,7 @@ export function GatewayFormDialog({
     }
   })()
   const jsonHasText = jsonText.trim().length > 0
-  const jsonStatusLabel = jsonUnsupportedHeaders ? 'Unsynced' : !jsonHasText ? 'Empty' : jsonValid ? 'Synced' : 'Invalid'
+  const jsonStatusLabel = jsonBlocked ? 'Unsynced' : !jsonHasText ? 'Empty' : jsonValid ? 'Synced' : 'Invalid'
   const jsonStatusClassName = !jsonHasText
     ? 'border-aurora-border-strong bg-aurora-control-surface text-aurora-text-muted'
     : jsonValid
@@ -1795,7 +1825,7 @@ export function GatewayFormDialog({
               }}
             />
 
-            {!jsonValid && !jsonUnsupportedHeaders && jsonHasText && (
+            {!jsonValid && !jsonBlocked && jsonHasText && (
               <div className="flex items-start gap-2 rounded-aurora-1 border border-aurora-error/35 bg-aurora-error-surface px-3 py-2 text-[12px] leading-5 text-aurora-error">
                 <AlertCircle className="mt-0.5 size-4 shrink-0" />
                 Use one server entry, either directly or inside <code>mcpServers</code>.
@@ -1813,6 +1843,9 @@ export function GatewayFormDialog({
               <div className="mt-3 grid gap-2 text-[12px] leading-5 text-aurora-text-muted">
                 <code className="block rounded-aurora-1 border border-aurora-border-strong bg-aurora-page-bg/80 px-2 py-1 text-aurora-text-primary">
                   {'{ "my-server": { "url": "https://..." } }'}
+                </code>
+                <code className="block rounded-aurora-1 border border-aurora-border-strong bg-aurora-page-bg/80 px-2 py-1 text-aurora-text-primary">
+                  {'{ "my-server": { "url": "https://...", "headers": { "Authorization": "Bearer ..." } } }'}
                 </code>
                 <code className="block rounded-aurora-1 border border-aurora-border-strong bg-aurora-page-bg/80 px-2 py-1 text-aurora-text-primary">
                   {'{ "mcpServers": { "local": { "command": "npx", "args": ["..."], "env": {} } } }'}
@@ -1853,7 +1886,11 @@ export function GatewayFormDialog({
             <span>{saveError}</span>
           </div>
         )}
-        {jsonUnsupportedHeaders && <p role="alert" data-json-headers-warning className="shrink-0 text-sm text-aurora-text-muted">This form cannot import headers. Your pasted JSON is unchanged. Remove the headers from the JSON or discard this draft before saving.</p>}
+        {jsonBlocked && (
+          <p role="alert" data-json-headers-warning className="shrink-0 break-words text-sm text-aurora-text-muted">
+            This form cannot import headers other than an Authorization header with a Bearer token. Not imported: {jsonUnsupportedHeaders.join(', ')}. Your pasted JSON is unchanged. Remove what was not imported from the JSON, or discard this draft, before saving.
+          </p>
+        )}
         <DialogFooter className="shrink-0 gap-2 sm:gap-0">
           {isEditing && (
             <Button
@@ -1874,7 +1911,7 @@ export function GatewayFormDialog({
           <Button variant="outline" disabled={committing} onClick={() => requestOpenChange(false)}>
             {isVerifyingAdapter ? 'Stop checking' : 'Cancel'}
           </Button>
-          <Button onClick={handleSave} disabled={jsonUnsupportedHeaders || isSaving || isTesting || Boolean(adapterKind && (!adapter || validateGatewayName(name.trim())))}>
+          <Button onClick={handleSave} disabled={jsonBlocked || isSaving || isTesting || Boolean(adapterKind && (!adapter || validateGatewayName(name.trim())))}>
             {isSaving && <Loader2 className="size-4 mr-2 animate-spin" />}
             {isEditing ? 'Save changes' : 'Add server'}
           </Button>

@@ -1919,3 +1919,60 @@ test('JSON with unsupported headers stays unsynced and is not silently imported'
     assert.deepEqual(closed, [])
   })
 })
+
+test('a pasted Authorization header fills in the bearer token, and other headers are named until removed', async () => {
+  await withGatewayDialog(null, async ({ window, saves }) => {
+    let paste = ''
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => paste } })
+    const entry = (headers: Record<string, string>, url = 'https://example.invalid/mcp') => JSON.stringify({ mcpServers: { example: { url, headers } } })
+    const drawer = () => document.querySelector<HTMLElement>('[data-gateway-json-drawer]')!.textContent ?? ''
+    const warning = () => document.querySelector<HTMLElement>('[data-json-headers-warning]')?.textContent ?? ''
+    await clickNamed('JSON')
+    paste = entry({ Authorization: 'Bearer made-up-token', 'X-Example': 'made-up-value', 'X-Other': 'made-up-value' })
+    await clickNamed('Paste')
+    assert.match(drawer(), /Unsynced/)
+    assert.match(warning(), /Not imported: X-Example, X-Other\./)
+    assert.doesNotMatch(warning(), /made-up/)
+    assert.equal(buttonNamed('Add server')?.disabled, true)
+
+    paste = entry({ Authorization: 'Bearer made-up-token' })
+    await clickNamed('Paste')
+    assert.match(drawer(), /Synced/)
+    assert.equal(warning(), '')
+    await setInputValue(window, document.querySelector<HTMLInputElement>('#display_name')!, 'Example')
+    assert.match(drawer(), /Bearer made-up-token/, 'the JSON made from the form keeps the header')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(saves[0]?.config?.url, 'https://example.invalid/mcp')
+    assert.equal(saves[0]?.config?.bearer_token_value, 'made-up-token')
+  })
+})
+
+test('a pasted token goes away with the JSON it came in', async () => {
+  await withGatewayDialog(null, async ({ saves }) => {
+    let paste = JSON.stringify({ first: { url: 'https://first.invalid/mcp', headers: { Authorization: 'Bearer made-up-token' } } })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => paste } })
+    await clickNamed('JSON')
+    await clickNamed('Paste')
+    paste = JSON.stringify({ second: { url: 'https://second.invalid/mcp' } })
+    await clickNamed('Paste')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(saves[0]?.name, 'second')
+    assert.equal(saves[0]?.config?.bearer_token_value, undefined)
+    assert.equal(saves[0]?.config?.bearer_token_env, null)
+  })
+})
+
+test('a pasted header that names a variable fills in the variable, not a token', async () => {
+  await withGatewayDialog(null, async ({ saves }) => {
+    const paste = JSON.stringify({ example: { url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer ${MADE_UP_TOKEN}' } } })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => paste } })
+    await clickNamed('JSON')
+    await clickNamed('Paste')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(saves[0]?.config?.bearer_token_env, 'MADE_UP_TOKEN')
+    assert.equal(saves[0]?.config?.bearer_token_value, undefined)
+  })
+})
