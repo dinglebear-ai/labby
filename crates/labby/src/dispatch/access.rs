@@ -893,3 +893,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "access_identifier_tests.rs"]
+mod identifier_tests;

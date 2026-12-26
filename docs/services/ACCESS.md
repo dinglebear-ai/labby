@@ -89,7 +89,8 @@ Access actions use the canonical agent error envelope
 - `invalid_param`: malformed Team, Project Loadout, or bootstrap input.
 - `not_found`: no Team Gateway credential binding for that upstream (only after
   Team authority is proven).
-- `conflict`: removing or demoting the last active Team owner, a different
+- `conflict`: creating a Team or a Gateway credential binding with an id that is
+  already in use, removing or demoting the last active Team owner, a different
   Project Loadout assignment, or conflicting owner bootstrap state.
 - `service_unavailable`: the access store is missing, uninitialized, locked,
   read-only, corrupt, insecure, newer than this binary, or busy.

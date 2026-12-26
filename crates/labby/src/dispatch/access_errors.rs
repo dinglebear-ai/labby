@@ -60,6 +60,10 @@ pub(crate) fn map_store_error(
             message: "team must retain an active owner".to_owned(),
             existing_id: "team_owner".to_owned(),
         },
+        E::IdentifierTaken(what) => ToolError::Conflict {
+            message: format!("a {what} with this id already exists; choose another id"),
+            existing_id: what.to_ascii_lowercase().replace(' ', "_"),
+        },
         E::ProjectLoadoutConflict => ToolError::Conflict {
             message: "project already has a different loadout assignment".to_owned(),
             existing_id: "project_loadout".to_owned(),
