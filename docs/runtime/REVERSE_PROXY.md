@@ -19,7 +19,9 @@ front of that listener and configure public MCP routes in Labby.
 
 ## Required Proxy Behavior
 
-- Preserve the original `Host` header.
+- Preserve the original `Host` header. A proxy that speaks cleartext HTTP/2 to
+  Labby may name the host in `:authority` instead; Labby uses it when the
+  request has no `Host`.
 - Set `X-Forwarded-Proto` to the original scheme.
 - Forward `Authorization`, `Accept`, `Content-Type`, `Mcp-Protocol-Version`,
   and every SEP-2243 `Mcp-*` routing header (`Mcp-Method`, `Mcp-Name`, and
