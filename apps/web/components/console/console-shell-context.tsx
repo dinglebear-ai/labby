@@ -25,7 +25,8 @@ type ConsoleShellContextValue = {
   inspector: React.ReactNode | null
   setInspector: (node: React.ReactNode | null) => void
   shortcutsOpen: boolean
-  setShortcutsOpen: (open: boolean) => void
+  setShortcutsOpen: (open: boolean, returnFocus?: HTMLElement | null) => void
+  shortcutsReturnFocus: React.RefObject<HTMLElement | null>
   /** The logs drawer above the dock (dock Logs button, Ctrl+`). It stays open across navigation. */
   logsOpen: boolean
   setLogsOpen: React.Dispatch<React.SetStateAction<boolean>>
@@ -98,7 +99,12 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
 
   const [sheetOpen, setSheetOpen] = React.useState(() => !mapAvailable || hasPageQuery())
   const [inspector, setInspector] = React.useState<React.ReactNode | null>(null)
-  const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
+  const [shortcutsOpen, setShortcutsOpenState] = React.useState(false)
+  const shortcutsReturnFocus = React.useRef<HTMLElement | null>(null)
+  const setShortcutsOpen = React.useCallback((open: boolean, returnFocus?: HTMLElement | null) => {
+    if (open) shortcutsReturnFocus.current = returnFocus ?? null
+    setShortcutsOpenState(open)
+  }, [])
   const [logsOpen, setLogsOpen] = React.useState(false)
   const [logsTab, setLogsTab] = React.useState<'logs' | 'code'>('logs')
   const [phoenixDocked, setPhoenixDocked] = React.useState(false)
@@ -122,6 +128,7 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
       setInspector,
       shortcutsOpen,
       setShortcutsOpen,
+      shortcutsReturnFocus,
       logsOpen,
       setLogsOpen,
       logsTab,
@@ -133,7 +140,7 @@ export function ConsoleShellProvider({ children }: { children: React.ReactNode }
       actionSlot,
       setActionSlot,
     }),
-    [mapAvailable, mapKind, sheetOpen, inspector, shortcutsOpen, logsOpen, logsTab, phoenixDocked, crumbSlot, actionSlot],
+    [mapAvailable, mapKind, sheetOpen, inspector, shortcutsOpen, setShortcutsOpen, logsOpen, logsTab, phoenixDocked, crumbSlot, actionSlot],
   )
 
   return <ConsoleShellContext.Provider value={value}>{children}</ConsoleShellContext.Provider>

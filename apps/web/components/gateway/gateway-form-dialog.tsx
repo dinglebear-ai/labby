@@ -95,7 +95,7 @@ type GatewayAuthSource = 'paste' | 'env'
 const NO_PUBLIC_HOST_HELP = 'No public HTTPS address is available here. Set LABBY_MCP_GATEWAY_URL or public_urls.mcp_gateway, or add the route on the Protected routes page.'
 const PROTECTED_ROUTE_SCOPES = ['mcp:read', 'mcp:write']
 const gatewayInputClassName =
-  'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted/70 hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
+  'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
 
 export function parseEnvText(text: string): { pairs: Record<string, string>; detectedServices: string[] } {
   const pairs: Record<string, string> = {}
