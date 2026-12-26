@@ -14,23 +14,32 @@ import {
   cancelAgentSignIn,
   checkAgentAccount,
   listAgentAccounts,
+  readAgentAccountUsage,
   removeAgentAccount,
   setDefaultAgentAccount,
   startAgentSignIn,
   type AgentAccount,
+  type AgentAccountUsage,
   type AgentProvider,
   type AgentSignIn,
   type AgentSignInFor,
 } from '@/lib/api/agent-accounts-client'
+import { shareWithMachines } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentMachinesCard } from './agent-machines-card'
+import { AgentPoolsCard } from './agent-pools-card'
 import { AgentSignInSteps } from './agent-sign-in'
+import { AgentUsageLines } from './agent-usage-lines'
 import { SettingsPageHead } from './settings-nav'
 
 const PROVIDER_NAMES: Record<AgentProvider, string> = { claude: 'Claude', codex: 'Codex' }
 
 /** A Claude and a Codex account can share a name, so both parts are said. */
 const named = (account: AgentAccount): string => `${PROVIDER_NAMES[account.provider]} ${account.label}`
+
+/** Coming back to the page reads plan use again once it is this old. */
+const USAGE_FRESH_MS = 60_000
 
 type Notice = { ok: boolean; text: string }
 
@@ -74,6 +83,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   const [copied, setCopied] = useState<string>()
   const [busy, setBusy] = useState<string>()
   const [notices, setNotices] = useState<Record<string, Notice>>({})
+  const [usage, setUsage] = useState<Record<string, AgentAccountUsage>>({})
   const [removing, setRemoving] = useState<AgentAccount>()
   // The token stays in its field, out of React state, and is cleared once saved.
   const token = useRef<HTMLInputElement>(null)
@@ -83,6 +93,26 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   const waiting = useRef<string>(undefined)
   const closed = useRef(false)
 
+  // When each account's plan use was last asked for. Only the newest answer counts.
+  const usageAsked = useRef<Record<string, { at: number }>>({})
+
+  const readUsage = useCallback((id: string): void => {
+    const asked = { at: Date.now() }
+    usageAsked.current[id] = asked
+    readAgentAccountUsage(id, device)
+      .then(
+        (read) => { if (usageAsked.current[id] === asked) setUsage((all) => ({ ...all, [id]: read })) },
+        (reason: unknown) => {
+          if (usageAsked.current[id] !== asked) return
+          // Coming back to the page tries again at once.
+          asked.at = 0
+          if (isAbortError(reason)) return
+          // What was read before says when, so it stays.
+          setUsage((all) => ({ ...all, [id]: { account_id: id, windows: all[id]?.windows ?? [], message: getErrorMessage(reason, 'could not be read') } }))
+        },
+      )
+  }, [device])
+
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
     const turn = ++latestLoad.current
     try {
@@ -90,11 +120,14 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       if (signal?.aborted || turn !== latestLoad.current) return
       setAccounts(listed)
       setLoadError(undefined)
+      // Each on its own, so a slow or failing one holds up no other. Asking
+      // Codex starts it, so only accounts that are new here are read.
+      for (const { id } of listed) if (!usageAsked.current[id]) readUsage(id)
     } catch (reason) {
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(loadFailure(reason, device))
     }
-  }, [device])
+  }, [readUsage, device])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -111,10 +144,22 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   }, [device])
 
   useEffect(() => {
-    const onFocus = (): void => { void load() }
+    const onFocus = (): void => {
+      // Accounts and pools can change elsewhere, and a limit moves a pool on.
+      void load()
+      for (const { id } of accounts ?? []) {
+        if (Date.now() - (usageAsked.current[id]?.at ?? 0) > USAGE_FRESH_MS) readUsage(id)
+      }
+    }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [load])
+  }, [accounts, load, readUsage])
+
+  /** Read plan use again after a sign-in, which can be to another login. */
+  function forgetUsage(id: string): void {
+    setUsage((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)))
+    readUsage(id)
+  }
 
   async function add(event: React.FormEvent): Promise<void> {
     event.preventDefault()
@@ -208,6 +253,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
               label={<>{account.label} {account.is_default ? <OrbitBadge tone="success">Default</OrbitBadge> : null} {account.shared ? <OrbitBadge tone="accent">Shared</OrbitBadge> : null}</>}
               description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
+                <AgentUsageLines name={named(account)} usage={usage[account.id]} />
                 {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
                   {notice.ok ? <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-aurora-success" /> : <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />}
                   {notice.text}
@@ -219,6 +265,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                     aria-label={`Check ${named(account)}`}
                     disabled={busy !== undefined}
                     onClick={() => void run(account, async () => {
+                      readUsage(account.id)
                       const health = await checkAgentAccount(account.id, device)
                       return { ok: health.ready, text: health.message }
                     })}
@@ -228,6 +275,19 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                     disabled={busy !== undefined || adding || signIn !== undefined}
                     onClick={() => void startSignIn({ account_id: account.id }, named(account))}
                   >Sign in again</OrbitButton>}
+                  {account.borrowed || account.machine_login || device ? null : (
+                    <OrbitButton
+                      aria-label={account.shared ? `Stop sharing ${named(account)}` : `Share ${named(account)} with your machines`}
+                      disabled={busy !== undefined}
+                      onClick={() => void run(account, async () => {
+                        await shareWithMachines(account.id, !account.shared)
+                        await load()
+                        return account.shared
+                          ? { ok: true, text: 'Your other machines can start no more chats with it.' }
+                          : { ok: true, text: 'Every machine that joined this Labby can use it now.' }
+                      })}
+                    >{account.shared ? 'Stop sharing' : 'Share'}</OrbitButton>
+                  )}
                   {account.is_default ? null : (
                     <OrbitButton
                       aria-label={`Make ${named(account)} the default`}
@@ -247,6 +307,10 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
         })}
       </SettingsCard>
 
+      {accounts && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} reloadAccounts={load} /> : null}
+
+      {accounts && !device ? <AgentMachinesCard onChanged={() => void load()} /> : null}
+
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>
           <AgentSignInSteps
@@ -258,12 +322,14 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
               endSignIn()
               setLabel('')
               setNotices((all) => ({ ...all, [account.id]: { ok: true, text: `Signed in to ${named(account)}.` } }))
+              forgetUsage(account.id)
               void load()
             }}
             onFailed={(message) => {
               endSignIn()
               setAddError(message)
               // The account can be there even so, when only the answer was lost.
+              if (signIn.accountId) forgetUsage(signIn.accountId)
               void load()
             }}
             onCancel={() => { endSignIn(); stopSignIn(signIn.start.sign_in_id, device) }}
