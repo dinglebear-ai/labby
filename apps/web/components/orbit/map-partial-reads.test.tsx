@@ -295,6 +295,18 @@ test('client counts show their last-read status on both maps after a failed refr
   assert.doesNotMatch(fleet.text(), /last successful read|last read/i)
 })
 
+test('call counts from an earlier read are named as old, with a retry, on every map that shows them', async () => {
+  const stale: Respond = (action, params) => action === 'gateway.usage.metrics' ? new Error('made-up usage refresh failed') : allUp(action, params)
+  for (const map of [devicesMap, activityMap]) {
+    const page = await mount(map, allUp)
+    assert.equal(page.query('.orbit-map-unread'), null)
+    await page.refresh(stale)
+    assert.match(page.query('.orbit-map-unread')?.textContent ?? '', /^Call counts are from the last successful read\.made-up usage refresh failed/)
+    await page.retry(allUp)
+    assert.equal(page.query('.orbit-map-unread'), null)
+  }
+})
+
 test('the Clients page does not call old sessions live or unknown sessions disconnected', async () => {
   const clientsPage = async () => { const { ClientsPage } = await import('./pages/gateway/clients-page.tsx'); return <ClientsPage /> }
   const page = await mount(clientsPage, allUp)
