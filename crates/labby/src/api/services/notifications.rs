@@ -1,8 +1,9 @@
 //! Operator feed plus authenticated publication into the separate agent inbox.
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::state::AppState;
-use axum::{Extension, Json, extract::State, http::StatusCode, routing::get};
+use axum::{Extension, extract::State, http::StatusCode, routing::get};
 use serde_json::{Value, json};
 
 pub fn routes(_state: AppState) -> RouteGroup {

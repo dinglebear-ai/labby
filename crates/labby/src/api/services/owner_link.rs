@@ -1,11 +1,12 @@
 //! Browser adapter for consuming exact offline operator consent.
 use crate::access::owner_link::OwnerLinkApproval;
+use crate::api::extract::Json;
 use crate::api::{
     route_registry::{RouteAuth, RouteDescriptor, RouteGroup},
     state::AppState,
 };
 use axum::{
-    Extension, Json,
+    Extension,
     extract::State,
     http::{HeaderMap, StatusCode},
     routing::post,

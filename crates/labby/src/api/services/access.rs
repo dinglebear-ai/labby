@@ -8,7 +8,7 @@
 use std::net::SocketAddr;
 
 use axum::{
-    Extension, Json,
+    Extension,
     extract::{ConnectInfo, State},
     http::HeaderMap,
     routing::post,
@@ -16,6 +16,7 @@ use axum::{
 use labby_auth::{AuthContext, VerifiedIdentity};
 use serde_json::Value;
 
+use crate::api::extract::Json;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::{ActionRequest, error::ApiError, state::AppState};
 use crate::dispatch::access::AccessDispatchContext;

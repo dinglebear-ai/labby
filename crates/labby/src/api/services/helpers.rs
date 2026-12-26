@@ -10,13 +10,14 @@
 
 use std::{future::Future, net::SocketAddr};
 
-use axum::{Extension, Json, http::HeaderMap};
+use axum::{Extension, http::HeaderMap};
 use serde_json::Value;
 use tracing::Instrument;
 
 use labby_primitives::action::ActionSpec;
 
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::{ActionRequest, oauth::AuthContext};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::estimate_tokens_value;
