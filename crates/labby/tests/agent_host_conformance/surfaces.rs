@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::Report;
-use super::peer::{Check, Host, Peer, ROOT, ensure, file_uri, message, text, within};
+use super::peer::{Check, Host, Peer, ROOT, ensure, file_uri, text, within};
 
 fn has(list: &Value, is: impl Fn(&Value) -> bool) -> bool {
     list.as_array().is_some_and(|items| items.iter().any(is))
