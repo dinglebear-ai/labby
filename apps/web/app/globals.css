@@ -2608,7 +2608,8 @@ html:not(.light) .orbit-sheet {
 
 .orbit-th + .orbit-tr { border-top: 0; }
 .orbit-tr:hover, .orbit-tr:focus-visible { background: var(--aurora-hover-bg); outline: none; }
-.orbit-tr:focus-visible::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--aurora-accent-primary); }
+.orbit-tr[aria-selected='true'] { background: var(--aurora-selected-bg); }
+.orbit-tr[aria-selected='true']::before, .orbit-tr:focus-visible::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--aurora-accent-primary); }
 .orbit-td { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .orbit-td-trail { position: relative; z-index: 1; display: flex; justify-content: flex-end; overflow: visible; }
 .orbit-tr-link { position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
