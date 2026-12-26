@@ -767,11 +767,20 @@ async fn bearer_proxy_rejects_missing_token_and_accepts_configured_token() {
         .await
         .unwrap();
     assert_eq!(rejected.status(), reqwest::StatusCode::UNAUTHORIZED);
-    assert!(
-        rejected
-            .headers()
-            .contains_key(reqwest::header::WWW_AUTHENTICATE)
+    // Nothing at this origin serves OAuth metadata, so no address is named.
+    assert_eq!(
+        rejected.headers()[reqwest::header::WWW_AUTHENTICATE],
+        "Bearer"
     );
+    let metadata = reqwest::get(
+        proxy
+            .url()
+            .join("/.well-known/oauth-protected-resource")
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(metadata.status(), reqwest::StatusCode::NOT_FOUND);
     let wrong_token = reqwest::Client::new()
         .post(proxy.url().clone())
         .bearer_auth("wrong-secret")
@@ -781,6 +790,10 @@ async fn bearer_proxy_rejects_missing_token_and_accepts_configured_token() {
         .await
         .unwrap();
     assert_eq!(wrong_token.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        wrong_token.headers()[reqwest::header::WWW_AUTHENTICATE],
+        "Bearer"
+    );
 
     let service = connect(proxy.url(), Some("proxy-secret")).await;
     assert_eq!(service.peer().list_all_tools().await.unwrap().len(), 1);

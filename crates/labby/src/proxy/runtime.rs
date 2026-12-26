@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use axum::{Json, Router, routing::get};
+use axum::http::{HeaderValue, header::WWW_AUTHENTICATE};
+use axum::{Json, Router, response::IntoResponse as _, routing::get};
 use labby_auth::{AuthLayer, state::AuthState, types::ProtectedResourceMetadata};
 use labby_gateway::upstream::direct_stdio::{
     DirectStdioCommand, DirectStdioConnection, connect_direct_stdio,
@@ -396,11 +397,19 @@ impl PreparedLocalProxy {
                 ));
         let auth_mode = match auth {
             LocalProxyAuthPolicy::None => ProxyAuthMode::None,
-            LocalProxyAuthPolicy::Bearer { token, resource } => {
+            LocalProxyAuthPolicy::Bearer { token, .. } => {
+                // No authorization server stands behind a fixed token, so the
+                // challenge names the scheme and no metadata address.
                 mcp_router = mcp_router.layer(
                     AuthLayer::new()
                         .with_static_token(Some(token))
-                        .with_resource_url(Some(Arc::from(resource.as_str()))),
+                        .with_error_response_mapper(|error| {
+                            let mut response = error.into_response();
+                            response
+                                .headers_mut()
+                                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+                            response
+                        }),
                 );
                 ProxyAuthMode::Bearer
             }
