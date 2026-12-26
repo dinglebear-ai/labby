@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-26"
 ---
 
 # Code Mode
@@ -1022,9 +1022,11 @@ Semantics:
 
 ### Widget isolation in the Code Mode inspector
 
-An external MCP host applies its own sandbox to a widget. When the inspector page
-in `apps/web/app/mcp/code-mode/` renders an upstream `ui://` resource, it treats
-the HTML as untrusted content from that upstream:
+An external MCP host applies its own sandbox to a widget that it renders itself.
+Labby's two inspectors apply these limits to a widget that they render.
+
+The inspector page in `apps/web/app/mcp/code-mode/` treats the HTML of an
+upstream `ui://` resource as untrusted content from that upstream:
 
 - The iframe sandbox is `allow-scripts allow-forms`. There is no
   `allow-same-origin`, so the widget has an opaque origin and cannot read the
@@ -1043,6 +1045,23 @@ the HTML as untrusted content from that upstream:
   a widget's content private from its own upstream, and a Content Security
   Policy does not govern every browser feature. Do not type secrets into a
   widget.
+
+The packaged inspector (`ui://lab/code-mode/*`, served to external MCP hosts)
+renders a widget in the same two frames, with the same sandbox and the same
+policy, except that the widget also reaches the outside domains that its resource
+declares in `_meta.ui.csp`:
+
+- `connectDomains` allows `https` and `wss` connections; `resourceDomains` allows
+  remote scripts, styles, images, media, and fonts; `frameDomains` allows framed
+  pages, and lets the widget's own frame open one. `baseUriDomains` is not
+  honored. A widget that declares nothing loads nothing from the network.
+- An entry counts when it is one origin such as `https://api.example.com` or
+  `https://*.example.com`, optionally with a port. Every other entry is dropped:
+  a bare wildcard or scheme, another keyword, a path, plain `http` or `ws`, an IP
+  address, and `localhost`, `.local`, `.internal`, or `home.arpa` names.
+- The external host's own policy still applies on top. Labby's inspector
+  resources declare no outside domains for themselves, so a host that enforces
+  that keeps a nested widget offline whatever the widget declares.
 
 ### Widget → host callbacks
 
