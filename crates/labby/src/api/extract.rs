@@ -69,6 +69,6 @@ fn refusal(status: StatusCode, message: String) -> ApiError {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gateway"))]
 #[path = "extract_tests.rs"]
 mod tests;

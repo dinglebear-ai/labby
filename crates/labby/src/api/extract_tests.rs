@@ -14,16 +14,12 @@ use crate::api::state::AppState;
 const JSON: Option<&str> = Some("application/json");
 
 fn app(tempdir: &tempfile::TempDir) -> Router {
-    let state = AppState::new();
-    #[cfg(feature = "gateway")]
-    let state = state.with_gateway_manager(Arc::new(
+    let state = AppState::new().with_gateway_manager(Arc::new(
         crate::dispatch::gateway::config_store::test_gateway_manager(
             tempdir.path().join("gateway.toml"),
             crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
         ),
     ));
-    #[cfg(not(feature = "gateway"))]
-    let _ = (tempdir, Arc::new(()));
     build_router_with_bearer(state, Some("secret-token".into()), None)
         .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9001))))
 }
@@ -119,7 +115,6 @@ async fn a_missing_field_is_named() {
     assert!(message.contains("missing field `action`"), "{message}");
 }
 
-#[cfg(feature = "gateway")]
 #[tokio::test]
 async fn other_v1_bodies_and_queries_get_the_error_envelope() {
     let tempdir = tempfile::tempdir().unwrap();
