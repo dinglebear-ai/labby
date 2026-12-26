@@ -35,7 +35,11 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
         let why = "the connection to the other machine ended: open it again";
         ("peer", close(close_code::RESTART, why))
     };
-    let too_big = || close(close_code::SIZE, "a message was larger than Labby relays");
+    let too_big = |from: &str| {
+        let why = "a message was larger than Labby relays";
+        tracing::warn!(surface = "api", service = "agent_host", from, "{why}");
+        close(close_code::SIZE, why)
+    };
     // Each gives who ended it, and the close the client gets.
     let up = async {
         loop {
@@ -51,7 +55,7 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
                 Some(Err(error)) => {
                     let error = error.into_inner();
                     let big = matches!(error.downcast_ref(), Some(tungstenite::Error::Capacity(_)));
-                    return ("client", if big { too_big() } else { None });
+                    return ("client", if big { too_big("client") } else { None });
                 }
             }
         }
@@ -70,7 +74,7 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
                     return ("peer", said);
                 }
                 Some(Ok(_)) => {}
-                Some(Err(tungstenite::Error::Capacity(_))) => return ("peer", too_big()),
+                Some(Err(tungstenite::Error::Capacity(_))) => return ("peer", too_big("peer")),
                 Some(Err(_)) | None => return lost(),
             }
         }
