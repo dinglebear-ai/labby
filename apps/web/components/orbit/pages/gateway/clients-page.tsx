@@ -83,7 +83,7 @@ export function ClientsPage() {
           sub="Connect any MCP client to this gateway. Each gets the same tools, scoped by its loadout."
           badge={stale ? { tone: 'warn', label: `${connected.length} last read` } : unread ? { tone: 'warn', label: 'Client count unknown' } : connected.length ? { tone: 'accent', label: `${connected.length} live`, pulse: true } : undefined}
         />
-        {clients.error ? <OrbitBanner title="Connected clients could not be loaded." action={<OrbitButton disabled={clients.isValidating} onClick={() => void clients.mutate().catch(() => {})}>{clients.isValidating ? "Retrying…" : "Retry"}</OrbitButton>}>{getErrorMessage(clients.error, 'gateway.clients.list failed')} {stale ? 'Shown clients are from the last successful read; counts may have changed. ' : null}Setup commands below still work.</OrbitBanner> : null}
+        {clients.error ? <OrbitBanner title="Connected clients could not be loaded.">{getErrorMessage(clients.error, 'gateway.clients.list failed')} {stale ? 'Shown clients are from the last successful read; counts may have changed. ' : null}Setup commands below still work.</OrbitBanner> : null}
 
         <div className="gw-tiles">
           {SUPPORTED_EXTERNAL_CLIENTS.map((client) => {
