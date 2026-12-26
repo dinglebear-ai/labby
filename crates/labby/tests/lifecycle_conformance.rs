@@ -332,7 +332,9 @@ impl ConformanceTarget<BrowserRequestModel> for PublicTarget {
                     .wait_http_terminal(pending)
                     .await
                     .map_err(harness)?;
-                if !matches!(terminal, HttpTerminal::Error { ref kind, .. } if kind == "invalid_request")
+                // A failed page tool has its own error kind, rather than
+                // reporting that the caller supplied an invalid request.
+                if !matches!(terminal, HttpTerminal::Error { status: 422, ref kind } if kind == "tool_failed")
                 {
                     return Err(harness("error completion terminal differed".into()));
                 }
@@ -342,7 +344,7 @@ impl ConformanceTarget<BrowserRequestModel> for PublicTarget {
                     .insert(request.clone(), TerminalOutcome::Error);
                 state.observation.active.remove(request);
                 state
-                    .retain_terminal_audit(request, "failed", Some("invalid_request"))
+                    .retain_terminal_audit(request, "failed", Some("tool_failed"))
                     .await?;
             }
             Step::Cancel { request } => {
