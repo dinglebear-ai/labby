@@ -32,7 +32,7 @@ async function settings(t: TestContext, reply: (action: string) => Response | Pr
       'agent_host.relay.status': { name: 'main', machines: [], joined: null }, 'gateway.ssh_hosts.list': [],
       'agent_host.accounts.usage': { account_id: 'id-1', windows: [], message: 'not known yet' },
     }
-    return await reply(called) ?? Response.json(answers[called] ?? [])
+    return await reply(called) ?? Response.json(answers[called] ?? { entries: [] })
   }
   as(`person-${people += 1}`)
   let leave: () => Promise<void> = async () => {}
@@ -144,7 +144,7 @@ test('a form that was saved or cancelled is not kept, also when its answer comes
   await page.type('allowed-email-input', 'new@example.com')
   await page.submit('allowed-email-input')
   await page.go(await accounts())
-  answer(Response.json({ email: 'new@example.com', role: 'member' }))
+  answer(Response.json({ entry: { email: 'new@example.com', role: 'member' } }))
   await page.settle()
   assert.deepEqual([page.value('agent-pool-label'), page.value('agent-machine-name')], [undefined, undefined])
   await page.go(await users())
