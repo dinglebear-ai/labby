@@ -492,3 +492,7 @@ pub(super) async fn protected_route_upstream_target(
 
     Ok((url, token, label, Some(upstream_config)))
 }
+
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod tests;
