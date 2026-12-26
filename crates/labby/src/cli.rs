@@ -27,6 +27,7 @@ pub mod migration;
 pub mod oauth;
 pub mod operator;
 pub mod params;
+pub(crate) mod prompt;
 pub mod proxy;
 pub mod serve;
 #[cfg(feature = "gateway")]

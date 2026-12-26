@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{SetupArgs, SetupAuthArg, SetupDeploymentArg, SetupOauthArg, SetupRoleArg};
+use crate::cli::prompt;
 use crate::config::env_merge::{self, EnvEntry, MergeRequest};
 use crate::output::{OutputFormat, print};
 
@@ -76,16 +77,17 @@ struct PreserveDefaults {
 pub(super) async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> {
     let interactive = crate::cli::helpers::interactive_allowed() && !args.yes && !format.is_json();
     if interactive && args.role.is_none() && !args.chatgpt {
-        match Select::with_theme(&ColorfulTheme::default())
-            .with_prompt("How would you like to use Labby?")
-            .items([
-                "Connect ChatGPT to local sandboxes",
-                "Connect to an existing Labby gateway",
-                "Install a managed Labby gateway",
-            ])
-            .default(0)
-            .interact()?
-        {
+        match prompt::menu(|| {
+            Select::with_theme(&ColorfulTheme::default())
+                .with_prompt("How would you like to use Labby?")
+                .items([
+                    "Connect ChatGPT to local sandboxes",
+                    "Connect to an existing Labby gateway",
+                    "Install a managed Labby gateway",
+                ])
+                .default(0)
+                .interact()
+        })? {
             0 => args.chatgpt = true,
             1 => args.role = Some(SetupRoleArg::Client),
             _ => {
@@ -321,12 +323,13 @@ fn collect_plan(args: &SetupArgs, interactive: bool) -> Result<SetupPlan> {
     let theme = ColorfulTheme::default();
     let role = match args.role {
         Some(role) => role,
-        None if interactive => match Select::with_theme(&theme)
-            .with_prompt("How would you like to use Labby?")
-            .items(["Use Labby on this computer", "Connect to an existing Labby"])
-            .default(0)
-            .interact()?
-        {
+        None if interactive => match prompt::menu(|| {
+            Select::with_theme(&theme)
+                .with_prompt("How would you like to use Labby?")
+                .items(["Use Labby on this computer", "Connect to an existing Labby"])
+                .default(0)
+                .interact()
+        })? {
             0 => SetupRoleArg::Server,
             _ => SetupRoleArg::Client,
         },
@@ -422,10 +425,12 @@ fn collect_selected_clients(
     if detected.is_empty() {
         return Ok(Vec::new());
     }
-    let selected = MultiSelect::with_theme(theme)
+    let selected = prompt::menu(|| {
+        MultiSelect::with_theme(theme)
         .with_prompt("Where would you like to use Labby? Select installed clients, or leave empty to use Labby only")
         .items(detected.iter().map(|(label, _, _)| *label).collect::<Vec<_>>())
-        .interact()?;
+        .interact()
+    })?;
     Ok(selected
         .into_iter()
         .map(|index| detected[index].2)
@@ -540,12 +545,13 @@ fn collect_server_plan(
         {
             SetupAuthArg::Both
         }
-        None if advanced => match Select::with_theme(theme)
-            .with_prompt("Authentication")
-            .items(["Bearer token", "OAuth only", "OAuth + bearer break-glass"])
-            .default(0)
-            .interact()?
-        {
+        None if advanced => match prompt::menu(|| {
+            Select::with_theme(theme)
+                .with_prompt("Authentication")
+                .items(["Bearer token", "OAuth only", "OAuth + bearer break-glass"])
+                .default(0)
+                .interact()
+        })? {
             1 => SetupAuthArg::OAuth,
             2 => SetupAuthArg::Both,
             _ => SetupAuthArg::Bearer,
@@ -569,12 +575,13 @@ fn collect_server_plan(
             Some(SetupOauthArg::None) => {
                 bail!("--auth oauth|both requires --oauth google|authelia")
             }
-            None if interactive => match Select::with_theme(theme)
-                .with_prompt("OAuth provider")
-                .items(["Google", "Authelia"])
-                .default(0)
-                .interact()?
-            {
+            None if interactive => match prompt::menu(|| {
+                Select::with_theme(theme)
+                    .with_prompt("OAuth provider")
+                    .items(["Google", "Authelia"])
+                    .default(0)
+                    .interact()
+            })? {
                 1 => SetupOauthArg::Authelia,
                 _ => SetupOauthArg::Google,
             },
@@ -724,12 +731,13 @@ fn collect_client_plan(
 
     let client_auth = match client_auth_for(&server, args.oauth)? {
         Some(auth) => auth,
-        None if interactive => match Select::with_theme(theme)
-            .with_prompt("Client authentication")
-            .items(["Browser sign-in (OAuth)", "Bearer token"])
-            .default(0)
-            .interact()?
-        {
+        None if interactive => match prompt::menu(|| {
+            Select::with_theme(theme)
+                .with_prompt("Client authentication")
+                .items(["Browser sign-in (OAuth)", "Bearer token"])
+                .default(0)
+                .interact()
+        })? {
             1 => ClientAuth::Bearer,
             _ => ClientAuth::OAuth,
         },
