@@ -465,7 +465,7 @@ test('user snippets can be removed after confirmation; built-ins offer no Remove
     'built-in snippets must not offer a Remove button',
   )
 
-  const betaRow = Array.from(view.container.querySelectorAll('[role="button"]')).find((row) =>
+  const betaRow = Array.from(view.container.querySelectorAll('.orbit-tr button[aria-pressed]')).find((row) =>
     row.textContent?.includes('beta-sweep'),
   )
   assert.ok(betaRow, 'expected a beta-sweep row to select it')
@@ -834,7 +834,7 @@ test('guided edit waits for the newly selected workflow body', async () => {
   }) as typeof fetch)
   try {
     await waitFor(() => assert.ok(buttonNamed('Edit workflow')))
-    const row = Array.from(view.container.querySelectorAll('[role="button"]')).find(row => row.textContent?.includes('beta'))!
+    const row = Array.from(view.container.querySelectorAll('.orbit-tr button[aria-pressed]')).find(row => row.textContent?.includes('beta'))!
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })))
     const edit = Array.from(document.body.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Edit workflow')
     assert.ok(!edit || edit.disabled, 'old workflow must not remain editable under beta selection')
@@ -1092,6 +1092,7 @@ const receiptOf = (snippet_name: string, at: number, failed = false) => ({
 })
 
 const snippetRow = (name: string) => [...document.body.querySelectorAll<HTMLElement>('.orbit-tr')].find((row) => row.textContent?.includes(name))!
+const snippetToggle = (name: string) => snippetRow(name).querySelector<HTMLButtonElement>('button[aria-pressed]')!
 const filterChip = (label: string) => [...document.body.querySelectorAll<HTMLElement>('[aria-label="Filter"] button')].find((button) => button.textContent?.startsWith(label))!
 
 test('the run columns come from recent receipts read in pages the server allows', async () => {
@@ -1619,10 +1620,10 @@ test('executing from a row that is not selected reports under that row', async (
     await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('[aria-label="count"]')!, 'many'))
     await select('alpha')
     await act(async () => buttonNamed('Execute beta').click())
-    assert.equal(snippetRow('beta').getAttribute('aria-pressed'), 'true')
+    assert.equal(snippetToggle('beta').getAttribute('aria-pressed'), 'true')
     assert.match(pageText(), /Execute failed[^]*must be an integer/)
     await act(async () => buttonNamed('Execute beta').click())
-    assert.equal(snippetRow('beta').getAttribute('aria-pressed'), 'true')
+    assert.equal(snippetToggle('beta').getAttribute('aria-pressed'), 'true')
   } finally { await view.unmount() }
 })
 
@@ -1670,7 +1671,7 @@ test('a snippet saved again under a removed name starts without the old result',
     // Removing the other snippet reloads the list, which then holds `alpha` again.
     restore('alpha')
     await remove()
-    await waitFor(() => assert.equal(snippetRow('beta') === undefined && snippetRow('alpha').getAttribute('aria-pressed') === 'true', true))
+    await waitFor(() => assert.equal(snippetRow('beta') === undefined && snippetToggle('alpha').getAttribute('aria-pressed') === 'true', true))
     assert.doesNotMatch(pageText(), /Validate completed/)
   } finally { await view.unmount() }
 })
@@ -1680,12 +1681,12 @@ test('a run confirmed from a row that is not selected opens that row, and a canc
   try {
     await press('Execute beta')
     await press('Cancel')
-    assert.equal(snippetRow('alpha').getAttribute('aria-pressed'), 'true')
+    assert.equal(snippetToggle('alpha').getAttribute('aria-pressed'), 'true')
     await press('Execute beta')
     await waitFor(() => assert.equal(buttonNamed('Run now').disabled, false))
     await press('Run now')
     await waitFor(() => assert.match(pageText(), /Execute completed[^]*"ran": "beta"/))
-    assert.deepEqual([executed, snippetRow('beta').getAttribute('aria-pressed')], [['beta'], 'true'])
+    assert.deepEqual([executed, snippetToggle('beta').getAttribute('aria-pressed')], [['beta'], 'true'])
   } finally { await view.unmount() }
 })
 
@@ -1732,5 +1733,51 @@ test('an action the server refuses reports its error under its own snippet', asy
     await select('alpha')
     assert.match(pageText(), /Validate failed[^]*gateway is busy/)
     assert.equal(buttonNamed('Validate').disabled, false)
+  } finally { await view.unmount() }
+})
+
+test('a snippet row is opened by a button of its own that holds no other control', async () => {
+  const { view } = await resultPage()
+  const click = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  const pressed = () => ['alpha', 'beta'].map((name) => snippetToggle(name).getAttribute('aria-pressed'))
+  try {
+    const list = view.container.querySelector('[aria-label="Snippet list"]')!
+    const nested = Array.from(list.querySelectorAll('button, [role="button"]')).filter((control) => control.querySelector('button, a, input, [role="button"], [tabindex]'))
+    assert.deepEqual(nested.map((control) => control.textContent), [])
+    assert.equal(snippetToggle('beta').tagName, 'BUTTON')
+
+    // The button and any other place in the row each toggle it once.
+    await click(snippetToggle('beta'))
+    assert.deepEqual(pressed(), ['false', 'true'])
+    await click(snippetToggle('beta'))
+    assert.deepEqual(pressed(), ['false', 'false'])
+    const lastRun = snippetRow('beta').children[3]
+    await click(lastRun)
+    assert.deepEqual(pressed(), ['false', 'true'])
+    await click(lastRun)
+    assert.deepEqual(pressed(), ['false', 'false'])
+
+    // Execute asks for its own confirmation and leaves the row as it was.
+    await click(buttonNamed('Execute beta'))
+    assert.deepEqual(pressed(), ['false', 'false'])
+    await waitFor(() => assert.match(document.body.querySelector('[role="dialog"]')?.textContent ?? '', /beta/))
+  } finally { await view.unmount() }
+})
+
+test('going back in the snippet builder leaves the error of the later step behind', async () => {
+  const { view } = await resultPage()
+  const alerts = () => Array.from(document.body.querySelectorAll('[role="dialog"] [role="alert"]')).map((alert) => alert.textContent)
+  try {
+    await press('New snippet')
+    await press('Use this pattern')
+    await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
+    await press('Build draft')
+    assert.match(alerts().join(), /Workflow name must contain/)
+    await press('Back')
+    assert.deepEqual(alerts(), [])
+    await press('Use this pattern')
+    assert.doesNotMatch(alerts().join(), /Workflow name must contain/)
+    await press('Build draft')
+    assert.match(alerts().join(), /Workflow name must contain/, 'the draft is checked again')
   } finally { await view.unmount() }
 })
