@@ -9,7 +9,7 @@ import { activityGaps, ENDS, endsOf, eventText, lengthText, reasonText, sessionN
 import { filtersToQuery, type ActivityChoice, type OpenSession, type SessionFilter } from './agent-activity-choice'
 import { FailedRead, MissingLabbys, NotSaved } from './agent-activity-notes'
 import { bucketLabel, dayBefore, shortCount } from './agent-usage-numbers'
-import { Choices, Tile } from './agent-usage-parts'
+import { Choices, ReportNumbers, Tile } from './agent-usage-parts'
 import { useAnswer } from './use-answer'
 
 const AgentActivityChart = dynamic(() => import('./agent-activity-chart').then((module) => module.AgentActivityChart), {
@@ -154,22 +154,8 @@ export function AgentActivityOverview({ choice, onSessions, onOpen }: {
             {totals.turns === 0 ? (
               <p className="orbit-muted m-0 py-10 text-center text-sm">{narrowed ? 'No turn in this period matches.' : 'No session had a turn in this period.'}</p>
             ) : asTable ? (
-              <div className="max-h-[300px] overflow-auto">
-                <table className="w-full text-right text-xs tabular-nums">
-                  <thead className="text-aurora-text-muted"><tr>
-                    <th scope="col" className="py-1.5 text-left font-medium">{report.bucket === 'day' ? 'Day' : 'Hour'}</th>
-                    {ENDS.map((end) => <th key={end.id} scope="col" className="font-medium">{end.label}</th>)}
-                    <th scope="col" className="font-medium">Tool calls</th>
-                  </tr></thead>
-                  <tbody>{report.series.map((bucket, index) => (bucket.turns ? (
-                    <tr key={bucket.start} className="border-t border-aurora-border-default">
-                      <th scope="row" className="py-1.5 text-left font-medium"><button type="button" className="cursor-pointer underline underline-offset-2" onClick={() => pickBucket(index)}>{bucketLabel(bucket, report.bucket, true)}</button></th>
-                      {ENDS.map((end) => <td key={end.id}>{endsOf(bucket, end.id).toLocaleString()}</td>)}
-                      <td>{bucket.tools.toLocaleString()}</td>
-                    </tr>
-                  ) : null))}</tbody>
-                </table>
-              </div>
+              <ReportNumbers series={report.series} size={report.bucket} kinds={ENDS} onPick={pickBucket}
+                value={(bucket, kind) => endsOf(bucket, kind).toLocaleString()} lastLabel="Tool calls" lastValue={(bucket) => bucket.tools.toLocaleString()} />
             ) : <AgentActivityChart series={report.series} size={report.bucket} onPick={pickBucket} />}
           </div>
         </OrbitCard>
