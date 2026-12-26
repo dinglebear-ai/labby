@@ -902,7 +902,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                         <TooltipContent side="bottom" className="max-w-xs">
                           {gateway.warnings[0].message}
                           {gateway.warnings.length > 1 && (
-                            <span className="block mt-1 text-xs opacity-70">+{gateway.warnings.length - 1} more — see Warnings tab</span>
+                            <span className="block mt-1 text-xs">+{gateway.warnings.length - 1} more — see Warnings tab</span>
                           )}
                         </TooltipContent>
                       </Tooltip>

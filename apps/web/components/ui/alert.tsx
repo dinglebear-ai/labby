@@ -20,9 +20,9 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: 'bg-card text-card-foreground border-aurora-border-default',
-        warn: 'bg-aurora-warn/10 text-aurora-warn border-aurora-warn/30 *:data-[slot=alert-description]:text-aurora-warn/85',
-        error: 'bg-aurora-error/10 text-aurora-error border-aurora-error/30 *:data-[slot=alert-description]:text-aurora-error/85',
-        success: 'bg-aurora-success/10 text-aurora-success border-aurora-success/30 *:data-[slot=alert-description]:text-aurora-success/85',
+        warn: 'bg-aurora-warn/10 text-aurora-warn border-aurora-warn/30 *:data-[slot=alert-description]:text-aurora-warn',
+        error: 'bg-aurora-error/10 text-aurora-error border-aurora-error/30 *:data-[slot=alert-description]:text-aurora-error',
+        success: 'bg-aurora-success/10 text-aurora-success border-aurora-success/30 *:data-[slot=alert-description]:text-aurora-success',
       },
     },
     defaultVariants: {

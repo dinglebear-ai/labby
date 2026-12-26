@@ -416,12 +416,12 @@ const CAPABILITY_TONE_STYLE: Record<DetailCapabilityState, React.CSSProperties> 
     border:
       '1px solid color-mix(in srgb, var(--aurora-border-default) 45%, var(--aurora-page-bg))',
     background: 'var(--gw0-0_30)',
-    color: 'color-mix(in srgb, var(--aurora-text-muted) 45%, transparent)',
+    color: 'var(--aurora-text-muted)',
   },
   unknown: {
     border: '1px dashed color-mix(in srgb, var(--aurora-border-strong) 70%, transparent)',
     background: 'transparent',
-    color: 'color-mix(in srgb, var(--aurora-text-muted) 70%, transparent)',
+    color: 'var(--aurora-text-muted)',
   },
 }
 
@@ -729,7 +729,7 @@ export function DetailExposureCell({
                   style={{
                     ...STRIP_VALUE_STYLE,
                     color: empty
-                      ? 'color-mix(in srgb, var(--aurora-text-muted) 55%, transparent)'
+                      ? 'var(--aurora-text-muted)'
                       : 'var(--aurora-text-primary)',
                   }}
                 >

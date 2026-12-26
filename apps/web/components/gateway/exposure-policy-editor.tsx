@@ -404,12 +404,12 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
                   </h4>
                   <div className="flex flex-wrap gap-2">
                     {preview.filtered_tools.slice(0, 10).map((tool) => (
-                      <Badge key={tool} variant="outline" className="font-mono text-xs opacity-60">
+                      <Badge key={tool} variant="outline" className="font-mono text-xs text-aurora-text-muted">
                         {tool}
                       </Badge>
                     ))}
                     {preview.filtered_tools.length > 10 && (
-                      <Badge variant="outline" className="text-xs opacity-60">
+                      <Badge variant="outline" className="text-xs text-aurora-text-muted">
                         +{preview.filtered_tools.length - 10} more
                       </Badge>
                     )}
