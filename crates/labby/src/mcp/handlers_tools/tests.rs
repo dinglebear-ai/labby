@@ -7802,6 +7802,7 @@ async fn code_mode_stash_exception_does_not_admit_in_process_peers() {
 }
 
 mod codemode_notices;
+mod member_access;
 mod snippet_authority;
 
 #[tokio::test]

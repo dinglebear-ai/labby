@@ -2840,6 +2840,10 @@ fn normalize_string_list(
 }
 
 #[cfg(test)]
+#[path = "gateway_config/sharing_tests.rs"]
+mod sharing_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn public_host_port_normalizes_host_and_keeps_non_default_ports() {

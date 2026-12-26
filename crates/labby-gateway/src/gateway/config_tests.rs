@@ -769,6 +769,51 @@ fn update_upstream_applies_proxy_skills_patch() {
 }
 
 #[test]
+fn update_upstream_shares_and_stops_sharing_an_upstream() {
+    let mut cfg = sample_config();
+    let shared_after = |cfg: &mut GatewayConfig, patch: &str| {
+        update_upstream(cfg, "a", serde_json::from_str(patch).unwrap())?;
+        let upstream = cfg.upstream.iter().find(|u| u.name == "a").unwrap();
+        Ok::<_, labby_runtime::error::ToolError>(upstream.share_with_members)
+    };
+    assert!(shared_after(&mut cfg, r#"{"share_with_members": true}"#).unwrap());
+    assert!(
+        shared_after(&mut cfg, r#"{"proxy_resources": false}"#).unwrap(),
+        "a patch that does not name it leaves it alone"
+    );
+    assert!(!shared_after(&mut cfg, r#"{"share_with_members": false}"#).unwrap());
+}
+
+#[test]
+fn sharing_an_upstream_with_a_sign_in_per_person_is_refused() {
+    let mut cfg = sample_config();
+    let personal: labby_runtime::gateway_config::UpstreamConfig =
+        serde_json::from_value(serde_json::json!({
+            "name": "personal",
+            "url": "https://service.example.test/mcp",
+            "oauth": {
+                "mode": "authorization_code_pkce",
+                "registration": { "strategy": "preregistered", "client_id": "client" },
+            },
+        }))
+        .unwrap();
+    cfg.upstream.push(personal);
+    let error = update_upstream(
+        &mut cfg,
+        "personal",
+        GatewayUpdatePatch {
+            share_with_members: Some(true),
+            ..GatewayUpdatePatch::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, labby_runtime::error::ToolError::InvalidParam { param, .. } if param == "share_with_members"),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn update_upstream_leaves_proxy_skills_untouched_when_absent() {
     let mut cfg = sample_config();
 
