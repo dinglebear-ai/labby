@@ -45,6 +45,7 @@ impl Main {
             name: "main".into(),
             public_url: public_url.map(str::to_owned),
             open_host: Arc::new(|_| Box::pin(async { unreachable!("nothing opens this one") })),
+            open_usage: Arc::new(|| Box::pin(async { unreachable!("nothing sends token use") })),
         })
         .unwrap();
         let sent: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -101,6 +102,7 @@ impl Main {
             relay: Some(relay),
             links: peers::Links::new(None, "ana", None),
             devices: Ok(fixture.devices.clone()),
+            caller: Default::default(),
         };
         Self {
             fixture,
@@ -293,7 +295,7 @@ async fn a_device_somebody_else_adds_under_another_name_stops_borrowing() {
         made_by: None,
         relay: main.context.relay.clone(),
         links: peers::Links::new(None, "bob", None),
-
+        caller: agent_host::usage::UsageCaller::default(),
         devices: Ok(main.fixture.devices.clone()),
     };
     let params = json!({"name": "box", "ssh": "dev.lan"});

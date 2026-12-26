@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn human_console_includes_extracted_gateway_observability() {
         assert!(human_console_target_enabled("labby_gateway"));
-        assert!(human_console_target_enabled("labby_agent_host::host"));
+        assert!(human_console_target_enabled("labby_agent_host::usage"));
         assert!(human_console_target_enabled(
             "labby_gateway::upstream::pool::logging"
         ));

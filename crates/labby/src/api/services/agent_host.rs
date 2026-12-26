@@ -11,9 +11,12 @@
 //! [`crate::dispatch::agent_host`] (add, list, remove and check Claude and
 //! Codex accounts, pick defaults, group them in pools, share them with the
 //! caller's other machines) and the caller's own sign-in to a
-//! linked Labby, bound to the caller as owner.
+//! linked Labby, bound to the caller as owner. Its `agent_host.usage.report` and
+//! `agent_host.activity.*` show a caller their own token use and sessions without
+//! `lab:admin`, and everyone's with it.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -49,7 +52,9 @@ use crate::api::router::platform_admin_elevation::elevate_request;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::state::AppState;
 use crate::dispatch::agent_events::{EventAuthorityDecision, EventAuthorizer, recheck_authority};
+use crate::dispatch::agent_host::activity;
 use crate::dispatch::agent_host::peers::Links;
+use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::codemode_notices::NoticeError;
 use crate::dispatch::error::ToolError;
@@ -90,7 +95,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, also from linked Labbys; installs or removes Labby on the caller's devices over SSH",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -114,7 +119,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
         .side_effects(
-            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device",
+            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device, or reads how its sessions went",
         ),
     ]
 }
@@ -201,6 +206,28 @@ async fn lasting_right(
     }))
 }
 
+/// The email of everyone who has signed in, for a report on everyone.
+async fn people(state: &AppState) -> BTreeMap<String, String> {
+    let Some(auth) = &state.oauth_state else {
+        return BTreeMap::new();
+    };
+    match auth.store.known_inbound_identities().await {
+        Ok(known) => (known.into_iter())
+            .filter(|person| !person.email.is_empty())
+            .map(|person| (person.subject, person.email))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(
+                surface = "api",
+                service = accounts::SERVICE,
+                %error,
+                "the names of people could not be read, so the usage report shows ids"
+            );
+            BTreeMap::new()
+        }
+    }
+}
+
 async fn handle_action(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -210,8 +237,25 @@ async fn handle_action(
     grant: Option<Extension<VerifiedOAuthGrant>>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let auth = require_admin(auth)?;
+    let auth = match auth {
+        // Anyone who is signed in may see what they used themselves.
+        Some(Extension(auth))
+            if request.action == usage::REPORT || activity::is_open(&request.action) =>
+        {
+            auth
+        }
+        auth => require_admin(auth)?,
+    };
     grant_holds(&state, &auth, grant).await?;
+    let caller = UsageCaller {
+        is_admin: is_admin(&auth),
+        people: if is_admin(&auth) && usage::is_for_everyone(&request.params) {
+            people(&state).await
+        } else {
+            BTreeMap::new()
+        },
+        agents: Arc::new(state.config.agent_host.clone()),
+    };
     let meta = dispatch_meta_from_headers(
         &headers,
         Some(&auth),
@@ -254,6 +298,7 @@ async fn handle_action(
                 made_by,
                 relay: accounts::relay::installation_relay(),
                 links,
+                caller,
                 devices: accounts::devices::installation_devices().await,
             };
             accounts::dispatch(&context, &action, params).await
@@ -1061,9 +1106,10 @@ mod tests {
         assert_eq!(refused.error.kind(), "service_unavailable");
     }
 
-    /// No account action opens without the existing administrator check.
+    /// Without `lab:admin` a person gets as far as the lookup for the report on
+    /// token use, and no further than the door for anything else.
     #[tokio::test]
-    async fn account_actions_require_admin() {
+    async fn only_reports_on_ones_own_chats_open_without_admin() {
         let ask = |action: &'static str| async move {
             let (state, mut auth) = unreadable();
             auth.scopes = vec!["lab".into()];
@@ -1085,12 +1131,10 @@ mod tests {
             .unwrap_err();
             refused.error.kind().to_owned()
         };
-        for action in [
-            "agent_host.accounts.list",
-            "agent_host.usage.report",
-            "agent_host.activity.sessions",
-            "",
-        ] {
+        for action in [usage::REPORT, activity::REPORT, activity::SESSIONS] {
+            assert_eq!(ask(action).await, "service_unavailable");
+        }
+        for action in ["agent_host.accounts.list", "agent_host.usage.reports", ""] {
             assert_eq!(ask(action).await, "forbidden", "{action}");
         }
     }

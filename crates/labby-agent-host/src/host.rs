@@ -41,6 +41,7 @@ use ahp_types::state::Turn;
 pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
 pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
+pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
 pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, text_uri, tool_call_id_of};
@@ -180,15 +181,24 @@ struct NotStarted {
     logged: String,
     /// Another process has the agent's session open.
     held_elsewhere: bool,
+    /// For the record of activity.
+    reason: crate::usage::Reason,
+    /// The account it was to start under, once that was known.
+    account: Option<AccountId>,
+    /// It failed so often that it is left alone this long.
+    set_aside: Option<std::time::Duration>,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
     fn from(message: T) -> Self {
         let message = message.into();
         Self {
+            reason: crate::usage::Reason::of("providerUnavailable", &message),
             logged: message.clone(),
             message,
             held_elsewhere: false,
+            account: None,
+            set_aside: None,
         }
     }
 }
@@ -197,10 +207,18 @@ impl From<crate::AgentHostError> for NotStarted {
     fn from(error: crate::AgentHostError) -> Self {
         let held_elsewhere = matches!(error, crate::AgentHostError::HeldElsewhere);
         let message = error.with_advice();
+        let kind = if held_elsewhere {
+            HELD_ELSEWHERE
+        } else {
+            "providerUnavailable"
+        };
         Self {
+            reason: crate::usage::Reason::of(kind, &message),
             held_elsewhere,
             message,
             logged: error.to_string(),
+            account: None,
+            set_aside: None,
         }
     }
 }

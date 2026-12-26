@@ -21,7 +21,7 @@ pub mod map;
 pub mod mcp_token;
 pub mod provider;
 pub mod store;
-pub(crate) mod usage;
+pub mod usage;
 
 mod client_tools;
 mod error;

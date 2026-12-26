@@ -5,13 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use labby_agent_host::accounts::{Accounts, CLAUDE_TOKEN_ENV, SecretSealer};
+use labby_agent_host::usage::{Dimension, Query, Usage};
 use labby_agent_host::{
     AccountId, AccountResolver as _, AgentHostError, OwnerId, ProviderKind, SecretValue,
 };
 use serde_json::json;
 
 use super::*;
-use crate::dispatch::agent_host::relay::{OpenHost, Setup, pipe};
+use crate::dispatch::agent_host::relay::{OpenHost, OpenUsage, Setup, pipe};
 use crate::dispatch::agent_host::{self, AgentHostDispatchContext};
 
 const TOKEN: &str = "sk-ant-oat-made-up";
@@ -40,6 +41,9 @@ struct Labby {
     accounts: Arc<Accounts>,
     owner: OwnerId,
     admin: Arc<AtomicBool>,
+    /// Its record of token use opens.
+    records: Arc<AtomicBool>,
+    open_usage: OpenUsage,
 }
 
 impl Labby {
@@ -68,12 +72,33 @@ impl Labby {
                 Ok(client)
             })
         });
+        let records = Arc::new(AtomicBool::new(true));
+        let opened = Arc::new(tokio::sync::OnceCell::<Usage>::new());
+        let usage_folder = folder.path().join(format!("usage-{name}"));
+        std::fs::create_dir_all(&usage_folder).unwrap();
+        let (works, theirs) = (Arc::clone(&records), Arc::clone(&accounts));
+        let open_usage: OpenUsage = Arc::new(move || {
+            let (works, opened) = (Arc::clone(&works), Arc::clone(&opened));
+            let (folder, theirs) = (usage_folder.clone(), Arc::clone(&theirs));
+            Box::pin(async move {
+                if !works.load(Ordering::Relaxed) {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "service_unavailable".into(),
+                        message: "the disk is full".into(),
+                    });
+                }
+                let machine = format!("installation-{name}");
+                let start = || async { Usage::start(&folder, &machine, Some(theirs)).await };
+                Ok(opened.get_or_init(start).await.clone())
+            })
+        });
         let relay = Relay::new(Setup {
             accounts: Arc::clone(&accounts),
             installation: format!("installation-{name}"),
             name: name.into(),
             public_url: None,
             open_host,
+            open_usage: Arc::clone(&open_usage),
         });
         let owner = OwnerId::new(format!("jake-{name}"));
         Self {
@@ -81,6 +106,8 @@ impl Labby {
             accounts,
             owner,
             admin: Arc::new(true.into()),
+            records,
+            open_usage,
         }
     }
 
@@ -115,7 +142,7 @@ impl Labby {
             }),
             relay: Some(Arc::clone(&self.relay)),
             links: agent_host::peers::Links::new(None, "", None),
-
+            caller: agent_host::usage::UsageCaller::default(),
             devices: Err(ToolError::internal_message("no devices here")),
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
@@ -174,6 +201,67 @@ impl Labby {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("never had {count} accounts");
+    }
+
+    async fn usage(&self) -> Usage {
+        (self.open_usage)().await.unwrap()
+    }
+
+    /// Wait until all token use is sent. Its time can be of an earlier round,
+    /// and then the problem since then is still there.
+    async fn usage_sent(&self) {
+        self.until("copied", |status| {
+            let usage = &status["joined"]["usage"];
+            !usage["copied_at"].is_null() && usage["problem"].is_null()
+        })
+        .await;
+    }
+
+    /// Record a turn of 10 tokens that ran on this Labby, as its host does.
+    async fn used(&self, folder: &tempfile::TempDir, id: &str, account: (&str, Option<&str>)) {
+        let usage = self.usage().await;
+        let machine = usage.machine().to_owned();
+        let name = machine.strip_prefix("installation-").unwrap();
+        let folder = folder.path().join(format!("usage-{name}"));
+        let now = jiff::Timestamp::now().as_millisecond();
+        let row = serde_json::from_value(json!({
+            "machine": machine, "id": id, "rev": 1, "owner": self.owner, "session": "chat",
+            "chat": "chat", "turn": id, "subagent": false, "provider": "claude",
+            "account": account.0, "account_home": account.1, "pool": null, "started_ms": now,
+            "updated_ms": now, "state": "ended", "problem": null, "cost_micros": null,
+            "models": [{"model": "big", "input": 10, "cache_read": null, "cache_write": null, "output": null}],
+        }));
+        let writer = Usage::start(&folder, "writer", None).await;
+        let nobody = std::collections::HashSet::new();
+        let saved = writer.save_copies(&machine, &self.owner, &nobody, vec![row.unwrap()]);
+        assert_eq!(saved.await.unwrap(), 1);
+    }
+
+    /// Wait until this Labby counts `turns` of its owner, and split them.
+    async fn counts(&self, turns: u64, by: Dimension) -> Vec<(Option<String>, Option<u64>)> {
+        let mut report = None;
+        for _ in 0..400 {
+            let now = jiff::Timestamp::now();
+            let query = Query {
+                owner: Some(self.owner.clone()),
+                since: now - jiff::SignedDuration::from_hours(1),
+                until: now + jiff::SignedDuration::from_hours(1),
+                by,
+                only: Vec::new(),
+                time_zone: jiff::tz::TimeZone::UTC,
+                limit: 50,
+            };
+            let found = self.usage().await.report(query).await.unwrap();
+            if found.totals.turns == turns {
+                let groups = found.groups.into_iter();
+                return groups
+                    .map(|group| (group.key, group.used.total_tokens))
+                    .collect();
+            }
+            report = Some(found.totals.turns);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("never had {turns} turns: {report:?}");
     }
 
     async fn connected(&self) -> Value {
@@ -592,6 +680,90 @@ async fn a_machine_loses_its_access_with_its_owner() {
     assert_eq!(status["machines"], json!([]), "{status}");
 }
 
+#[tokio::test]
+async fn use_of_a_borrowed_account_also_counts_on_its_own_labby_once() {
+    let (folder, main, server, laptop, work) = two().await;
+    let home = Some("installation-main");
+    main.used(&folder, "own", (work.as_str(), None)).await;
+    laptop.used(&folder, "a", (work.as_str(), home)).await;
+    laptop.used(&folder, "b", ("its-own", None)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    let of = |name: &str| Some(format!("installation-{name}"));
+    let machines = main.counts(3, Dimension::Machine).await;
+    assert_eq!(machines, [(of("laptop"), Some(20)), (of("main"), Some(10))]);
+    // Both chats ran under the one account.
+    let accounts = main.counts(3, Dimension::Account).await;
+    assert_eq!(accounts[0], (Some(work.to_string()), Some(20)));
+    laptop.counts(2, Dimension::Machine).await;
+
+    // While the main Labby cannot save, chats still borrow and nothing is lost.
+    main.records.store(false, Ordering::Relaxed);
+    laptop.used(&folder, "c", (work.as_str(), home)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    let status = laptop
+        .until("said why", |status| {
+            !status["joined"]["usage"]["problem"].is_null()
+        })
+        .await;
+    let why = &status["joined"]["usage"]["problem"];
+    assert!(why.as_str().unwrap().contains("the disk is full"), "{why}");
+    assert_eq!(status["joined"]["calls"]["state"], "closed", "{status}");
+    assert_eq!(laptop.token(Some(&work)).await.unwrap(), TOKEN);
+    main.records.store(true, Ordering::Relaxed);
+    laptop.ask("relay.retry", json!({})).await;
+    main.counts(4, Dimension::Machine).await;
+
+    // Nor is anything lost, or sent twice, when either of them starts again.
+    drop(laptop);
+    let laptop = Labby::start(&folder, "laptop");
+    laptop.used(&folder, "d", (work.as_str(), home)).await;
+    laptop.relay.connect_joined().await.unwrap();
+    main.counts(5, Dimension::Machine).await;
+    laptop.usage_sent().await;
+    drop(server);
+}
+
+#[tokio::test]
+async fn use_counts_when_the_account_is_gone_or_the_machine_only_borrows() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    let server = main.serve(None).await;
+    let work = main.share("work").await;
+    let laptop = Labby::start(&folder, "laptop");
+    let invite = main.ask("relay.invite", json!({"machine": "laptop"})).await;
+    let params = json!({"url": server.url(), "code": invite["code"], "accounts_only": true});
+    laptop.ask("relay.join", params).await;
+    let home = Some("installation-main");
+    laptop.used(&folder, "a", (work.as_str(), home)).await;
+    laptop.used(&folder, "b", ("its-own", None)).await;
+    laptop.used(&folder, "c", ("removed", home)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    let mut accounts = main.counts(2, Dimension::Account).await;
+    accounts.sort();
+    // Its own account's use stays on the machine.
+    let expected = [(None, Some(10)), (Some(work.to_string()), Some(10))];
+    assert_eq!(accounts, expected);
+}
+
+#[tokio::test]
+async fn a_turn_the_main_labby_refuses_does_not_hold_up_the_others() {
+    let (folder, main, _server, laptop, work) = two().await;
+    let home = Some("installation-main");
+    laptop.used(&folder, "a", (work.as_str(), home)).await;
+    laptop.used(&folder, "bad", (work.as_str(), home)).await;
+    // The clock was set back while it ran.
+    let file = folder.path().join("usage-laptop/usage.sqlite3");
+    let changed = rusqlite::Connection::open(file).unwrap().execute(
+        "UPDATE usage_turns SET updated_ms = started_ms - 1 WHERE id = 'bad'",
+        [],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    laptop.used(&folder, "c", (work.as_str(), home)).await;
+    laptop.ask("relay.retry", json!({})).await;
+    main.counts(2, Dimension::Machine).await;
+    laptop.usage_sent().await;
+}
+
 /// Signing out is not losing administrator rights.
 #[tokio::test]
 async fn an_owner_who_signed_out_keeps_their_machines() {
@@ -727,6 +899,7 @@ async fn a_machine_removed_while_it_opens_a_host_is_cut_off() {
         name: "main".into(),
         public_url: None,
         open_host: slow,
+        open_usage: Arc::clone(&main.open_usage),
     })
     .unwrap();
     let server = main.serve(None).await;
@@ -775,6 +948,30 @@ async fn a_machine_removed_while_it_opens_a_host_is_cut_off() {
         }
     }
     assert!(!heard.contains(&"rm -rf".to_owned()), "{heard:?}");
+}
+
+/// A turn ran while the machine's clock was two days ahead. The clock is right
+/// again; the turn's time stays as it was written.
+#[tokio::test]
+async fn a_turn_from_a_wrong_clock_does_not_hold_up_the_others() {
+    let (folder, main, _server, laptop, work) = two().await;
+    let home = Some("installation-main");
+    // Nothing is copied until all three are there.
+    main.records.store(false, Ordering::Relaxed);
+    laptop.used(&folder, "ahead", (work.as_str(), home)).await;
+    let file = folder.path().join("usage-laptop/usage.sqlite3");
+    let days = 2 * 24 * 60 * 60 * 1000_i64;
+    let changed = rusqlite::Connection::open(file).unwrap().execute(
+        "UPDATE usage_turns SET started_ms = started_ms + ?1, updated_ms = updated_ms + ?1",
+        [days],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    laptop.used(&folder, "b", (work.as_str(), home)).await;
+    laptop.used(&folder, "c", (work.as_str(), home)).await;
+    main.records.store(true, Ordering::Relaxed);
+    laptop.ask("relay.retry", json!({})).await;
+    main.counts(3, Dimension::Machine).await;
+    laptop.usage_sent().await;
 }
 
 /// A chat that began under the old login is refused after the new one was
@@ -829,4 +1026,33 @@ async fn a_limit_of_an_old_chat_is_not_counted_against_the_login_borrowed_since(
         .after_limit(&laptop.owner, &one, began)
         .await;
     assert_eq!(limit.unwrap().unwrap().next.unwrap().0, one);
+}
+
+/// Joined for accounts only first, and then in full: the own use from before
+/// belongs to what the owner's chats used there.
+#[tokio::test]
+async fn a_full_join_after_an_accounts_only_one_sends_the_rest() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    let server = main.serve(None).await;
+    let work = main.share("work").await;
+    let laptop = Labby::start(&folder, "laptop");
+    let borrowed = (work.as_str(), Some("installation-main"));
+    laptop.used(&folder, "own", ("its-own", None)).await;
+    laptop.used(&folder, "a", borrowed).await;
+    // Joined for accounts only again, it sends what it borrowed meanwhile.
+    for (accounts_only, turn, turns) in
+        [(true, None, 1), (false, Some("b"), 3), (true, Some("c"), 4)]
+    {
+        if let Some(turn) = turn {
+            laptop.ask("relay.leave", json!({})).await;
+            laptop.used(&folder, turn, borrowed).await;
+        }
+        let invite = main.ask("relay.invite", json!({"machine": "laptop"})).await;
+        let params =
+            json!({"url": server.url(), "code": invite["code"], "accounts_only": accounts_only});
+        laptop.ask("relay.join", params).await;
+        laptop.usage_sent().await;
+        main.counts(turns, Dimension::Machine).await;
+    }
 }

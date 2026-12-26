@@ -30,6 +30,7 @@ use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
 use crate::mcp_token::McpTokens;
+use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
@@ -91,6 +92,19 @@ impl Dispatcher {
         self.lock().session_state(uri)
     }
 
+    /// What the sessions of `owner`, or of everyone, do now.
+    #[must_use]
+    pub fn live(&self, owner: Option<&OwnerId>) -> super::Live {
+        self.lock().live(owner)
+    }
+
+    /// The sessions of `owner`, or of everyone, that run a further chat of
+    /// another one, which is the one people see.
+    #[must_use]
+    pub fn further_chats(&self, owner: Option<&OwnerId>) -> HashSet<String> {
+        self.lock().further_chats(owner)
+    }
+
     /// A copy of the state clients see of the session that has this one's chat.
     pub(crate) fn shown_session(&self, session: &SessionId) -> Option<SessionState> {
         let core = self.lock();
@@ -100,6 +114,17 @@ impl Dispatcher {
     /// Whether the host still has a session.
     pub(crate) fn has_session(&self, uri: &str) -> bool {
         self.lock().sessions.contains_key(uri)
+    }
+
+    /// Let `record` note what an agent said it used in a turn of `chat`, if
+    /// use is recorded. Not to be called under the mapper's lock.
+    pub(crate) fn record_usage(
+        &self,
+        chat: &str,
+        turn: Option<&str>,
+        record: impl FnOnce(&Usage, &Place<'_>),
+    ) {
+        self.lock().record_usage(chat, turn, record);
     }
 
     /// Whether a client had the host approve the calls to `server`. Only
@@ -236,6 +261,23 @@ impl Dispatcher {
     /// Whether the agent of `chat` counts cached input as input too.
     pub(crate) fn counts_cached_as_input(&self, chat: &str) -> bool {
         self.lock().counts_cached_as_input(chat)
+    }
+
+    /// Give a session's replayed turns what they used. `said` has the agent's
+    /// ids of the messages it sent in each.
+    pub(crate) fn restore_use(
+        &self,
+        uri: &str,
+        turns: &mut [ahp_types::state::Turn],
+        said: &HashMap<String, Vec<String>>,
+    ) {
+        self.lock().restore_use(uri, turns, said);
+    }
+
+    /// The session's turns are on screen, so what they used is not looked up
+    /// again.
+    pub(crate) fn forget_use(&self, uri: &str) {
+        self.lock().set_past_use(uri, Vec::new());
     }
 
     /// Give a session's replayed turns the words that its agent does not have.
@@ -534,6 +576,11 @@ where
         drop(self.inner.private.set(folder));
     }
 
+    /// Record what every turn from now on uses in `usage`.
+    pub fn set_usage(&self, usage: Usage) {
+        self.inner.dispatcher.lock().usage = Some(usage);
+    }
+
     /// Dispatches server actions on this host.
     #[must_use]
     pub fn dispatcher(&self) -> Dispatcher {
@@ -624,6 +671,14 @@ where
                             // waits for that starts in the next account.
                             let mut core = inner.dispatcher.lock();
                             if !core.of_subagent(&uri, params) {
+                                core.record_event(
+                                    &uri,
+                                    Some(&account),
+                                    Event {
+                                        reason: Some(Reason::Limit),
+                                        ..Event::new(EventKind::AtLimit)
+                                    },
+                                );
                                 core.enqueue(&uri, Job::AtLimit(account, began));
                             }
                         }
@@ -2062,6 +2117,7 @@ async fn run_session<S, P, A, M>(
                 chat,
             } => {
                 let copied = fork.is_some();
+                let fresh = !copied && resume.is_none();
                 let whole = fork.as_ref().is_some_and(|fork| fork.cursor_id.is_none());
                 if resume.is_some() || fork.is_some() {
                     inner.dispatcher.lock().set_partial(&uri, true);
@@ -2090,6 +2146,9 @@ async fn run_session<S, P, A, M>(
                 }
                 let failed = outcome.as_ref().err().map(|why| why.message.clone());
                 let mut core = inner.dispatcher.lock();
+                if let Some(usage) = core.usage.as_ref().filter(|_| fresh && failed.is_none()) {
+                    usage.fresh(session.as_str());
+                }
                 core.finish_create(&uri, outcome);
                 if let Some(OpenChat { opened, message }) = chat {
                     let answer = match failed {
@@ -3235,6 +3294,14 @@ async fn switch_account<S, P, A, M>(
                 limit.pool
             ),
             Err(error) => {
+                let event = Event {
+                    reason: Some(Reason::of("", &error.with_advice())),
+                    to_account: Some(&to),
+                    ..Event::new(EventKind::AccountMoveFailed)
+                };
+                let core = inner.dispatcher.lock();
+                core.record_event(uri, Some(account), event);
+                drop(core);
                 tracing::warn!(
                     surface = "agent_host",
                     session = uri,
@@ -3339,6 +3406,11 @@ where
         "moved a session to another account"
     );
     let mut core = inner.dispatcher.lock();
+    let event = Event {
+        to_account: moved.account.as_ref(),
+        ..Event::new(EventKind::AccountMoved)
+    };
+    core.record_event(uri, record.account.as_ref(), event);
     if let Some(entry) = core.sessions.get_mut(uri) {
         entry.record = Some(moved);
     }
@@ -3738,6 +3810,10 @@ where
     let (resumed, forked) = (resume.is_some(), fork.is_some());
     let outcome = attach_quietly(inner, uri, account, resume, fork, reading, has_slot).await;
     let elapsed_ms = began.elapsed().as_millis();
+    // One that only reads the history is no start a person asked for.
+    if !reading || outcome.is_err() {
+        record_start(inner, uri, &outcome, resumed, began);
+    }
     match &outcome {
         Ok((record, _)) => tracing::info!(
             surface = "agent_host",
@@ -3763,6 +3839,42 @@ where
         ),
     }
     outcome
+}
+
+/// Note how the start of a session's agent went in the record of activity.
+fn record_start<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    outcome: &Result<(SessionRecord, serde_json::Map<String, Value>), NotStarted>,
+    resumed: bool,
+    began: Instant,
+) {
+    let ms = |time: std::time::Duration| i64::try_from(time.as_millis()).ok();
+    let (account, event) = match outcome {
+        Ok((record, _)) => {
+            let kind = if resumed {
+                EventKind::StartedAgain
+            } else {
+                EventKind::Started
+            };
+            let amount = ms(began.elapsed());
+            let event = Event::new(kind);
+            (record.account.as_ref(), Event { amount, ..event })
+        }
+        Err(why) => {
+            let (kind, amount) = match why.set_aside {
+                Some(left) => (EventKind::SetAside, ms(left)),
+                None => (EventKind::StartFailed, ms(began.elapsed())),
+            };
+            let event = Event {
+                reason: Some(why.reason),
+                amount,
+                ..Event::new(kind)
+            };
+            (why.account.as_ref(), event)
+        }
+    };
+    inner.dispatcher.lock().record_event(uri, account, event);
 }
 
 /// [`attach`], without a word in the log.
@@ -3861,6 +3973,9 @@ where
         .and_then(|root| workspace_of(root, &id));
     if created_at.is_some() && resume.is_none() {
         inner.dispatcher.lock().title_again(uri);
+    }
+    if resume.is_some() {
+        read_past_use(&inner.dispatcher, uri, &owner, &id).await;
     }
     // What the last agent sent after it stopped says nothing of the new one.
     let asked = inner.mapper.session_detached(&inner.dispatcher, &id);
@@ -3966,6 +4081,37 @@ async fn removed_for(mut here: watch::Receiver<()>, long: std::time::Duration) {
     tokio::time::sleep(long).await;
 }
 
+/// Most turns of a chat whose use is shown again.
+const MAX_PAST_TURNS: usize = 2_000;
+/// Longest that a chat waits for that.
+const PAST_USE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Look up what the session's turns used, for when the agent reads them out.
+/// A chat opens without it when that fails.
+async fn read_past_use(dispatcher: &Dispatcher, uri: &str, owner: &OwnerId, id: &SessionId) {
+    let usage = {
+        let core = dispatcher.lock();
+        // One whose turns are on screen has no use for it.
+        let unread = core.sessions.get(uri).is_some_and(|entry| entry.unread);
+        core.usage.clone().filter(|_| unread)
+    };
+    let Some(usage) = usage else {
+        return;
+    };
+    let read = usage.turns_of(owner, id, MAX_PAST_TURNS);
+    let why = match tokio::time::timeout(PAST_USE_TIMEOUT, read).await {
+        Ok(Ok(rows)) => return dispatcher.lock().set_past_use(uri, rows),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "it took too long".to_owned(),
+    };
+    tracing::warn!(
+        surface = "agent_host",
+        session = id.as_str(),
+        reason = %why,
+        "what a chat's earlier turns used could not be read, so they show without it; the chat opens as always"
+    );
+}
+
 /// Make the started adapter the session's, unless one exited since the start
 /// began, which `exits` counts. Its login was picked at `picked`. Returns whether
 /// it is, and then the slot reserved for it is handed over.
@@ -4008,6 +4154,11 @@ where
                 json!({"method": "session/activeClientSet", "error": error}),
             );
         }));
+    }
+    if record.provider == ProviderKind::Claude
+        && let Some(usage) = &core.usage
+    {
+        usage.restarted(record.id.as_str());
     }
     let mut given = json!(started.mcp_servers);
     crate::mcp_token::show_plain(&mut given);
@@ -4195,10 +4346,18 @@ where
             {
                 inner.dispatcher.lock().sign_in_refused(&uri);
                 if let Some(told) = inner.accounts.login_refused(owner, &account_id, &why).await {
-                    return Err(told.into());
+                    return Err(NotStarted {
+                        reason: Reason::SignIn,
+                        account: Some(account_id),
+                        ..told.into()
+                    });
                 }
             }
-            return Err(error.into());
+            return Err(NotStarted {
+                set_aside: inner.provider.left_alone(provider, &account_id),
+                account: Some(account_id),
+                ..error.into()
+            });
         }
     };
     Ok((account_id, picked, started))
