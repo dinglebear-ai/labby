@@ -1299,6 +1299,32 @@ fn a_folded_free_text_answer_keeps_its_length_limits() {
 }
 
 #[test]
+fn a_form_with_one_question_keeps_its_message() {
+    let shown = |question: Value| {
+        let params = json!({
+            "mode": "form",
+            "message": "Delete 3 files?",
+            "requestedSchema": {"type": "object", "properties": {"branch": question}},
+        });
+        let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+        let asked = plan.request["questions"][0]["message"].clone();
+        (plan.request["message"].clone(), asked)
+    };
+    let described = json!({"type": "string", "description": "Branch name"});
+    assert_eq!(
+        shown(described),
+        (json!("Delete 3 files?"), json!("Branch name"))
+    );
+    // Said once, by the question when that has no words of its own.
+    for same in [
+        json!({"type": "string"}),
+        json!({"type": "string", "description": "Delete 3 files?"}),
+    ] {
+        assert_eq!(shown(same), (Value::Null, json!("Delete 3 files?")));
+    }
+}
+
+#[test]
 fn a_submitted_empty_selection_is_an_answer() {
     let params = json!({
         "mode": "form",

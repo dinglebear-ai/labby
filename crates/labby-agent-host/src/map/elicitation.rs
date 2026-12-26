@@ -322,8 +322,11 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
         }
         questions.push(question);
     }
+    // The one question of a form can say the message itself.
+    let is_asked = |message: &&str| matches!(&questions[..], [only] if only["message"] == *message);
+    let message = message.filter(|message| !is_asked(message));
     let mut request = json!({"id": request_id, "questions": questions});
-    if let Some(message) = message.filter(|_| standalone.len() != 1) {
+    if let Some(message) = message {
         request["message"] = json!(message);
     }
     Some(FormPlan { request, fields })
