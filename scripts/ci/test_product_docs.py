@@ -144,6 +144,60 @@ class ProductDocsProvisioningGuideTests(unittest.TestCase):
         self.assertIn("stubbed guide failure", output.getvalue())
 
 
+class ProductDocsReadmeSkillListTests(unittest.TestCase):
+    def failures(self, listed: str, packaged: tuple[str, ...] = ("one", "two")) -> list[str]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            skills = root / "plugins/labby/.apm/skills"
+            (skills / "not-a-skill").mkdir(parents=True)
+            for name in packaged:
+                (skills / name).mkdir()
+                (skills / name / "SKILL.md").write_text("skill\n", encoding="utf-8")
+            (root / "README.md").write_text(
+                "That deploys `elsewhere` into a host.\n\n"
+                f"#### Install through APM\n\n{listed}\n\n#### Next\n\n`other`\n",
+                encoding="utf-8",
+            )
+            found: list[str] = []
+            with patch.object(MODULE, "ROOT", root):
+                MODULE.validate_readme_skill_list(found)
+            return found
+
+    def test_matching_list_is_accepted_across_line_breaks(self) -> None:
+        self.assertEqual(self.failures("That deploys `two`, and\n`one` into\n`~/skills`."), [])
+        self.assertEqual(self.failures("That deploys\n`one` and `two`\ninto `~/skills`."), [])
+
+    def test_missing_and_extra_skills_are_named(self) -> None:
+        self.assertEqual(
+            self.failures("That deploys `one` and `three` into `~/skills`."),
+            [
+                "README.md: skills deployed by APM omit two",
+                "README.md: skills deployed by APM list three, which is not packaged",
+            ],
+        )
+
+    def test_unreadable_lists_fail_instead_of_passing(self) -> None:
+        self.assertEqual(
+            self.failures("APM adds `one` and `two`.", packaged=()),
+            [
+                "plugins/labby/.apm/skills: no packaged skills found",
+                "README.md: no list of the skills that APM deploys",
+            ],
+        )
+
+    def test_docs_check_includes_the_skill_list(self) -> None:
+        def report(failures: list[str]) -> None:
+            failures.append("skill list was checked")
+
+        errors = io.StringIO()
+        with (
+            patch.object(MODULE, "validate_readme_skill_list", report),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(MODULE.main(), 1)
+        self.assertIn("skill list was checked", errors.getvalue())
+
+
 class ProductDocsCrateReadmeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
