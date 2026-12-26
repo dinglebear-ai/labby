@@ -1,7 +1,6 @@
 //! Embedded app manifest and static asset route handlers.
 
 use axum::Json;
-use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::{Html, IntoResponse, Response};
@@ -38,7 +37,7 @@ pub(super) async fn server_logs_app_page() -> Response {
     no_store_html(crate::app_assets::SERVER_LOGS_APP_HTML)
 }
 
-pub(super) fn no_store_html(body: impl Into<Body>) -> Response {
+pub(super) fn no_store_html(body: impl IntoResponse) -> Response {
     let mut response = Html(body).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
