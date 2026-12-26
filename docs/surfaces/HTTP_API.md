@@ -11,8 +11,8 @@ The generated route inventory is in [`../generated/api-routes.md`](../generated/
 ## Web console response headers
 
 These headers apply to the web console, whether it is embedded or served from
-`LABBY_WEB_ASSETS_DIR`, and to the standalone `/apps` and `/apps/server-logs`
-pages:
+`LABBY_WEB_ASSETS_DIR`, and to the standalone `/apps`, `/apps/server-logs` and
+`/dev/mockup` pages:
 
 | Response | Header | Effect |
 | --- | --- | --- |
