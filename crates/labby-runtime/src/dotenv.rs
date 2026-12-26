@@ -76,7 +76,7 @@ fn line_offset(raw: &str, text: &str) -> Option<usize> {
 
 /// [`describe_error`] for a file on disk, prefixed with its path.
 #[must_use]
-pub fn describe_file_error(path: &std::path::Path, error: &dotenvy::Error) -> String {
+pub fn describe_file_error(path: &Path, error: &dotenvy::Error) -> String {
     let raw = std::fs::read_to_string(path).ok();
     format!(
         "{}: {}",
