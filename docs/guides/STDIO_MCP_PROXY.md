@@ -270,7 +270,7 @@ directory is used.
 | `funnel` exposure | Binds HTTP to loopback and publishes one public HTTPS port with Tailscale Funnel. Requires OAuth and port 443, 8443, or 10000. Random mode tries 443, 8443, then 10000. |
 | `local` exposure | Binds and prints a loopback HTTP URL only. Use `--local`; it never binds a LAN wildcard. |
 | `tailnet` auth | Adds no application token. Reachability and grants are owned by Tailscale. Valid only with Tailscale exposure. This is the default. |
-| `bearer` auth | Requires the separate proxy bearer token on every MCP request and SSE stream. |
+| `bearer` auth | Requires the separate proxy bearer token on every MCP request and SSE stream. A request without it gets `401` with a plain `WWW-Authenticate: Bearer` challenge: there is no OAuth server to discover. |
 | `oauth` auth | Validates Labby-issued JWTs for the exact proxy resource URL and configured scopes. Funnel hosts its own OAuth router; Serve uses a live OAuth daemon. |
 | `none` auth | Adds no application authentication. Intended for explicit loopback use such as `--local --auth none`. |
 | random port | Chooses an unused external Serve port from the configured range, with collision retries. |
