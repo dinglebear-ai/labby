@@ -3290,6 +3290,7 @@ mod chats;
 mod going_back;
 mod lending;
 mod logging;
+mod long_chats;
 mod manage;
 mod move_chat;
 mod official;
