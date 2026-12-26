@@ -609,6 +609,11 @@ impl Accounts {
     /// A Claude token as it is stored for account `id`.
     fn sealed(&self, id: &AccountId, token: &SecretValue) -> Result<Vec<u8>> {
         let token = token.expose().trim();
+        if reads_as_reference(token) {
+            return Err(AgentHostError::InvalidRequest(
+                "that is a link or a 1Password reference and not a token; a reference is written op://vault/item/field, in small letters and without quotes".into(),
+            ));
+        }
         if token.is_empty() || token.len() > MAX_TOKEN_BYTES || token.contains(char::is_whitespace)
         {
             return Err(AgentHostError::InvalidRequest(
@@ -626,7 +631,8 @@ impl Accounts {
                 login::sign_in_again(&record.account)
             ))
         })?;
-        self.sealer
+        let token = self
+            .sealer
             .open(&aad(&record.account.id), sealed)
             .map_err(|error| {
                 tracing::warn!(
@@ -641,7 +647,16 @@ impl Accounts {
                     record.account.label,
                     login::sign_in_again(&record.account)
                 ))
-            })
+            })?;
+        // One stored before these were refused.
+        if reads_as_reference(token.expose()) {
+            return Err(AgentHostError::Conflict(format!(
+                "the Claude account `{}` holds a link or a 1Password reference and not a token; {}",
+                record.account.label,
+                login::sign_in_again(&record.account)
+            )));
+        }
+        Ok(token)
     }
 
     async fn blocking<T: Send + 'static>(
@@ -950,6 +965,18 @@ fn refuse_machine_login(account: &Account) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Whether `token` is a link or a 1Password reference, also a mistyped or
+/// quoted one. No token has these shapes.
+fn reads_as_reference(token: &str) -> bool {
+    let text = token.trim_start_matches(['"', '\'', '`']);
+    let after_op = text
+        .get(..2)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("op"))
+        .map(|_| &text[2..]);
+    text.contains("://")
+        || after_op.is_some_and(|rest| rest.starts_with(':') || rest.starts_with("//"))
 }
 
 fn valid_label(label: &str) -> Result<String> {

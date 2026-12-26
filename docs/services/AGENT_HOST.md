@@ -86,7 +86,9 @@ browser sign-in does not work when Labby runs on Windows.
 Without the browser sign-in (`--no-browser`, or "Paste a token instead" on the
 page), a Claude account takes a token from `claude setup-token` run anywhere,
 or an `op://vault/item/field` reference, in a hidden prompt or from standard
-input, never as an argument. A Codex account returns the command that signs it
+input, never as an argument. A link or a mistyped reference, such as one in
+capitals or in quotes, is refused, and an account that already holds one fails
+its check until you sign in to it again. A Codex account returns the command that signs it
 in, to run on the Labby host. A token is never shown again.
 
 An account belongs to the sign-in that added it. A command that uses the
@@ -231,7 +233,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
 | `agent_host.accounts.remove` | `account_id` | removes the account, its sealed token and its Codex home (destructive); chats that are running go on with the login until their agent stops, and after that none of its chats can go on; this machine's own login stays, and gets them back when it is added again |
 | `agent_host.accounts.set_default` | `account_id` | makes it the default for sessions that name no account |
-| `agent_host.accounts.check` | `account_id` | checks whether a session can start under it |
+| `agent_host.accounts.check` | `account_id` | checks whether a session can start under it; for Claude, that its stored token opens and is not a link or a 1Password reference, since only a session shows whether Claude accepts it |
 | `agent_host.accounts.usage` | `account_id` | returns `limit_reached`, whether a limit of the whole account is used up, and `windows`, each with `name`, `used_percent`, `limit_reached`, `one_model`, `resets_at` and `read_at`, and a `message` when they do not say everything; see [Plan usage](#plan-usage) |
 | `agent_host.accounts.login` | `account_id` | returns the `codex login --device-auth` command that signs a Codex account in again, in that account's `CODEX_HOME` |
 | `agent_host.webhooks.open` | `automation`, `trigger_id` | gives a [webhook](#webhooks) its address and a new signing key |
