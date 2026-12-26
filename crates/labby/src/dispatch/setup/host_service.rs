@@ -31,6 +31,7 @@ const HOST_SERVICE_ROLLBACK_JOURNAL: &str = "/var/lib/labby/host-service-rollbac
 const HOST_SERVICE_RESTORED_GARBAGE: &str = "/var/lib/labby/host-service-restored-garbage";
 const HOST_SERVICE_PREVIOUS_GARBAGE: &str = "/var/lib/labby/host-service-previous-garbage";
 const UPGRADE_ACTIVATED_MARKER: &str = "upgrade-activated";
+const SYSTEM_BINARY: &str = "/usr/local/bin/labby";
 const HOST_SERVICE_TRANSACTION_LOCK: &str = "/var/lib/labby/host-service.transaction.lock";
 const SYSTEM_INSTALLER_TRANSACTION_LOCK: &str = "/usr/local/bin/.labby-install/transaction-lock";
 
@@ -357,6 +358,16 @@ pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
             Err(rollback) => Err(host_transaction_failure(&primary, Some(&rollback))),
         },
     }
+}
+
+/// Install the service on a host being provisioned. The unit runs
+/// `/usr/local/bin/labby`, which the binary installer does not create by
+/// default, so place the running binary there when nothing is.
+pub(crate) async fn provision() -> Result<HostServiceOutcome, ToolError> {
+    if Path::new(SYSTEM_BINARY).exists() {
+        return install().await;
+    }
+    install_self_transaction(&std::env::current_exe().map_err(io_error)?).await
 }
 
 fn persist_previous_host_release_at(

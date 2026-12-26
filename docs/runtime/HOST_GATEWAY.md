@@ -52,6 +52,7 @@ Provisioning runs as root. Root actions are limited to:
 - cache cleanup: all downloaded apt packages and package lists of the host, and
   the `labby` user's npm download cache;
 - the optional Android package step;
+- installing the running binary as `/usr/local/bin/labby` when that file is absent;
 - writing `/etc/systemd/system/labby.service`, and enabling and restarting the
   service. `LABBY_HOST_WATCHDOG=1` adds the watchdog units described under
   [System Service](#system-service). Two checks before the restart can change an
