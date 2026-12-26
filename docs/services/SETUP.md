@@ -296,6 +296,12 @@ the sign-in screen. That screen removes the link's secret from the address bar
 before it redeems the link. A refused link shows an error; run setup again for a
 new one.
 
+`labby setup --role server --advanced` asks for the listen address and port. The
+answers it offers are the ones saved in `LABBY_HOME`. With `--deployment native`
+on Linux they are the defaults, because an ordinary user cannot read the
+service's files. An address that is neither an IP address nor a host name is
+refused before anything is saved.
+
 Run setup as your ordinary user. Native Linux setup requests elevation for the
 service portion.
 OAuth client setup requires a browser; `--no-browser` rejects that combination

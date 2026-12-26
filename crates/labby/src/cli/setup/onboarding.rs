@@ -450,6 +450,29 @@ fn fresh_local_port(preferred: u16, root: &Path) -> Result<u16> {
     }
 }
 
+/// What the listen address and port questions offer: the saved values of the
+/// server that is being set up, or the defaults of a new one.
+fn listener_defaults(config_only: bool, invoking_home: &Path) -> Result<(String, u16)> {
+    let saved = if config_only {
+        read_saved_server(crate::installation::InstallationPaths::resolve()?.root()).map(Some)?
+    } else {
+        // An ordinary user cannot read the state of the native Linux service.
+        #[cfg(target_os = "linux")]
+        let root = {
+            let _ = invoking_home;
+            PathBuf::from("/home/labby/.labby")
+        };
+        #[cfg(not(target_os = "linux"))]
+        let root = installation_root(invoking_home, std::env::var_os("LABBY_HOME"))?;
+        read_saved_server(&root).ok()
+    };
+    Ok(
+        saved.map_or((DEFAULT_HOST.to_string(), DEFAULT_PORT), |saved| {
+            saved.listener()
+        }),
+    )
+}
+
 fn collect_server_plan(
     args: &SetupArgs,
     interactive: bool,
@@ -460,22 +483,28 @@ fn collect_server_plan(
     let advanced = interactive && args.advanced;
     let deployment = args.deployment.unwrap_or(SetupDeploymentArg::Native);
 
+    let (default_host, default_port) = if advanced {
+        listener_defaults(args.config_only, &invoking_home)?
+    } else {
+        (DEFAULT_HOST.to_string(), DEFAULT_PORT)
+    };
     let host = match args.host.as_deref() {
         Some(value) => validate_host(value)?,
-        None if advanced && !args.config_only => validate_host(
+        None if advanced => validate_host(
             &Input::<String>::with_theme(theme)
                 .with_prompt("Listen address")
-                .default(DEFAULT_HOST.to_string())
+                .default(default_host)
+                .validate_with(|value: &String| validate_host(value).map(drop))
                 .interact_text()?,
         )?,
-        None => DEFAULT_HOST.to_string(),
+        None => default_host,
     };
     let port = match args.port {
         Some(port) if port > 0 => port,
         Some(_) => bail!("port must be between 1 and 65535"),
-        None if advanced && !args.config_only => Input::<u16>::with_theme(theme)
+        None if advanced => Input::<u16>::with_theme(theme)
             .with_prompt("Port")
-            .default(DEFAULT_PORT)
+            .default(default_port)
             .validate_with(|value: &u16| {
                 if *value == 0 {
                     Err("port must be non-zero")
@@ -484,8 +513,7 @@ fn collect_server_plan(
                 }
             })
             .interact_text()?,
-        None if !advanced
-            && !args.config_only
+        None if !args.config_only
             && matches!(deployment, SetupDeploymentArg::Native)
             && host == DEFAULT_HOST =>
         {
@@ -498,7 +526,7 @@ fn collect_server_plan(
                 .to_path_buf();
             fresh_local_port(DEFAULT_PORT, &root)?
         }
-        None => DEFAULT_PORT,
+        None => default_port,
     };
 
     let server_auth = match args.auth {
@@ -845,12 +873,10 @@ fn validate_https_url(raw: &str, label: &str) -> Result<()> {
 
 fn validate_host(raw: &str) -> Result<String> {
     let host = raw.trim();
-    if host.is_empty()
-        || host.contains('/')
-        || host.contains("http://")
-        || host.contains("https://")
-    {
-        bail!("listen address must be a host or IP, not a URL");
+    if !crate::dispatch::setup::is_bind_host(host) {
+        bail!(
+            "listen address {host:?} is not an IP address or a host name; leave out a port or URL scheme"
+        );
     }
     Ok(host.to_string())
 }
@@ -1258,9 +1284,13 @@ fn resolved_server_auth(plan: &SetupPlan) -> SetupAuthArg {
     })
 }
 
-/// Resolve omitted choices from the service's actual state before installing,
-/// connecting the local client, or offering a browser handoff.
-fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result<()> {
+/// The settings that a server root holds, before the process environment.
+struct SavedServer {
+    env: std::collections::BTreeMap<String, String>,
+    config: crate::config::LabConfig,
+}
+
+fn read_saved_server(root: &Path) -> Result<SavedServer> {
     let raw = crate::config::host_write::read_config_snapshot(&root.join(".env"))
         .map_err(|_| anyhow::anyhow!("cannot safely read existing server environment"))?;
     let mut env = std::collections::BTreeMap::new();
@@ -1276,6 +1306,49 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
                 "existing server configuration is invalid or unreadable; repair it before setup"
             )
         })?;
+    Ok(SavedServer { env, config })
+}
+
+impl SavedServer {
+    /// The saved listener. The default replaces a missing value, and one that
+    /// setup would refuse.
+    fn listener(&self) -> (String, u16) {
+        let host = self.host().ok().flatten();
+        let port = self.port().ok().flatten();
+        (
+            host.unwrap_or_else(|| DEFAULT_HOST.to_string()),
+            port.unwrap_or(DEFAULT_PORT),
+        )
+    }
+
+    fn host(&self) -> Result<Option<String>> {
+        let saved = self.env.get("LABBY_MCP_HTTP_HOST");
+        saved
+            .or(self.config.mcp.host.as_ref())
+            .map(|host| validate_host(host).context("the saved server address cannot be used"))
+            .transpose()
+    }
+
+    fn port(&self) -> Result<Option<u16>> {
+        let saved = self.env.get("LABBY_MCP_HTTP_PORT").cloned();
+        saved
+            .or(self.config.mcp.port.map(|port| port.to_string()))
+            .map(|port| {
+                port.parse::<u16>()
+                    .ok()
+                    .filter(|port| *port > 0)
+                    .context("existing server port must be between 1 and 65535")
+            })
+            .transpose()
+    }
+}
+
+/// Resolve omitted choices from the service's actual state before installing,
+/// connecting the local client, or offering a browser handoff.
+fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result<()> {
+    let saved = read_saved_server(root)?;
+    let (saved_host, saved_port) = (saved.host(), saved.port());
+    let SavedServer { env, config } = saved;
     let value = |key: &str, fallback: Option<String>| env.get(key).cloned().or(fallback);
     if (plan.preserve.host || plan.preserve.port)
         && value("LABBY_MCP_TRANSPORT", config.mcp.transport.clone())
@@ -1286,22 +1359,15 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
         );
     }
 
-    if plan.preserve.host {
-        if let Some(host) = value("LABBY_MCP_HTTP_HOST", config.mcp.host.clone()) {
-            plan.host = validate_host(&host)?;
-        }
+    if plan.preserve.host
+        && let Some(host) = saved_host?
+    {
+        plan.host = host;
     }
-    if plan.preserve.port {
-        if let Some(port) = value(
-            "LABBY_MCP_HTTP_PORT",
-            config.mcp.port.map(|port| port.to_string()),
-        ) {
-            plan.port = port
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port > 0)
-                .context("existing server port must be between 1 and 65535")?;
-        }
+    if plan.preserve.port
+        && let Some(port) = saved_port?
+    {
+        plan.port = port;
     }
     let auth = config.auth.unwrap_or_default();
     if plan.preserve.public_url {
@@ -1499,17 +1565,17 @@ fn configure_local_client(plan: &SetupPlan, token: Option<&str>) -> Result<()> {
 /// Resolve the invoking account's state separately from the Linux service
 /// account. An explicit LABBY_HOME must govern every invoking-user write.
 fn invoking_installation_root(plan: &SetupPlan) -> Result<PathBuf> {
-    invoking_installation_root_with(plan, std::env::var_os("LABBY_HOME"))
+    installation_root(&plan.invoking_home, std::env::var_os("LABBY_HOME"))
 }
 
-fn invoking_installation_root_with(
-    plan: &SetupPlan,
+fn installation_root(
+    invoking_home: &Path,
     selected_root: Option<std::ffi::OsString>,
 ) -> Result<PathBuf> {
     let root = selected_root
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| plan.invoking_home.join(".labby"));
+        .unwrap_or_else(|| invoking_home.join(".labby"));
     Ok(crate::installation::InstallationPaths::from_root(root)
         .context("resolve invoking user's Labby installation root")?
         .root()
@@ -2307,15 +2373,19 @@ mod tests {
         assert_eq!(advertised_url(&plan), "http://127.0.0.1:9123");
         let root = crate::access::test_support::secure_tempdir();
         let expected_root = root.path().canonicalize().unwrap();
-        let selected =
-            invoking_installation_root_with(&plan, Some(expected_root.as_os_str().to_owned()))
-                .unwrap();
-        assert_eq!(selected, expected_root);
-        assert!(invoking_installation_root_with(
-            &plan,
-            Some(std::ffi::OsString::from("relative-root")),
+        let selected = installation_root(
+            &plan.invoking_home,
+            Some(expected_root.as_os_str().to_owned()),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(selected, expected_root);
+        assert!(
+            installation_root(
+                &plan.invoking_home,
+                Some(std::ffi::OsString::from("relative-root")),
+            )
+            .is_err()
+        );
 
         for host in ["::1", "[::1]", "localhost", "127.0.0.1"] {
             let specific = SetupPlan {

@@ -1454,11 +1454,14 @@ fn validate_number_field(field: &SettingsFieldSpec, value: i64) -> Result<(), To
     Ok(())
 }
 
+/// Whether `value` can be a listen address: an IP address or a DNS host name,
+/// without a port or URL scheme.
+pub(crate) fn is_bind_host(value: &str) -> bool {
+    value.parse::<std::net::IpAddr>().is_ok() || url::Host::parse(value).is_ok()
+}
+
 fn validate_string_field(field: &SettingsFieldSpec, value: &str) -> Result<(), ToolError> {
-    if matches!(field.key, "LABBY_MCP_HTTP_HOST" | "mcp.host")
-        && value.parse::<std::net::IpAddr>().is_err()
-        && url::Host::parse(value).is_err()
-    {
+    if matches!(field.key, "LABBY_MCP_HTTP_HOST" | "mcp.host") && !is_bind_host(value) {
         return Err(invalid_field(
             field,
             "must be an IP address or DNS host name without a port or URL scheme",
