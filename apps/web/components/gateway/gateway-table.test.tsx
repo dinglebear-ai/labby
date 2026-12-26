@@ -308,3 +308,17 @@ test('credential servers without an observed failure stay visible outside attent
   assert.doesNotMatch(markup, />Disconnected<\/span>/)
   assert.doesNotMatch(markup, />Needs attention<\/span>/)
 })
+
+test('table header has a page scroll ancestor wide and a bounded scrolling table narrow', () => {
+  const markup = renderToStaticMarkup(<GatewayTable gateways={[gateway]} density="comfortable" presentation="table" onEdit={() => {}} onTest={() => {}} onReload={() => {}} onCleanup={() => {}} onClearCleanupHistory={() => {}} onToggleEnabled={() => {}} onDelete={() => {}} />)
+  const card = markup.match(/<section aria-label="Server inventory"[^>]*class="([^"]*)"/)?.[1] ?? ''
+  const wrapper = markup.match(/<div data-gwtablewrap="1"[^>]*class="([^"]*)"/)?.[1] ?? ''
+  const header = markup.match(/<div role="row" data-gwhead="1"[^>]*class="([^"]*)"/)?.[1] ?? ''
+  assert.match(card, /overflow-clip/)
+  assert.doesNotMatch(card, /overflow-hidden/)
+  assert.match(wrapper, /max-h-/)
+  assert.match(wrapper, /overflow-auto/)
+  assert.match(wrapper, /min-\[1101px\]:max-h-none/)
+  assert.match(wrapper, /min-\[1101px\]:overflow-visible/)
+  assert.match(header, /sticky top-0/)
+})

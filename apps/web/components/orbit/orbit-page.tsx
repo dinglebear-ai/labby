@@ -152,6 +152,25 @@ export function orbitTableTemplate(widths: readonly string[], trailingWidth = '4
  * Grid table: uppercase header, 52px rows with hairline separators, a row
  * click target and a trailing cell for row actions or the open arrow.
  */
+type TableInspectorDisplay = Pick<React.ComponentProps<typeof OrbitInspector>, 'title' | 'meta' | 'fields'>
+
+// The shell keeps the inspector node while table props refresh. Update just the
+// displayed fields without replacing the chosen inspector or its action callbacks.
+function rowInspectorDisplay(initial: TableInspectorDisplay) {
+  let current = initial
+  const listeners = new Set<() => void>()
+  return {
+    read: () => current,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    update: (next: TableInspectorDisplay) => { current = next; listeners.forEach((listener) => listener()) },
+  }
+}
+
+function TableRowInspector({ display, ...props }: Omit<React.ComponentProps<typeof OrbitInspector>, keyof TableInspectorDisplay> & { display: ReturnType<typeof rowInspectorDisplay> }) {
+  const values = React.useSyncExternalStore(display.subscribe, display.read, display.read)
+  return <OrbitInspector {...props} {...values} />
+}
+
 export function OrbitTable<Row>({
   columns,
   rows,
@@ -197,9 +216,21 @@ export function OrbitTable<Row>({
   const links = React.useRef(new Map<string, HTMLAnchorElement>())
   const passThrough = React.useRef(false)
   const shown = React.useRef<React.ReactNode>(null)
+  const display = React.useRef<ReturnType<typeof rowInspectorDisplay> | null>(null)
+  const displayOf = (row: Row): TableInspectorDisplay => ({
+    title: rowLabel?.(row)?.split(', ')[0] ?? rowKey(row),
+    meta: title,
+    fields: columns.slice(1).map((column) => ({ label: column.label, value: column.render(row) })),
+  })
   // Another surface (Escape, a second table, a map) closed or replaced the inspector: let the row go.
   const inspector = shell?.inspector ?? null
   React.useEffect(() => { if (!inspector || inspector !== shown.current) setSelectedKey(null) }, [inspector])
+  React.useEffect(() => {
+    if (!selectedKey || !inspector || inspector !== shown.current || !display.current) return
+    const row = rows.find((candidate) => rowKey(candidate) === selectedKey)
+    if (row) display.current.update(displayOf(row))
+    else display.current.update({ ...display.current.read(), meta: [title, 'Not in current list'].filter(Boolean).join(' · ') })
+  })
 
   const opens = (row: Row) => Boolean(rowHref || (onOpen && (canOpen?.(row) ?? true)))
   const openRow = (row: Row) => {
@@ -213,18 +244,18 @@ export function OrbitTable<Row>({
     const key = rowKey(row)
     const close = () => { setSelectedKey(null); shell?.setInspector(null) }
     setSelectedKey(key)
-    shown.current = typeof inspect === 'function'
-      ? inspect(row, close)
-      : <OrbitInspector
+    const values = typeof inspect === 'function' ? null : rowInspectorDisplay(displayOf(row))
+    display.current = values
+    shown.current = values
+      ? <TableRowInspector
           key={key}
           icon={ArrowRight}
-          title={rowLabel?.(row)?.split(', ')[0] ?? key}
-          meta={title}
-          fields={columns.slice(1).map((column) => ({ label: column.label, value: column.render(row) }))}
+          display={values}
           secondary={rowHref ? { label: 'Copy link', run: () => void navigator.clipboard?.writeText(new URL(rowHref(row), window.location.href).toString()) } : undefined}
           primary={opens(row) ? { label: 'Open', run: () => openRow(row) } : undefined}
           onClose={close}
         />
+      : typeof inspect === 'function' ? inspect(row, close) : null
     shell?.setInspector(shown.current)
   }
   const step = (from: Row, delta: 1 | -1, element: HTMLElement) => {

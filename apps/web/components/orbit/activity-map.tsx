@@ -67,6 +67,8 @@ export function ActivityMap() {
     return {
       ...base,
       servers,
+      // Never carry the rolling Home total into an Activity hour.
+      totalCalls: slice.data?.total ?? slice.data?.upstreams.reduce((sum, row) => sum + row.calls, 0),
       clients: [...base.clients, ...extra],
       error: calls === 'failed' ? readError(timeline, slice) : base.error,
       reads: { ...(base.reads ?? ALL_READ), calls },
