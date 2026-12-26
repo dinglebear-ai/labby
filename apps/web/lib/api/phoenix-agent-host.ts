@@ -640,7 +640,8 @@ export class PhoenixAgentHost {
         if (!(reason instanceof Dropped)) throw reason
         await this.until(() => {
           if (shutdowns !== this.shutdowns) throw reason
-          return recoveryWaitResult(this.connected, Boolean(this.opening), Boolean(this.recovering))
+          // Nothing recovers a chat that was let go, so its send waits until the chat is read again.
+          return recoveryWaitResult(this.connected, Boolean(this.opening), Boolean(this.recovering) || !this.watching.has(sessionId))
         })
         // A chat that was let go meanwhile is not subscribed again from here.
         if (this.watching.has(sessionId)) await this.chatOf(sessionId).catch((unread: unknown) => { if (this.connected) throw unread })

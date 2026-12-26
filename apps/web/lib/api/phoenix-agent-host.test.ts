@@ -436,6 +436,18 @@ test('a dropped connection is tried again a set number of times, and not at all 
   }
 })
 
+test('a send ends once every try to open its dropped connection failed', async () => {
+  const host = await scriptedHost()
+  const opener = oneByOne([host])
+  const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5, 5])
+  const sending = assert.rejects(phoenix.send(host.session, 'hi'), { message: AGENT_HOST_LOST })
+  await settle()
+  host.close()
+  await sending
+  assert.deepEqual([opener.opened, host.dispatched.length], [3, 1], 'the message is not sent again')
+  await phoenix.shutdown()
+})
+
 test('a send whose chat was let go while the connection was down waits until the chat is read again', async () => {
   const first = await scriptedHost()
   const turns: unknown[] = []
