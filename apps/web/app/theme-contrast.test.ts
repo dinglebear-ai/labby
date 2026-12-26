@@ -350,3 +350,28 @@ test('server inventory selected category has theme-relative readable fill', () =
     assert.ok(contrast(hex(theme, '--aurora-accent-strong'), fill) >= 4.5, surface)
   }
 })
+
+test('Phoenix activity hues read against their tinted background in both themes', () => {
+  const timeline = read('../components/console/phoenix-event-timeline.tsx')
+  const kinds = ['subagent', 'hook', 'web', 'skill', 'error']
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    for (const kind of kinds) {
+      const line = timeline.match(new RegExp('^  ' + kind + ':.*$', 'm'))?.[0] ?? ''
+      const token = '--phoenix-event-' + kind
+      assert.ok(line.includes('text-[color:var(' + token + ')]'), kind + ' uses a theme-relative hue')
+      for (const surface of SURFACES) {
+        const base = hex(theme, surface)
+        const foreground = hex(theme, token)
+        const ratio = contrast(foreground, over(foreground, 0.1, base))
+        assert.ok(ratio >= 4.5, name + ' ' + kind + ' on ' + surface + ': ' + ratio.toFixed(2))
+      }
+    }
+  }
+})
+
+test('custom connection placeholders retain the readable muted color', () => {
+  for (const path of ['../components/gateway/gateway-custom-connection-form.tsx', '../components/gateway/gateway-form-dialog.tsx']) {
+    assert.ok(/placeholder:text-aurora-text-muted(?: |')/.test(read(path)), path)
+    assert.ok(!/placeholder:text-aurora-text-muted\/[0-9]+/.test(read(path)), path)
+  }
+})

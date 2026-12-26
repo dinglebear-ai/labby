@@ -6,10 +6,16 @@ import { ORBIT_SHORTCUTS } from '@/components/console/orbit-shortcuts'
 
 /** The `?` sheet of console shortcuts, rendered from the same table the handler documents. */
 export function OrbitShortcutsDialog() {
-  const { shortcutsOpen, setShortcutsOpen } = useConsoleShell()
+  const { shortcutsOpen, setShortcutsOpen, shortcutsReturnFocus } = useConsoleShell()
   return (
     <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={(event) => {
+        const opener = shortcutsReturnFocus.current
+        shortcutsReturnFocus.current = null
+        if (!opener?.isConnected || (document.activeElement && document.activeElement !== document.body)) return
+        opener.focus()
+        if (document.activeElement === opener) event.preventDefault()
+      }}>
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
           <DialogDescription>On Windows and Linux, use Ctrl in place of ⌘.</DialogDescription>
