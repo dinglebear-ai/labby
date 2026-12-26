@@ -443,6 +443,9 @@ Product Linux jobs use GitHub-hosted `ubuntu-24.04`; native ARM64
 release builds use `ubuntu-24.04-arm`.
 Native macOS product jobs use GitHub-hosted Apple Silicon runners. Product CI,
 release jobs, and merge gates do not select self-hosted runners or custom labels.
+`scripts/ci/check_workflow_policy.py` accepts only the GitHub-hosted labels it
+lists, directly or through a job's own matrix. It treats every other label, runner
+group, or expression as self-hosted, so add a new hosted label there first.
 
 ### Manual Farm acceptance exception
 

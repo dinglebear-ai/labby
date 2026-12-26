@@ -3,6 +3,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from copy import deepcopy
 import unittest
 
@@ -146,6 +147,75 @@ pathlib.Path = FixturePath
 
     def test_exception_is_not_available_to_another_workflow(self):
         self.assertTrue(policy.farm_acceptance_errors(Path("other.yml"), self.workflow))
+
+
+class RunnerSelectionPolicyTests(unittest.TestCase):
+    def run_policy(self, job, name="example.yml"):
+        workflow = {
+            "on": "push", "permissions": {},
+            "jobs": {"job": {"timeout-minutes": 5, "steps": [{"run": "true"}], **job}},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / ".github/workflows"
+            root.mkdir(parents=True)
+            (root / name).write_text(yaml.safe_dump(workflow))
+            return subprocess.run(
+                [sys.executable, str(Path(policy.__file__).resolve()),
+                 "--release-file-regex", r"(^|/)release\.yml$", "--allow-arm64"],
+                cwd=directory, text=True, capture_output=True, timeout=30,
+            )
+
+    @staticmethod
+    def matrix(expression, **matrix):
+        return {"runs-on": expression, "strategy": {"matrix": matrix}}
+
+    def test_unrecognized_runner_selectors_are_treated_as_self_hosted(self):
+        for job in (
+            {},
+            {"runs-on": "my-box"},
+            {"runs-on": "Self-Hosted"},
+            {"runs-on": "ci-pool-rust"},
+            {"runs-on": "ubuntu-24.04-custom"},
+            {"runs-on": []},
+            {"runs-on": ["ubuntu-24.04", "my-box"]},
+            {"runs-on": {"group": "Farm"}},
+            {"runs-on": {"group": "Farm", "labels": "ubuntu-24.04"}},
+            {"runs-on": "${{ inputs.runner }}"},
+            {"runs-on": "${{ vars.RUNNER || 'ubuntu-24.04' }}"},
+            {"runs-on": "${{ matrix.runner }}"},
+            self.matrix("${{ matrix.runner }}", os=["ubuntu-24.04"]),
+            self.matrix("${{ matrix.runner }}", runner=["ubuntu-24.04", "my-box"]),
+            self.matrix("${{ matrix.runner }}", runner="${{ fromJSON(inputs.runners) }}"),
+            self.matrix("${{ matrix.runner }}", runner=["ubuntu-24.04"], include=[{"runner": "my-box"}]),
+            self.matrix("${{ matrix.runner }}", runner=["ubuntu-24.04"], include="${{ fromJSON(inputs.more) }}"),
+            self.matrix("${{ fromJSON(matrix.runner) }}", runner=['["self-hosted", "Linux"]']),
+            self.matrix("${{ fromJSON(matrix.runner) }}", runner=['{"group": "Farm"}']),
+            self.matrix("${{ fromJSON(matrix.runner) }}", runner=["ubuntu-24.04"]),
+        ):
+            with self.subTest(job=job):
+                result = self.run_policy(job)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("example.yml:job: self-hosted runner selector", result.stdout)
+
+    def test_github_hosted_runner_selectors_are_accepted(self):
+        for job in (
+            {"runs-on": "ubuntu-24.04"},
+            {"runs-on": ["macos-15"]},
+            self.matrix("${{ matrix.runner }}", runner=["ubuntu-24.04", "ubuntu-24.04-arm"]),
+            self.matrix("${{matrix.runner}}", include=[{"runner": "macos-15"}, {"runner": "ubuntu-24.04"}]),
+            self.matrix("${{ fromJSON(matrix.runner) }}", include=[{"runner": '"ubuntu-24.04"'}]),
+        ):
+            with self.subTest(job=job):
+                result = self.run_policy(job, name="release.yml")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_shipped_workflows_satisfy_the_policy(self):
+        result = subprocess.run(
+            [sys.executable, policy.__file__, "--release-file-regex", r"(^|/)(release|dev-release)\.ya?ml$",
+             "--allow-arm64"],
+            cwd=Path(policy.__file__).resolve().parents[2], text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
