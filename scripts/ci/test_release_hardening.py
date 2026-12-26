@@ -183,6 +183,18 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertLess(install.index("-State prepared"), install.index("-Source $staged -Destination $target"))
         self.assertIn("-ExpectedRelease $resolved", self.windows_installer_function("Install-LabbyFromRelease"))
 
+    def test_windows_installer_keeps_the_rollback_version_on_reinstall(self) -> None:
+        install = self.windows_installer_function("Install-LabbyVerifiedBinary")
+        self.assertRegex(
+            install,
+            r"if \(\(Get-LabbyReceiptDigest -Path \$receipt\) -ne \$digest\) \{\n"
+            r"\s+Copy-Item \$receipt \(Join-Path \$transaction 'new-previous\.json'\)\n\s+\}",
+        )
+        self.assertEqual(1, install.count("$transaction 'new-previous.json') -Destination $previous"))
+        self.assertEqual(1, install.count("Copy-Item $receipt (Join-Path $transaction 'new-previous.json')"))
+        restore = self.windows_installer_function("Restore-LabbyPreviousInstall")
+        self.assertLess(restore.index("is already installed"), restore.index("Install-LabbyVerifiedBinary"))
+
     def test_release_has_executable_n_minus_one_upgrade_qualification(self) -> None:
         workflow = self.text(".github/workflows/release.yml")
         self.assertIn("name: N-1 stateful upgrade and rollback qualification", workflow)

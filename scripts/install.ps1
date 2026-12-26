@@ -365,6 +365,12 @@ function Write-LabbyReceipt {
     Move-LabbyFileAtomically -Source $temporary -Destination $Path
 }
 
+function Get-LabbyReceiptDigest {
+    param([string]$Path)
+    # Returns an empty string for a receipt that cannot be read.
+    try { return [string](Get-Content -Raw $Path | ConvertFrom-Json).sha256 } catch { return '' }
+}
+
 function Get-LabbyBinaryVersion {
     param([string]$Path)
     # Returns $null when the program cannot start or exits with an error.
@@ -428,7 +434,10 @@ function Install-LabbyVerifiedBinary {
     }
     if (Test-Path $receipt -PathType Leaf) {
         Copy-Item $receipt (Join-Path $transaction 'old-receipt.json')
-        Copy-Item $receipt (Join-Path $transaction 'new-previous.json')
+        # Reinstalling the active binary keeps the older version for rollback.
+        if ((Get-LabbyReceiptDigest -Path $receipt) -ne $digest) {
+            Copy-Item $receipt (Join-Path $transaction 'new-previous.json')
+        }
         New-Item -ItemType File (Join-Path $transaction 'old-receipt.present') | Out-Null
     }
     if (Test-Path $previous -PathType Leaf) {
@@ -483,6 +492,10 @@ function Restore-LabbyPreviousInstall {
     if (-not (Test-Path $previous -PathType Leaf)) { throw 'no previous verified installation is available for offline rollback' }
     $prior = Get-Content -Raw $previous | ConvertFrom-Json
     if ($prior.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'previous install receipt has an invalid artifact digest' }
+    $active = Join-Path $InstallDir 'labby.exe'
+    if ((Test-Path $active -PathType Leaf) -and (Get-FileHash $active -Algorithm SHA256).Hash -eq $prior.sha256) {
+        throw "the only version kept for rollback, $($prior.resolved_version), is already installed"
+    }
     $artifact = Join-Path $metadata "artifacts/$($prior.sha256)/labby.exe"
     if (-not (Test-Path $artifact -PathType Leaf)) { throw "previous verified artifact is unavailable: $($prior.sha256)" }
     $actual = (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLowerInvariant()

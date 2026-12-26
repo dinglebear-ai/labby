@@ -368,6 +368,39 @@ printf source-pinned >"$root/bin/labby.exe"
         (Get-Content -Raw $receipt | ConvertFrom-Json).resolved_version | Should -Be 'v1.0.0'
     }
 
+    It 'keeps the rollback version when the active version is installed again' {
+        $installDir = Join-Path $TestDrive 'reinstall'
+        $v1 = Join-Path $TestDrive 'reinstall-v1.exe'
+        $v2 = Join-Path $TestDrive 'reinstall-v2.exe'
+        Set-Content -NoNewline -Path $v1 -Value 'reinstall-v1'
+        Set-Content -NoNewline -Path $v2 -Value 'reinstall-v2'
+        Install-LabbyVerifiedBinary -SourcePath $v1 -InstallDir $installDir -Source release `
+            -RequestedVersion v1 -ResolvedVersion v1
+        Install-LabbyVerifiedBinary -SourcePath $v1 -InstallDir $installDir -Source release `
+            -RequestedVersion v1 -ResolvedVersion v1
+        $previousPath = Join-Path $installDir '.labby-install/previous-receipt.json'
+        Test-Path $previousPath | Should -BeFalse
+        foreach ($attempt in 1..2) {
+            Install-LabbyVerifiedBinary -SourcePath $v2 -InstallDir $installDir -Source release `
+                -RequestedVersion v2 -ResolvedVersion v2
+            (Get-Content -Raw $previousPath | ConvertFrom-Json).resolved_version | Should -Be v1
+        }
+
+        Restore-LabbyPreviousInstall -InstallDir $installDir
+        Get-Content -Raw (Join-Path $installDir 'labby.exe') | Should -Be 'reinstall-v1'
+    }
+
+    It 'refuses a rollback to the version that is already installed' {
+        $installDir = Join-Path $TestDrive 'same-rollback'
+        $candidate = Join-Path $TestDrive 'same-rollback.exe'
+        Set-Content -NoNewline -Path $candidate -Value 'same-rollback'
+        Install-LabbyVerifiedBinary -SourcePath $candidate -InstallDir $installDir -Source release `
+            -RequestedVersion v1 -ResolvedVersion v1
+        Copy-Item (Join-Path $installDir '.labby-install/receipt.json') `
+            (Join-Path $installDir '.labby-install/previous-receipt.json')
+        { Restore-LabbyPreviousInstall -InstallDir $installDir } | Should -Throw '*v1, is already installed*'
+    }
+
     It 'keeps the installed version when the new binary does not run' {
         $installDir = Join-Path $TestDrive 'not-runnable'
         $v1 = Join-Path $TestDrive 'runnable-v1.exe'
