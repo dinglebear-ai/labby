@@ -23,8 +23,8 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, MessageKind, ResponsePart,
-    RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
+    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, ChatSummary, MessageKind,
+    ResponsePart, RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
@@ -4689,29 +4689,22 @@ fn empty_chat(uri: &str, at: &str) -> ChatState {
     .expect("chat state literal")
 }
 
-/// A chat's catalog entry in its session.
+/// A chat's catalog entry in its session. It is made after every action on the
+/// chat, so it reads none of the messages.
 fn chat_summary(chat: &ChatState) -> Value {
-    let mut summary = json!({
-        "resource": chat.resource,
-        "title": chat.title,
-        "status": chat.status,
-        "modifiedAt": chat.modified_at,
-    });
-    let full = to_value(chat);
-    for key in [
-        "activity",
-        "changes",
-        "origin",
-        "movable",
-        "interactivity",
-        "provider",
-        "workingDirectories",
-    ] {
-        if let Some(value) = full.get(key) {
-            summary[key] = value.clone();
-        }
-    }
-    summary
+    to_value(&ChatSummary {
+        resource: chat.resource.clone(),
+        title: chat.title.clone(),
+        status: chat.status,
+        activity: chat.activity.clone(),
+        modified_at: chat.modified_at.clone(),
+        changes: chat.changes.clone(),
+        origin: chat.origin.clone(),
+        movable: chat.movable,
+        interactivity: chat.interactivity.clone(),
+        provider: chat.provider.clone(),
+        working_directories: chat.working_directories.clone(),
+    })
 }
 
 /// What the chat's active turn waits on, as session `inputNeeded` entries.
@@ -4733,12 +4726,14 @@ fn input_requests(chat_uri: &str, chat: &ChatState) -> Vec<Value> {
                     continue;
                 };
                 let id = format!("{chat_uri}#tool:{id}");
-                let tool_call = to_value(&call.tool_call);
+                // Only for a call that waits: this runs after every action, and
+                // the calls that are over can hold a lot of text.
+                let tool_call = || to_value(&call.tool_call);
                 let request = match &call.tool_call {
                     ToolCallState::PendingConfirmation(_)
                     | ToolCallState::PendingResultConfirmation(_) => json!({
                         "kind": "toolConfirmation", "id": id, "chat": chat_uri,
-                        "turnId": turn.id, "toolCall": tool_call,
+                        "turnId": turn.id, "toolCall": tool_call(),
                     }),
                     ToolCallState::Running(running) => {
                         let Some(client) = client_owner(running.contributor.as_ref()) else {
@@ -4746,12 +4741,12 @@ fn input_requests(chat_uri: &str, chat: &ChatState) -> Vec<Value> {
                         };
                         json!({
                             "kind": "toolClientExecution", "id": id, "chat": chat_uri,
-                            "turnId": turn.id, "clientId": client, "toolCall": tool_call,
+                            "turnId": turn.id, "clientId": client, "toolCall": tool_call(),
                         })
                     }
                     ToolCallState::AuthRequired(_) => json!({
                         "kind": "toolAuthentication", "id": id, "chat": chat_uri,
-                        "turnId": turn.id, "toolCall": tool_call,
+                        "turnId": turn.id, "toolCall": tool_call(),
                     }),
                     _ => continue,
                 };
