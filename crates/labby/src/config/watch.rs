@@ -221,7 +221,7 @@ async fn run(
                 surface = "cli",
                 action = "config.watch",
                 error = %format!("{error:#}"),
-                "config.toml is invalid; nothing was reloaded and the running config stays in force"
+                "{}", validation_failure_message(&error)
             );
             continue;
         }
@@ -290,6 +290,27 @@ impl Drop for WatchHost {
         }
     }
 }
+
+fn validation_failure_message(error: &anyhow::Error) -> &'static str {
+    match error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
+    {
+        Some(std::io::ErrorKind::NotFound) => {
+            "config.toml is absent; nothing was reloaded and the running config stays in force"
+        }
+        Some(_) => {
+            "config.toml could not be read; nothing was reloaded and the running config stays in force"
+        }
+        None => {
+            "config.toml is invalid; nothing was reloaded and the running config stays in force"
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "watch_validation_test.rs"]
+mod validation_tests;
 
 /// Read and fully validate `config.toml`, the same checks startup runs.
 fn validated_config(config_path: &Path) -> anyhow::Result<(crate::config::LabConfig, toml::Table)> {
