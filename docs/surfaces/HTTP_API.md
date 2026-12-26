@@ -32,6 +32,14 @@ reverse proxy can add a stricter policy, for example one with `frame-ancestors`.
 Browsers enforce every policy they receive, so a proxy cannot loosen this one by
 adding another; it would have to replace the header.
 
+## API reference page
+
+`GET /v1/docs` shows the spec that `GET /v1/openapi.json` returns as one page for
+reading: every operation, parameter, response and schema. The page is generated
+by the running binary. It has no script and loads nothing, from this server or
+any other, and its `Content-Security-Policy` (`default-src 'none'`) refuses
+both. To send requests from an API client, import `/v1/openapi.json` into it.
+
 ## Palette capability routes
 
 Authenticated callers browse compact entries through `GET /v1/palette/catalog` or explicit `GET /v1/palette/search?q=...&limit=...`. Search rows contain a `contractHash` but omit schemas.
