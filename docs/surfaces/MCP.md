@@ -171,6 +171,11 @@ provides two text entry points:
   optional `codemode_ui` tool has the same execution authority and adds the
   Lab-owned trace inspector.
 
+On the root route, a caller without `lab:admin` is served without the upstreams
+that run with the installation's own access and are not shared, in every listing
+and for every direct use. See
+[Who may use an upstream](../services/UPSTREAM.md#who-may-use-an-upstream).
+
 The full-execution tools are annotated as write-capable and potentially
 destructive. Their annotations describe the approval boundary; upstream tool
 authorization is still enforced again at dispatch time.

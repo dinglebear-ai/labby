@@ -212,6 +212,7 @@ const emptyCustomState = {
   proxySkills: false,
   exposeAllSkills: true,
   proxyApps: false,
+  shareWithMembers: false,
 }
 
 export function GatewayFormDialog({
@@ -267,6 +268,7 @@ export function GatewayFormDialog({
   const [exposeAllSkills, setExposeAllSkills] = useState(true)
   const [skillPatternsText, setSkillPatternsText] = useState('')
   const [proxyApps, setProxyApps] = useState(false)
+  const [shareWithMembers, setShareWithMembers] = useState(false)
   const [uiState, dispatchUi] = useReducer(gatewayFormUiReducer, initialGatewayFormUiState)
   const setUi = useCallback(<Key extends keyof GatewayFormUiState,>(
     key: Key,
@@ -304,6 +306,7 @@ export function GatewayFormDialog({
     // A stdio server has no upstream credentials; the form clears these itself.
     transport === 'http' ? [authSource, bearerTokenEnv, bearerTokenValue] : null,
     proxyResources, proxyPrompts, proxySkills, exposeAllSkills, skillPatternsText, proxyApps,
+    shareWithMembers,
   ])
 
   const setIsSaving = useCallback((value: boolean) => setUi('isSaving', value), [setUi])
@@ -594,6 +597,7 @@ export function GatewayFormDialog({
       setExposeAllSkills(gateway.config.expose_skills == null)
       setSkillPatternsText(formatSkillPatterns(gateway.config.expose_skills))
       setProxyApps(gateway.config.proxy_apps ?? false)
+      setShareWithMembers(gateway.config.share_with_members ?? false)
       setProxySkills(gateway.config.proxy_skills ?? false)
     } else {
       setTransport(emptyCustomState.transport)
@@ -615,6 +619,7 @@ export function GatewayFormDialog({
       setExposeAllSkills(emptyCustomState.exposeAllSkills)
       setSkillPatternsText('')
       setProxyApps(emptyCustomState.proxyApps)
+      setShareWithMembers(emptyCustomState.shareWithMembers)
       setProxySkills(emptyCustomState.proxySkills)
       setDisplayName('')
       nameAutoRef.current = false
@@ -809,6 +814,10 @@ export function GatewayFormDialog({
         proxy_skills: proxySkills,
         expose_skills: exposeAllSkills ? null : (parseSkillPatternsText(skillPatternsText) ?? []),
         proxy_apps: proxyApps,
+        // With OAuth each person signs in on their own: nothing to share.
+        ...(shareWithMembers || gateway?.config.share_with_members
+          ? { share_with_members: shareWithMembers && authMode !== 'oauth' }
+          : {}),
         ...(proxySkills || gateway?.config.proxy_skills
           ? { proxy_skills: proxySkills }
           : {}),
@@ -1059,8 +1068,9 @@ export function GatewayFormDialog({
     cfg.proxy_skills = proxySkills
     cfg.expose_skills = exposeAllSkills ? null : (parseSkillPatternsText(skillPatternsText) ?? [])
     cfg.proxy_apps = proxyApps
+    if (shareWithMembers) cfg.share_with_members = true
     return { [n]: cfg }
-  }, [command, exposeAllSkills, name, proxyApps, proxyPrompts, proxyResources, proxySkills, skillPatternsText, stdioEnv, transport, url])
+  }, [command, exposeAllSkills, name, proxyApps, proxyPrompts, proxyResources, proxySkills, shareWithMembers, skillPatternsText, stdioEnv, transport, url])
 
   const isJsonEditorFocused = useCallback(() => (
     jsonDrawerOpen &&
@@ -1122,6 +1132,7 @@ export function GatewayFormDialog({
       setExposeAllSkills(cfg.expose_skills == null)
       setSkillPatternsText(formatSkillPatterns(parsedSkillPatterns))
       if (typeof cfg.proxy_apps === 'boolean') setProxyApps(cfg.proxy_apps)
+      setShareWithMembers(cfg.share_with_members === true)
       if (typeof cfg.proxy_skills === 'boolean') setProxySkills(cfg.proxy_skills)
       // Defer reset — same reason as onFormChange: the useEffect fires after React
       // flushes the setName/setUrl/setTransport calls; guard must still be true then.
@@ -1683,6 +1694,24 @@ export function GatewayFormDialog({
                     onCheckedChange={setProxyApps}
                   />
                 </div>
+
+                {authMode !== 'oauth' ? (
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="share-with-members" className="font-medium">
+                        Share with everyone
+                      </Label>
+                      <p className="text-sm text-aurora-text-muted">
+                        A local command, or a server with a saved token, acts as you for whoever calls it. Only administrators can use it until you share it here or add it to a protected route.
+                      </p>
+                    </div>
+                    <Switch
+                      id="share-with-members"
+                      checked={shareWithMembers}
+                      onCheckedChange={setShareWithMembers}
+                    />
+                  </div>
+                ) : null}
               </div>
             </details>
             </>}

@@ -194,10 +194,59 @@ command changes.
 | `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. |
 | `proxy_skills` | bool | no | Whether to aggregate this upstream's Agent Skills (SEP-2640). Default: **`false`**, unlike the other `proxy_*` flags — see below. |
 | `proxy_apps` | bool | no | Whether to pass this upstream's MCP App widgets (`ui://` resources) through to hosts. Newly added upstreams default to **`false`**; an entry saved before this flag existed (key absent) keeps its widgets (`true`). Labby always writes the key. Requires `proxy_resources`. See [MCP App trust](../surfaces/MCP.md#upstream-mcp-app-trust). |
+| `share_with_members` | bool | no | Whether people who are not administrators may use an upstream that runs with the installation's own access. Default: `false`. Refused on an upstream where each person signs in on their own. See [Who may use an upstream](#who-may-use-an-upstream). |
 | `expose_tools` | string[] | no | Optional allowlist of tool names/patterns to expose from this upstream. Supports exact names and `*` wildcards. An empty list exposes nothing; omit the key to expose all. |
 | `expose_resources` | string[] | no | Optional allowlist of bare upstream resource URIs/patterns to expose. Same matching rules as `expose_tools`. An empty list exposes nothing; omit the key to expose all. |
 | `expose_prompts` | string[] | no | Optional allowlist of prompt names/patterns to expose. Accepts the bare or `{upstream}/{name}` spelling. An empty list exposes nothing; omit the key to expose all. |
 | `expose_skills` | string[] | no | Optional allowlist of skill names/patterns to expose. An empty list exposes nothing; omit the key to expose all. |
+
+### Who may use an upstream
+
+Some upstreams act as the person who set Labby up, whoever makes the call:
+
+- a local command (stdio) or a Unix socket;
+- an HTTP or WebSocket upstream with `bearer_token_env`, `headers`,
+  `headers_env`, or a `url` that carries user info or a query;
+- an upstream with an unattended OAuth grant.
+
+Only administrators (`lab:admin`) use these, until `share_with_members = true`
+shares one with everyone who may sign in to Labby:
+
+```toml
+[[upstream]]
+name = "house-notes"
+command = "house-notes-mcp"
+share_with_members = true
+```
+
+`labby gateway add --share-with-members true`, `labby gateway update
+--share-with-members true|false`, and the `share_with_members` field of
+`gateway.add` and `gateway.update` set the same option. Gateway listings show it
+with `admin_only`, which is true for an upstream kept for administrators.
+
+The rule holds on the main MCP address for listing and for direct use: tools,
+resources, prompts, completions, tasks, subscriptions, and extension methods. It
+also holds for everything a Code Mode run or a snippet does, over MCP and HTTP.
+To anyone else such an upstream reads as unknown. A change counts from the next
+request.
+
+These need no sharing:
+
+- An upstream where each person signs in on their own
+  (`authorization_code_pkce`), and a plain URL without a credential.
+- An upstream that a [protected route](./GATEWAY.md) or a Loadout names. Naming
+  it there shares it with the people that route admits. A Team administrator who
+  is not an administrator of the installation cannot newly name one that is not
+  shared; what a route or Loadout already names stays.
+- A palette token whose `gateway:<name>` scope names the upstream.
+- Local use without sign-in: the CLI, stdio, and an open loopback listener. The
+  operator's own token carries `lab:admin`, so a single-user installation sees no
+  difference.
+
+An agent that an administrator starts on the [agent host](./AGENT_HOST.md) uses
+what the administrator does. An MCP client keeps the scopes it was granted: an
+administrator's client that holds `lab` without `lab:admin` has to sign in again
+and ask for `lab:admin` to use upstreams that are not shared.
 
 When `transport` is omitted, an HTTP/WebSocket `url` or stdio `command` preserves legacy inference. `unix_socket` must be explicit and requires both `socket_path` and an HTTP(S) `url`; it cannot also configure `command`.
 
@@ -262,6 +311,7 @@ Validation runs before discovery. Invalid entries are skipped with a warning dur
 | Abstract `@name` socket on a non-Linux target | Skipped |
 | Custom header name/value is invalid, or attempts to set `Authorization` | Skipped |
 | Transport configures conflicting fields such as both `url` and `command` | Skipped |
+| `share_with_members` on an upstream where each person signs in on their own | Skipped |
 | No transport can be inferred | Skipped |
 
 ### Bearer Token
