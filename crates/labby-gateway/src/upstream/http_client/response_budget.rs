@@ -116,6 +116,10 @@ impl Limit {
             finisher: Arc::new(Semaphore::new(1)),
         }
     }
+
+    async fn turn(&self) -> Result<OwnedSemaphorePermit, AcquireError> {
+        Arc::clone(&self.finisher).acquire_owned().await
+    }
 }
 
 /// What one response holds of a [`Limit`], released when dropped.
@@ -139,37 +143,56 @@ impl Held {
         }
     }
 
-    /// Cover REQUIRED permits of LIMIT, or all of it when that is less. The
-    /// headroom is used only while the pool is full, and given back as soon as
-    /// the pool has room again.
+    /// Permits of LIMIT that the pool has yet to give for REQUIRED permits, or
+    /// for all of LIMIT when that is less.
+    fn missing(&self, limit: &Limit, required: usize) -> usize {
+        required
+            .min(limit.pool_permits + limit.headroom_permits)
+            .saturating_sub(self.pooled())
+    }
+
+    /// Cover REQUIRED permits of LIMIT. The headroom is used only while the
+    /// pool is full, by the response that holds the turn; TURN waits for it.
     async fn grow_to(
         &mut self,
         limit: &Limit,
         required: usize,
+        turn: impl Future<Output = Result<OwnedSemaphorePermit, AcquireError>>,
         may_finish: bool,
     ) -> Result<(), AcquireError> {
-        let required = required.min(limit.pool_permits + limit.headroom_permits);
-        let missing = required.saturating_sub(self.pooled());
-        if missing > 0 {
-            match Arc::clone(&limit.pool).try_acquire_many_owned(as_permits(missing)) {
-                Ok(permits) => self.add(permits),
-                Err(_) if self.finisher.is_some() => {
-                    return self.finish(limit, missing).await;
-                }
-                Err(_) => tokio::select! {
-                    biased;
-                    permits = Arc::clone(&limit.pool).acquire_many_owned(as_permits(missing)) => {
-                        self.add(permits?);
-                    }
-                    turn = Arc::clone(&limit.finisher).acquire_owned(), if may_finish => {
-                        self.finisher = Some(turn?);
-                        return self.finish(limit, missing).await;
-                    }
-                },
-            }
+        let missing = self.missing(limit, required);
+        if missing == 0 {
+            return Ok(());
         }
-        self.finisher = None;
+        match Arc::clone(&limit.pool).try_acquire_many_owned(as_permits(missing)) {
+            Ok(permits) => self.add(permits),
+            Err(_) if self.finisher.is_some() => self.finish(limit, missing).await?,
+            Err(_) => tokio::select! {
+                biased;
+                permits = Arc::clone(&limit.pool).acquire_many_owned(as_permits(missing)) => {
+                    self.add(permits?);
+                }
+                turn = turn, if may_finish => {
+                    self.finisher = Some(turn?);
+                    self.finish(limit, missing).await?;
+                }
+            },
+        }
         Ok(())
+    }
+
+    async fn take_turn(&mut self, limit: &Limit) -> Result<(), AcquireError> {
+        if self.finisher.is_none() {
+            self.finisher = Some(limit.turn().await?);
+        }
+        Ok(())
+    }
+
+    /// Pass the turn on once the pool covers REQUIRED permits.
+    fn pass_unneeded_turn(&mut self, limit: &Limit, required: usize) {
+        if self.missing(limit, required) == 0 {
+            self.finisher = None;
+        }
     }
 
     /// With the turn held, wait only for what the headroom does not cover.
@@ -320,21 +343,33 @@ impl ResponseReservation {
     /// Hold at least BYTES, waiting a bounded time for the missing part. The
     /// share is taken first: an upstream over its share waits for its own
     /// responses and never queues ahead of another upstream for the total.
+    /// Likewise the turn to finish in the total belongs only to a response that
+    /// has the turn in its share, and keeps it: otherwise two upstreams could
+    /// each hold the turn that the other one waits for.
     /// After an error the response cannot go on, and must drop this.
     pub(super) async fn grow_to(&mut self, bytes: usize) -> Result<(), CappedResponseBodyError> {
         self.required = self.required.max(permits_for(bytes));
-        let (budget, required, may_finish) = (&self.budget, self.required, self.may_finish);
+        let (required, may_finish) = (self.required, self.may_finish);
+        let ClientBudget { total, share } = &self.budget;
+        let (held_total, held_share) = (&mut self.total, &mut self.share);
         tokio::time::timeout(RESPONSE_BUDGET_WAIT, async {
-            self.share
-                .grow_to(&budget.share, required, may_finish)
+            held_share
+                .grow_to(share, required, share.turn(), may_finish)
                 .await?;
-            self.total
-                .grow_to(&budget.total, required, may_finish)
-                .await
+            let turn = async {
+                held_share.take_turn(share).await?;
+                total.turn().await
+            };
+            held_total.grow_to(total, required, turn, may_finish).await
         })
         .await
         .map_err(|_| CappedResponseBodyError::BudgetExhausted)?
-        .map_err(|_: AcquireError| CappedResponseBodyError::BudgetClosed)
+        .map_err(|_: AcquireError| CappedResponseBodyError::BudgetClosed)?;
+        self.total.pass_unneeded_turn(total, required);
+        if self.total.finisher.is_none() {
+            self.share.pass_unneeded_turn(share, required);
+        }
+        Ok(())
     }
 }
 
@@ -487,6 +522,34 @@ mod tests {
             assert!(started.elapsed().is_zero(), "nothing waited for a timeout");
             assert!(peak <= limit, "{upstreams} upstreams held {peak}");
         }
+    }
+
+    /// Whoever has the turn in the total has the turn in its share too, so
+    /// nothing keeps it from going on.
+    #[tokio::test(start_paused = true)]
+    async fn the_turn_in_the_total_comes_with_the_turn_in_the_share() {
+        let class = ClassBudget::new(3 * MIB, 3 * MIB, MIB);
+        let one = class.client(Some("one"), MIB);
+        let two = class.client(Some("two"), MIB);
+        let mut held = [reservation(&one), reservation(&two)];
+        for response in &mut held {
+            response.grow_to(MIB).await.unwrap();
+        }
+        // The shares have room, the total does not.
+        let mut first = reservation(&one);
+        first.grow_to(HALF).await.unwrap();
+        assert_eq!(free(&class.total), (0, 0));
+        assert_eq!(free(&one.share).1, 0);
+
+        let mut waiting = reservation(&one);
+        let mut growing = Box::pin(waiting.grow_to(HALF));
+        assert!(futures::poll!(&mut growing).is_pending());
+        first.grow_to(MIB).await.expect("nothing to wait for");
+        drop(first);
+        growing.await.expect("the turn passed on");
+        drop((held, waiting));
+        assert_nothing_held(&class, &one);
+        assert_nothing_held(&class, &two);
     }
 
     #[tokio::test(start_paused = true)]
