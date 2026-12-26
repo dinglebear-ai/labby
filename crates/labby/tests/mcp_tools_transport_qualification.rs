@@ -90,7 +90,7 @@ fn qualify_transport(
             )
             .await
             .unwrap_or_else(|error| panic!("{transport:?} invalid-schema wire error: {error}"));
-        assert_typed_error(&invalid, "missing_param", SECRET_CANARY)
+        assert_typed_error(&invalid, "invalid_param", SECRET_CANARY)
             .unwrap_or_else(|error| panic!("{transport:?} invalid schema: {error}"));
 
         let unknown = harness
