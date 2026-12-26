@@ -102,6 +102,8 @@ pub(super) async fn run(
     args.chatgpt = false;
     args.role = Some(SetupRoleArg::Server);
     args.config_only = true;
+    // The proxy is on loopback, so there is no listen address to ask about.
+    args.advanced = false;
     args.auth = Some(SetupAuthArg::OAuth);
     args.oauth = Some(SetupOauthArg::Google);
     args.public_url = Some(origin);
