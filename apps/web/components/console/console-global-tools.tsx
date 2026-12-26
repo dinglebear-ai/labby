@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
-import { AGENT_HOST_LOST, agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
+import { AGENT_HOST_LOST, PhoenixTurnFailed, agentHostWorkingFolder, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
 import type { PhoenixAnswers, PhoenixApprovalOption, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
@@ -385,9 +385,14 @@ export function PhoenixAvailability() {
       showSession(updated)
     } catch (reason) {
       if (requestGeneration !== requestGenerationRef.current) return
-      setInput((current) => current ? [text, current].filter(Boolean).join('\n') : text)
-      setAttachments((current) => [...outgoingAttachments, ...current].slice(0, 4))
-      setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
+      if (reason instanceof PhoenixTurnFailed) {
+        // The message is in the chat, from where it can be edited or tried again.
+        showSession(reason.session)
+      } else {
+        setInput((current) => current ? [text, current].filter(Boolean).join('\n') : text)
+        setAttachments((current) => [...outgoingAttachments, ...current].slice(0, 4))
+        setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
+      }
       setError(reason instanceof Error ? reason.message : 'Phoenix could not complete the turn')
     } finally {
       if (pendingSendRef.current === pending) pendingSendRef.current = undefined
