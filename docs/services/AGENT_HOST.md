@@ -229,7 +229,8 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 
 ### Plan usage
 
-`labby auth account usage NAME` shows how much of its plan an account has used and when each limit resets. The provider decides
+Settings, Agent accounts, and `labby auth account usage NAME` show how much of
+its plan an account has used and when each limit resets. The provider decides
 which limits there are.
 
 - **Codex** is asked each time, with `account/rateLimits/read` from
@@ -258,7 +259,8 @@ says what is logged of a sign-in.
 A pool groups a person's own accounts of one provider under a name. Its id
 stands in an account's place when a session starts: the account choice offers
 the pools too, and such a session runs under the pool's active account. That is
-the first one, until its owner picks another with `labby auth account pool`:
+the first one, until its owner picks another in Settings, Agent accounts, or
+with `labby auth account pool`:
 
 ```sh
 labby auth account pool create main personal work --server https://labby.example
@@ -274,7 +276,7 @@ login](#this-machines-own-login) can be in a pool too, but it never takes over b
 itself, neither then nor at a limit: it runs only when its owner makes it active.
 
 A pool can move a chat to another of its accounts when one reaches its limit.
-That is off until its owner turns it on for the pool with
+That is off until its owner turns it on for the pool, in Settings or with
 `labby auth account pool set main --switch-at-limit true`. Then, when the
 provider refuses a turn because the account's plan is used up:
 
@@ -331,8 +333,10 @@ labby auth account relay status
 What you share there is now in this machine's own list, so its chats can pick it.
 Sharing or unsharing later reaches every joined machine by itself.
 
-The CLI and authenticated API provide these operations. The dedicated fleet
-management settings cards are added separately.
+The web UI does the same under Settings › Agent accounts: **Share** on an account or
+a pool, and **Your other machines** for the codes, what each machine uses, when it was
+last seen, and removing one. For a [device](#devices) nobody copies a code: turn on
+**Share my accounts with it** when you add it, or **Share accounts** later.
 
 - **Claude** works at once. The main Labby sends the login when a chat starts, and
   the machine keeps it in memory only.
@@ -603,7 +607,7 @@ one the gateway has connected; for an OAuth link that takes the operator's share
 ## Devices
 
 A device is another machine that this Labby installed itself on over SSH. An
-administrator adds it through the device management API. Beforehand, the machine only has to
+administrator adds it from the web UI. Beforehand, the machine only has to
 accept an SSH key of the OS user this Labby runs as. The
 [design](../design/AGENT_HOST_DEVICES.md) has the actions and the reasons.
 
@@ -639,8 +643,8 @@ accept an SSH key of the OS user this Labby runs as. The
   must already be in that user's `~/.ssh/known_hosts`, since Labby only
   confirms the key of the machine itself. Do not set
   `ForkAfterAuthentication`, `StdinNull` or `SessionType` for a device.
-- **When it is away.** The device status reports why. When a client checks its
-  status or opens a chat, Labby tries it again after 15 seconds, then after longer, up to about
+- **When it is away.** The page says why. While the page is open or a chat is
+  opened, Labby tries it again after 15 seconds, then after longer, up to about
   a minute. After three failures in a row a new connection is refused at once
   until the next try is due. This Labby's own chats do not depend on it. A
   connection that is lost closes with code 1012, which tells the client to open

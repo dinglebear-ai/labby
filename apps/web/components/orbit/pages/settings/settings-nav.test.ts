@@ -15,7 +15,7 @@ test('settings pages follow the prototype groups in order', () => {
     'Overview', 'Core', 'Surfaces', 'Features', 'Advanced',
     'People and admins', 'Teams', 'Credentials', 'Sign-in providers', 'Agent accounts',
     'Doctor', 'Notifications',
-    'OAuth relay', 'Extract',
+    'Agent devices', 'OAuth relay', 'Extract',
     'Setup', 'Service and updates', 'Backup and restore', 'Design system',
   ])
   assert.equal(new Set(SETTINGS_PAGES.map((page) => page.href)).size, SETTINGS_PAGES.length)
@@ -26,6 +26,7 @@ test('settings offers People and admins only to a configured admin', () => {
   assert.equal(labels({ status: 'unauthenticated' }).includes('People and admins'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Notifications'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent accounts'), false)
+  assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent devices'), false)
   // platform.manage alone: the server refuses the page's writes and its allowlist reads.
   const platformAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: false }))
   assert.equal(platformAdmin.includes('People and admins'), false)

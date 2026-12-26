@@ -6,7 +6,7 @@ updated: "2026-12-25"
 
 # Add a Device over SSH
 
-An administrator adds another machine through Labby's device management API. The only thing done
+An administrator adds another machine from Labby's web UI. The only thing done
 beforehand is that this Labby's OS user can sign in to the machine with an SSH
 key. Labby installs itself there as a service of that SSH user, and the
 machine's agent host opens through this Labby by name.
@@ -57,7 +57,7 @@ is there only when `ready`, once the device was tried lately. While it is false,
 
 `GET /v1/agent-host/peers/{name}` opens the device's agent host, as it does for
 a linked Labby. `POST /v1/agent-host/peers/{name}` forwards an account action
-to it, for its Claude and Codex account operations. A device
+to it, which is how the web UI signs in Claude and Codex there. A device
 cannot take the name of an existing upstream.
 
 ## Accounts for a device
@@ -69,7 +69,7 @@ the other way. So this Labby needs a public `https://` address, or one given as
 `url`.
 
 - **Off by default, and a choice of its own.** Whoever uses the machine as the
-  SSH user, and the agents there, can use what is lent to it.
+  SSH user, and the agents there, can use what is lent to it. The page says so.
 - **The join code goes over SSH in the body of the request** to the device's
   Labby. It is on no command line, in no log and not in `devices.json`. If the
   join fails, the code is void at once.
