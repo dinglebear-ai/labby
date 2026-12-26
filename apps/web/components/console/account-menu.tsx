@@ -8,6 +8,7 @@ import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 
 import { sessionPrimaryEmail } from '@/lib/auth/session-presenter'
+import { getBrowserSessionContextIdentity } from '@/lib/auth/session-store'
 import { LogoutRevocationError, WorkspaceSelectionError, logoutBrowserSession, selectSessionWorkspace, useBrowserSession } from '@/lib/auth/session'
 
 /** Two-letter initials for the account avatar, as the prototype draws it. */
@@ -340,6 +341,9 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
 
 const workspaceRowStyle: React.CSSProperties = { width: '100%', display: 'grid', gridTemplateColumns: '30px 1fr 16px', alignItems: 'center', gap: 7, padding: '7px 8px', border: 0, borderRadius: 8, color: 'var(--aurora-text-primary)', textAlign: 'left', cursor: 'pointer' }
 
+/** The workspace just chosen here, for the switcher that the change of workspace mounts. */
+let arrival: { name: string; context: string } | null = null
+
 /**
  * Top-chrome workspace picker; its menu opens downward under the button. The
  * `brand` variant is the prototype's quiet "Personal · Space" line under the
@@ -352,12 +356,24 @@ export function WorkspaceSwitcher({ variant = 'pill', suffix }: { variant?: 'pil
 
   // The prototype re-scopes in place: no navigation, just a "Now showing" toast.
   const choose = (selection: { teamId?: string | null; projectId?: string | null }, name: string) => {
-    if (switchWorkspace(selection)) {
-      triggerRef.current?.focus()
-      setOpen(false)
-      toast.success(`Now showing ${name}`)
-    }
+    const before = getBrowserSessionContextIdentity()
+    if (!switchWorkspace(selection)) return
+    triggerRef.current?.focus()
+    setOpen(false)
+    const context = getBrowserSessionContextIdentity()
+    // On a change AuthBootstrap replaces the whole page, this button and the
+    // toaster included, so the new switcher takes the focus and says it.
+    if (context === before) toast.success(`Now showing ${name}`)
+    else arrival = { name, context }
   }
+  React.useEffect(() => {
+    const arrived = arrival
+    arrival = null
+    if (!arrived || arrived.context !== getBrowserSessionContextIdentity()) return
+    triggerRef.current?.focus()
+    // The new page's toaster starts to listen in an effect that runs after this one.
+    queueMicrotask(() => toast.success(`Now showing ${arrived.name}`))
+  }, [triggerRef])
   const label = authority?.activeOwner.kind === 'personal'
     ? 'Personal'
     : authority?.projects.find(project => project.id === authority.activeOwner.id)?.name ?? authority?.activeOwner.id ?? 'No workspace'
