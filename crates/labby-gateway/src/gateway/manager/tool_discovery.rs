@@ -3,8 +3,12 @@
 use std::sync::Arc;
 
 use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
+use labby_runtime::catalog_notify::SOURCE_GATEWAY_TOOL_DISCOVERY;
 
 use super::GatewayManager;
+use super::code_mode_checks::UpstreamCheck;
+use crate::gateway::types::GatewayCatalogDiff;
 use crate::upstream::pool::{CatalogKnowledge, UpstreamPool, upstream_discovery_concurrency};
 
 impl GatewayManager {
@@ -14,7 +18,7 @@ impl GatewayManager {
     /// The wait is bounded by the configured MCP warm-up budget and applies
     /// only to upstreams that have not been contacted before: one that failed
     /// is retried in the background, after its cooldown. A connect outlives the
-    /// budget and serves a later listing. OAuth upstreams stay on the
+    /// budget; its tools are then announced as a catalog change. OAuth upstreams stay on the
     /// caller-subject path.
     pub async fn ensure_tool_upstreams_ready(&self, pool: &Arc<UpstreamPool>) {
         let config = self.current_config().await;
@@ -23,7 +27,7 @@ impl GatewayManager {
         let connects = Arc::new(tokio::sync::Semaphore::new(upstream_discovery_concurrency(
             config.gateway.upstream_discovery_concurrency,
         )));
-        let mut first_contacts = futures::stream::FuturesUnordered::new();
+        let mut first_contacts = FuturesUnordered::new();
         for upstream in config
             .upstream
             .iter()
@@ -64,9 +68,29 @@ impl GatewayManager {
                         unfinished = first_contacts.len(),
                         "tool discovery deadline reached; returning current catalog"
                     );
+                    self.announce_late_tools(first_contacts);
                     break;
                 }
             }
         }
+    }
+
+    /// Clients list tools once and again only after a change, so say when an
+    /// upstream that missed the listing has answered.
+    fn announce_late_tools(&self, mut first_contacts: FuturesUnordered<UpstreamCheck>) {
+        let manager = self.clone();
+        drop(tokio::spawn(async move {
+            while let Some(outcome) = first_contacts.next().await {
+                if outcome.is_ok() {
+                    manager.notify_catalog_changes(
+                        &GatewayCatalogDiff {
+                            tools_changed: true,
+                            ..GatewayCatalogDiff::default()
+                        },
+                        SOURCE_GATEWAY_TOOL_DISCOVERY,
+                    );
+                }
+            }
+        }));
     }
 }

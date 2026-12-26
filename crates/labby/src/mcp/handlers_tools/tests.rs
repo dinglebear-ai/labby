@@ -3588,6 +3588,21 @@ async fn cold_subset_upstream(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
+    let upstream = cold_subset_config(name, &listener);
+    (upstream, serve_cold_subset_upstream(listener))
+}
+
+fn cold_subset_config(
+    name: &str,
+    listener: &tokio::net::TcpListener,
+) -> crate::config::UpstreamConfig {
+    let mut upstream = fixture_upstream_config(name);
+    upstream.url = Some(format!("http://{}/mcp", listener.local_addr().unwrap()));
+    upstream.proxy_resources = false;
+    upstream
+}
+
+fn serve_cold_subset_upstream(listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<()> {
     let address = listener.local_addr().expect("address");
     let service = StreamableHttpService::new(
         || Ok(ColdSubsetUpstream),
@@ -3596,16 +3611,11 @@ async fn cold_subset_upstream(
             .with_allowed_hosts(vec![address.to_string()])
             .with_json_response(true),
     );
-    let upstream_task = tokio::spawn(async move {
+    tokio::spawn(async move {
         axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
             .await
             .expect("upstream server");
-    });
-
-    let mut upstream = fixture_upstream_config(name);
-    upstream.url = Some(format!("http://{address}/mcp"));
-    upstream.proxy_resources = false;
-    (upstream, upstream_task)
+    })
 }
 
 #[tokio::test]
@@ -3651,6 +3661,54 @@ async fn root_first_list_tools_discovers_upstreams_without_waiting_for_a_silent_
         "{:?}",
         result.tools
     );
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn tools_of_a_server_that_missed_the_listing_are_announced() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = cold_subset_config("late", &listener);
+    let pool = Arc::new(UpstreamPool::new());
+    pool.seed_lazy_upstreams(std::slice::from_ref(&upstream))
+        .await;
+    let manager = code_mode_manager_with_pool_multi(false, vec![upstream], pool).await;
+    let mut config = manager.current_config().await;
+    config.gateway.mcp_list_warm_timeout_ms = Some(100);
+    manager.seed_config_unchecked_for_tests(config).await;
+    let mut manager = Arc::into_inner(manager).expect("sole owner");
+    let (notify, mut changes) = tokio::sync::mpsc::unbounded_channel();
+    manager.set_notifier(crate::dispatch::gateway::types::CatalogChangeNotifier::new(
+        notify,
+    ));
+    let server = test_server(
+        completion_test_registry(),
+        Some(Arc::new(manager)),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let offers_the_tool = async || {
+        running
+            .service()
+            .list_tools_impl(None, scoped_context(running.peer().clone(), &["mcp:read"]))
+            .await
+            .expect("list tools")
+            .tools
+            .iter()
+            .any(|tool| tool.name.as_ref() == "cold_subset_tool")
+    };
+
+    assert!(!offers_the_tool().await, "the server does not answer yet");
+    assert!(changes.try_recv().is_err());
+    let upstream_task = serve_cold_subset_upstream(listener);
+    let change = tokio::time::timeout(std::time::Duration::from_secs(10), changes.recv())
+        .await
+        .expect("the late answer is announced")
+        .expect("notifier");
+    assert!(change.diff.tools_changed);
+    assert!(offers_the_tool().await);
     upstream_task.abort();
 }
 
