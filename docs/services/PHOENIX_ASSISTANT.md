@@ -1,7 +1,7 @@
 ---
 title: Phoenix Assistant
 created: "2026-09-16"
-updated: 2026-12-25
+updated: "2026-12-26"
 ---
 
 # Phoenix Assistant
@@ -110,6 +110,8 @@ answer, and whether a turn runs. Until then the panel shows what it last had.
   again: a Labby that was restarted meanwhile reads the chat back from its agent and names
   the turns anew, so a message it has can look like one that never came. While the host
   cannot be reached nobody knows which, so the message keeps waiting for the next connection.
+- A message whose turn the agent fails is in the chat too. It stays in the transcript
+  with the reason, and does not go back to the composer.
 - An answer to an approval or a question is not sent again: the approval comes back with
   the reason, and goes again if the host turns out to have the answer.
 
