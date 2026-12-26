@@ -14,6 +14,11 @@ pub enum HostWriteError {
     Busy,
     #[error("unsafe configuration path")]
     UnsafePath,
+    /// Holds the name of the link.
+    #[error(
+        "{0} is a symbolic link, which Labby does not follow; put the file itself in its place"
+    )]
+    SymbolicLink(String),
     #[error("host configuration exceeds size limit")]
     TooLarge,
     #[error("invalid host configuration document")]
@@ -189,6 +194,12 @@ pub(crate) fn ownership_handoff(directory: (u32, u32), file: (u32, u32)) -> Opti
 fn check_regular_or_missing(path: &Path) -> Result<(), HostWriteError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => Ok(()),
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HostWriteError::SymbolicLink(
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        )),
         Ok(_) => Err(HostWriteError::UnsafePath),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(HostWriteError::Io),
