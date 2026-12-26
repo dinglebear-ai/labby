@@ -564,6 +564,25 @@ fn dev_selection_is_explicit_numeric_and_never_falls_back() {
 }
 
 #[test]
+fn a_preview_finds_only_releases_that_can_be_installed() {
+    let mut incomplete = release("v2.12.0");
+    incomplete.assets.clear();
+    let mut draft = release("v2.13.0");
+    draft.draft = true;
+    let releases = [release("v2.10.0"), release("v2.11.0"), incomplete, draft];
+    let find = |tag| find_requested_release(&releases, tag, UpdateChannel::Stable, ASSET);
+
+    assert_eq!(find("latest").unwrap(), "v2.11.0");
+    assert_eq!(find("v2.10.0").unwrap(), "v2.10.0");
+    let missing = find("v99.0.0").unwrap_err().to_string();
+    assert_eq!(missing, "There is no published Labby release v99.0.0");
+    for tag in ["v2.12.0", "v2.13.0"] {
+        let error = find(tag).unwrap_err().to_string();
+        assert!(error.contains(ASSET), "{tag}: {error}");
+    }
+}
+
+#[test]
 fn explicit_tags_match_channels_and_versions_are_canonical() {
     for invalid in [
         "1.2.3-dev.0",
