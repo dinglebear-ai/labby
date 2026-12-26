@@ -225,7 +225,7 @@ pub(super) async fn connect(
     }.await;
     match prepared {
         Ok(results) => results,
-        Err(error) => clients.into_iter().map(|client|serde_json::json!({"client":client,"status":"needs_attention","connected":false,"message":error.to_string()})).collect(),
+        Err(error) => clients.into_iter().map(|client|serde_json::json!({"client":client,"status":"needs_attention","connected":false,"message":crate::oauth::cli_session::failure::in_words(&error)})).collect(),
     }
 }
 

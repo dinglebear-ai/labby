@@ -112,6 +112,21 @@ test('clicking a server opens the inspector and clicking again closes it', async
   await view.unmount()
 })
 
+test('a server let go with Escape opens again on the next click', async () => {
+  const { view, shell } = await mount(data())
+  const github = view.container.querySelector('[data-server="gh"]')
+  const click = () => act(async () => { github?.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  await click()
+  assert.equal(github?.getAttribute('aria-pressed'), 'true')
+  // The shell closes the inspector on Escape without asking the map.
+  await act(async () => { shell()?.setInspector(null) })
+  assert.equal(github?.getAttribute('aria-pressed'), 'false')
+  await click()
+  assert.equal(github?.getAttribute('aria-pressed'), 'true')
+  assert.ok(shell()?.inspector)
+  await view.unmount()
+})
+
 test('clicking the core opens the gateway inspector', async () => {
   const { view, shell } = await mount(data())
   const core = view.container.querySelector<HTMLButtonElement>('[data-core]')!

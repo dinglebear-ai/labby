@@ -3,6 +3,8 @@ import ast
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import unittest
 
 import yaml
@@ -246,6 +248,140 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["crates/labby/tests/fixtures/snippets/worktree-identity.py"])
         failed = self.run_aggregate(context, **{"docs-check": "failure"})
         self.assertNotEqual(0, failed.returncode, failed.stdout + failed.stderr)
+
+
+class ChangedPathResolutionTests(unittest.TestCase):
+    """The changed-file list names every path a change adds, edits, or removes."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.repo = self.temp / "repo"
+        self.repo.mkdir()
+        self.env = {
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        for path in ("crates/labby-gateway/src/lib.rs", "apps/web/lib/utils.ts", "docs/guide.md"):
+            self.write(path)
+        self.base = self.commit()
+
+    def git(self, *args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=self.repo, env=self.env, text=True).strip()
+
+    def write(self, path: str) -> None:
+        # Raw bytes, so a name that is not valid UTF-8 can be created too.
+        target = os.path.join(os.fsencode(self.repo), os.fsencode(path))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.write(b"".join(b"%s line %d\n" % (os.fsencode(path), line) for line in range(20)))
+
+    def commit(self) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def move(self, source: str, target: str) -> None:
+        (self.repo / target).parent.mkdir(parents=True, exist_ok=True)
+        self.git("mv", source, target)
+
+    def run_classifier(self, *args: str, **env: str) -> dict[str, str]:
+        output = self.temp / "outputs"
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts/ci/changed_paths.py"), *args, "--output", str(output)],
+            cwd=self.repo, env={**self.env, **env}, check=True, stdout=subprocess.DEVNULL,
+        )
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def route(self, event: str = "pull_request") -> tuple[list[str], dict[str, str]]:
+        """Commit the working tree and classify it the way the `changes` job does."""
+        head = self.commit()
+        listing = self.temp / "changed-files.txt"
+        env = {"HEAD_SHA": head}
+        env.update({"PR_BASE_SHA": self.base, "PR_HEAD_SHA": head} if event == "pull_request"
+                   else {"PUSH_BEFORE_SHA": self.base, "GITHUB_REF": "refs/heads/main"})
+        routed = self.run_classifier("--event", event, "--write-changed-files", str(listing), **env)
+        # The branch classifier reads the same list back; it must see the same paths.
+        self.assertEqual(routed, self.run_classifier("--event", event, "--changed-files", str(listing)))
+        return os.fsdecode(listing.read_bytes()).split("\n")[:-1], routed
+
+    def test_a_moved_file_routes_the_tree_it_left(self) -> None:
+        self.move("crates/labby-gateway/src/lib.rs", "attic/lib.rs")
+        self.move("apps/web/lib/utils.ts", "attic/utils.ts")
+        # A user's or runner's Git configuration must not change the list.
+        for setting in ("false", "true", "copies"):
+            with self.subTest(diff_renames=setting):
+                self.git("config", "diff.renames", setting)
+                paths, routed = self.route()
+                self.assertEqual(
+                    ["apps/web/lib/utils.ts", "attic/lib.rs", "attic/utils.ts", "crates/labby-gateway/src/lib.rs"],
+                    sorted(paths),
+                )
+                for key in ("rust_compile", "rust_test", "docs_check", "security", "web", "release"):
+                    self.assertEqual("true", routed[key], key)
+
+    def test_a_moved_file_routes_on_push_events(self) -> None:
+        self.move("crates/labby-gateway/src/lib.rs", "attic/lib.rs")
+        paths, routed = self.route("push")
+        self.assertIn("crates/labby-gateway/src/lib.rs", paths)
+        self.assertEqual("true", routed["rust_test"])
+
+    def test_file_names_reach_the_classifier_unescaped(self) -> None:
+        names = {
+            "non-ASCII": "crates/labby/src/caf\u00e8.rs",
+            "quote": 'crates/labby/src/a"b.rs',
+            "tab": "crates/labby/src/a\tb.rs",
+            "line separator": "crates/labby/src/a\u2028b.rs",
+        }
+        if sys.platform != "darwin":  # APFS refuses to create a name that is not UTF-8.
+            names["not UTF-8"] = os.fsdecode(b"crates/labby/src/caf\xe8.rs")
+        for label, name in names.items():
+            with self.subTest(label):
+                self.git("reset", "-q", "--hard", self.base)
+                self.write(name)
+                paths, routed = self.route()
+                self.assertEqual([name], paths)
+                for key in ("rust_compile", "rust_test", "rust_api"):
+                    self.assertEqual("true", routed[key], key)
+
+    def test_the_changed_file_list_returns_the_names_it_was_given(self) -> None:
+        from scripts.ci.changed_paths import read_paths, write_paths
+        listing = self.temp / "round-trip.txt"
+        names = [" leading", "trailing ", "a\tb", "a\rb", "a\x0cb", "a\u2028b", os.fsdecode(b"caf\xe8")]
+        write_paths(listing, names)
+        self.assertEqual(names, read_paths(listing))
+        write_paths(listing, [])
+        self.assertEqual([], read_paths(listing))
+
+    def test_the_list_ends_at_the_pull_request_head(self) -> None:
+        # CI checks out the merge commit, which is not the pull request's head.
+        self.write("crates/labby/src/new.rs")
+        head = self.commit()
+        self.write("apps/web/lib/later.ts")
+        listing = self.temp / "changed-files.txt"
+        env = {"PR_BASE_SHA": self.base, "PR_HEAD_SHA": head, "HEAD_SHA": self.commit()}
+        self.run_classifier("--event", "pull_request", "--write-changed-files", str(listing), **env)
+        self.assertEqual("crates/labby/src/new.rs\n", listing.read_text())
+
+    def test_an_unlistable_diff_routes_everything(self) -> None:
+        listing = self.temp / "changed-files.txt"
+        env = {"PR_BASE_SHA": self.base, "PR_HEAD_SHA": "f" * 40}
+        routed = self.run_classifier("--event", "pull_request", "--write-changed-files", str(listing), **env)
+        self.assertEqual("", listing.read_text())
+        self.assertEqual({"true"}, set(routed.values()))
+
+    def test_a_moved_document_stays_out_of_the_product_lanes(self) -> None:
+        self.move("docs/guide.md", "docs/dev/guide.md")
+        paths, routed = self.route()
+        self.assertEqual(["docs/dev/guide.md", "docs/guide.md"], sorted(paths))
+        self.assertEqual("true", routed["docs_check"])
+        for key in ("rust_compile", "rust_test", "web", "release"):
+            self.assertEqual("false", routed[key], key)
 
 
 if __name__ == "__main__":

@@ -219,6 +219,7 @@ pub use notifications::UpstreamNotificationEvent;
 pub use oauth_invalidation::OAuthSessionInvalidation;
 pub(crate) use prompts_get::ExactPromptCallError;
 pub use prompts_list::ListedUpstreamPrompt;
+pub use relay_input::drop_approval_mark;
 pub use resources_list::{ListedUpstreamResource, ListedUpstreamResourceTemplate};
 pub(crate) use resources_read::ExactResourceReadError;
 pub(crate) use stdio_stderr::{

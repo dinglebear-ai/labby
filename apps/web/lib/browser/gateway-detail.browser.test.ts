@@ -305,7 +305,7 @@ test('desktop shell exposes the full palette trigger, Settings, and Devices voca
 
   await page.getByRole('button', { name: 'Account menu' }).click()
   // The dock carries its own Settings button; this checks the account menu's link.
-  const settingsLink = page.locator('[data-accountmenu]').getByRole('link', { name: 'Settings', exact: true })
+  const settingsLink = page.locator('[data-accountmenu]').getByRole('menuitem', { name: 'Settings', exact: true })
   await assert.doesNotReject(() => settingsLink.waitFor())
   assert.equal(await settingsLink.getAttribute('href'), '/settings/')
   await settingsLink.click()
@@ -696,7 +696,7 @@ test('gateway detail disable flow shows confirmation, persists disabled state, a
   await page.reload({ waitUntil: 'networkidle' })
 
   await page.getByRole('button', { name: 'More server actions' }).click()
-  await page.getByRole('button', { name: 'Server settings' }).click()
+  await page.getByRole('menuitem', { name: 'Server settings' }).click()
   const enabledSwitch = page.getByRole('switch', { name: 'Server enabled' })
   await assert.doesNotReject(() => enabledSwitch.waitFor())
   assert.equal(await enabledSwitch.getAttribute('aria-checked'), 'true')
@@ -1147,7 +1147,7 @@ test('cold palette opens from the keyboard and topbar with focus restoration', {
   const trigger = page.getByRole('button', { name: 'Search and filter', exact: true })
   await trigger.focus()
   await page.keyboard.press('Control+k')
-  const search = page.getByRole('textbox', { name: 'Search command palette', exact: true })
+  const search = page.getByRole('combobox', { name: 'Search command palette', exact: true })
   await search.waitFor({ state: 'visible' })
   assert.equal(await search.evaluate(element => element === document.activeElement), true)
   await page.keyboard.press('Escape')
@@ -1191,7 +1191,7 @@ test('mobile palette loading can be cancelled before opening within the viewport
     holdChunks = false
     release()
     await page.waitForLoadState('networkidle')
-    const search = page.getByRole('textbox', { name: 'Search command palette', exact: true })
+    const search = page.getByRole('combobox', { name: 'Search command palette', exact: true })
     assert.equal(await search.isVisible(), false, 'cancelled import must not reopen the palette')
     await trigger.click()
     await search.waitFor({ state: 'visible' })
@@ -1263,7 +1263,7 @@ test('navigation cancels a pending palette import without taking focus from the 
     assert.equal(await page.getByRole('dialog', { name: 'Command Palette', exact: true }).isVisible(), false)
     assert.equal(await destination.evaluate(element => element === document.activeElement), true)
     await page.keyboard.press('Control+k')
-    const search = page.getByRole('textbox', { name: 'Search command palette', exact: true })
+    const search = page.getByRole('combobox', { name: 'Search command palette', exact: true })
     await search.waitFor({ state: 'visible' })
     assert.equal(await search.evaluate(element => element === document.activeElement), true)
     await page.keyboard.press('Escape')

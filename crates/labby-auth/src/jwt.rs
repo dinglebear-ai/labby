@@ -34,6 +34,10 @@ pub struct AccessClaims {
     /// Stable local credential ID verified before minting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_credential_id: Option<String>,
+    /// The refresh grant this token was issued under, which keeps its name when
+    /// it is renewed. Absent from tokens that have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_family: Option<String>,
 }
 
 #[must_use]
@@ -414,6 +418,7 @@ mod tests {
             azp: "client".to_string(),
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
+            grant_family: None,
         }
     }
 }

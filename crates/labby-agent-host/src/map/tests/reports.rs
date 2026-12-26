@@ -61,6 +61,56 @@ async fn each_model_calls_tokens_add_up_once() {
 }
 
 #[tokio::test]
+async fn a_final_model_name_never_relabels_streamed_model_overflow() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer("session/prompt",
+        json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": [{"model": "final-model"}]}}}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    for i in 0..17 {
+        f.update(tokens(Some(&format!("model-{i}")), 1, 2)).await;
+    }
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let usage = serde_json::to_value(&f.chat_state().turns[0].usage).unwrap();
+    assert_eq!(usage["inputTokens"], 17);
+    assert_eq!(usage["outputTokens"], 34);
+    assert_eq!(usage["cacheReadTokens"], 17);
+    let rows = usage["_meta"]["tokenUsage"].as_array().unwrap();
+    assert_eq!(rows.len(), 16);
+    for (i, row) in rows[..15].iter().enumerate() {
+        assert_eq!(row["model"], json!(format!("model-{i}")));
+        assert_eq!(row["usage"]["inputTokens"], 1);
+    }
+    assert_eq!(rows[15]["model"], Value::Null);
+    assert_eq!(rows[15]["usage"]["inputTokens"], 2);
+    assert_eq!(rows[15]["usage"]["outputTokens"], 4);
+    assert_eq!(rows[15]["usage"]["cachedReadTokens"], 2);
+}
+
+#[tokio::test]
+async fn a_final_model_name_does_not_guess_the_unnamed_part_of_mixed_usage() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer("session/prompt",
+        json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": [{"model": "final-model"}]}}}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(tokens(None, 10, 5)).await;
+    f.update(tokens(Some("known"), 3, 2)).await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let usage = serde_json::to_value(&f.chat_state().turns[0].usage).unwrap();
+    assert_eq!(usage["inputTokens"], 13);
+    assert_eq!(usage["outputTokens"], 7);
+    let rows = usage["_meta"]["tokenUsage"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["model"], Value::Null);
+    assert_eq!(rows[0]["usage"]["inputTokens"], 10);
+    assert_eq!(rows[1]["model"], "known");
+    assert_eq!(rows[1]["usage"]["inputTokens"], 3);
+}
+
+#[tokio::test]
 async fn a_subagents_tokens_count_in_its_own_chat() {
     let f = Fixture::new().await;
     announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;
@@ -168,6 +218,63 @@ async fn a_replay_names_the_cursors_anew_and_a_failed_one_keeps_them() {
     }
     let turn = f.chat_state().turns[0].id.clone();
     assert_eq!(session_meta(&f, "acpCursors")[0]["turnId"], json!(turn));
+}
+
+/// `createChat` forks at a turn, so a cursor says which one a copy ends at.
+#[tokio::test]
+async fn a_cursor_names_the_last_turn_of_a_copy_made_there() {
+    let f = Fixture::restored().await;
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for (asked, answered) in [("u1", "m1"), ("u2", "m2")] {
+        let mut user = message(asked, "hello");
+        user["sessionUpdate"] = json!("user_message_chunk");
+        f.update(user).await;
+        f.update(message(answered, "hi")).await;
+    }
+    let mut before = cursor("before", "u2");
+    before["anchor"] = json!({"type": "user_message", "messageId": "u2", "position": "before"});
+    f.update(before).await;
+    f.update(cursor("after", "m2")).await;
+    let mut other = cursor("other", "m2");
+    other["capabilities"] = json!({"later": {}});
+    f.update(other).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    let turns = f.chat_state().turns;
+    let listed = session_meta(&f, "acpCursors");
+    assert_eq!(
+        listed[0]["fork"],
+        json!({"turnId": turns[0].id}),
+        "{listed}"
+    );
+    assert_eq!(
+        listed[1]["fork"],
+        json!({"turnId": turns[1].id}),
+        "{listed}"
+    );
+    assert!(listed[2].get("fork").is_none(), "{listed}");
+}
+
+/// The agent's own record has what the host put ahead of a side chat's first
+/// message; the person did not write that.
+#[tokio::test]
+async fn a_replayed_side_chat_shows_what_the_person_wrote() {
+    let f = Fixture::restored().await;
+    let source = f.chat_state();
+    let mut source = serde_json::to_value(source).unwrap();
+    source["turns"] = json!([{"id": "t1", "state": "complete",
+        "message": {"text": "secret plan", "origin": {"kind": "user"}},
+        "responseParts": []}]);
+    let source = serde_json::from_value(source).unwrap();
+    let context = crate::side_chat::context(&source, "t1", None).unwrap();
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    for text in [context.as_str(), "what is it?"] {
+        let mut chunk = message("u1", text);
+        chunk["sessionUpdate"] = json!("user_message_chunk");
+        f.update(chunk).await;
+    }
+    f.update(message("m1", "A plan.")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns[0].message.text, "what is it?");
 }
 
 #[tokio::test]

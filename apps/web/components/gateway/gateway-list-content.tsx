@@ -49,13 +49,16 @@ import { TestResultPanel } from './test-result-panel'
 import { CleanupResultPanel } from './cleanup-result-panel'
 import { gatewayActionTone } from './gateway-theme'
 import { CodeModeHeaderToggle } from './code-mode-toggle'
+import { isEditableTarget, isInsideOverlay } from '@/components/console/orbit-shortcuts'
 import { gatewayBatchActions } from './gateway-batch-actions'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 
-const DEFAULT_GATEWAY_LENS: GatewayPrimaryLens = 'enabled'
+// The lens behind the "All" chip, so the first view shows every server that chip counts.
+const DEFAULT_GATEWAY_LENS: GatewayPrimaryLens = 'configured'
 const DEFAULT_DENSITY: 'comfortable' | 'condensed' = 'comfortable'
 const BULK_RELOAD_CONCURRENCY = 4
+const CAPABILITY_KINDS = ['tools', 'resources', 'prompts', 'skills'] as const
 const IMPORT_SKIP_LABELS = {
   already_configured: 'already configured',
   conflict: 'configuration conflicts with an existing server',
@@ -232,7 +235,8 @@ export function GatewayListContent() {
     const operationalStates = items.map((gateway) => describeGatewayOperationalState(gateway))
     const healthy = operationalStates.filter((state) => state.kind === 'healthy').length
     const disconnected = operationalStates.filter((state) => state.kind === 'disconnected').length
-    const capabilities = Object.fromEntries(['tools', 'resources', 'prompts', 'skills'].map(kind => [kind, summarizeCapabilities(items.map(gateway => gateway.status), kind as 'tools' | 'resources' | 'prompts' | 'skills')]))
+    const capabilities = Object.fromEntries(CAPABILITY_KINDS.map(kind => [kind, summarizeCapabilities(items.map(gateway => gateway.status), kind)]))
+    const enabledStatuses = items.filter((gateway) => gateway.enabled ?? true).map((gateway) => gateway.status)
     const tools = capabilities.tools.discovered
 
     const serverStates = items.map((gateway) => {
@@ -259,7 +263,8 @@ export function GatewayListContent() {
       exposedResources: capabilities.resources.exposed,
       discoveredSkills: capabilities.skills.discovered,
       exposedSkills: capabilities.skills.exposed,
-      incompleteCapabilities: Object.values(capabilities).reduce((sum, capability) => sum + capability.incomplete, 0),
+      // A disabled server has no catalog to discover, so it leaves nothing incomplete.
+      incompleteCapabilities: CAPABILITY_KINDS.reduce((sum, kind) => sum + summarizeCapabilities(enabledStatuses, kind).incomplete, 0),
       serverStates,
     }
   }, [items])
@@ -746,13 +751,18 @@ export function GatewayListView({
   const [layout, setLayout] = useState<GatewayLayout>('table')
   const [showToolbar, setShowToolbar] = useState(false)
   useEffect(() => {
-    const revealSearch = () => { setShowToolbar(true); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-gateway-page] .orbit-search input')?.focus()) }
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === '/' && !(event.target instanceof HTMLElement && (event.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)))) { event.preventDefault(); revealSearch() }
+      if (event.key !== '/' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      if (isEditableTarget(event.target) || isInsideOverlay(event.target)) return
+      event.preventDefault()
+      setShowToolbar(true)
+      // The tools view holds a narrow and a wide search field; only the one on screen takes focus.
+      const field = showToolsView ? 'input[name^="gateway-tools-search"]' : '.orbit-search input'
+      requestAnimationFrame(() => document.querySelectorAll<HTMLInputElement>(`[data-gateway-page] ${field}`).forEach((input) => input.focus()))
     }
     window.addEventListener('keydown', keydown)
     return () => { window.removeEventListener('keydown', keydown) }
-  }, [])
+  }, [showToolsView])
 
   useEffect(() => {
     try {
@@ -772,9 +782,12 @@ export function GatewayListView({
       toast.warning('Gateway layout changed for this session but could not be saved.')
     }
   }
-  const chipLens: Record<ServerStatusChip, GatewayPrimaryLens> = { all: 'configured', connected: 'healthy', degraded: 'attention', offline: 'disconnected' }
+  // Each chip opens the servers its count names; "Degraded" is apart from "Offline", as in the status column.
+  const chipLens: Record<ServerStatusChip, GatewayPrimaryLens> = { all: 'configured', connected: 'healthy', degraded: 'degraded', offline: 'disconnected' }
   const activeChip = (Object.keys(chipLens) as ServerStatusChip[]).find((chip) => chipLens[chip] === gatewayFilters.primaryLens) ?? 'all'
   const degradedCount = summary.serverStates.filter((state) => state.state === 'needs attention').length
+  // "Reload all" acts on the visible servers that run; a disabled one has nothing to reload.
+  const reloadableGateways = filteredGateways.filter((gateway) => gateway.enabled ?? true)
   const downloadSnapshot = () => {
     const blob = new Blob([JSON.stringify(filteredGateways, null, 2)], { type: 'application/json' })
     const href = URL.createObjectURL(blob)
@@ -804,7 +817,7 @@ export function GatewayListView({
             actions={
               <>
                 <OrbitButton icon={<ScanSearch />} disabled={isDiscoveringConfigs || isImportingConfigs} onClick={onDiscoverConfigs}>Scan configs</OrbitButton>
-                <OrbitButton icon={<RefreshCw />} aria-label="Reload visible servers" disabled={isReloadingVisible || filteredGateways.length === 0} onClick={() => onReloadVisible(filteredGateways)}>Reload all</OrbitButton>
+                <OrbitButton icon={<RefreshCw />} aria-label="Reload visible servers" disabled={isReloadingVisible || reloadableGateways.length === 0} onClick={() => onReloadVisible(reloadableGateways)}>Reload all</OrbitButton>
                 <OrbitButton tone="primary" icon={<Plus />} onClick={onCreate}>Add server</OrbitButton>
               </>
             }
@@ -996,7 +1009,7 @@ function McpConfigImportReviewPanel({
             Review scanned configs
           </summary>
           <div className="grid gap-2 border-t border-aurora-border-subtle p-2">
-            {discoveredConfigs.slice(0, 6).map((server) => (
+            {discoveredConfigs.map((server) => (
               <div
                 key={`${server.source_client}:${server.name}:${server.source_path}`}
                 className="min-w-0 rounded-aurora-1 border border-aurora-border-strong bg-aurora-panel/70 p-2.5"

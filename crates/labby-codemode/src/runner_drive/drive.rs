@@ -260,6 +260,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                             encoding,
                         } => {
                             if let Err(err) = handle_artifact_write_event(
+                                self.artifact_saved.as_ref(),
                                 seq,
                                 path,
                                 content,

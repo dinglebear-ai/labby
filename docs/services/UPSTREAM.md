@@ -1200,7 +1200,7 @@ printf '%s\n%s\n' "$KEY_A" "$KEY_B" | labby server set figma --env FIGMA_API_KEY
   spawn with `upstream_credential_missing`. A credential write reconnects every
   upstream that references the key and revokes its retained tasks.
 - **Redaction.** Reads return names only: `gateway.get`/`gateway.list` and
-  `labby server show|list` report `secret_env` as a list of child variable
+  `labby server get|list` report `secret_env` as a list of child variable
   names. The spawn log records variable names only. Dry-run previews show
   `[redacted]`, and Code Mode parameter traces redact `secret_env_values` and
   `bearer_token_value`.

@@ -85,7 +85,7 @@ pub(super) fn response_line(id: &Value, outcome: &Result<Value, Value>) -> Strin
 }
 
 /// A JSON-RPC error object.
-pub(super) fn error_object(code: i64, message: &str) -> Value {
+pub(crate) fn error_object(code: i64, message: &str) -> Value {
     json!({ "code": code, "message": message })
 }
 

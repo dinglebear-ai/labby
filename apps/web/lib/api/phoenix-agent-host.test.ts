@@ -37,6 +37,41 @@ test('a finished turn reads as the user message, its streamed answer and its too
   assert.deepEqual(view.approvals, [])
 })
 
+test('turns without a start time keep their place and claim no time', () => {
+  const turn = (id: string, startedAt?: string) => ({ id, ...(startedAt ? { startedAt } : {}), state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} done` }] })
+  const view = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('old'), turn('now', startedAt), turn('elsewhere')] })
+  const inOrder = [...view.messages].sort((a, b) => (a.created_at_ms ?? 0) - (b.created_at_ms ?? 0))
+  assert.deepEqual(inOrder.map((message) => message.text), ['old', 'old done', 'now', 'now done', 'elsewhere', 'elsewhere done'])
+  assert.deepEqual(view.messages.map((message) => message.time_unknown ?? false), [true, true, false, false, true, true])
+})
+
+test('turns keep the order of the host when a start time is earlier than, equal to or close to the one before', () => {
+  const at = (ms: number) => new Date(Date.parse(startedAt) + ms).toISOString()
+  const turn = (id: string, startedAt: string) => ({ id, startedAt, state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} ` }, { kind: 'reasoning', id: `r-${id}`, content: 'hm' }, { kind: 'markdown', content: 'done' }] })
+  const view = projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [turn('one', at(0)), turn('behind', at(-300_000)), turn('tied', at(0)), turn('close', at(2)), turn('later', at(60_000))],
+    activeTurn: { ...turn('running', at(-86_400_000)), state: undefined },
+  })
+  const places = [...view.messages.map((message) => [message.turn_id, message.created_at_ms ?? 0] as const), ...view.events.map((event) => [(event.params as { turnId: string }).turnId, event.received_at_ms ?? 0] as const)]
+  assert.equal(new Set(places.map(([, place]) => place)).size, places.length, 'no two entries share a place')
+  const inOrder = places.sort((a, b) => a[1] - b[1]).map(([id]) => id)
+  assert.deepEqual(inOrder.filter((id, index) => id !== inOrder[index - 1]), ['one', 'behind', 'tied', 'close', 'later', 'running'])
+  const shown = view.messages.filter((message) => message.role === 'user').map((message) => message.sent_at_ms ?? message.created_at_ms)
+  assert.deepEqual(shown, [0, -300_000, 0, 2, 60_000, -86_400_000].map((ms) => Date.parse(startedAt) + ms), 'the time shown is the one the turn came with')
+})
+
+test('a turn that starts in the millisecond of the last entry above it, a message or an event, goes below it', () => {
+  const turn = (id: string, ms: number, state: string) => ({ id, startedAt: new Date(Date.parse(startedAt) + ms).toISOString(), state, message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: 'done' }] })
+  for (const state of ['complete', 'cancelled']) {
+    const alone = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('above', 0, state)] })
+    const last = Math.max(...alone.messages.map((message) => message.created_at_ms ?? 0), ...alone.events.map((event) => event.received_at_ms ?? 0))
+    const { messages } = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('above', 0, state), turn('below', last - Date.parse(startedAt), 'complete')] })
+    const below = messages.find((message) => message.turn_id === 'below')
+    assert.deepEqual([below?.created_at_ms, below?.sent_at_ms], [last + 1, last], state)
+  }
+})
+
 test('a running turn exposes its pending approval and question, and no final answer', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',
@@ -58,6 +93,19 @@ test('a running turn exposes its pending approval and question, and no final ans
   assert.equal(view.approvals[0].title, 'rm -rf build')
   assert.deepEqual(view.approvals[0].options.map((option) => option.kind), ['approve', 'deny'])
   assert.deepEqual(view.inputs, [{ requestId: 'q1', message: 'Which branch?' }])
+})
+
+test('a question that waits brings its choices and what was answered before', () => {
+  const questions = [{ id: 'color', message: 'Which color?', kind: 'single-select', options: [{ id: 'r', label: 'Red' }] }]
+  const answers = { color: { state: 'draft', value: { kind: 'selected', value: 'r' } } }
+  const inputs = (request: object, response?: string) => projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [],
+    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request, response }] },
+  }).inputs
+  assert.deepEqual(inputs({ id: 'q1', questions }), [{ requestId: 'q1', message: '', questions }])
+  assert.deepEqual(inputs({ id: 'q1#1', message: 'Please fix', questions, answers }), [{ requestId: 'q1#1', message: 'Please fix', questions, answers }])
+  assert.deepEqual(inputs({ id: 'q1', questions }, 'accept'), [])
 })
 
 test('only a web address that shows where it goes becomes a link', () => {
@@ -105,6 +153,7 @@ function fakeHost(lifecycle: 'ready' | 'failed' = 'ready', agents = [{ provider:
   const client = {
     connectionState: { status: 'connected' },
     initialize: async () => ({ protocolVersion: '1.1.0', serverSeq: 0, snapshots: [{ resource: 'ahp-root://', fromSeq: 0, state: { agents } }] }),
+    attachSubscription: () => empty,
     subscribe: async (uri: string) => ({
       result: {
         snapshot: uri.startsWith('ahp-chat:')
@@ -147,7 +196,8 @@ test('Phoenix starts a session, then steers and stops it, through AHP actions', 
   await phoenix.rename(started.session_id, 'Gateway health')
   assert.deepEqual(host.dispatched[1], { channel: started.session_id, action: { type: 'session/titleChanged', title: 'Gateway health' } })
 
-  await phoenix.confirm(started.session_id, { turnId: 't', toolCallId: 'c', title: 'Run', options: [{ id: 'reject_once', label: 'Deny', kind: 'deny' }] }, 'reject_once')
+  const deny = { id: 'reject_once', label: 'Deny', kind: 'deny' as const }
+  await phoenix.confirm(started.session_id, { turnId: 't', toolCallId: 'c', title: 'Run', options: [deny] }, deny)
   assert.equal(host.dispatched[2].action.type, 'chat/toolCallConfirmed')
   assert.equal(host.dispatched[2].action.approved, false)
 
@@ -219,6 +269,13 @@ test('an agent host that cannot be opened or never answers reports why', async (
   await assert.rejects(openPhoenixHost({ status: () => new Promise(() => undefined) }, async () => [], 20), /did not answer within 0\.02 seconds/)
 })
 
+test('a server that refuses the socket and answers nothing else is not waited for longer than a slow one', async () => {
+  const refused = { status: async () => { throw new Error('socket closed') } }
+  const opened = openPhoenixHost(refused, () => new Promise(() => undefined), 20).then(() => 'available', (reason: Error) => reason.message)
+  const still = new Promise((resolve) => setTimeout(resolve, 500, 'still waiting'))
+  assert.match(String(await Promise.race([opened, still])), /did not answer within 0\.02 seconds/)
+})
+
 test('the context report from the host feeds the context meter', async () => {
   const { phoenixContextWindow, phoenixTotalTokens } = await import('../../components/console/phoenix-event-timeline.tsx')
   const view = projectAgentHostChat({
@@ -239,9 +296,11 @@ test('a session the host fails to start reports its error and is released', asyn
 
 /**
  * Microsoft's real client over an in-memory socket, against a scripted host
- * that answers the handshake and subscriptions for one ready session.
+ * that answers the handshake and subscriptions for one ready session. A test
+ * that closes it and says nothing of tries passes none, since their timers
+ * would keep the process running for a minute.
  */
-async function scriptedHost(config?: () => Record<string, unknown>) {
+async function scriptedHost(config?: () => Record<string, unknown>, turns: unknown[] = []) {
   const { AhpClient, InMemoryTransport } = await import('@microsoft/agent-host-protocol/client')
   const [near, far] = InMemoryTransport.pair()
   const session = 'ahp-session:/s1'
@@ -252,7 +311,12 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
   let seq = 0
   const snapshot = (uri: string) => uri.startsWith('ahp-session:')
     ? { resource: uri, fromSeq: seq, state: { provider: 'claude', title: '', status: 1, createdAt: startedAt, modifiedAt: startedAt, lifecycle: 'ready', chats: [], defaultChat: chat, ...config?.() } }
-    : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [] } }
+    : { resource: uri, fromSeq: seq, state: { resource: uri, title: '', status: 1, modifiedAt: startedAt, turns: [...turns] } }
+  /** Channels that a subscribe does not find. */
+  const refuse = new Set<string>()
+  /** Channels that a subscribe does not find at first, and that then get no answer. */
+  const stall = new Set<string>()
+  const stalled = new Set<string>()
   void (async () => {
     for (let frame = await far.recv(); frame; frame = await far.recv()) {
       if (frame.kind !== 'text') continue
@@ -263,6 +327,12 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
       if (message.method === 'initialize') result = { protocolVersion: '1.1.0', serverSeq: seq, snapshots: [] }
       if (message.method === 'resolveSessionConfig') result = { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } }
       if (message.method === 'createSession') created.push(message.params)
+      if (stalled.has(message.params.channel)) continue
+      if (stall.has(message.params.channel)) stalled.add(message.params.channel)
+      if (refuse.has(message.params.channel) || stall.has(message.params.channel)) {
+        far.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: 'no such session' } }))
+        continue
+      }
       if (message.method === 'subscribe') {
         subscribes.push(message.params.channel)
         // Answer on a later tick, as a real socket does.
@@ -272,16 +342,17 @@ async function scriptedHost(config?: () => Record<string, unknown>) {
       far.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
     }
   })()
-  const action = (channel: string, value: Record<string, unknown>) => {
+  const action = (channel: string, value: Record<string, unknown>, rejectionReason?: string) => {
     seq += 1
-    far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: seq, action: value } }))
+    far.send(JSON.stringify({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: seq, action: value, ...(rejectionReason ? { rejectionReason } : {}) } }))
   }
   const open = async () => {
     const client = new AhpClient(near)
     client.connect()
     return client as unknown as AgentHostClient
   }
-  return { open, session, chat, subscribes, dispatched, created, action, close: () => far.close() }
+  const notify = (method: string, params: Record<string, unknown>) => far.send(JSON.stringify({ jsonrpc: '2.0', method, params }))
+  return { open, session, chat, refuse, stall, subscribes, dispatched, created, action, notify, close: () => far.close() }
 }
 
 const modeSchema = (choices: string[]) => ({ type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: choices, sessionMutable: true } } })
@@ -290,7 +361,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
 
 test('two reads of one session at once subscribe once and apply each action once', async () => {
   const host = await scriptedHost()
-  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
   await Promise.all([phoenix.read(host.session), phoenix.read(host.session)])
   host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
   host.action(host.chat, { type: 'chat/responsePart', turnId: 't1', part: { kind: 'markdown', id: 'm1', content: 'Hello' } })
@@ -302,26 +373,139 @@ test('two reads of one session at once subscribe once and apply each action once
   assert.deepEqual(host.subscribes.filter((uri) => uri === host.chat), [host.chat])
 })
 
-test('a send in flight fails when the agent host connection drops', async () => {
+/** Opens each scripted host in turn; a missing one refuses. */
+const oneByOne = (hosts: Array<Awaited<ReturnType<typeof scriptedHost>> | undefined>) => {
+  const opener = { opened: 0, open: async () => { const next = hosts[opener.opened++]; if (!next) throw new Error('refused'); return next.open() } }
+  return opener
+}
+
+test('a send whose connection drops ends on the next one, by what the host then has of it', async () => {
+  const turn = (id: unknown) => ({ id, startedAt, duration: 1, state: 'complete', message: { text: 'hi', origin: { kind: 'user' } }, responseParts: [{ kind: 'markdown', id: 'm', content: 'Hello' }] })
+  const outcome = async (has: boolean) => {
+    const first = await scriptedHost()
+    const turns: unknown[] = []
+    const second = await scriptedHost(undefined, turns)
+    const opener = oneByOne([first, undefined, second])
+    const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5, 5, 5])
+    const sending = phoenix.send(first.session, 'hi').then((session) => session.messages.map((message) => message.text), (reason: Error) => reason.message)
+    await settle()
+    if (has) turns.push(turn(first.dispatched[0].turnId))
+    first.close()
+    const result = await sending
+    assert.deepEqual([opener.opened, second.dispatched.length], [3, 0], 'the message is not sent again')
+    await phoenix.shutdown()
+    return result
+  }
+  assert.deepEqual(await outcome(true), ['hi', 'Hello'])
+  assert.match(String(await outcome(false)), /does not find this message in the chat/)
+})
+
+test('a dropped connection is tried again a set number of times, and not at all for a chat that was let go', async () => {
   const host = await scriptedHost()
-  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const opener = oneByOne([host])
+  const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5, 5, 5])
   await phoenix.read(host.session)
-  const sending = phoenix.send(host.session, 'hi')
-  await settle()
-  assert.equal(host.dispatched[0]?.type, 'chat/turnStarted')
   host.close()
-  const outcome = await Promise.race([
-    sending.then(() => 'resolved', () => 'rejected'),
-    new Promise((resolve) => setTimeout(() => resolve('still waiting'), 1_000)),
-  ])
-  assert.equal(outcome, 'rejected')
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(opener.opened, 4)
+  await assert.rejects(phoenix.read(host.session, true), /lost its connection/)
+  assert.equal(opener.opened, 4, 'reading a followed chat opens nothing')
+
+  for (const leave of ['release', 'close'] as const) {
+    const other = await scriptedHost()
+    const left = oneByOne([other])
+    const second = new PhoenixAgentHost(left.open, async () => ['claude'], [5, 5, 5])
+    await second.read(other.session)
+    await second[leave](other.session)
+    other.close()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(left.opened, 1, leave)
+  }
+})
+
+test('a send whose chat was let go while the connection was down waits until the chat is read again', async () => {
+  const first = await scriptedHost()
+  const turns: unknown[] = []
+  const second = await scriptedHost(undefined, turns)
+  const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [])
+  let ended = false
+  const sending = phoenix.send(first.session, 'hi').finally(() => { ended = true })
+  await settle()
+  first.close()
+  await phoenix.release(first.session)
+  await phoenix.status()
+  await settle()
+  assert.deepEqual([second.subscribes, ended], [[], false])
+  turns.push({ id: first.dispatched[0].turnId, startedAt, duration: 1, state: 'complete', message: { text: 'hi', origin: { kind: 'user' } }, responseParts: [] })
+  await phoenix.read(second.session)
+  assert.deepEqual((await sending).messages.map((message) => message.text), ['hi'])
+  await phoenix.shutdown()
+})
+
+test('a connection that held for 20 seconds gets all tries again when it drops', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const after = async (held: number) => {
+    const hosts = await Promise.all([1, 2, 3, 4].map(() => scriptedHost()))
+    const opener = oneByOne(hosts)
+    const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5])
+    await phoenix.read(hosts[0].session)
+    for (const host of hosts.slice(0, 3)) {
+      now += held
+      host.close()
+      await settle()
+    }
+    await phoenix.shutdown()
+    return opener.opened
+  }
+  assert.equal(await after(20_000), 4)
+  assert.equal(await after(19_999), 2, 'one that drops sooner goes on with the same tries')
+})
+
+test('a send that waits for its connection ends when Phoenix lets the host go', async () => {
+  const host = await scriptedHost()
+  const opener = oneByOne([host])
+  const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [20, 20])
+  const sending = assert.rejects(phoenix.send(host.session, 'hi'), /connection closed/)
+  await settle()
+  host.close()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await phoenix.shutdown()
+  await sending
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(opener.opened, 1)
+})
+
+test('a send ends when Phoenix lets the host go while the chat is read again', async () => {
+  const first = await scriptedHost()
+  const second = await scriptedHost()
+  second.stall.add(second.chat)
+  const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [5])
+  const sending = phoenix.send(first.session, 'hi').then(() => 'sent', (reason: Error) => reason.message)
+  await settle()
+  first.close()
+  await settle()
+  await phoenix.shutdown()
+  assert.equal(await Promise.race([sending, settle().then(() => 'still waiting')]), 'Phoenix closed its agent host connection')
+})
+
+test('a chat that is gone after a drop ends the send with the reason of the host', async () => {
+  const first = await scriptedHost()
+  const second = await scriptedHost()
+  second.refuse.add(second.session)
+  const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [5])
+  const sending = assert.rejects(phoenix.send(first.session, 'hi'), /no such session/)
+  await settle()
+  first.close()
+  await sending
+  await phoenix.shutdown()
 })
 
 test('after the socket is replaced, the session is subscribed again on the new one and its actions apply', async () => {
   const first = await scriptedHost()
   const second = await scriptedHost()
   const hosts = [first, second]
-  const phoenix = new PhoenixAgentHost(async () => (hosts.shift() ?? second).open(), async () => ['claude'])
+  const phoenix = new PhoenixAgentHost(async () => (hosts.shift() ?? second).open(), async () => ['claude'], [])
   await phoenix.read(first.session)
   first.close()
   await settle()
@@ -337,7 +521,7 @@ test('after the socket is replaced, the session is subscribed again on the new o
 test('a new chat is offered what its agent lists, and starts with the picks', async () => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work', setItem: () => undefined, removeItem: () => undefined } })
   const host = await scriptedHost(() => ({ config: { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } }, _meta: { refusedConfig: { mode: 'not for this account' } } }))
-  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
   assert.deepEqual(await phoenix.offered('claude'), [{ id: 'mode', title: 'Mode', choices: [{ value: 'ask', label: 'ask' }, { value: 'code', label: 'code' }], value: 'ask' }])
   const started = await phoenix.start('claude', undefined, undefined, { mode: 'code' })
   assert.equal(phoenix.settings(started.session_id)?.error, 'Mode was not changed: not for this account')
@@ -346,9 +530,118 @@ test('a new chat is offered what its agent lists, and starts with the picks', as
   host.close()
 })
 
+test('an answer the agent host refuses says why and leaves the question open', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  await phoenix.read(host.session)
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/inputRequested', request: { id: 'q1', questions: [{ id: 'c', message: 'Which color?', kind: 'text' }] } })
+  await settle()
+  const answer = { type: 'chat/inputCompleted', requestId: 'q1', response: 'accept' }
+  const refused = assert.rejects(phoenix.answerInput(host.session, 'q1', 'accept'), { message: 'The question c needs an answer.' })
+  await settle()
+  assert.deepEqual(host.dispatched, [answer])
+  host.action(host.chat, answer, 'The question c needs an answer.')
+  await refused
+  assert.deepEqual((await phoenix.read(host.session)).inputs?.map((request) => request.requestId), ['q1'])
+  const taken = phoenix.answerInput(host.session, 'q1', 'accept')
+  await settle()
+  host.action(host.chat, answer)
+  await taken
+  assert.deepEqual((await phoenix.read(host.session)).inputs, [])
+  host.close()
+})
+
+test('a chat closed by another client ends the turn and the answer that wait on it', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  await phoenix.read(host.session)
+  const turn = assert.rejects(phoenix.send(host.session, 'hi'), { message: 'This chat was closed somewhere else' })
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/inputRequested', request: { id: 'q1', questions: [{ id: 'c', message: 'Which color?', kind: 'text' }] } })
+  await settle()
+  const answer = assert.rejects(phoenix.answerInput(host.session, 'q1', 'accept'), { message: 'This chat was closed somewhere else' })
+  await settle()
+  host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: host.session })
+  await Promise.all([turn, answer])
+  host.close()
+})
+
+test('a watched chat reads as the same object until it changes, and as nothing once the connection is down', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  assert.equal(phoenix.watched(host.session), undefined, 'not read yet')
+  const read = await phoenix.read(host.session)
+  assert.equal(phoenix.watched(host.session), read)
+  host.action(host.session, { type: 'session/titleChanged', title: 'New name' })
+  await settle()
+  assert.equal(phoenix.watched(host.session), read, 'another channel changed')
+  host.action(host.chat, { type: 'chat/turnStarted', turnId: 't1', startedAt, message: { text: 'hi', origin: { kind: 'user' } } })
+  host.action(host.chat, { type: 'chat/inputRequested', request: { id: 'q1', questions: [{ id: 'c', message: 'Which color?', kind: 'text' }] } })
+  await settle()
+  assert.equal(phoenix.watched(host.session)?.running, true)
+  assert.equal(phoenix.watched(host.session)?.inputs?.length, 1)
+  host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: host.session })
+  await settle()
+  const closed = phoenix.watched(host.session)
+  assert.deepEqual([closed?.running, closed?.inputs, closed?.messages.map((message) => message.text)], [false, [], ['hi']], 'a closed chat waits for nothing')
+  assert.equal(host.subscribes.length, 2, 'no call to the host')
+  host.close()
+  await settle()
+  assert.equal(phoenix.watched(host.session), undefined)
+})
+
+test('what a subagent waits for changes the watched chat but not its messages, and a subagent at work changes nothing', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  const read = await phoenix.read(host.session)
+  const chat = 'ahp-chat:/worker'
+  const summary = { resource: chat, title: 'cleanup', status: 8, modifiedAt: startedAt, interactivity: 'read-only' }
+  host.action(host.session, { type: 'session/chatAdded', summary })
+  await settle()
+  assert.equal(phoenix.watched(host.session), read)
+  const toolCall = { toolCallId: 'w1', toolName: 'shell', status: 'pending-confirmation', invocationMessage: 'ls', options: [{ id: 'yes', label: 'Allow', kind: 'approve' }] }
+  host.action(host.session, { type: 'session/inputNeededSet', request: { kind: 'toolConfirmation', id: 'n1', chat, turnId: 'wt', toolCall } })
+  await settle()
+  const waiting = phoenix.watched(host.session)!
+  assert.deepEqual(waiting.approvals?.map(({ title, asker }) => [title, asker]), [['ls', { chat, name: 'cleanup', subagent: true }]])
+  assert.equal(waiting.messages, read.messages)
+  assert.equal(phoenix.watched(host.session), waiting)
+  const answers = [phoenix.confirm(host.session, waiting.approvals![0], waiting.approvals![0].options[0]), phoenix.confirm(host.session, waiting.approvals![0], waiting.approvals![0].options[0])]
+  await settle()
+  host.action(host.session, { type: 'session/inputNeededRemoved', id: 'n1' })
+  // The host refuses the second of two answers, once the first one was taken.
+  host.action(chat, host.dispatched[1], 'duplicate of the action accepted')
+  await Promise.all(answers)
+  assert.deepEqual(phoenix.watched(host.session)?.approvals, [])
+  assert.deepEqual(host.subscribes, [host.session, host.chat])
+  host.close()
+})
+
+test('an answer is done once its own chat has it, while another chat waits with the same ids', async () => {
+  const host = await scriptedHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  await phoenix.read(host.session)
+  const toolCall = { toolCallId: 'c', toolName: 'shell', status: 'pending-confirmation', invocationMessage: 'ls', options: [{ id: 'yes', label: 'Allow', kind: 'approve' }] }
+  for (const name of ['one', 'two']) {
+    const chat = `ahp-chat:/${name}`
+    host.action(host.session, { type: 'session/inputNeededSet', request: { kind: 'toolConfirmation', id: `${name} call`, chat, turnId: 't', toolCall } })
+    host.action(host.session, { type: 'session/inputNeededSet', request: { kind: 'chatInput', id: `${name} question`, chat, request: { id: 'q', message: 'Go on?' } } })
+  }
+  await settle()
+  const { approvals = [], inputs = [] } = phoenix.watched(host.session)!
+  const answers = [phoenix.confirm(host.session, approvals[0], approvals[0].options[0]), phoenix.answerInput(host.session, 'q', 'accept', undefined, inputs[0].asker)]
+  await settle()
+  for (const id of ['one call', 'one question']) host.action(host.session, { type: 'session/inputNeededRemoved', id })
+  const late = new Promise((resolve) => { setTimeout(() => resolve('it waits for the other chat'), 200) })
+  assert.notEqual(await Promise.race([Promise.all(answers), late]), 'it waits for the other chat')
+  assert.deepEqual([...phoenix.watched(host.session)!.approvals!, ...phoenix.watched(host.session)!.inputs!].map(({ asker }) => asker?.chat), ['ahp-chat:/two', 'ahp-chat:/two'])
+  host.close()
+})
+
 test('a changed setting goes to the agent, and one it refuses goes back with the reason', async () => {
   const host = await scriptedHost(() => ({ config: { schema: modeSchema(['ask', 'code']), values: { mode: 'ask' } } }))
-  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
   await phoenix.read(host.session)
   const before = phoenix.settings(host.session)
   assert.equal(before?.settings[0].value, 'ask')
@@ -374,7 +667,7 @@ test('a changed setting goes to the agent, and one it refuses goes back with the
 test('two quick changes keep the refusal of the first', async () => {
   const schema = { type: 'object', properties: { ...modeSchema(['ask', 'code']).properties, effort: { type: 'string', title: 'Effort', enum: ['low', 'high'], sessionMutable: true } } }
   const host = await scriptedHost(() => ({ config: { schema, values: { mode: 'ask', effort: 'low' } } }))
-  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
   await phoenix.read(host.session)
   await phoenix.configure(host.session, 'mode', 'code')
   await phoenix.configure(host.session, 'effort', 'high')
@@ -394,7 +687,7 @@ test('two quick changes keep the refusal of the first', async () => {
 test('choices that change during a chat are read again', async () => {
   let choices = ['ask', 'code']
   const host = await scriptedHost(() => ({ config: { schema: modeSchema(choices), values: { mode: 'ask' } } }))
-  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'])
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
   await phoenix.read(host.session)
   choices = ['ask', 'code', 'plan']
   host.action(host.session, { type: 'session/metaChanged', _meta: { acpSession: { modes: 3 } } })
@@ -405,4 +698,26 @@ test('choices that change during a chat are read again', async () => {
   host.action(host.session, { type: 'session/metaChanged', _meta: { acpSession: { modes: 3 }, acp: { method: 'session/status' } } })
   await settle()
   assert.equal(host.subscribes.length, reads)
+})
+
+test('a connection that fails its handshake, or comes after Phoenix let the host go, is closed', async () => {
+  const closed: string[] = []
+  const client = (name: string, initialize: () => Promise<unknown>) => ({
+    connectionState: { status: 'connected' },
+    initialize,
+    attachSubscription: () => (async function* () {})(),
+    shutdown: async () => { closed.push(name) },
+  }) as unknown as AgentHostClient
+  const refused = new PhoenixAgentHost(async () => client('refused', async () => { throw new Error('no common protocol version') }), async () => [])
+  await assert.rejects(refused.status(), /no common protocol version/)
+  assert.deepEqual(closed, ['refused'])
+
+  let answer!: () => void
+  const late = new PhoenixAgentHost(async () => client('late', () => new Promise((resolve) => { answer = () => resolve({ protocolVersion: '1.1.0', serverSeq: 0, snapshots: [] }) })), async () => [])
+  const opening = late.status()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await late.shutdown()
+  answer()
+  await assert.rejects(opening, /closed its agent host connection/)
+  assert.deepEqual(closed, ['refused', 'late'])
 })

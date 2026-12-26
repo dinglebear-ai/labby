@@ -5,6 +5,7 @@ import Link from 'next/link'
 import useSWR from 'swr'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { doctorApi, type DoctorFinding } from '@/lib/api/doctor-client'
 
 const REFRESH_MS = 60_000
@@ -20,6 +21,7 @@ export function useDegradedCapabilities(): { degraded: DoctorFinding[]; error?: 
 
 export function CapabilityHealthBanner(): React.ReactElement | null {
   const { degraded, error, refresh } = useDegradedCapabilities()
+  const mayOpen = useMayOpenPage()
 
   if (!error && degraded.length === 0) return null
 
@@ -57,9 +59,11 @@ export function CapabilityHealthBanner(): React.ReactElement | null {
           {degraded.length > 3 ? ` · +${degraded.length - 3} more` : ''}
         </div>
         <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 10, fontSize: 11.5 }}>
-          <Link href="/settings/doctor" style={{ color: 'var(--aurora-accent-primary)', fontWeight: 650 }}>
-            Open Doctor
-          </Link>
+          {mayOpen('/settings/doctor') ? (
+            <Link href="/settings/doctor" style={{ color: 'var(--aurora-accent-primary)', fontWeight: 650 }}>
+              Open Doctor
+            </Link>
+          ) : null}
           <button
             type="button"
             onClick={refresh}

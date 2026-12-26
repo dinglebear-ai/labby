@@ -238,6 +238,18 @@ pub fn require_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolErro
         })
 }
 
+/// Extract an optional boolean parameter; `null` counts as absent.
+pub fn optional_bool(params: &Value, key: &str) -> Result<Option<bool>, ToolError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(ToolError::InvalidParam {
+            message: format!("parameter `{key}` must be a boolean"),
+            param: key.to_string(),
+        }),
+    }
+}
+
 /// Extract an optional string parameter from a JSON object.
 ///
 /// Empty strings are rejected as `invalid_param` so callers do not silently

@@ -39,6 +39,17 @@ test('connected capability failures alert without claiming disconnection', () =>
   assert.equal(alerts[0].key, 'gateway:connected:capability:resources')
 })
 
+test('a capability alert says what failed without the internal type name and keeps its identity', () => {
+  const unknown = { state: 'unknown' as const, discovered: null, exposed: null }
+  const error = 'subject connection failed: Send message error Transport [rmcp::transport::worker::WorkerTransport<reqwest::async_impl::client::Client>] error: Client error: error sending request, when send discover request'
+  const row = { name: 'linear', connected: true, transport: 'http', target: 'https://mcp.linear.app/mcp', capability_observation: {
+    scope: 'credential' as const, tools: { state: 'failed' as const, discovered: 1, exposed: 1, error }, resources: unknown, prompts: unknown, skills: unknown,
+  } }
+  const [alert] = deriveConsoleCapabilityAlerts([row])
+  assert.match(alert.message, /^Could not connect to https:\/\/mcp\.linear\.app\/mcp\./)
+  assert.equal(alert.fingerprint, error)
+})
+
 test('console attention excludes idle credential caches but retains actual failures', () => {
   assert.deepEqual(deriveConsoleAttention([
     { name: 'unchecked', connected: false, capability_observation: { scope: 'credential', tools: { state: 'unknown', discovered: null, exposed: null }, resources: { state: 'unknown', discovered: null, exposed: null }, prompts: { state: 'unknown', discovered: null, exposed: null }, skills: { state: 'unknown', discovered: null, exposed: null } } },

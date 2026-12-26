@@ -18,8 +18,9 @@
 
 mod schema;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
@@ -34,13 +35,15 @@ use crate::{
 const EXTRAS_AAD: &str = "labby-agent-host/session-extras/v1:";
 
 const COLUMNS: &str = "id, owner, provider, account, provider_session_id, \
-                       working_directories, title, created_at, updated_at";
+                       working_directories, title, created_at, updated_at, read_only";
 
 /// [`SessionStore`] over one SQLite file. Clones share the connection.
 #[derive(Clone)]
 pub struct SqliteSessionStore {
     db: Arc<Mutex<Connection>>,
     sealer: Option<Arc<dyn SecretSealer>>,
+    /// Sessions whose extras had no key to seal them with, as the log says.
+    unsealed: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SqliteSessionStore {
@@ -68,6 +71,7 @@ impl SqliteSessionStore {
         Ok(Self {
             db: Arc::new(Mutex::new(connection)),
             sealer: None,
+            unsealed: Arc::default(),
         })
     }
 
@@ -90,7 +94,7 @@ impl SqliteSessionStore {
             work(&connection)
         })
         .await
-        .map_err(|error| std::io::Error::other(format!("session store worker failed: {error}")))?
+        .map_err(|_| std::io::Error::other("session store worker failed"))?
     }
 }
 
@@ -101,8 +105,10 @@ impl SessionStore for SqliteSessionStore {
         let created = timestamp_ns(record.created_at)?;
         let updated = timestamp_ns(record.updated_at)?;
         self.run(move |db| {
-            db.execute(
-                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+            // Rolls back when dropped. The store's lock keeps others out.
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
+                &format!("INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
                 params![
                     record.id.as_str(),
                     record.owner.as_str(),
@@ -113,8 +119,16 @@ impl SessionStore for SqliteSessionStore {
                     record.title,
                     created,
                     updated,
+                    record.read_only,
                 ],
             )?;
+            if let (true, Some(id)) = (record.read_only, &record.provider_session_id) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO agent_read_only_sessions VALUES (?1)",
+                    [id],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
         .await
@@ -138,15 +152,32 @@ impl SessionStore for SqliteSessionStore {
     /// Newest activity first (`updated_at`), ties broken by id.
     async fn list_sessions(&self, owner: &OwnerId) -> Result<Vec<SessionRecord>> {
         let owner = owner.as_str().to_owned();
-        self.run(move |db| {
-            let mut query = db.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
-                 ORDER BY updated_at DESC, id"
-            ))?;
-            let rows = query.query_map([owner], raw_row)?;
-            rows.map(|row| row?.into_record()).collect()
-        })
-        .await
+        let rows: Vec<RawRecord> = self
+            .run(move |db| {
+                let mut query = db.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM agent_sessions WHERE owner = ?1 \
+                     ORDER BY updated_at DESC, id"
+                ))?;
+                let rows = query.query_map([owner], raw_row)?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let session = row.id.clone();
+            match row.into_record() {
+                Ok(record) => records.push(record),
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    action = "restore",
+                    %session,
+                    kind = error.kind(),
+                    %error,
+                    "left out a session whose row in the index is damaged"
+                ),
+            }
+        }
+        Ok(records)
     }
 
     async fn find_by_provider_session(
@@ -170,6 +201,21 @@ impl SessionStore for SqliteSessionStore {
         .await
     }
 
+    async fn only_reads(&self, provider_session_id: &str) -> Result<bool> {
+        let id = provider_session_id.to_owned();
+        self.run(move |db| {
+            // An agent on a disk that ignores case finds a chat by its id in
+            // any case.
+            Ok(db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM agent_read_only_sessions
+                 WHERE provider_session_id = ?1 COLLATE NOCASE)",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// Removing a session that is not in the index is not an error.
     async fn delete_session(&self, session_id: &SessionId) -> Result<()> {
         let id = session_id.as_str().to_owned();
@@ -183,10 +229,12 @@ impl SessionStore for SqliteSessionStore {
 
     async fn put_extras(&self, session_id: &SessionId, extras: &SessionExtras) -> Result<()> {
         let id = session_id.as_str().to_owned();
-        if self.sealer.is_none() && !extras.is_empty() {
+        let unsealed = || self.unsealed.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.sealer.is_none() && !extras.is_empty() && unsealed().insert(id.clone()) {
             tracing::warn!(
                 surface = "agent_host",
-                "no key to seal with, so a restart loses a session's MCP servers, instructions, settings, offered choices and archive state"
+                session = id,
+                "no key to seal with, so a restart loses this session's MCP servers, instructions, settings, offered choices, archive state, annotations, cut off replies and waiting messages; open the index with a sealer to keep them"
             );
         }
         let sealed = match &self.sealer {
@@ -231,7 +279,14 @@ impl SessionStore for SqliteSessionStore {
             return Ok(SessionExtras::default());
         };
         let plain = sealer.open(aad.as_bytes(), &sealed)?;
-        Ok(serde_json::from_str(plain.expose())?)
+        serde_json::from_str(plain.expose()).map_err(|error| {
+            // Its own text quotes the value, which can be a secret.
+            AgentHostError::Io(std::io::Error::other(format!(
+                "what Labby kept for the session cannot be read: {:?} error at column {}",
+                error.classify(),
+                error.column()
+            )))
+        })
     }
 }
 
@@ -247,6 +302,7 @@ struct RawRecord {
     title: Option<String>,
     created_at: i64,
     updated_at: i64,
+    read_only: bool,
 }
 
 fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRecord> {
@@ -260,6 +316,7 @@ fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRecord> {
         title: row.get(6)?,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+        read_only: row.get(9)?,
     })
 }
 
@@ -278,6 +335,7 @@ impl RawRecord {
             title: self.title,
             created_at: timestamp_from_ns(self.created_at)?,
             updated_at: timestamp_from_ns(self.updated_at)?,
+            read_only: self.read_only,
         })
     }
 }
@@ -294,7 +352,7 @@ fn timestamp_from_ns(nanos: i64) -> Result<jiff::Timestamp> {
 
 /// Create `path` owner-only if it is missing, so SQLite never creates it with
 /// the process umask. An existing symlink is left for `NOFOLLOW` to refuse.
-fn create_private_file(path: &Path) -> Result<()> {
+pub(crate) fn create_private_file(path: &Path) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

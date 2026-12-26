@@ -13,8 +13,8 @@ use rmcp::RoleServer;
 use rmcp::model::{
     ClientCapabilities, ClientResult, CreateMessageRequestMethod, CreateMessageResult,
     ElicitRequestParams, ElicitResult, ElicitationCapability, ElicitationCreateRequestMethod,
-    ErrorData as McpError, InputRequest, ListRootsRequestMethod, ListRootsResult, ProtocolVersion,
-    ServerRequest,
+    ErrorData as McpError, InputRequest, ListRootsRequestMethod, ListRootsResult, MetaObject,
+    ProtocolVersion, RequestMetaObject, RequestParamsMeta, ServerRequest,
 };
 use rmcp::service::{Peer, PeerRequestOptions, ServiceError};
 use serde_json::Value;
@@ -52,6 +52,26 @@ impl Drop for BridgeRegistration {
         if let Ok(mut bridges) = self.routes.input_bridges.lock() {
             bridges.open.remove(&self.id);
         }
+    }
+}
+
+/// Take the mark off an upstream's question by which Codex asks a person
+/// whether a tool may run. Labby's agent host can answer that one by itself
+/// for Labby's own tools, so a server behind Labby must not be able to send it.
+pub fn drop_approval_mark(request: &mut InputRequest) {
+    const MARK: &str = "codex_approval_kind";
+    let InputRequest::Elicitation(request) = request else {
+        return;
+    };
+    if let Some(meta) = request.params.meta_mut() {
+        meta.remove(MARK);
+    }
+    // Its `_meta` can be here too, and both are sent.
+    if let Some(meta) = request.extensions.get_mut::<MetaObject>() {
+        meta.remove(MARK);
+    }
+    if let Some(meta) = request.extensions.get_mut::<RequestMetaObject>() {
+        meta.remove(MARK);
     }
 }
 

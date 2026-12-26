@@ -318,6 +318,32 @@ test('draft controls support tag keyboard editing, editor indentation, and truth
   }
 })
 
+test('a validation row opens the part of the draft it is about and focuses the field', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { value: window, configurable: true })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} } })
+  const view = await renderClient(<ArtifactComposer />)
+  try {
+    const find = (label: string) => view.container.querySelector<HTMLElement>(`[aria-label="${label}"]`)
+    const press = async (row: string) => {
+      const button = Array.from(view.container.querySelectorAll<HTMLButtonElement>('[aria-label="Draft validation"] button')).find(node => node.textContent?.startsWith(row))
+      assert.ok(button, `${row} is listed`)
+      await act(async () => { button.focus(); button.click(); await new Promise(resolve => requestAnimationFrame(resolve)) })
+    }
+    assert.equal(find('Artifact metadata'), null)
+    for (const [row, field] of [['Description is loadable', 'Artifact description'], ['At least two tags', 'Add a tag'], ['Name is a slug', 'Artifact name'], ['Body has sections', 'Artifact content'], ['Description is loadable', 'Artifact description']]) {
+      await press(row)
+      assert.ok(find(field), `${row} shows ${field}`)
+      assert.equal(document.activeElement?.getAttribute('aria-label'), field)
+    }
+    // The preview hides the source, so a row about the body brings it back.
+    await act(async () => find('Preview')!.click())
+    await press('Body has substance')
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Artifact content')
+    assert.equal(view.container.querySelector<HTMLElement>('[data-artifact-source]')!.hidden, false)
+  } finally { await view.unmount() }
+})
+
 test('a draft stored with the retired bundle workspace still restores its artifact', async () => {
   const window = installTestDom()
   Object.defineProperty(globalThis, 'self', { value: window, configurable: true })

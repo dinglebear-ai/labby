@@ -1104,7 +1104,7 @@ async fn resolve_visible_skill_unrecorded(
     // is not compiled in. Keep standalone Skills builds aligned with gateway
     // builds instead of treating malformed identifiers as missing resources.
     let parsed = parse_skill_uri(uri).map_err(|error| ToolError::InvalidParam {
-        message: error.to_string(),
+        message: error.user_message().to_string(),
         param: "uri".to_string(),
     })?;
 
@@ -1292,7 +1292,7 @@ async fn read_visible_skill_file_unrecorded(
         // proxied file must depend only on its owning upstream, never on the
         // health or latency of unrelated upstreams in the gateway.
         let parsed = parse_skill_uri(uri).map_err(|error| ToolError::InvalidParam {
-            message: error.to_string(),
+            message: error.user_message().to_string(),
             param: "uri".to_string(),
         })?;
         let origin = parsed.origin().to_string();
@@ -1367,7 +1367,7 @@ async fn read_visible_skill_file_unrecorded(
         if owners.is_empty() {
             let upstream_skill_uri = labby_runtime::skills::parse_skill_resource_uri(&upstream_uri)
                 .map_err(|error| ToolError::InvalidParam {
-                    message: error.to_string(),
+                    message: error.user_message().to_string(),
                     param: "uri".to_string(),
                 })?;
             if upstream_skill_uri.skill_md_parts().is_some() {
@@ -2159,6 +2159,25 @@ mod tests {
             .await
             .expect_err("malformed identifiers are not reported as absence");
         assert!(matches!(invalid, ToolError::InvalidParam { .. }));
+        assert_eq!(
+            invalid.user_message(),
+            "invalid skill URI `not a skill uri`: expected a `<scheme>://` prefix"
+        );
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn reading_an_invalid_uri_reports_one_readable_sentence() {
+        let context = SkillRegistryContext::first_party_only();
+        let Err(invalid) = read_visible_skill_file(&context, "other://labby/x/SKILL.md").await
+        else {
+            panic!("a URI of another scheme names no visible skill file");
+        };
+        assert!(matches!(invalid, ToolError::InvalidParam { .. }));
+        assert_eq!(
+            invalid.user_message(),
+            "invalid skill URI `other://labby/x/SKILL.md`: expected the `skill://` scheme"
+        );
     }
 
     #[cfg(feature = "gateway")]

@@ -291,7 +291,10 @@ async fn oauth_findings(config: &crate::config::LabConfig, surface: &'static str
             findings.push(finding(
                 "proxy:oauth-daemon",
                 Severity::Fail,
-                format!("configured live Labby daemon failed: {error}"),
+                format!(
+                    "configured live Labby daemon failed: {}",
+                    crate::oauth::cli_session::failure::in_words(&error.into())
+                ),
             ));
             for check in [
                 "proxy:oauth-lease-create",
@@ -313,7 +316,17 @@ async fn oauth_findings(config: &crate::config::LabConfig, surface: &'static str
         Severity::Ok,
         "live Labby daemon is reachable",
     ));
+    findings.extend(oauth_daemon_findings(&gateway, issuer).await);
+    findings
+}
 
+/// Lease and issuer checks against a daemon that answered.
+#[cfg(feature = "gateway")]
+async fn oauth_daemon_findings(
+    gateway: &crate::live_gateway::LiveGateway,
+    issuer: Option<url::Url>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
     let action_catalog = gateway.action_catalog().await;
     for (check, action) in [
         (
@@ -343,7 +356,10 @@ async fn oauth_findings(config: &crate::config::LabConfig, surface: &'static str
             Err(error) => findings.push(finding(
                 check,
                 Severity::Fail,
-                format!("could not inspect live daemon action catalog: {error}"),
+                format!(
+                    "could not inspect live daemon action catalog: {}",
+                    crate::oauth::cli_session::failure::in_words(&error.clone().into())
+                ),
             )),
         }
     }
@@ -373,7 +389,7 @@ async fn oauth_findings(config: &crate::config::LabConfig, surface: &'static str
             ));
         }
         Err(error) => {
-            let message = error.to_string();
+            let message = error.user_message();
             let jwks_failure = message.contains("JWKS");
             findings.push(finding(
                 "proxy:oauth-issuer-metadata",
@@ -593,5 +609,77 @@ mod funnel_tests {
         let mut auth = auth_at(home.path());
         auth.key_path = auth.sqlite_path.clone();
         assert!(validate_funnel_state_paths(&auth).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "gateway"))]
+mod oauth_daemon_tests {
+    use super::*;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn messages(server: &MockServer) -> std::collections::BTreeMap<String, String> {
+        let gateway = crate::live_gateway::tests::test_gateway(server.uri(), None);
+        let issuer = url::Url::parse(&server.uri()).unwrap();
+        oauth_daemon_findings(&gateway, Some(issuer))
+            .await
+            .into_iter()
+            .map(|finding| (finding.check, finding.message))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn daemon_failures_are_reported_in_plain_words() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/gateway/actions"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let found = messages(&server).await;
+        for check in ["create", "renew", "release"] {
+            let message = &found[&format!("proxy:oauth-lease-{check}")];
+            assert!(
+                message.starts_with(&format!(
+                    "could not inspect live daemon action catalog: \
+                     Could not use the Labby at {}: ",
+                    server.uri()
+                )),
+                "{message}"
+            );
+            assert!(
+                message.ends_with("Then run this again."),
+                "keeps the next step: {message}"
+            );
+        }
+        assert_eq!(
+            found["proxy:oauth-issuer-metadata"],
+            "issuer metadata verification failed: \
+             OAuth authorization-server metadata returned HTTP 404 Not Found"
+        );
+        assert_eq!(
+            found["proxy:oauth-jwks"],
+            "check unavailable because issuer metadata verification failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn jwks_failure_is_reported_in_plain_words() {
+        let server = MockServer::start().await;
+        Mock::given(path("/.well-known/oauth-authorization-server"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": server.uri(),
+                "jwks_uri": format!("{}/jwks", server.uri()),
+            })))
+            .mount(&server)
+            .await;
+        let found = messages(&server).await;
+        assert_eq!(
+            found["proxy:oauth-issuer-metadata"],
+            "authorization-server metadata exactly matches the stable issuer"
+        );
+        assert_eq!(
+            found["proxy:oauth-jwks"],
+            "issuer JWKS verification failed: OAuth JWKS returned HTTP 404 Not Found"
+        );
     }
 }

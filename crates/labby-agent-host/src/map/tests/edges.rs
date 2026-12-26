@@ -611,7 +611,8 @@ fn cursors_of_a_resumed_turn_go_by_their_place() {
             None,
             Some(("t1".into(), side)),
             Some((depth, false)),
-            &update
+            &update,
+            &SessionId::new("s1"),
         ));
     };
     tell(&mut cursors, "early", Side::Before, 0);

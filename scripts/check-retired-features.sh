@@ -257,8 +257,27 @@ require_present 'RFC 5987 `filename\*`' docs/services/STASH.md \
 
 # The agent host is a generic AHP host, not the retired ACP service. Keep its
 # safety contract written down; its provider module must not take the retired name.
-require_present 'never auto-approves' docs/services/AGENT_HOST.md \
-  'Agent host contract must forbid auto-approving permission requests'
+# The one exception is spelled out whole, so that a wider one fails here. Its
+# limits hold in the code by the tests named below.
+require_present "^- \*\*The host never auto-approves\*\*, with one exception: calls to Labby's own tools, in a Codex session whose client asked for it when the session started, and never in read-only or plan mode\.$" \
+  docs/services/AGENT_HOST.md \
+  'Agent host contract must forbid auto-approving permission requests, with the one exception for Labby'"'"'s own tools'
+for limit in \
+  crates/labby-agent-host/src/host/tests.rs:only_labbys_own_server_can_be_approved \
+  crates/labby-agent-host/src/host/tests/reopen.rs:a_name_that_was_approved_is_not_after_the_agent_starts_again \
+  crates/labby-agent-host/src/host/tests.rs:only_a_codex_session_can_have_calls_approved \
+  crates/labby-agent-host/src/map/tests/approvals.rs:a_client_that_did_not_ask_is_still_asked \
+  crates/labby-agent-host/src/map/tests/approvals.rs:only_tool_calls_of_labbys_own_server_are_approved \
+  crates/labby-agent-host/src/map/tests/approvals.rs:another_server_named_labby_is_not_approved \
+  crates/labby-agent-host/src/map/tests/approvals.rs:a_question_that_no_open_call_waits_for_is_not_approved \
+  crates/labby-agent-host/src/map/tests/approvals.rs:nothing_is_approved_while_the_session_only_reads_or_plans \
+  crates/labby-agent-host/src/map/tests/approvals.rs:an_approval_is_in_the_log; do
+  require_present "^async fn ${limit#*:}\(" "${limit%%:*}" \
+    "Agent host must keep the test ${limit#*:}, a limit of what it approves"
+done
+require_present '^fn claude_is_told_to_keep_old_chats_whatever_else_it_is_told\(' \
+  crates/labby-agent-host/src/provider/tests.rs \
+  'Agent host must keep the test that its Claude sessions delete no old chats'
 require_present 'reachable through Code Mode' docs/services/AGENT_HOST.md \
   'Agent host contract must keep the route out of Code Mode and agent tokens'
 require_present 'Nothing is dropped' docs/services/AGENT_HOST.md \

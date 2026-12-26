@@ -10,6 +10,7 @@ profile in MOCK_ACP_PROFILE. It speaks version 2 only:
 - "started", "resumed", "prompt": the steps it takes after it answered
   session/new, before it answers session/resume, and for each session/prompt;
 - "prompts": a list of such steps per prompt, used up before "prompt".
+  This and "resumed" can also be an object with one such list per session id;
 - "on": for any method, {"steps": [...], "result": {...}} or with "error".
 
 A step is a list whose first item names it:
@@ -60,6 +61,10 @@ def read():
     else:
         answered.add(message["id"])
     return message
+
+
+def of(script, session_id):
+    return script.get(session_id, []) if isinstance(script, dict) else script
 
 
 def take(steps, session_id, prompt_id=None):
@@ -120,7 +125,7 @@ def handle(message):
         send({"id": request_id, "result": {**setup, "sessionId": f"s-{sessions}"}})
         take(profile.get("started", []), f"s-{sessions}")
     elif method == "session/resume":
-        take(profile.get("resumed", []), params["sessionId"])
+        take(of(profile.get("resumed", []), params["sessionId"]), params["sessionId"])
         send({"id": request_id, "result": setup})
     elif method == "session/set_config_option":
         for option in setup["configOptions"]:
@@ -128,7 +133,7 @@ def handle(message):
                 option["currentValue"] = params["value"]
         send({"id": request_id, "result": {"configOptions": setup["configOptions"]}})
     elif method == "session/prompt":
-        scripts = profile.get("prompts")
+        scripts = of(profile.get("prompts"), params["sessionId"])
         take(scripts.pop(0) if scripts else profile.get("prompt", []), params["sessionId"], request_id)
     elif method == "session/close":
         send({"id": request_id, "result": {}})
