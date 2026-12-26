@@ -14,7 +14,7 @@ import { DONUT_RADIUS, ORBIT_OFFLINE, RING_LABEL_ANGLE, curvePath, edgeWidth, fo
 import { ClientInspector, CoreInspector, ServerInspector } from './map-inspector'
 import { ClientLogo } from './client-logo'
 import { clientLogoSlug } from './client-logo-slug'
-import { ALL_READ, unreadTitle, type GatewayMapData, type MapReads } from './use-gateway-map-data'
+import { ALL_READ, staleTitle, unreadTitle, type GatewayMapData, type MapReads } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
 import { useOrbitDrift } from './use-orbit-drift'
 import { CoreHeartbeat } from './orbit-backdrop'
@@ -61,19 +61,19 @@ export function callsPerMinute(callsInHour: number): string {
 }
 
 /**
- * Names what the map could not read and offers a retry. It takes the empty
+ * Names what the map could not read, or shows from an earlier read, and offers a retry. It takes the empty
  * state's place while the server list is missing, else a corner of the map.
  */
-export function MapReadNotice({ reads, error, onRetry, corner, clientsStale }: { reads: MapReads; error?: Error; onRetry?: () => void; corner: boolean; clientsStale?: boolean }) {
+export function MapReadNotice({ reads, error, onRetry, corner, stale = [] }: { reads: MapReads; error?: Error; onRetry?: () => void; corner: boolean; stale?: Array<keyof MapReads> }) {
   const title = unreadTitle(reads)
-  if (!title && !clientsStale) return null
-  const staleTitle = 'Connected clients are from the last successful read.'
+  const old = staleTitle(stale)
+  if (!title && !old) return null
   return (
     <div className={`orbit-map-empty orbit-map-unread${corner ? ' corner' : ''}`} role="alert">
-      <strong>{title ?? staleTitle}</strong>
-      {title && clientsStale ? <span>{staleTitle}</span> : null}
-      {title && error?.message ? <span>{error.message}</span> : null}
-      {title && onRetry ? <button type="button" data-visible-label className="orbit-btn orbit-btn-sm orbit-btn-outline" onClick={onRetry}>Retry</button> : null}
+      <strong>{title ?? old}</strong>
+      {title && old ? <span>{old}</span> : null}
+      {error?.message ? <span>{error.message}</span> : null}
+      {onRetry ? <button type="button" data-visible-label className="orbit-btn orbit-btn-sm orbit-btn-outline" onClick={onRetry}>Retry</button> : null}
     </div>
   )
 }
@@ -468,7 +468,7 @@ export function GatewayMap({
         </div>
       ) : null}
 
-      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} clientsStale={data.clientsStale} corner={reads.servers !== 'failed'} />
+      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} stale={data.staleReads} corner={reads.servers !== 'failed'} />
       {!data.loading && reads.servers === 'ready' && data.servers.length === 0 ? (
         <div className="orbit-map-empty">
           <strong>No servers configured</strong>

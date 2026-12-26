@@ -5,6 +5,7 @@ import useSWR from 'swr'
 import { useSyncExternalStore } from 'react'
 
 import { fetchActivityTimeline, fetchUsageSlice } from '@/lib/api/metrics-client'
+import { retryFailedRead } from '@/lib/hooks/retry-failed-read'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { HourInspector } from './map-inspector'
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
@@ -44,7 +45,7 @@ export function ActivityMap() {
   const epoch = useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
   const context = getBrowserSessionContextIdentity()
   const api = normalizeGatewayApiBase()
-  const timeline = useSWR(['activity-timeline', api, context, epoch] as const, () => fetchActivityTimeline(), { refreshInterval: 60_000, shouldRetryOnError: false })
+  const timeline = useSWR(['activity-timeline', api, context, epoch] as const, () => fetchActivityTimeline(), { refreshInterval: 60_000, ...retryFailedRead })
   const buckets = timeline.data?.buckets ?? []
   const [selected, setSelected] = React.useState<number | null>(null)
   const index = selected ?? Math.max(0, buckets.length - 1)
@@ -72,6 +73,10 @@ export function ActivityMap() {
       clients: [...base.clients, ...extra],
       error: calls === 'failed' ? readError(timeline, slice) : base.error,
       reads: { ...(base.reads ?? ALL_READ), calls },
+      staleReads: [
+        ...(base.staleReads ?? []).filter((source) => source !== 'calls'),
+        ...(calls === 'ready' && [timeline, slice].some((read) => read.error) ? ['calls' as const] : []),
+      ],
       retry: () => {
         base.retry?.()
         if (timeline.error) void timeline.mutate()

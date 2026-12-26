@@ -66,7 +66,7 @@ async function open(answer: (update: Update, values: Record<string, unknown>) =>
       control(key).dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event)
     },
     async save() {
-      window.document.getElementById('save')?.click()
+      (window.document.getElementById('save') as unknown as HTMLButtonElement).click()
       await settle()
     },
   }

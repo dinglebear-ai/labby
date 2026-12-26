@@ -36,12 +36,29 @@ export const ALL_READ: MapReads = { servers: 'ready', calls: 'ready', clients: '
 
 const READ_NAMES: Record<keyof MapReads, string> = { servers: 'server list', calls: 'call counts', clients: 'connected clients' }
 
+const SOURCES = Object.keys(READ_NAMES) as Array<keyof MapReads>
+
+function nameList(sources: Array<keyof MapReads>): string {
+  const names = sources.map((source) => READ_NAMES[source])
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+}
+
 /** One line naming every source that failed, or null when none did. */
 export function unreadTitle(reads: MapReads): string | null {
-  const names = (Object.keys(READ_NAMES) as Array<keyof MapReads>).filter((source) => reads[source] === 'failed').map((source) => READ_NAMES[source])
-  if (!names.length) return null
-  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
-  return `The ${list} could not be read`
+  const failed = SOURCES.filter((source) => reads[source] === 'failed')
+  return failed.length ? `The ${nameList(failed)} could not be read` : null
+}
+
+/** The sources that answered before and whose latest read failed. */
+export function staleReads(sources: Record<keyof MapReads, Array<{ data?: unknown; error?: unknown }>>): Array<keyof MapReads> {
+  return SOURCES.filter((source) => sources[source].some((read) => read.error && read.data !== undefined))
+}
+
+/** One line naming every source whose figures are from an earlier read, or null when none are. */
+export function staleTitle(stale: Array<keyof MapReads>): string | null {
+  if (!stale.length) return null
+  const list = nameList(stale)
+  return `${list[0].toUpperCase()}${list.slice(1)} ${stale.length === 1 && stale[0] === 'servers' ? 'is' : 'are'} from the last successful read.`
 }
 
 export type GatewayMapData = {
@@ -60,6 +77,8 @@ export type GatewayMapData = {
   reads?: MapReads
   /** Connected client figures are from an earlier successful read. */
   clientsStale?: boolean
+  /** Sources whose figures are from an earlier successful read. */
+  staleReads?: Array<keyof MapReads>
   /** Reads the sources that failed again. */
   retry?: () => void
 }
@@ -148,6 +167,7 @@ export function useGatewayMapData(): GatewayMapData {
     error: readError(gateways, clients, metrics),
     reads: { servers: mapRead(gateways), calls: mapRead(metrics), clients: mapRead(clients) },
     clientsStale: Boolean(clients.error && clients.data !== undefined),
+    staleReads: staleReads({ servers: [gateways], calls: [metrics], clients: [clients] }),
     retry: () => {
       if (gateways.error) void gateways.mutate()
       if (metrics.error) void metrics.refresh().catch(() => {})
