@@ -2377,7 +2377,8 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
             Ok(_) => {
-                let lock = host_write::HostConfigLock::acquire(path)?;
+                let lock = host_write::HostConfigLock::acquire(path)
+                    .map_err(|error| host_config_open_error(path, error))?;
                 let raw = lock.read_raw()?;
                 validate_top_level_extension_boundary(&raw).with_context(|| {
                     syntax_failure_context(format!("failed to parse {}", path.display()), &raw)
@@ -2399,6 +2400,15 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
     }
     Ok(LabConfig::default())
 }
+
+/// Identify the requested config, keeping the existing safe reason and error chain.
+fn host_config_open_error(path: &Path, error: host_write::HostWriteError) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!("could not open config {}", path.display()))
+}
+
+#[cfg(test)]
+#[path = "config/open_diagnostic_tests.rs"]
+mod open_diagnostic_tests;
 
 /// `failed to parse <path>`, plus the key and line it failed on when known.
 fn parse_failure_context(path: &Path, raw: &str) -> String {
