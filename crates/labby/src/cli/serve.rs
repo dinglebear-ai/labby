@@ -37,11 +37,11 @@ use crate::dispatch::gateway::types::CatalogChangeNotifier;
 use crate::mcp::peers::PeerNotifier;
 use crate::mcp::server::LabMcpServer;
 use crate::output::theme::{CliTheme, ColorPolicy, RenderContext, RenderEnv};
-#[cfg(target_os = "linux")]
-use crate::process::unix::{exe_path, terminate_sigterm};
 use crate::registry::{ToolRegistry, build_default_registry};
 #[cfg(unix)]
 use crate::unix_listener;
+
+mod port_holder;
 
 #[cfg(unix)]
 type HostedUnixConfig = unix_listener::UnixListenerConfig;
@@ -2011,7 +2011,9 @@ async fn bind_http_listener(host: &str, port: u16) -> Result<tokio::net::TcpList
     );
     let listener = match crate::restart_listener::take(&addr).await {
         Some(listener) => listener,
-        None => bind_or_reclaim(&addr, port).await?,
+        None => tokio::net::TcpListener::bind(&addr)
+            .await
+            .map_err(|error| port_holder::bind_error(error, &addr, port))?,
     };
     // Port zero asks for a new port at each start.
     if port != 0 {
@@ -3481,156 +3483,6 @@ fn allowed_origins(
         }
     }
     origins
-}
-
-/// Bind a TCP listener on `addr`. If the port is already in use and the
-/// holding process is `lab` (Linux only), send SIGTERM and retry.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-async fn bind_or_reclaim(addr: &str, port: u16) -> Result<tokio::net::TcpListener> {
-    use std::io::ErrorKind;
-    match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => Ok(l),
-        Err(e) if e.kind() == ErrorKind::AddrInUse => {
-            #[cfg(target_os = "linux")]
-            {
-                if let Some(reclaimed_pid) = reclaim_port_if_lab(addr, port) {
-                    for attempt in 1u8..=5 {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        match tokio::net::TcpListener::bind(addr).await {
-                            Ok(l) => {
-                                tracing::info!(
-                                    subsystem = "api_server",
-                                    phase = "listener.reclaimed",
-                                    addr,
-                                    attempt,
-                                    reclaimed_pid,
-                                    current_pid = std::process::id(),
-                                    "port reclaimed after killing stale lab process; current serve process will continue startup"
-                                );
-                                return Ok(l);
-                            }
-                            Err(e2) if e2.kind() == ErrorKind::AddrInUse => continue,
-                            Err(e2) => {
-                                return Err(anyhow::Error::from(e2)
-                                    .context(format!("failed to bind HTTP listener on `{addr}`")));
-                            }
-                        }
-                    }
-                }
-            }
-            Err(anyhow::Error::from(e).context(format!("failed to bind HTTP listener on `{addr}`")))
-        }
-        Err(e) => {
-            Err(anyhow::Error::from(e).context(format!("failed to bind HTTP listener on `{addr}`")))
-        }
-    }
-}
-
-/// On Linux, find the PID holding `port`, confirm it's a `lab` process, and
-/// send SIGTERM. Returns the reclaimed PID if a signal was sent.
-#[cfg(target_os = "linux")]
-fn reclaim_port_if_lab(addr: &str, port: u16) -> Option<u32> {
-    if addr.contains(':') || !matches!(addr, "127.0.0.1" | "localhost") {
-        tracing::debug!(
-            subsystem = "api_server",
-            phase = "listener.reclaim.lookup",
-            addr,
-            port,
-            "port reclaim is scanning both IPv4 and IPv6 listener tables"
-        );
-    }
-    let Some(pid) = find_pid_for_port(port) else {
-        return None;
-    };
-    let Some(exe) = lab_executable_path(pid) else {
-        return None;
-    };
-    let process_name = exe
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("<unknown>");
-    if !is_lab_executable(&exe) {
-        tracing::warn!(
-            subsystem = "api_server",
-            phase = "listener.port_conflict",
-            port,
-            pid,
-            process = process_name,
-            executable = %exe.display(),
-            "port in use by non-lab process — not killing"
-        );
-        return None;
-    }
-    tracing::warn!(
-        subsystem = "api_server",
-        phase = "listener.reclaim",
-        port,
-        pid,
-        process = process_name,
-        executable = %exe.display(),
-        "port held by stale lab process — sending SIGTERM"
-    );
-    terminate_sigterm(pid).ok().map(|()| pid)
-}
-
-#[cfg(target_os = "linux")]
-fn lab_executable_path(pid: u32) -> Option<PathBuf> {
-    exe_path(pid)
-}
-
-#[cfg(target_os = "linux")]
-fn is_lab_executable(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(|name| name.to_str()),
-        Some("lab" | "lab (deleted)")
-    )
-}
-
-/// Walk `/proc/net/tcp` and `/proc/net/tcp6` to find the inode for a listening
-/// port, then resolve it to a PID by scanning `/proc/*/fd/`.
-#[cfg(target_os = "linux")]
-fn find_pid_for_port(port: u16) -> Option<u32> {
-    let hex_port = format!("{port:04X}");
-    let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
-        .into_iter()
-        .find_map(|path| find_listening_inode(path, &hex_port))?;
-
-    let target = format!("socket:[{inode}]");
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let pid_str = entry.file_name();
-        let Ok(pid) = pid_str.to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        let fd_dir = format!("/proc/{pid}/fd");
-        let Ok(fds) = std::fs::read_dir(&fd_dir) else {
-            continue;
-        };
-        for fd in fds.flatten() {
-            if let Ok(link) = std::fs::read_link(fd.path()) {
-                if link.to_string_lossy() == target {
-                    return Some(pid);
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn find_listening_inode(path: &str, hex_port: &str) -> Option<u64> {
-    let table = std::fs::read_to_string(path).ok()?;
-    table.lines().skip(1).find_map(|line| {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        let local = cols.get(1)?;
-        let state = cols.get(3)?;
-        let inode_col = cols.get(9)?;
-        let port_part = local.split(':').nth(1)?;
-        if state.eq_ignore_ascii_case("0A") && port_part.eq_ignore_ascii_case(hex_port) {
-            inode_col.parse::<u64>().ok()
-        } else {
-            None
-        }
-    })
 }
 
 #[cfg(test)]
