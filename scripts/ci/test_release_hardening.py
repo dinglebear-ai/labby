@@ -167,6 +167,22 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         windows_installer = self.text("scripts/install.ps1")
         self.assertLess(windows_installer.index("Test-LabbyGitHubCliCommand -Executable $Verifier -Arguments $arguments"), windows_installer.index("Expand-Archive"))
 
+    def windows_installer_function(self, name: str) -> str:
+        """Source of one install.ps1 function. No CI lane can run PowerShell."""
+        source = self.text("scripts/install.ps1")
+        start = source.index(f"function {name} {{\n")
+        return source[start:source.index("\n}\n", start)]
+
+    def test_windows_installer_runs_the_new_binary_before_activation(self) -> None:
+        install = self.windows_installer_function("Install-LabbyVerifiedBinary")
+        check = install.index("Get-LabbyBinaryVersion -Path $staged")
+        self.assertLess(install.index("Copy-Item $artifact $staged"), check)
+        # Recovery discards a journal without a state, so a refusal changes nothing.
+        self.assertLess(install.index("does not run on this system"), install.index("-State prepared"))
+        self.assertLess(install.index("contains a binary that reports"), install.index("-State prepared"))
+        self.assertLess(install.index("-State prepared"), install.index("-Source $staged -Destination $target"))
+        self.assertIn("-ExpectedRelease $resolved", self.windows_installer_function("Install-LabbyFromRelease"))
+
     def test_release_has_executable_n_minus_one_upgrade_qualification(self) -> None:
         workflow = self.text(".github/workflows/release.yml")
         self.assertIn("name: N-1 stateful upgrade and rollback qualification", workflow)

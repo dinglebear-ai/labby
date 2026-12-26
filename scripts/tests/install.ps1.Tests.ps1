@@ -8,7 +8,25 @@ AfterAll {
     Remove-Item Env:LABBY_INSTALL_NO_MAIN -ErrorAction SilentlyContinue
 }
 
+Describe 'Labby Windows binary check' {
+    It 'reads the version of a program that runs' {
+        Get-LabbyBinaryVersion -Path (Get-Process -Id $PID).Path | Should -Match '^PowerShell [0-9]'
+    }
+
+    It 'returns nothing for a program that cannot start' {
+        $broken = Join-Path $TestDrive 'broken.exe'
+        Set-Content -NoNewline -Path $broken -Value 'not a program'
+        Get-LabbyBinaryVersion -Path $broken | Should -BeNullOrEmpty
+        Get-LabbyBinaryVersion -Path (Join-Path $TestDrive 'missing.exe') | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Labby Windows installer contracts' {
+    BeforeEach {
+        # The fixture binaries are plain text and cannot run.
+        Mock Get-LabbyBinaryVersion { 'labby 2.0.0' }
+    }
+
     It 'fails closed without creating a directory when WhatIf declines staging' {
         Mock New-Item { throw 'directory must not be created' }
         Mock Protect-LabbyMetadataDirectory { throw 'protection must not run' }
@@ -348,6 +366,46 @@ printf source-pinned >"$root/bin/labby.exe"
         $receipt = Get-Item (Join-Path $installDir '.labby-install/receipt.json')
         $receipt | Should -Not -BeNullOrEmpty
         (Get-Content -Raw $receipt | ConvertFrom-Json).resolved_version | Should -Be 'v1.0.0'
+    }
+
+    It 'keeps the installed version when the new binary does not run' {
+        $installDir = Join-Path $TestDrive 'not-runnable'
+        $v1 = Join-Path $TestDrive 'runnable-v1.exe'
+        $v2 = Join-Path $TestDrive 'not-runnable-v2.exe'
+        Set-Content -NoNewline -Path $v1 -Value 'runnable-v1'
+        Set-Content -NoNewline -Path $v2 -Value 'not-runnable-v2'
+        Install-LabbyVerifiedBinary -SourcePath $v1 -InstallDir $installDir -Source release `
+            -RequestedVersion v1 -ResolvedVersion v1
+        $receiptPath = Join-Path $installDir '.labby-install/receipt.json'
+        $receiptBefore = Get-Content -Raw $receiptPath
+
+        Mock Get-LabbyBinaryVersion { $null }
+        { Install-LabbyVerifiedBinary -SourcePath $v2 -InstallDir $installDir -Source release `
+            -RequestedVersion v2 -ResolvedVersion v2 } | Should -Throw '*v2 does not run on this system*'
+        Get-Content -Raw (Join-Path $installDir 'labby.exe') | Should -Be 'runnable-v1'
+        Get-Content -Raw $receiptPath | Should -Be $receiptBefore
+
+        Repair-LabbyActivation -InstallDir $installDir
+        Get-Content -Raw (Join-Path $installDir 'labby.exe') | Should -Be 'runnable-v1'
+        Test-Path (Join-Path $installDir '.labby-install/activation-journal') | Should -BeFalse
+    }
+
+    It 'refuses a release binary that reports another version' {
+        $installDir = Join-Path $TestDrive 'mismatched-release'
+        $candidate = Join-Path $TestDrive 'mismatched.exe'
+        Set-Content -NoNewline -Path $candidate -Value 'mismatched'
+        try {
+            Install-LabbyVerifiedBinary -SourcePath $candidate -InstallDir $installDir -Source release `
+                -RequestedVersion latest -ResolvedVersion v3.0.0 -ExpectedRelease v3.0.0
+            throw 'mismatched release unexpectedly accepted'
+        } catch {
+            $_.Exception.Message | Should -BeLike "*release v3.0.0 contains a binary that reports 'labby 2.0.0'*"
+            $_.Exception.Data['LabbyTrustFailure'] | Should -BeTrue
+        }
+        Test-Path (Join-Path $installDir 'labby.exe') | Should -BeFalse
+        Install-LabbyVerifiedBinary -SourcePath $candidate -InstallDir $installDir -Source release `
+            -RequestedVersion latest -ResolvedVersion v2.0.0 -ExpectedRelease v2.0.0
+        Test-Path (Join-Path $installDir 'labby.exe') | Should -BeTrue
     }
 
     It 'rehashes cached artifacts before reuse' {

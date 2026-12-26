@@ -365,11 +365,21 @@ function Write-LabbyReceipt {
     Move-LabbyFileAtomically -Source $temporary -Destination $Path
 }
 
+function Get-LabbyBinaryVersion {
+    param([string]$Path)
+    # Returns $null when the program cannot start or exits with an error.
+    try { $output = @(& $Path --version) } catch { return $null }
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return ($output -join "`n")
+}
+
 function Install-LabbyVerifiedBinary {
     param(
         [string]$SourcePath, [string]$InstallDir,
         [ValidateSet('release', 'source', 'local')][string]$Source,
-        [string]$RequestedVersion, [string]$ResolvedVersion
+        [string]$RequestedVersion, [string]$ResolvedVersion,
+        # Release tag that the binary must report; empty accepts any version.
+        [string]$ExpectedRelease
     )
     $metadata = Join-Path $InstallDir '.labby-install'
     $artifacts = Join-Path $metadata 'artifacts'
@@ -399,6 +409,17 @@ function Install-LabbyVerifiedBinary {
     Protect-LabbyMetadataDirectory $transaction
     $staged = Join-Path $transaction 'new-labby.exe'
     Copy-Item $artifact $staged
+    # Run it from the install directory: a policy may forbid execution elsewhere.
+    # Repair-LabbyActivation discards the journal, because it has no state yet.
+    $reported = Get-LabbyBinaryVersion -Path $staged
+    if ($null -eq $reported) {
+        throw "labby $ResolvedVersion does not run on this system; the installed version was not changed"
+    }
+    if ($ExpectedRelease -and ($reported.Trim() -split '\s+')[-1] -cne ($ExpectedRelease -replace '^v', '')) {
+        $trustError = [Security.SecurityException]::new("release $ExpectedRelease contains a binary that reports '$reported'; the installed version was not changed")
+        $trustError.Data['LabbyTrustFailure'] = $true
+        throw $trustError
+    }
     Write-LabbyReceipt -Path (Join-Path $transaction 'new-receipt.json') -Source $Source `
         -RequestedVersion $RequestedVersion -ResolvedVersion $ResolvedVersion -Sha256 $digest
     if (Test-Path $target -PathType Leaf) {
@@ -510,7 +531,7 @@ function Install-LabbyFromRelease {
         $binary = Get-ChildItem -Path $temporary -Recurse -Filter 'labby.exe' | Select-Object -First 1
         if (-not $binary) { throw "archive $asset did not contain labby.exe" }
         Install-LabbyVerifiedBinary -SourcePath $binary.FullName -InstallDir $InstallDir -Source release `
-            -RequestedVersion $Version -ResolvedVersion $resolved
+            -RequestedVersion $Version -ResolvedVersion $resolved -ExpectedRelease $resolved
     } finally {
         Remove-Item -Recurse -Force $temporary -ErrorAction SilentlyContinue
     }
