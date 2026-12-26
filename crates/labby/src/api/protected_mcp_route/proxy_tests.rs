@@ -8,7 +8,8 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use serde_json::Value;
 use tower::ServiceExt as _;
-use wiremock::MockServer;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::api::router::build_router;
 use crate::api::router::tests::{
@@ -81,4 +82,107 @@ async fn a_body_that_is_not_json_is_a_bad_request() {
     assert_eq!(body["side_effects"], "none_expected");
     assert_eq!(body["recovery"]["action"], "revise_and_retry");
     assert!(backend.received_requests().await.unwrap().is_empty());
+}
+
+const PING: &str = r#"{"jsonrpc":"2.0","method":"ping","id":1}"#;
+
+/// The route's answer to a backend that answers `template`.
+async fn answer_to(template: ResponseTemplate) -> Response {
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(template)
+        .mount(&backend)
+        .await;
+    let tempdir = tempfile::tempdir().unwrap();
+    let (app, token) =
+        named_upstream_route(protected_named_upstream_config(&backend.uri()), &tempdir).await;
+    post(&app, &token, PING).await
+}
+
+#[tokio::test]
+async fn a_backend_that_refuses_labbys_credential_is_not_a_labby_sign_in_failure() {
+    let response = answer_to(
+        ResponseTemplate::new(401)
+            .insert_header("www-authenticate", "Bearer realm=\"backend\"")
+            .set_body_string("backend says no"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+    let body = json_body(response).await;
+    assert_eq!(body["kind"], "bad_gateway");
+    assert_eq!(body["side_effects"], "none_expected");
+    assert_eq!(body["recovery"]["action"], "inspect_and_escalate");
+    assert_eq!(body["recovery"]["same_arguments"], "never");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("`restricted` refused"), "{message}");
+    assert!(message.contains("sign-in to Labby is fine"), "{message}");
+}
+
+#[tokio::test]
+async fn an_upstream_account_that_is_not_connected_is_not_a_labby_sign_in_failure() {
+    let backend = MockServer::start().await;
+    let mut config = protected_named_upstream_config(&backend.uri());
+    config.upstream[0].oauth = Some(
+        serde_json::from_value(serde_json::json!({
+            "mode": "authorization_code_pkce",
+            "registration": {"strategy": "dynamic"},
+        }))
+        .unwrap(),
+    );
+    let tempdir = tempfile::tempdir().unwrap();
+    let (app, token) = named_upstream_route(config, &tempdir).await;
+    let response = post(&app, &token, PING).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(json_body(response).await["kind"], "oauth_needs_reauth");
+    assert!(backend.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_backend_rate_limit_keeps_its_wait() {
+    for (sent, milliseconds, advice) in [
+        (Some("7"), Some(7000), "retry after 7 s"),
+        (Some("Wed, 21 Oct 2026 07:28:00 GMT"), None, "retry later"),
+        (None, None, "retry later"),
+    ] {
+        let mut template = ResponseTemplate::new(429);
+        if let Some(sent) = sent {
+            template = template.insert_header("retry-after", sent);
+        }
+        let response = answer_to(template).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(|value| value.to_str().unwrap()),
+            sent
+        );
+        let body = json_body(response).await;
+        assert_eq!(body["kind"], "rate_limited");
+        assert_eq!(
+            body["recovery"]["retry_after_ms"].as_u64(),
+            milliseconds,
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("`restricted`"), "{message}");
+        assert!(message.contains(advice), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn other_backend_failures_pass_through_with_their_wait() {
+    let response = answer_to(
+        ResponseTemplate::new(503)
+            .insert_header("retry-after", "30")
+            .set_body_string("maintenance"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "30");
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"maintenance");
 }
