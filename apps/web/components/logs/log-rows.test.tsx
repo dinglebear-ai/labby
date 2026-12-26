@@ -76,7 +76,10 @@ for (const [name, Page] of [['the Logs page', () => <LogsPage />], ['the server 
   test(`${name}: Enter and Space on the copy button are left to the button`, async (t) => {
     const page = await open(t, [line(1)])
     const row = page.row('line 1')
-    const copy = row.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]')!
+    assert.equal(row.tagName, 'BUTTON', 'line expansion is a native button')
+    assert.equal(row.querySelector('button'), null, 'the expansion button never contains another button')
+    const copy = row.parentElement!.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]')!
+    assert.equal(copy.parentElement, row.parentElement, 'copy is a sibling control')
     copy.focus()
     for (const value of ['Enter', ' ']) {
       const event = new page.window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true })
@@ -92,7 +95,7 @@ for (const [name, Page] of [['the Logs page', () => <LogsPage />], ['the server 
 
   test(`${name}: a line counts as copied only when the browser copied it`, async (t) => {
     const page = await open(t, [line(1)])
-    const copy = page.row('line 1').querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]')!
+    const copy = page.row('line 1').parentElement!.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]')!
     const clipboard = (value: unknown) => Object.defineProperty(page.window.navigator, 'clipboard', { configurable: true, value })
     const press = () => act(async () => { copy.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
     for (const missing of [undefined, { writeText: async () => { throw new Error('blocked') } }]) {
