@@ -2176,11 +2176,11 @@ mod tests {
                 .open_download(&principal, &file_id, false)
                 .await
                 .unwrap();
-            let deadline = opened.cancellation();
-            let mut body = blob_body(opened, file_id.clone(), std::time::Instant::now());
+            let deadline = opened.release_handle();
+            let mut body = blob_body(opened, file_id.clone(), std::time::Instant::now(), None);
             let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(first.len(), 4096);
-            deadline.cancel();
+            deadline.release();
             let next = body.frame().await;
             assert_eq!(next.is_none(), kind.is_none(), "{size}");
             assert!(next.is_none_or(|frame| frame.is_err()), "{size}");
@@ -2222,7 +2222,7 @@ mod tests {
             .unwrap()
             .set_len(5000)
             .unwrap();
-        let body = blob_body(opened, file_id.clone(), std::time::Instant::now());
+        let body = blob_body(opened, file_id.clone(), std::time::Instant::now(), None);
         assert_eq!(body.collect().await.unwrap().to_bytes(), vec![7_u8; 4096]);
         assert_eq!(
             download_events(&logs),
