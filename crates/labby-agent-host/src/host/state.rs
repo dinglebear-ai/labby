@@ -4728,7 +4728,7 @@ fn chat_summary(chat: &ChatState) -> Value {
         changes: chat.changes.clone(),
         origin: chat.origin.clone(),
         movable: chat.movable,
-        interactivity: chat.interactivity.clone(),
+        interactivity: chat.interactivity,
         provider: chat.provider.clone(),
         working_directories: chat.working_directories.clone(),
     })
