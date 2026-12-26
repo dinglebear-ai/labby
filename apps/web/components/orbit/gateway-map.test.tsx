@@ -57,6 +57,24 @@ test('each server is a labelled node and offline servers say so', async () => {
   await view.unmount()
 })
 
+test('multi-session fallback client orbs stay bounded while showing the full count', async (t) => {
+  const { view } = await mount(data({ clients: [
+    { key: 'one', name: 'Sample client one' },
+    { key: 'many', name: 'Sample client many', sessions: 60 },
+    { key: 'logo', name: 'Claude Code', sessions: 60 },
+  ] }))
+  t.after(() => view.unmount())
+  const one = view.container.querySelector<HTMLElement>('[data-client="one"] .orbit-orb')
+  const many = view.container.querySelector<HTMLElement>('[data-client="many"] .orbit-orb')
+  assert.equal(one?.style.width, '12px')
+  assert.equal(one?.style.height, '12px')
+  assert.equal(many?.style.width, '40px')
+  assert.equal(many?.style.height, '40px')
+  assert.equal(view.container.querySelector('[data-client="many"] small')?.textContent, '60')
+  assert.ok(view.container.querySelector('[data-client="logo"] [data-client-logo]'))
+  assert.equal(view.container.querySelector('[data-client="logo"] small')?.textContent, '60')
+})
+
 test('edges run from each client to the core and from the core to each server', async () => {
   const { view } = await mount(data())
   assert.equal(view.container.querySelectorAll('path.orbit-edge.client').length, 1)

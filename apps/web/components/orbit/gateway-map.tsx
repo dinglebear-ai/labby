@@ -365,7 +365,7 @@ export function GatewayMap({
       })}
 
       {layout.clients.map((client) => {
-        const size = 9 + (client.sessions ?? 1) * 3
+        const size = Math.min(40, 9 + (client.sessions ?? 1) * 3)
         return (
           <button
             key={client.key}
