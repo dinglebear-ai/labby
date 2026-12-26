@@ -157,7 +157,7 @@ const SECTION_LABEL: React.CSSProperties = {
   fontWeight: 700,
   letterSpacing: '0.14em',
   textTransform: 'uppercase',
-  color: 'color-mix(in srgb, var(--aurora-text-muted) 75%, transparent)',
+  color: 'var(--aurora-text-muted)',
   marginBottom: 7,
 }
 
@@ -178,8 +178,8 @@ const CODE_BLOCK: React.CSSProperties = {
 
 const TOKEN_COLOR: Record<SnippetTokenKind, string | undefined> = {
   plain: undefined,
-  comment: 'color-mix(in srgb, var(--aurora-text-muted) 65%, transparent)',
-  meta: 'color-mix(in srgb, var(--aurora-text-muted) 65%, transparent)',
+  comment: 'var(--aurora-text-muted)',
+  meta: 'var(--aurora-text-muted)',
   string: 'var(--aurora-success)',
   keyword: 'var(--aurora-accent-pink)',
   key: 'var(--aurora-accent-strong)',
@@ -194,7 +194,7 @@ function MissingCell({ title, align = 'center' }: { title: string; align?: 'star
         justifySelf: align,
         fontSize: 11.5,
         fontVariantNumeric: 'tabular-nums',
-        color: 'color-mix(in srgb, var(--aurora-text-muted) 55%, transparent)',
+        color: 'var(--aurora-text-muted)',
       }}
     >
       —
@@ -1042,7 +1042,7 @@ export function SnippetsPageContent() {
                                         style={{
                                           margin: '3px 0 0',
                                           fontSize: 10.5,
-                                          color: 'color-mix(in srgb, var(--aurora-text-muted) 80%, transparent)',
+                                          color: 'var(--aurora-text-muted)',
                                         }}
                                       >
                                         {spec.description}

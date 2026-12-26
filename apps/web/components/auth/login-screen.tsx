@@ -120,7 +120,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         {errorMessage ? (
           <div role="alert" className="mt-4 rounded-aurora-2 border border-aurora-warn/30 bg-aurora-warn/10 px-3 py-2.5 text-sm text-aurora-warn">
             <p>{errorMessage}</p>
-            {requestId ? <p className="mt-1.5 text-xs text-aurora-warn/80">Request ID: {requestId}</p> : null}
+            {requestId ? <p className="mt-1.5 text-xs text-aurora-warn">Request ID: {requestId}</p> : null}
           </div>
         ) : null}
 
