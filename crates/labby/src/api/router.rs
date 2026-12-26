@@ -30,8 +30,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "api-docs")]
-use axum::response::Html;
 use axum::{
     Json, Router,
     body::Body,
@@ -473,6 +471,8 @@ fn build_v1_router(
             Arc::new(String::from(r#"{"error":"spec generation failed"}"#))
         });
     #[cfg(feature = "api-docs")]
+    let docs_page: Arc<str> = super::openapi_docs::render(&openapi_spec).into();
+    #[cfg(feature = "api-docs")]
     let spec_for_route = openapi_spec;
 
     let mut v1 = RouteGroup::empty().route(
@@ -598,7 +598,10 @@ fn build_v1_router(
             .route(
                 RouteDescriptor::new("GET", "/docs", "openapi_docs", "openapi", RouteAuth::V1)
                     .feature("api-docs"),
-                get(|| async { Html(include_str!("openapi_docs.html")) }),
+                get(move || {
+                    let page = Arc::clone(&docs_page);
+                    async move { super::openapi_docs::response(&page) }
+                }),
             );
     }
 
@@ -2671,7 +2674,6 @@ mod tests {
             .await
             .unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
-        assert!(html.contains("scalar"), "HTML should reference Scalar");
         assert!(
             html.contains("openapi.json"),
             "HTML should reference spec URL"
