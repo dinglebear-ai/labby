@@ -42,6 +42,8 @@ use crate::registry::{ToolRegistry, build_default_registry};
 use crate::unix_listener;
 
 mod port_holder;
+#[cfg(unix)]
+mod stop_gate;
 
 #[cfg(unix)]
 type HostedUnixConfig = unix_listener::UnixListenerConfig;
@@ -2052,6 +2054,11 @@ mod listener_host_tests {
     }
 }
 
+/// How long a stop waits for the first request of a connection that was
+/// accepted just before it.
+#[cfg(unix)]
+const FIRST_REQUEST_GRACE: Duration = Duration::from_secs(1);
+
 async fn serve_tcp_listener(
     listener: tokio::net::TcpListener,
     router: axum::Router,
@@ -2106,14 +2113,15 @@ async fn serve_tcp_listener(
         "labby serve ready"
     );
 
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
     #[cfg(unix)]
     {
         use std::future::IntoFuture;
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let server = axum::serve(listener, service)
+        let (gate, listener) = stop_gate::gate(listener);
+        let server = axum::serve(listener, stop_gate::GatedService(router))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
+                gate.close(FIRST_REQUEST_GRACE).await;
             })
             .into_future();
         run_until_shutdown(
@@ -2128,6 +2136,7 @@ async fn serve_tcp_listener(
     #[cfg(not(unix))]
     {
         let _ = status.auto_update;
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
         axum::serve(listener, service).await?;
     }
     Ok(())
@@ -2212,12 +2221,13 @@ async fn serve_unix_listener(
         "labby serve ready"
     );
 
-    let service = router.into_make_service_with_connect_info::<unix_listener::UnixConnectInfo>();
     use std::future::IntoFuture;
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, service)
+    let (gate, listener) = stop_gate::gate(listener);
+    let server = axum::serve(listener, stop_gate::GatedService(router))
         .with_graceful_shutdown(async {
             let _ = stopped.await;
+            gate.close(FIRST_REQUEST_GRACE).await;
         })
         .into_future();
     run_until_shutdown(

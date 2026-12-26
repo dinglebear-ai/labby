@@ -203,7 +203,8 @@ read timeout must be longer than a restart.
 
 On a stop signal Labby ends notification subscriptions at once and gives running
 calls up to 30 seconds. A call that is still running then is cut, and its
-outcome is unknown to the caller.
+outcome is unknown to the caller. A connection that was accepted just before the
+signal gets one second to send its first request, which is then answered.
 
 - The store works only for `systemctl restart` and automatic restarts.
   `systemctl stop` closes the port.
