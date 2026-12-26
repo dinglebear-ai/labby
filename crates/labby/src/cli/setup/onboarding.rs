@@ -711,14 +711,9 @@ fn collect_client_plan(
     let known_token = caller_environment("LABBY_MCP_HTTP_TOKEN")
         .or_else(|| saved.token_for(&server_url).map(ToOwned::to_owned));
 
-    let client_auth = if let Some(provider) = args.oauth {
-        if matches!(provider, SetupOauthArg::None) {
-            ClientAuth::Bearer
-        } else {
-            ClientAuth::OAuth
-        }
-    } else if interactive {
-        match Select::with_theme(theme)
+    let client_auth = match client_auth_for(&server, args.oauth)? {
+        Some(auth) => auth,
+        None if interactive => match Select::with_theme(theme)
             .with_prompt("Client authentication")
             .items(["Browser sign-in (OAuth)", "Bearer token"])
             .default(0)
@@ -726,11 +721,9 @@ fn collect_client_plan(
         {
             1 => ClientAuth::Bearer,
             _ => ClientAuth::OAuth,
-        }
-    } else if known_token.is_some() {
-        ClientAuth::Bearer
-    } else {
-        ClientAuth::OAuth
+        },
+        None if known_token.is_some() => ClientAuth::Bearer,
+        None => ClientAuth::OAuth,
     };
     validate_client_browser_mode(client_auth, args.no_browser)?;
     let client_bearer_token = if matches!(client_auth, ClientAuth::Bearer) {
@@ -777,6 +770,23 @@ fn caller_environment(key: &str) -> Option<String> {
         .then(|| std::env::var(key).ok())
         .flatten()
         .filter(|value| !value.trim().is_empty())
+}
+
+/// The authentication that `--oauth` or the server's address settles. Browser
+/// sign-in needs https, so plain HTTP to this computer leaves the bearer token.
+fn client_auth_for(
+    server: &url::Url,
+    requested: Option<SetupOauthArg>,
+) -> Result<Option<ClientAuth>> {
+    let https = server.scheme() == "https";
+    match requested {
+        Some(SetupOauthArg::None) => Ok(Some(ClientAuth::Bearer)),
+        Some(_) if !https => bail!(
+            "browser sign-in needs an https server address; for a Labby on this computer use --oauth none with LABBY_MCP_HTTP_TOKEN"
+        ),
+        Some(_) => Ok(Some(ClientAuth::OAuth)),
+        None => Ok((!https).then_some(ClientAuth::Bearer)),
+    }
 }
 
 fn validate_client_browser_mode(auth: ClientAuth, no_browser: bool) -> Result<()> {
@@ -1711,6 +1721,10 @@ fn print_banner() {
 "
     );
 }
+
+#[cfg(test)]
+#[path = "onboarding_address_tests.rs"]
+mod address_tests;
 
 #[cfg(test)]
 mod tests {
