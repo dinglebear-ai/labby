@@ -1,11 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { PhoenixAgentHost, agentHostAttachments, openPhoenixHost, type AgentHostClient } from './phoenix-agent-host.ts'
+import { AGENT_HOST_LOST, PhoenixAgentHost, agentHostAttachments, openPhoenixHost, recoveryWaitResult, type AgentHostClient } from './phoenix-agent-host.ts'
 import { PhoenixApiError } from './phoenix-client.ts'
 import { projectAgentHostChat, type AgentHostChat } from './phoenix-agent-host-projection.ts'
 
 const startedAt = '2026-12-19T10:00:00.000Z'
+
+test('local recovery wait completes, waits or reports a terminal uncertain connection', () => {
+  for (const opening of [false, true]) {
+    for (const recovering of [false, true]) {
+      assert.equal(recoveryWaitResult(true, opening, recovering), true)
+      if (opening || recovering) {
+        assert.equal(recoveryWaitResult(false, opening, recovering), undefined)
+      } else {
+        assert.throws(() => recoveryWaitResult(false, opening, recovering), { message: AGENT_HOST_LOST })
+      }
+    }
+  }
+})
 
 test('a finished turn reads as the user message, its streamed answer and its tools in order', () => {
   const chat: AgentHostChat = {

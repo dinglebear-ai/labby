@@ -18,6 +18,12 @@ const IN_PROGRESS = 8
 const CLOSED = 'This chat was closed somewhere else'
 /** What a chat that is followed says once its connection stays down. */
 export const AGENT_HOST_LOST = 'Phoenix lost its connection to the agent host and could not open it again, so this chat may be out of date. Close Phoenix and open it to try again.'
+
+/** The local wait ends only when connected or when recovery has stopped. */
+export function recoveryWaitResult(connected: boolean, opening: boolean, recovering: boolean): true | undefined {
+  if (connected) return true
+  if (!opening && !recovering) throw new Error(AGENT_HOST_LOST)
+}
 // How long each try to open a dropped connection waits, about a minute in all.
 const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
 // A connection that lasts this long ends a row of tries.
@@ -597,8 +603,7 @@ export class PhoenixAgentHost {
   async read(sessionId: string, following = false): Promise<PhoenixSession> {
     if (following) {
       await this.until(() => {
-        if (this.connected) return true
-        if (!this.opening && !this.recovering) throw new Error(AGENT_HOST_LOST)
+        return recoveryWaitResult(this.connected, Boolean(this.opening), Boolean(this.recovering))
       })
     }
     return this.session(sessionId, await this.chatOf(sessionId))
@@ -635,7 +640,7 @@ export class PhoenixAgentHost {
         if (!(reason instanceof Dropped)) throw reason
         await this.until(() => {
           if (shutdowns !== this.shutdowns) throw reason
-          return this.connected || undefined
+          return recoveryWaitResult(this.connected, Boolean(this.opening), Boolean(this.recovering))
         })
         // A chat that was let go meanwhile is not subscribed again from here.
         if (this.watching.has(sessionId)) await this.chatOf(sessionId).catch((unread: unknown) => { if (this.connected) throw unread })
