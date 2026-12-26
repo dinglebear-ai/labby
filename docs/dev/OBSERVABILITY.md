@@ -601,8 +601,8 @@ signals for diagnosing a host that retained old widget metadata.
 `crates/labby/src/notifications.rs` serves the read-only operator inbox.
 `GET /v1/notifications` returns `{ "notifications": [...] }` and requires
 `lab:admin`. Records come from `notifications.json` under the selected
-installation root; nothing writes to it. Failure to read it logs a warning with
-an empty inbox. This feed is separate from MCP catalog notifications, the
+installation root; nothing writes to it. Failure to read it logs a warning, and
+the route then answers `503 service_unavailable` instead of an empty list. This feed is separate from MCP catalog notifications, the
 [agent inbox](AGENT_NOTIFICATIONS.md), and the server-log stream.
 
 ## Required Fields

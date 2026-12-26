@@ -191,8 +191,9 @@ Settings → Notifications shows a read-only inbox. `GET /v1/notifications`
 requires `lab:admin` and returns the records already stored in
 `$LABBY_HOME/notifications.json` (normally `~/.labby/notifications.json`).
 Nothing in Labby writes new records, so an installation without that file has an
-empty inbox. If the file cannot be read, `labby serve` warns and the inbox is
-empty.
+empty inbox. If the file cannot be read, `labby serve` warns, and the page and
+the route report the inbox as unavailable (`503`, kind `service_unavailable`)
+until the file is repaired or removed and Labby restarts.
 
 This inbox is separate from MCP catalog-change subscriptions and from the agent
 inbox at `POST /v1/notifications/agent`; see
