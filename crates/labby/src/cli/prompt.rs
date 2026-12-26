@@ -43,7 +43,7 @@ impl Drop for HeldInterrupt {
     fn drop(&mut self) {
         #[cfg(unix)]
         if let Some(before) = &self.before {
-            drop(before.thread_set_mask());
+            let _ = before.thread_set_mask();
         }
     }
 }
