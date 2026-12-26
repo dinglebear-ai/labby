@@ -61,6 +61,10 @@ metadata lives in [../generated/env-reference.md](../generated/env-reference.md)
 The code-owned proxy key inventory lives in
 [../generated/proxy-config-reference.md](../generated/proxy-config-reference.md).
 
+`config.toml` and `.env` must be files, not symbolic links: Labby replaces them
+when it saves, and refuses to start on a linked `config.toml`. Have a dotfile
+manager copy them instead of linking them.
+
 Persisted TOML uses `config_version = 1`. Legacy files without the key migrate
 to version 1 on their next supported mutation. A future/unsupported version
 fails closed at startup, on every gateway reload and on every gateway change,
