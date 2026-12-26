@@ -81,7 +81,8 @@ heavy candidate workflow:
 - `release.yml` builds and smokes Linux and macOS archives, runs N-1 stateful
   upgrade/rollback adapters, emits an
   SBOM per subject and a digest manifest, verifies provenance as a consumer,
-  publishes npm/GHCR, and only then promotes the draft GitHub release.
+  publishes the candidate-tagged npm launcher and applicable MCP Registry entry,
+  and only then promotes the draft GitHub release.
 
 Releases are created as drafts (`"draft": true` in `release-please-config.json`).
 Do not publish one manually: `release.yml` is the sole promotion owner and may

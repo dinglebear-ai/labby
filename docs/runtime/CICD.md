@@ -50,7 +50,7 @@ fails T0. This is model-only evidence, not backend proof or product conformance.
 The unconditional reusable `verification-t1.yml` call runs bounded Stateright
 search outside `ci-gate` while runtime stability is established. It audits the
 same isolated lockfile, gives compilation 12 minutes separately, and caps model
-execution at 290 seconds plus five seconds of kill grace inside a 25-minute job.
+execution at 290 seconds plus five seconds of kill grace inside a 30-minute job.
 An incomplete/error/falsified result fails that advisory job; it is never
 converted to a successful bounded result. T0 and T1 retain evidence-separated
 JSON, text, Markdown and HTML reports and publish a job summary without changing
@@ -300,7 +300,7 @@ jobs when their changed-path category is enabled:
 
 | Check | Category | Command |
 |-------|----------|---------|
-| Unraid plugin checksums | `unraid` | `scripts/ci/unraid-plugin-checksums.sh` — fails if `unraid/labby.plg`'s companion-file `<MD5>` entities drift from `unraid/source/`. The `--tag`/`--tarball` form (checking `labbyVersion` and the release-tarball `<MD5>`) is a manual tool run when deliberately re-pointing `labbyVersion` at a new release — not a CI gate, since a freshly-built tarball's MD5 isn't reproducible run-to-run |
+| Unraid plugin checksums | `unraid` | When `unraid/labby.plg` is present, the job runs `scripts/ci/unraid-plugin-checksums.sh` and fails on companion-file checksum drift. The currently tracked tree has no plugin assets, so the routed job reports their absence and skips the retired plugin checks. The `--tag`/`--tarball` form remains a manual tool, not a CI gate. |
 | Protected docs guard | separate required `pull_request_target` workflow | blocks `docs/sessions/**` and `docs/superpowers/**` changes unless a maintainer applies `protected-docs-approved` |
 | Workflow lint | `workflow` | `actionlint` over `.github/workflows/` |
 | Frontend build | `rust_compile`, `rust_test`, `docs_check`, `web`, or `release` | `./.github/actions/build-gateway-admin` (`pnpm install --frozen-lockfile && pnpm build` in `apps/web`); the aggregate requires this prerequisite on every routed path |
@@ -370,12 +370,12 @@ setup, parse failures, warnings, and errors all fail the stable `ci-gate`.
 
 Live E2E precompiles the all-feature CLI, the separate OpenAPI MCP executable,
 and every shard/coverage test target
-under a separate 20-minute build cap. Local non-prebuilt runs warm the same
+under a separate 35-minute build cap. Local non-prebuilt runs warm the same
 all-feature browser test targets before recording executable digests.
 Qualification uses those artifacts with
 an explicit 1,800-second harness deadline and unchanged 900-second shard caps.
 The qualification step allows 31 minutes, including cleanup and coverage
-report generation; the 60-minute job cap leaves setup and evidence-upload
+report generation; the 75-minute job cap leaves setup and evidence-upload
 margin outside both bounded phases. The aggregate deadline is stricter than
 the local harness default and applies to every hosted tier. A failed or timed-out shard fails the run;
 this budget separation does not waive any declared shard or evidence check.
@@ -438,7 +438,7 @@ every merge; every release also builds ARM64 natively.
 
 ## GitHub-hosted runners
 
-Repository-defined Linux jobs use GitHub-hosted `ubuntu-24.04`; native ARM64
+Product Linux jobs use GitHub-hosted `ubuntu-24.04`; native ARM64
 release builds use `ubuntu-24.04-arm`.
 Native macOS product jobs use GitHub-hosted Apple Silicon runners. Product CI,
 release jobs, and merge gates do not select self-hosted runners or custom labels.

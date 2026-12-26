@@ -202,11 +202,10 @@ scripts/ci/unraid-plugin-checksums.sh --fix                             # repair
 scripts/ci/unraid-plugin-checksums.sh --tag vX.Y.Z --tarball PATH       # also check labbyVersion + release tarball MD5
 ```
 
-- `ci.yml`'s `unraid-plugin-check` job runs the no-args form when the
-  `unraid` changed-path category is enabled, so editing `unraid/source/` without running `--fix`
-  afterward fails CI immediately (this is exactly the failure mode that
-  motivated the script — see git history for the `Labby.page` checksum
-  drift caught and fixed during initial scaffolding).
+- `ci.yml`'s `unraid-plugin-check` job is routed when the `unraid` changed-path
+  category is enabled. If `unraid/labby.plg` is absent, the job reports that the retired plugin checks
+  are skipped; this is the current checkout. When the plugin file is present,
+  the no-args checksum check runs and fails on companion-file drift.
 - The `--tag`/`--tarball` form is a **manual tool, not wired into any CI
   job**. An earlier version of this PR ran it automatically from
   `release.yml` against `${{ github.ref_name }}` (the tag currently being

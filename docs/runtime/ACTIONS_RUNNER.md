@@ -10,14 +10,17 @@ Last updated: 2026-09-29
 
 ## Runner selection
 
-Repository-defined Linux jobs use GitHub-hosted `ubuntu-24.04` runners, with
+Product Linux jobs use GitHub-hosted `ubuntu-24.04` runners, with
 `ubuntu-24.04-arm` for native Linux ARM64 release builds, Unix N-1
 qualification, and the separate pull-request package smoke.
 CI uses Linux and macOS runners only. Release jobs use the native hosted
 runner for each supported target.
 
-No repository-defined workflow uses a self-hosted runner or a custom runner
-label. Fleet policy and the repository contract execute in local hosted jobs;
+No product CI, release, or merge gate job uses a self-hosted runner or a custom
+runner label. The existing `farm-runner-smoke.yml` is a manual infrastructure
+probe on a self-hosted Linux X64 runner. See
+[Manual Farm acceptance exception](CICD.md#manual-farm-acceptance-exception).
+Fleet policy and the repository contract execute in local hosted jobs;
 the latter checks out an immutable organization-owned checker implementation.
 
 ## Rust cache behavior
