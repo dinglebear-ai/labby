@@ -1230,6 +1230,22 @@ impl Core {
         }
     }
 
+    /// The earlier turns of `chat` came. Clients of its session need not say any
+    /// more that it has some.
+    fn history_shown(&mut self, chat: &str) {
+        let Some(uri) = self.session_of(chat) else {
+            return;
+        };
+        let state = &self.sessions[&uri].state;
+        let marked = |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD);
+        if state.default_chat.as_deref() == Some(chat) && state.meta.as_ref().is_some_and(marked) {
+            let told = self.update_meta(&uri, |meta| drop(meta.remove(HISTORY_UNREAD)));
+            if let Err(error) = told {
+                tracing::debug!(surface = "agent_host", error, "session metadata skipped");
+            }
+        }
+    }
+
     fn client_key(&self, conn: ConnId) -> Option<ClientKey> {
         let entry = self.conns.get(&conn)?;
         Some((entry.owner.clone(), entry.client_id.clone()?))
@@ -1606,6 +1622,10 @@ impl Core {
                         .as_ref()
                         .is_some_and(|record| record.provider_session_id.is_some());
                 entry.partial = entry.unread;
+                if entry.unread {
+                    let meta = entry.state.meta.get_or_insert_default();
+                    meta.insert(HISTORY_UNREAD.to_owned(), json!(true));
+                }
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 let extras = &entry.extras;
@@ -3236,6 +3256,9 @@ impl Core {
                 {
                     self.keep_chosen_folders(channel);
                 }
+                if matches!(action, StateAction::ChatTurnsLoaded(_)) {
+                    self.history_shown(channel);
+                }
                 self.keep_reply(channel, action);
                 self.sync_chat(channel);
             }
@@ -4603,6 +4626,10 @@ fn is_steered(meta: Option<&Map<String, Value>>) -> bool {
 /// The record key of a client, opaque outside this module.
 #[derive(Debug, Clone)]
 pub(super) struct ClientKeyRef(ClientKey);
+
+/// The key in a session's `_meta` that says its chat has earlier messages which
+/// it does not show, since only the agent has them.
+const HISTORY_UNREAD: &str = "historyUnread";
 
 pub(super) const NO_EFFECT: &str = "action has no effect on the current state";
 
