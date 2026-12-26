@@ -290,6 +290,7 @@ export function GatewayFormDialog({
   )
   const [jsonText, setJsonText] = useState('')
   const [jsonValid, setJsonValid] = useState(false)
+  const [jsonUnsupportedHeaders, setJsonUnsupportedHeaders] = useState(false)
   const syncingRef = useRef(false)
   const [envText, setEnvText] = useState('')
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -343,6 +344,11 @@ export function GatewayFormDialog({
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
     keepSavedAdapterNotice()
+    if (jsonUnsupportedHeaders) {
+      setJsonText('')
+      setJsonValid(false)
+      setJsonUnsupportedHeaders(false)
+    }
     setConfirmDiscard(false)
     onOpenChange(false)
   }
@@ -356,6 +362,7 @@ export function GatewayFormDialog({
     (initialValuesRef.current !== null && initialValuesRef.current !== formValues)
     || protectedPublicPath.trim() !== protectedRoutePathInputValue(existingProtectedRoute)
     || (authModeTouchedRef.current && authMode !== (gateway ? initialGatewayAuthMode(gateway, existingProtectedRoute) : 'none'))
+    || jsonUnsupportedHeaders
     || (jsonDrawerOpen && jsonText.trim().length > 0 && !jsonValid)
     // A line that is not KEY=VALUE yet reaches no other field.
     || (envText !== buildEnvTextFromGatewayForm({ name, transport, url, stdioEnv }) && hasUnfinishedEnvLine(envText))
@@ -558,6 +565,9 @@ export function GatewayFormDialog({
     if (!open || wasOpen) return
 
     setJsonDrawerOpen(false)
+    setJsonUnsupportedHeaders(false)
+    setJsonText('')
+    setJsonValid(false)
     setAdapterKind(null)
     setAdapterDraft(emptyAdapterDraft)
     setIsVerifyingAdapter(false)
@@ -1069,7 +1079,7 @@ export function GatewayFormDialog({
   ), [jsonDrawerOpen])
 
   const onFormChange = useCallback(() => {
-    if (syncingRef.current || !jsonDrawerOpen || isJsonEditorFocused()) return
+    if (syncingRef.current || jsonUnsupportedHeaders || !jsonDrawerOpen || isJsonEditorFocused()) return
     syncingRef.current = true
     const json = buildJsonFromForm()
     if (json) {
@@ -1082,7 +1092,7 @@ export function GatewayFormDialog({
     // Defer reset so it runs AFTER React flushes batched state — otherwise the
     // useEffect watching [name, url, ...] fires with guard already false and loops.
     setTimeout(() => { syncingRef.current = false }, 0)
-  }, [buildJsonFromForm, isJsonEditorFocused, jsonDrawerOpen])
+  }, [buildJsonFromForm, isJsonEditorFocused, jsonDrawerOpen, jsonUnsupportedHeaders])
 
   useEffect(() => { onFormChange() }, [onFormChange])
 
@@ -1101,6 +1111,13 @@ export function GatewayFormDialog({
       }
       const gatewayName = entry.name
       const cfg = entry.config
+      if (Object.prototype.hasOwnProperty.call(cfg, 'headers')) {
+        // There is no field for headers in this form. Keep the original JSON without importing or losing it.
+        setJsonUnsupportedHeaders(true)
+        setJsonValid(false)
+        return
+      }
+      setJsonUnsupportedHeaders(false)
       setJsonValid(true)
       syncingRef.current = true
       setName(gatewayName)
@@ -1127,6 +1144,7 @@ export function GatewayFormDialog({
       // flushes the setName/setUrl/setTransport calls; guard must still be true then.
       setTimeout(() => { syncingRef.current = false }, 0)
     } catch {
+      if (!text.trim()) setJsonUnsupportedHeaders(false)
       setJsonValid(false)
     }
   }
@@ -1142,7 +1160,7 @@ export function GatewayFormDialog({
     }
   })()
   const jsonHasText = jsonText.trim().length > 0
-  const jsonStatusLabel = !jsonHasText ? 'Empty' : jsonValid ? 'Synced' : 'Invalid'
+  const jsonStatusLabel = jsonUnsupportedHeaders ? 'Unsynced' : !jsonHasText ? 'Empty' : jsonValid ? 'Synced' : 'Invalid'
   const jsonStatusClassName = !jsonHasText
     ? 'border-aurora-border-strong bg-aurora-control-surface text-aurora-text-muted'
     : jsonValid
@@ -1777,7 +1795,7 @@ export function GatewayFormDialog({
               }}
             />
 
-            {!jsonValid && jsonHasText && (
+            {!jsonValid && !jsonUnsupportedHeaders && jsonHasText && (
               <div className="flex items-start gap-2 rounded-aurora-1 border border-aurora-error/35 bg-aurora-error-surface px-3 py-2 text-[12px] leading-5 text-aurora-error">
                 <AlertCircle className="mt-0.5 size-4 shrink-0" />
                 Use one server entry, either directly or inside <code>mcpServers</code>.
@@ -1835,6 +1853,7 @@ export function GatewayFormDialog({
             <span>{saveError}</span>
           </div>
         )}
+        {jsonUnsupportedHeaders && <p role="alert" data-json-headers-warning className="shrink-0 text-sm text-aurora-text-muted">This form cannot import headers. Your pasted JSON is unchanged. Remove the headers from the JSON or discard this draft before saving.</p>}
         <DialogFooter className="shrink-0 gap-2 sm:gap-0">
           {isEditing && (
             <Button
@@ -1855,7 +1874,7 @@ export function GatewayFormDialog({
           <Button variant="outline" disabled={committing} onClick={() => requestOpenChange(false)}>
             {isVerifyingAdapter ? 'Stop checking' : 'Cancel'}
           </Button>
-          <Button onClick={handleSave} disabled={isSaving || isTesting || Boolean(adapterKind && (!adapter || validateGatewayName(name.trim())))}>
+          <Button onClick={handleSave} disabled={jsonUnsupportedHeaders || isSaving || isTesting || Boolean(adapterKind && (!adapter || validateGatewayName(name.trim())))}>
             {isSaving && <Loader2 className="size-4 mr-2 animate-spin" />}
             {isEditing ? 'Save changes' : 'Add server'}
           </Button>
