@@ -133,6 +133,12 @@ another upstream's temporary directory; only `/dev/null` is exposed from
 `/dev`. Other platforms fail closed when this required host-service sandbox is
 requested.
 
+Only the host service requires it. Started any other way, on Linux or elsewhere,
+Labby runs a stdio child without file isolation: the child can read what the
+account that runs Labby can, `LABBY_HOME` and its secrets file included. Run only
+servers you trust there. [Doctor](./DOCTOR.md) reports this as
+`stdio:file-isolation`.
+
 The default Linux backend is Landlock. A host without Landlock can explicitly
 set `LABBY_STDIO_SANDBOX_BACKEND=bubblewrap` in its service environment. This
 requires `/usr/bin/bwrap` and unprivileged user namespaces. Bubblewrap mounts

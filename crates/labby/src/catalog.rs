@@ -69,6 +69,10 @@ pub struct ActionEntry {
     pub params: Vec<ParamEntry>,
     /// Type-name hint for the return shape, e.g. `"Movie[]"`. Informational only.
     pub returns: String,
+    /// Set on an action that only the HTTP API runs. MCP and the CLI do not
+    /// list one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub http_only: bool,
 }
 
 /// One declared parameter in an action's catalog entry.
@@ -99,6 +103,7 @@ impl From<&labby_primitives::action::ActionSpec> for ActionEntry {
                 Vec::new()
             },
             returns: a.returns.into(),
+            http_only: false,
             params: a
                 .params
                 .iter()
@@ -144,9 +149,21 @@ pub(crate) fn http_only_action(service: &str, action: &str) -> bool {
         )
 }
 
-/// Build a [`Catalog`] from the current tool registry.
+/// Build a [`Catalog`] from the current tool registry, without the actions that
+/// only the HTTP API runs.
 #[must_use]
 pub fn build_catalog(registry: &ToolRegistry) -> Catalog {
+    let mut catalog = build_http_catalog(registry);
+    for service in &mut catalog.services {
+        service.actions.retain(|action| !action.http_only);
+    }
+    catalog
+}
+
+/// Build the [`Catalog`] that the HTTP API answers with: every action, with the
+/// ones that no other surface runs marked `http_only`.
+#[must_use]
+pub fn build_http_catalog(registry: &ToolRegistry) -> Catalog {
     let services = registry
         .services()
         .iter()
@@ -161,8 +178,10 @@ pub fn build_catalog(registry: &ToolRegistry) -> Catalog {
             actions: svc
                 .actions
                 .iter()
-                .filter(|action| !http_only_action(svc.name, action.name))
-                .map(ActionEntry::from)
+                .map(|action| ActionEntry {
+                    http_only: http_only_action(svc.name, action.name),
+                    ..ActionEntry::from(action)
+                })
                 .collect(),
         })
         .collect();
@@ -262,6 +281,7 @@ mod tests {
                     required_scopes: vec![],
                     params: vec![],
                     returns: String::new(),
+                    http_only: false,
                 }],
             }],
         };

@@ -4,7 +4,6 @@
 
 use super::types::{Finding, Severity, service_env_checks};
 use futures::StreamExt as _;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -608,17 +607,28 @@ fn command_check(service: &str, label: &str, cmd: &str, cancellation: &AtomicBoo
 /// surface can surface degraded capabilities without running the full Doctor
 /// probe suite or hiding the actionable reason in server logs.
 pub fn run_capability_checks() -> Vec<Finding> {
-    let mut by_check = BTreeMap::<String, Finding>::new();
-    for finding in config_startup_findings() {
-        by_check.insert(finding.check.clone(), finding);
-    }
-    // Runtime evidence is authoritative when the same capability was also
-    // predictable from static configuration. Replacing by stable check id
-    // avoids showing the operator two warnings for the same broken feature.
-    for finding in subsystem_findings(&crate::runtime_health::SubsystemHealth::process()) {
-        by_check.insert(finding.check.clone(), finding);
-    }
-    by_check.into_values().collect()
+    merge_capability_findings(
+        config_startup_findings(),
+        subsystem_findings(&crate::runtime_health::SubsystemHealth::process()),
+    )
+}
+
+/// Join what the configuration predicts with what this process recorded, sorted
+/// by check id.
+///
+/// Runtime evidence is authoritative when the same capability was also
+/// predictable from static configuration: it replaces every prediction with its
+/// check id, so the operator does not read two warnings for one broken feature.
+/// Several predictions can share an id, for example one for each ignored
+/// setting, and all of them stay.
+fn merge_capability_findings(predicted: Vec<Finding>, recorded: Vec<Finding>) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = predicted
+        .into_iter()
+        .filter(|finding| !recorded.iter().any(|record| record.check == finding.check))
+        .collect();
+    findings.extend(recorded);
+    findings.sort_by(|left, right| left.check.cmp(&right.check));
+    findings
 }
 
 /// Installation root the doctor inspects: the same root serve resolves,
@@ -777,10 +787,63 @@ pub async fn run_system_checks() -> Vec<Finding> {
         .await,
     );
     findings.extend(run_capability_checks());
+    findings.extend(installed_stdio_isolation_finding());
     findings.push(log_size_finding(
         crate::dispatch::server_logs::oversized_log_files(),
     ));
     findings
+}
+
+/// [`stdio_isolation_finding`] for the installed configuration and this process.
+/// A configuration that cannot be read has its own finding.
+fn installed_stdio_isolation_finding() -> Option<Finding> {
+    let config = crate::config::load_toml(&crate::config::toml_candidates().ok()?).ok()?;
+    let isolated =
+        std::env::var_os("LABBY_STDIO_SANDBOX_REQUIRED").is_some_and(|value| value == "1");
+    stdio_isolation_finding(&config.upstream, isolated)
+}
+
+/// Say whether the enabled local-command servers run with file isolation, or
+/// nothing when there are none. Only the Linux host service requires it.
+fn stdio_isolation_finding(
+    upstreams: &[crate::config::UpstreamConfig],
+    isolated: bool,
+) -> Option<Finding> {
+    let names: Vec<&str> = upstreams
+        .iter()
+        .filter(|upstream| {
+            upstream.enabled
+                && upstream.effective_transport()
+                    == Some(labby_runtime::gateway_config::UpstreamTransport::Stdio)
+        })
+        .map(|upstream| upstream.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let (severity, message) = if isolated {
+        (
+            Severity::Ok,
+            format!(
+                "file isolation is on for {} stdio server(s) that this Labby starts",
+                names.len()
+            ),
+        )
+    } else {
+        (
+            Severity::Warn,
+            format!(
+                "stdio servers that this Labby starts run without file isolation and can read every file its account can, Labby's own secrets file included: {}. The Linux host service isolates them; anywhere else, run only servers you trust",
+                names.join(", ")
+            ),
+        )
+    };
+    Some(Finding {
+        service: "lab".into(),
+        check: "stdio:file-isolation".into(),
+        severity,
+        message,
+    })
 }
 
 /// Warn when a retained daily log is at or above the flood threshold.
@@ -866,6 +929,14 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "system/stdio_isolation_tests.rs"]
+mod stdio_isolation_tests;
+
+#[cfg(test)]
+#[path = "system/capability_findings_tests.rs"]
+mod capability_findings_tests;
 
 #[cfg(test)]
 mod subsystem_finding_tests {

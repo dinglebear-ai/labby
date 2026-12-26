@@ -11,19 +11,25 @@
 use super::super::types::UpstreamCapability;
 
 pub(super) fn is_capability_unsupported(error: &rmcp::ServiceError) -> bool {
-    // Prefer the structured JSON-RPC code: a `-32601 Method not found` reply
-    // means the upstream simply doesn't implement that capability.
-    if let rmcp::ServiceError::McpError(data) = error
-        && data.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND
-    {
-        return true;
+    // The upstream's own JSON-RPC answer decides by its code: `-32601 Method not
+    // found` means the upstream simply doesn't implement that capability. Some
+    // servers send another code with the standard text, so an answer that opens
+    // with that text counts too. One that only mentions the code or the text,
+    // for example to say why something behind the upstream failed, is a failure.
+    if let rmcp::ServiceError::McpError(data) = error {
+        let message = data.message.trim().to_ascii_lowercase();
+        return data.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND
+            || ["method not found", "method_not_found", "not implemented"]
+                .iter()
+                .any(|text| message.starts_with(text));
     }
-    // Fallback to message matching for transports/servers that surface the
-    // same condition without a clean structured code.
+    // Fallback to message matching for transports that surface the same
+    // condition without the structured answer.
     let msg = error.to_string();
     msg.contains("Method not found")
         || msg.contains("method_not_found")
-        || msg.contains("-32601")
+        || msg.contains("error: -32601")
+        || msg.replace(' ', "").contains("\"code\":-32601")
         || msg.contains("Not implemented")
         || (msg.contains("HTTP 404 Not Found") && msg.contains("Requested MCP method not found"))
 }
@@ -334,6 +340,10 @@ pub(super) fn log_upstream_request_error(
         "upstream.request.error"
     );
 }
+
+#[cfg(test)]
+#[path = "logging_unsupported_tests.rs"]
+mod unsupported_tests;
 
 #[cfg(test)]
 mod tests {

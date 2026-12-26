@@ -35,7 +35,15 @@ post-commit retention pass could not converge (more than 10 copies or more than
 the active configuration, and follow the recovery procedure in
 [Configuration](../runtime/CONFIG.md); doctor never deletes backups.
 
-`system.checks` also includes `config:startup-validation`. It runs the same offline `labby serve` config validations as the `setup check` `config` check. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `subsystem:<code>` finding (for example `subsystem:artifacts_unavailable`) with the full startup error chain. The public `/ready` probe reports only the codes.
+`system.checks` reports `stdio:file-isolation` when the installed configuration
+has an enabled [local command](./UPSTREAM.md#stdio-upstream). It is a warning
+where Labby starts those servers without file isolation, which is everywhere but
+in the Linux host service. It speaks for the process that runs doctor: a
+standalone `labby doctor` is not the host service, so ask the running Labby, for
+example in the web console, about its own. No other result says anything about
+the files that these servers can read.
+
+`system.checks` and `capabilities.status` also include the same offline `labby serve` config validations as the `setup check` `config` check: `capability:startup_config` when all pass, or else one `capability:<code>` finding for each problem, so two ignored settings give two `capability:config_key_ignored` findings. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `capability:<code>` finding (for example `capability:artifacts_unavailable`) with the full startup error chain, in place of what the config predicted for that code. The public `/ready` probe reports only the codes.
 
 ## Access-store health
 

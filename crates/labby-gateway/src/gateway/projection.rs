@@ -295,7 +295,7 @@ pub(super) fn operator_visible_upstream_error(message: Option<String>) -> Option
 fn indicates_capability_absent(message: &str) -> bool {
     message.contains("Method not found")
         || message.contains("method_not_found")
-        || message.contains("-32601")
+        || message.contains("error: -32601")
         || message.contains("Not implemented")
         || message.starts_with("does not implement MCP prompts discovery")
         || message.starts_with("does not implement MCP resources discovery")
