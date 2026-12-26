@@ -88,6 +88,7 @@ pub async fn authorize(
     Query(query): Query<AuthorizeQuery>,
 ) -> Result<Response, AuthError> {
     state.check_authorize_rate_limit(remote_ip(addr)).await?;
+    policy::validate_query_size(&query)?;
     state.ensure_pending_oauth_state_capacity().await?;
     let client_state_id = secret_diagnostic_id("authorize.client_state.v1", &query.state);
     let client = crate::cimd::resolve_client(&state, &query.client_id)
@@ -1183,7 +1184,8 @@ fn sanitize_return_to(state: &AuthState, requested: Option<&str>) -> String {
     // Browsers normalize backslashes and strip URL control characters before
     // resolving HTTP(S) locations. A raw leading-slash check alone can admit
     // an external authority such as `/\\attacker.example`.
-    if requested.contains('\\')
+    if requested.len() > policy::MAX_RETURN_TO_BYTES
+        || requested.contains('\\')
         || requested
             .chars()
             .any(|character| character.is_ascii_control())

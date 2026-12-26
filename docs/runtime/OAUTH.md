@@ -666,6 +666,10 @@ Registration rules in the initial launch:
 - `https://*` is supported as an explicit operator opt-in for trusting any HTTPS DCR callback
 - `POST /register`, `/authorize`, and hosted browser-login initiation are process-locally rate limited
 - new login/authorization state is rejected once the pending non-expired state cap is reached
+- `/authorize` answers `422` without a redirect when a parameter is too long: `client_id`,
+  `redirect_uri` and `resource` may have 2,048 bytes, `state` and `scope` 4,096, and
+  `code_challenge` 128. A browser login whose `return_to` is longer than 4,096 bytes returns to
+  the start page
 
 ### Dynamic registration responses
 
