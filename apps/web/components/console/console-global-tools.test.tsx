@@ -254,27 +254,30 @@ test('the thread list is called empty only once the host has listed the threads'
   assert.match(threads(), /No previous Phoenix threads/)
   assert.doesNotMatch(threads(), /Loading/)
 
+  // Opening the panel takes the keyboard, which dismisses a menu left open before.
+  const reopen = async () => { await toggle(); await toggle(); await press('Switch Phoenix thread') }
+
   // What was listed before stays, next to the reason that it can be old.
   phoenixTestHost.list = async () => ({ sessions: [{ session_id: 's1', title: 'Deploy notes', preview: '', message_count: 0, turn_status: 'ready' }] })
-  await toggle(); await toggle()
+  await reopen()
   assert.match(threads(), /Deploy notes/)
   phoenixTestHost.list = async () => { throw new Error('store is locked') }
-  await toggle(); await toggle()
+  await reopen()
   assert.match(threads(), /could not read your threads: store is locked/)
   assert.match(threads(), /Deploy notes/)
   assert.doesNotMatch(threads(), /No previous Phoenix threads/)
   phoenixTestHost.list = () => new Promise((resolve) => { answer = resolve })
-  await toggle(); await toggle()
+  await reopen()
   assert.doesNotMatch(threads(), /could not read/)
   await act(async () => answer({ sessions: [] })); await finish()
   assert.match(threads(), /No previous Phoenix threads/)
   assert.doesNotMatch(threads(), /could not read|Deploy notes/)
 
   phoenixTestHost.list = async () => { throw new Error('store is locked') }
-  await toggle(); await toggle()
+  await reopen()
   assert.match(threads(), /could not read/)
   phoenixTestHost.status = async () => ({ available: false, reason: 'No account.' })
-  await toggle(); await toggle()
+  await reopen()
   assert.doesNotMatch(threads(), /could not read/)
   assert.match(threads(), /Threads show once Phoenix is available/)
   assert.doesNotMatch(threads(), /No previous Phoenix threads/)
