@@ -718,7 +718,7 @@ just web-watch        # rebuild web assets when frontend files change
 just run -- help      # web export + cargo run --all-features -- <args>
 just chat-local       # local Labby admin UI workflow with browser auth disabled
 just install          # web export + release build + install ~/.local/bin/labby
-just mcp-token        # rotate checkout .env token and print it; not daemon secret rotation
+just mcp-token        # set a new LABBY_MCP_HTTP_TOKEN in $LABBY_HOME/.env; print only the path
 ```
 
 Use all-feature workspace verification plus affected standalone feature slices:

@@ -12,7 +12,7 @@ This document covers operator-facing workflows, verification surfaces, CI, and r
 
 The Justfile is the source of truth for repo-local operator/developer helpers. High-value current helpers include:
 
-- `just mcp-token` — rotate the checkout's `./.env` token and print it to stdout; this is not a production secret-rotation workflow and does not update the daemon's selected dotenv file
+- `just mcp-token` — write a new random `LABBY_MCP_HTTP_TOKEN` to `$LABBY_HOME/.env` (default `~/.labby/.env`, which must exist) and print the file's path, not the token. It does not touch the checkout's `./.env`. A running server keeps the old token until it restarts, and a server with another Labby home is not changed
 - `just docs-check` — verify code-generated documentation remains fresh
 - `just validate-plugin` — run `labby setup check --json` against a temporary `LABBY_HOME`; it does not validate plugin manifests or perform an MCP connection smoke
 - `just host-sync` — rebuild/reinstall/restart the source checkout on the supported system-container host path
