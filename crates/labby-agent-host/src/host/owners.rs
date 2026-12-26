@@ -67,6 +67,14 @@ pub(super) struct StormBreaker {
 }
 
 impl StormBreaker {
+    /// Record a creation for a run that can wait, or say there is no room.
+    /// `spare` leaves half of the window to people.
+    pub(super) fn admit_quietly(&self, limits: &Limits, spare: bool) -> bool {
+        let most = limits.storm_max_creations;
+        let most = if spare { (most / 2).max(1) } else { most };
+        self.record(limits, most).is_ok()
+    }
+
     /// Record a creation unless the window has `most`; `Err` says how many.
     fn record(&self, limits: &Limits, most: usize) -> Result<(), usize> {
         let mut recent = self

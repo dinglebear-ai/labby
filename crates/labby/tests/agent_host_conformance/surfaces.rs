@@ -1,13 +1,14 @@
-//! Files, terminals, forwarding, delivery and the other parts of
+//! Files, terminals, automations, forwarding, delivery and the other parts of
 //! the protocol beside sessions and chats.
 
 use std::process::Command;
 
 use ahp_types::commands::{
-    CreateResourceWatchResult, CreateTcpConnectionResult, InitializeResult,
-    InvokeChangesetOperationResult, ResourceCopyResult, ResourceDeleteResult, ResourceListResult,
-    ResourceMkdirResult, ResourceMoveResult, ResourceReadResult, ResourceRequestResult,
-    ResourceResolveResult, ResourceWriteResult, SubscribeResult,
+    CreateResourceWatchResult, CreateTcpConnectionResult, FetchAutomationRunsResult,
+    InitializeResult, InvokeChangesetOperationResult, ListAutomationTriggerDefinitionsResult,
+    ResourceCopyResult, ResourceDeleteResult, ResourceListResult, ResourceMkdirResult,
+    ResourceMoveResult, ResourceReadResult, ResourceRequestResult, ResourceResolveResult,
+    ResourceWriteResult, RunAutomationResult, SubscribeResult,
 };
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use base64::Engine as _;
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::Report;
-use super::peer::{Check, Host, Peer, ROOT, ensure, file_uri, text, within};
+use super::peer::{Check, Host, Peer, ROOT, ensure, file_uri, message, text, within};
 
 fn has(list: &Value, is: impl Fn(&Value) -> bool) -> bool {
     list.as_array().is_some_and(|items| items.iter().any(is))
@@ -512,10 +513,210 @@ pub(crate) async fn optional(host: &Host, report: &Report) -> Check {
         .hello(&[ahp_types::PROTOCOL_VERSION])
         .await
         .map_err(text)?;
+    automations(host, report, peer, &hello).await;
     forwarding(report, peer, &hello).await;
     telemetry(host, report, peer, &hello).await?;
     windows(report, peer).await;
     peer.conforms().await
+}
+
+const AUTOMATIONS: &str = "ahp-automations://";
+
+async fn automations(host: &Host, report: &Report, peer: &Peer, hello: &InitializeResult) {
+    let offered = async || {
+        hello
+            .automations
+            .is_some()
+            .then_some(())
+            .ok_or_else(|| "the host offers no automations".to_owned())
+    };
+    let uri = "ahp-automation:/conformance";
+    let definition = |title: &str, agent: &str| {
+        // The protocol wants this origin on an automation's message.
+        let message = json!({"text": title, "origin": {"kind": "automation"}});
+        json!({"title": title, "message": message, "enabled": true, "triggers": [],
+            "session": {"provider": agent, "workingDirectories": [host.uri("")]}})
+    };
+    let entry = async |uri: &str| -> Check<Option<Value>> {
+        let state = peer.state(AUTOMATIONS).await?;
+        let entries = state["entries"].as_array().cloned();
+        let mut entries = entries.unwrap_or_default().into_iter();
+        Ok(entries.find(|entry| entry["resource"] == uri))
+    };
+    let create = async |uri: &str, title: &str, agent: &str| -> Check {
+        offered().await?;
+        let action = json!({"type": "automation/createRequested", "resource": uri,
+            "definition": definition(title, agent)});
+        peer.state(AUTOMATIONS).await?;
+        peer.act(AUTOMATIONS, action).await?;
+        peer.action(AUTOMATIONS, "automation/set", |action| {
+            action["automation"]["resource"] == uri
+        })
+        .await
+        .map(drop)
+    };
+    let run = async |uri: &str, request: &str| -> Check<String> {
+        let params = json!({"channel": AUTOMATIONS, "automation": uri, "requestId": request});
+        let run: RunAutomationResult = peer.call("runAutomation", params).await?;
+        Ok(run.resource)
+    };
+    let reaches = async |run: &str, status: &str| -> Check {
+        // One that ended goes nowhere else.
+        let last = [status, "completed", "failed", "cancelled"];
+        let done = |state: &Value| {
+            last.iter()
+                .any(|last| state["lifecycle"]["status"] == *last)
+        };
+        let mut state = peer.state(run).await?;
+        if !done(&state) {
+            state = peer
+                .action(run, "automationRun/lifecycleChanged", done)
+                .await?;
+        }
+        ensure(
+            state["lifecycle"]["status"] == status,
+            format!("not {status}: {state}"),
+        )
+    };
+    report
+        .check("request/listAutomationTriggerDefinitions/ok", async {
+            let params = json!({"channel": ROOT, "provider": "talker"});
+            peer.call::<ListAutomationTriggerDefinitionsResult>(
+                "listAutomationTriggerDefinitions",
+                params,
+            )
+            .await
+            .map(drop)
+        })
+        .await;
+    report
+        .check("request/listAutomationTriggerDefinitions/refused", async {
+            let params = json!({"channel": ROOT, "provider": "nobody"});
+            peer.fails("listAutomationTriggerDefinitions", params)
+                .await
+                .map(drop)
+        })
+        .await;
+    report
+        .check("action/automation/createRequested/ok", async {
+            create(uri, "Say hello", "talker").await?;
+            let entry = entry(uri).await?.ok_or("the automation is not listed")?;
+            ensure(
+                entry["definition"]["title"] == "Say hello",
+                format!("{entry}"),
+            )
+        })
+        .await;
+    report
+        .check("action/automation/createRequested/refused", async {
+            offered().await?;
+            let mut wrong = definition("Say hello", "talker");
+            wrong["message"] = message("Not from an automation");
+            let action = json!({"type": "automation/createRequested",
+                "resource": "ahp-automation:/wrong", "definition": wrong});
+            peer.rejected(AUTOMATIONS, action).await
+        })
+        .await;
+    report
+        .check("channel/automations", async {
+            offered().await?;
+            let state = peer.state(AUTOMATIONS).await?;
+            ensure(state["entries"].is_array(), format!("{state}"))
+        })
+        .await;
+    report
+        .check("action/automation/updateRequested/ok", async {
+            offered().await?;
+            let action = json!({"type": "automation/updateRequested", "resource": uri,
+                "changes": {"title": "Say goodbye"}});
+            peer.act(AUTOMATIONS, action).await?;
+            peer.action(AUTOMATIONS, "automation/set", |action| {
+                action["automation"]["definition"]["title"] == "Say goodbye"
+            })
+            .await?;
+            let entry = entry(uri).await?.ok_or("the automation is gone")?;
+            ensure(
+                entry["definition"]["message"]["text"] == "Say hello",
+                format!("the update changed more than the title: {entry}"),
+            )
+        })
+        .await;
+    let ran = report
+        .take("request/runAutomation/ok", async {
+            let first = run(uri, "once").await?;
+            let again = run(uri, "once").await?;
+            ensure(
+                first == again,
+                format!("one request ran twice: {first}, {again}"),
+            )?;
+            Ok(first)
+        })
+        .await;
+    report
+        .check("channel/automation-run", async {
+            let run = ran.ok_or("nothing ran")?;
+            reaches(&run, "completed").await?;
+            let state = peer.state(&run).await?;
+            ensure(
+                state["automation"] == uri
+                    && state["sessions"]
+                        .as_array()
+                        .is_some_and(|all| all.len() == 1),
+                format!("{state}"),
+            )
+        })
+        .await;
+    report
+        .check("request/runAutomation/refused", async {
+            let params = json!({"channel": AUTOMATIONS, "automation": "ahp-automation:/nowhere",
+                "requestId": "nothing"});
+            peer.fails("runAutomation", params).await.map(drop)
+        })
+        .await;
+    report
+        .check("request/fetchAutomationRuns/ok", async {
+            let params = json!({"channel": AUTOMATIONS, "automation": uri});
+            peer.call::<FetchAutomationRunsResult>("fetchAutomationRuns", params)
+                .await?;
+            let entry = entry(uri).await?.ok_or("the automation is gone")?;
+            ensure(has(&entry["runs"], |_| true), format!("no run in {entry}"))
+        })
+        .await;
+    report
+        .check("request/fetchAutomationRuns/refused", async {
+            let params = json!({"channel": AUTOMATIONS, "automation": "ahp-automation:/nowhere"});
+            peer.fails("fetchAutomationRuns", params).await.map(drop)
+        })
+        .await;
+    report
+        .check("action/automationRun/cancelRequested/ok", async {
+            let long = "ahp-automation:/long";
+            create(long, "Never ends", "runner").await?;
+            let run = run(long, "long").await?;
+            reaches(&run, "running").await?;
+            let cancel = json!({"type": "automationRun/cancelRequested"});
+            if let Err(why) = peer.act(&run, cancel).await {
+                let state = peer.state(&run).await?;
+                return Err(format!("{why}: {state}"));
+            }
+            reaches(&run, "cancelled").await
+        })
+        .await;
+    report
+        .check("action/automation/removed/ok", async {
+            offered().await?;
+            ensure(entry(uri).await?.is_some(), "there is nothing to remove")?;
+            peer.act(
+                AUTOMATIONS,
+                json!({"type": "automation/removed", "resource": uri}),
+            )
+            .await?;
+            ensure(
+                entry(uri).await?.is_none(),
+                "the automation is still listed",
+            )
+        })
+        .await;
 }
 
 /// The limits the cases offer for windowed delivery: the smallest frame that

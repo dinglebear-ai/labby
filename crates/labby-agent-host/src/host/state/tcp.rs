@@ -670,7 +670,8 @@ impl Core {
             }
             Some(("tcp/data" | "tcp/eof", _)) => None,
             Some((method, params)) => {
-                self.data(conn, method, params);
+                // Every message here names this channel, so none is for automations.
+                drop(self.data(conn, method, params));
                 return self.release(conn, uri, bytes);
             }
         };
@@ -768,7 +769,7 @@ mod tests {
         let released = |core: &Core| core.conns[&conn].incoming[URI].released();
         let send = |core: &mut Core, method: &str, params: Value| {
             let text = notification(method, params.clone());
-            core.notified(conn, method, &params, &text);
+            drop(core.notified(conn, method, &params, &text));
             size(&text)
         };
         let part = json!({"channel": URI, "data": "{"});

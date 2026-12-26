@@ -1611,16 +1611,6 @@ async fn an_agent_started_while_the_last_one_is_reported_gone_is_stopped() {
 }
 
 #[tokio::test]
-async fn the_host_without_automation_does_not_advertise_it() {
-    let (host, _, _, _) = host(Limits::default());
-    let mut client = Client::new(&host, "alice");
-    let hello = client.initialize("c1").await;
-    assert!(hello["result"].is_object());
-    assert!(hello["result"].get("automations").is_none());
-    assert!(hello["result"].get("telemetry").is_some());
-}
-
-#[tokio::test]
 async fn commands_before_initialize_are_refused() {
     let (host, _, _, _) = host(Limits::default());
     let mut client = Client::new(&host, "alice");
@@ -3293,6 +3283,7 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
 mod annotations;
 mod archive;
 mod authenticate;
+mod automations;
 #[cfg(unix)]
 mod changesets;
 mod chats;
