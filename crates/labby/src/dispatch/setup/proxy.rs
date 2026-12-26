@@ -268,7 +268,7 @@ fn preview_at(
     env_path: &Path,
     mut request: ProxySetupRequest,
 ) -> Result<ProxySetupOutcome, ToolError> {
-    let temp = tempfile::tempdir().map_err(io_error)?;
+    let temp = private_tempdir().map_err(io_error)?;
     let temp_config = temp.path().join("config.toml");
     let temp_env = temp.path().join(".env");
     copy_if_present(config_path, &temp_config)?;
@@ -292,6 +292,17 @@ fn preview_at(
     outcome.config_path = config_path.to_path_buf();
     outcome.env_path = env_path.to_path_buf();
     Ok(outcome)
+}
+
+/// For copies of the secret file. The default mode lets other users in.
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(PRIVATE_DIRECTORY));
+    }
+    builder.tempdir()
 }
 
 fn apply_at(

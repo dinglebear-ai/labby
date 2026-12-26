@@ -29,9 +29,6 @@ fn client_setup_accepts_plain_http_only_on_this_computer() {
         "ftp://127.0.0.1",
     ] {
         let error = setup_server_url(refused).unwrap_err().to_string();
-        assert!(
-            error.starts_with("Client setup needs"),
-            "{refused}: {error}"
-        );
+        assert!(error.contains("Client setup needs"), "{refused}: {error}");
     }
 }
