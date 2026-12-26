@@ -392,7 +392,7 @@ export function CodeModeInspector({ initialTrace }: CodeModeInspectorProps) {
     >
       <div className="mx-auto w-full max-w-[680px]">
       <section
-        className={cn('w-full overflow-hidden border', minimized ? 'rounded-[10px]' : 'rounded-[18px]')}
+        className={cn('w-full overflow-hidden border has-[details[data-run-menu][open]]:overflow-visible', minimized ? 'rounded-[10px]' : 'rounded-[18px]')}
         style={{
           background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))',
           borderColor: 'color-mix(in srgb, var(--aurora-border-default) 45%, var(--aurora-page-bg))',
@@ -555,7 +555,7 @@ function WidgetHead({
         ].filter((item): item is string => item !== null)
   return (
     <div
-      className={cn('flex min-w-0 items-center gap-2 px-3', minimized ? 'py-1.5' : 'border-b py-2')}
+      className={cn('flex min-w-0 items-center gap-2 px-3', minimized ? 'rounded-[9px] py-1.5' : 'rounded-t-[17px] border-b py-2')}
       style={{ borderColor: minimized ? 'transparent' : HEAD_FOOT_BORDER, background: HEAD_FOOT_BG }}
     >
       <LabbyMark />
@@ -632,7 +632,7 @@ function RunMenu({
   }
   if (runs.length < 2) return null
   return (
-    <details className="group relative">
+    <details data-run-menu className="group relative">
       <summary
         aria-label="Run history"
         title="Run history"
@@ -641,7 +641,7 @@ function RunMenu({
         <MoreHorizontal className="size-3" strokeWidth={1.75} />
       </summary>
       <div
-        className="absolute right-0 top-6 z-20 grid min-w-36 gap-1 rounded-lg border p-1.5"
+        className="aurora-scrollbar absolute right-0 top-6 z-20 grid max-h-56 min-w-36 gap-1 overflow-y-auto overscroll-contain rounded-lg border p-1.5"
         style={{
           borderColor: 'var(--aurora-border-strong)',
           background: 'var(--aurora-control-surface)',

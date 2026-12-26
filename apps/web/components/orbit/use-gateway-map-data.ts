@@ -48,6 +48,8 @@ export type GatewayMapData = {
   servers: MapServer[]
   clients: MapClient[]
   slowest: SlowTool[]
+  /** All recorded calls in the shown window, including calls without a current server node. */
+  totalCalls?: number
   /** Gateway-wide p50 over the window, in milliseconds. */
   p50Ms?: number
   /** Gateway views by id, for the inspector's status fields. */
@@ -139,6 +141,7 @@ export function useGatewayMapData(): GatewayMapData {
     servers: joinServers(views, metrics.data?.upstreams ?? []),
     clients: foldClientsByName(clientNodes(clients.data ?? [])),
     slowest: parseSlowTools(metrics.data?.latency.slowest ?? []),
+    totalCalls: metrics.data?.tool_calls.total,
     ...(typeof metrics.data?.latency.p50 === 'number' ? { p50Ms: metrics.data.latency.p50 } : {}),
     gateways: views,
     loading: Boolean(gateways.isLoading && !gateways.data),
