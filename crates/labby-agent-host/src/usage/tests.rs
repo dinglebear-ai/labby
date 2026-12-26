@@ -897,7 +897,7 @@ async fn a_read_that_is_given_up_leaves_the_store_open() {
     let (let_go, held) = std::sync::mpsc::channel::<()>();
     {
         let read = usage.with_store(move |_| {
-            drop(held.recv());
+            held.recv().ok();
             Ok(())
         });
         // As a time limit does: started, and dropped before it is done.
