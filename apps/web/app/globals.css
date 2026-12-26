@@ -78,6 +78,12 @@
   --aurora-accent-deep: #1c7fac;
   --aurora-warn: #c6a36b;
   --aurora-error: #c78490;
+  /* Phoenix activity keeps its distinct hues legible on tinted event nodes. */
+  --phoenix-event-subagent: #c99cff;
+  --phoenix-event-hook: #72dcc5;
+  --phoenix-event-web: #63bff8;
+  --phoenix-event-skill: #e8c66b;
+  --phoenix-event-error: #e2a0ae;
   /* Success token — muted teal. No existing Aurora token carries success semantics.
      Matches accent family; reads calm, not neon. Added for eixf.3 primitive variants. */
   --aurora-success: #7dd3c7;
@@ -347,6 +353,11 @@
   --aurora-accent-deep: #01579b;
   --aurora-warn: #775a11;
   --aurora-error: #9c3545;
+  --phoenix-event-subagent: #6845a0;
+  --phoenix-event-hook: #28675c;
+  --phoenix-event-web: #155e8e;
+  --phoenix-event-skill: #765909;
+  --phoenix-event-error: var(--aurora-error);
   --aurora-success: #256a5c;
   /* Light accents and status colours are dark, so what sits on them is white. */
   --primary-foreground: #ffffff;

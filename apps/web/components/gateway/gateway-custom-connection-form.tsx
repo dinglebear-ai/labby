@@ -13,7 +13,7 @@ import { gatewayAction } from '@/lib/api/gateway-client'
 import { selectedSshStdioHost, sshStdioCommand } from '@/lib/ssh-stdio-command'
 
 const inputClassName =
-  'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted/70 hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
+  'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
 
 type ConnectionKind = 'http' | 'stdio' | GatewayRegistrationAdapter['kind']
 
