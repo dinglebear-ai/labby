@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 use super::domain::{ProjectRole, TeamRole};
 use super::error::{AccessStoreError, AccessStoreResult};
 use super::read::resolve_principal;
-use super::store::map_sqlite_error;
+use super::store::{map_insert_error, map_sqlite_error};
 
 const MAX_NAME: usize = 128;
 const MAX_ID: usize = 128;
@@ -265,7 +265,7 @@ pub(super) fn create_team(
     tx.execute(
         "INSERT INTO groups(group_id,organization_id,kind,name,status,policy_epoch,membership_epoch,created_by,created_at,updated_at,deleted_at) VALUES(?1,?2,'team',?3,'active',1,1,?4,?5,?5,NULL)",
         params![input.team_id, actor.organization_id, input.name, actor.id, now],
-    ).map_err(map_sqlite_error)?;
+    ).map_err(|error| map_insert_error("Team", error))?;
     tx.execute(
         "INSERT INTO team_memberships(membership_id,organization_id,team_id,principal_id,role,status,membership_epoch,created_by,created_at,updated_at,revoked_at) VALUES(?1,?2,?3,?4,'owner','active',1,?4,?5,?5,NULL)",
         params![format!("team-owner-{}-{}", input.team_id, actor.id), actor.organization_id, input.team_id, actor.id, now],

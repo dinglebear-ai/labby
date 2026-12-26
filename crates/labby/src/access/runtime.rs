@@ -1177,6 +1177,7 @@ fn blocked_reason(error: &AccessStoreError) -> AccessBlockedReason {
         | AccessStoreError::InvalidTeamInput
         | AccessStoreError::TeamUnavailable
         | AccessStoreError::TeamCredentialBindingUnavailable
+        | AccessStoreError::IdentifierTaken(_)
         | AccessStoreError::ProjectionWatermarkRegressed
         | AccessStoreError::LastActiveTeamOwner
         | AccessStoreError::IdentityUnavailable

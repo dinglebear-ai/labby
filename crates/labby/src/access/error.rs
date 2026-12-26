@@ -44,6 +44,8 @@ pub(crate) enum AccessStoreError {
     TeamUnavailable,
     #[error("team credential binding is unavailable")]
     TeamCredentialBindingUnavailable,
+    #[error("a {0} with this id already exists")]
+    IdentifierTaken(&'static str),
     #[error("authority projection acknowledgement regressed below the persisted watermark")]
     ProjectionWatermarkRegressed,
     #[error("an active team must retain at least one active owner")]

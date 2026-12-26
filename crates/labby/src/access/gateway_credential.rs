@@ -7,7 +7,8 @@ use labby_runtime::gateway_authority::{TeamCredentialBinding, TeamCredentialStat
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::Digest as _;
 
-use super::{AccessStoreError, error::AccessStoreResult, store::map_sqlite_error};
+use super::store::{map_insert_error, map_sqlite_error};
+use super::{AccessStoreError, error::AccessStoreResult};
 
 #[derive(Clone, Debug)]
 pub(crate) struct PutTeamCredentialBinding {
@@ -166,7 +167,7 @@ fn put_in_transaction(
             rotated_at_sql
         ],
     )
-    .map_err(map_sqlite_error)?;
+    .map_err(|error| map_insert_error("Gateway credential binding", error))?;
     get_in(tx, &input.team_id, &input.upstream_name)?
         .ok_or_else(|| AccessStoreError::Unavailable("credential binding write vanished".into()))
 }
