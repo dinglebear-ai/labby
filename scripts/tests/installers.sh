@@ -1211,6 +1211,55 @@ test_launchd_full_lifecycle_and_repeated_install() {
     fi
 }
 
+test_launchd_restart_checks_the_installed_address() {
+    local case_root="$test_root/launchd-restart-address"
+    local fake_bin="$case_root/fake-bin" home="$case_root/home"
+    mkdir -p "$home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$home/.local/bin/labby"
+    chmod 755 "$home/.local/bin/labby"
+    make_fake_launchd_tools "$fake_bin"
+    # Only the calls the script makes: -lint FILE, and -extract KEY xml1 -o - FILE.
+    cat >"$fake_bin/plutil" <<'EOF'
+#!/usr/bin/env python3
+import plistlib, sys
+with open(sys.argv[-1], "rb") as stream:
+    plist = plistlib.load(stream)
+if sys.argv[1] == "-extract":
+    assert sys.argv[3:6] == ["xml1", "-o", "-"], sys.argv
+    if sys.argv[2] not in plist:
+        sys.exit(1)
+    sys.stdout.buffer.write(plistlib.dumps(plist[sys.argv[2]]))
+EOF
+    cat >"$fake_bin/curl" <<'EOF'
+#!/bin/sh
+for argument; do url=$argument; done
+[ "$url" = "$LABBY_TEST_HEALTH_URL" ]
+EOF
+    local plist="$home/Library/LaunchAgents/ai.dinglebear.labby.plist"
+    local address='LABBY_TEST_HEALTH_URL=http://host&<name>:9123/health'
+
+    run_macos_service "$home" "$fake_bin" install "$address" LABBY_TEST_HEALTH_ATTEMPTS=1 \
+        LABBY_SERVICE_HOST='host&<name>' LABBY_SERVICE_PORT=9123 >/dev/null
+    run_macos_service "$home" "$fake_bin" restart "$address" LABBY_TEST_HEALTH_ATTEMPTS=1 >/dev/null ||
+        fail "restart did not check the installed address"
+    run_macos_service "$home" "$fake_bin" restart "$address" LABBY_TEST_HEALTH_ATTEMPTS=1 \
+        LABBY_SERVICE_HOST=127.0.0.2 LABBY_SERVICE_PORT=1 >/dev/null ||
+        fail "restart preferred the environment over the installed address"
+
+    # Edited arguments may join the option and its value, or leave options out.
+    python3 - "$plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as stream:
+    plist = plistlib.load(stream)
+plist["ProgramArguments"] = [plist["ProgramArguments"][0], "serve", "--port=9200"]
+with open(sys.argv[1], "wb") as stream:
+    plistlib.dump(plist, stream, fmt=plistlib.FMT_BINARY)
+PY
+    run_macos_service "$home" "$fake_bin" restart LABBY_TEST_HEALTH_ATTEMPTS=1 \
+        LABBY_TEST_HEALTH_URL=http://127.0.0.1:9200/health >/dev/null ||
+        fail "restart did not read edited LaunchAgent arguments"
+}
+
 test_launchd_plist_escapes_all_configured_xml_values() {
     local case_root="$test_root/launchd-xml"
     local fake_bin="$case_root/fake-bin" home="$case_root/home"
@@ -1874,6 +1923,7 @@ test_unprepared_journal_never_changes_live_installation
 test_launchd_uses_stable_labby_home_not_installer_working_directory
 test_launchd_rejects_relative_binary_and_state_paths
 test_launchd_full_lifecycle_and_repeated_install
+test_launchd_restart_checks_the_installed_address
 test_launchd_plist_escapes_all_configured_xml_values
 test_launchd_propagates_launchctl_failures
 test_checksum_mismatch_fails_closed_and_preserves_prior_binary

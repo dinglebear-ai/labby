@@ -21,8 +21,8 @@ Install or manage the per-user macOS Labby LaunchAgent.
 Environment overrides:
   LABBY_LAUNCHD_LABEL  LaunchAgent label (default: ai.dinglebear.labby)
   LABBY_SERVICE_BIN    Labby executable (default: ~/.local/bin/labby)
-  LABBY_SERVICE_HOST   Bind host (default: 127.0.0.1)
-  LABBY_SERVICE_PORT   Bind port (default: 8765)
+  LABBY_SERVICE_HOST   Bind host for install (default: 127.0.0.1)
+  LABBY_SERVICE_PORT   Bind port for install (default: 8765)
   LABBY_SERVICE_AUTO_UPDATE  Enable daily updates inside the server: 0 or 1 (default: 0)
   LABBY_HOME           Stable config/state/working directory (default: ~/.labby)
   LABBY_STATE_DIR      Log directory (default: ~/.labby)
@@ -137,6 +137,20 @@ EOF
     install -m 644 "$temp_path" "$plist_path"
     rm -f "$temp_path"
     trap - RETURN
+}
+
+# Value that the installed LaunchAgent passes to `labby serve` for option $1.
+# Empty when the arguments do not name the option.
+installed_argument() {
+    plutil -extract ProgramArguments xml1 -o - "$plist_path" 2>/dev/null |
+        awk -v option="$1" '
+            !/<string>.*<\/string>/ { next }
+            { sub(/^[^<]*<string>/, ""); sub(/<\/string>[^>]*$/, "") }
+            follows { value = $0; follows = 0; next }
+            $0 == option { follows = 1 }
+            index($0, option "=") == 1 { value = substr($0, length(option) + 2) }
+            END { print value }
+        ' | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
 }
 
 stop_loaded_service() {
@@ -267,6 +281,14 @@ restart_service() {
         echo "run 'just macos-service-install' first" >&2
         exit 1
     fi
+
+    # The restarted server listens where the LaunchAgent says, not where this
+    # environment would install it.
+    local installed_host installed_port
+    installed_host=$(installed_argument --host) || installed_host=""
+    installed_port=$(installed_argument --port) || installed_port=""
+    service_host="${installed_host:-$service_host}"
+    service_port="${installed_port:-$service_port}"
 
     if launchctl print "${service_domain}/${service_label}" >/dev/null 2>&1; then
         :
