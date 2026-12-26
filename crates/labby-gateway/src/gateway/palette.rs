@@ -40,8 +40,8 @@ impl PaletteSearchQuery {
     pub fn new(query: &str) -> Result<Self, ToolError> {
         let query = query.trim();
         if query.chars().count() > MAX_PALETTE_QUERY_CHARS {
-            return Err(ToolError::Sdk {
-                sdk_kind: "invalid_params".to_string(),
+            return Err(ToolError::InvalidParam {
+                param: "q".to_string(),
                 message: format!(
                     "palette query exceeds the {MAX_PALETTE_QUERY_CHARS}-character limit"
                 ),
