@@ -153,6 +153,14 @@ struct Gateway {
 }
 
 async fn gateway(code_mode: bool, route: McpRouteScope) -> Gateway {
+    gateway_with(completion_test_registry(), code_mode, route).await
+}
+
+async fn gateway_with(
+    registry: crate::registry::ToolRegistry,
+    code_mode: bool,
+    route: McpRouteScope,
+) -> Gateway {
     let mut upstreams = Vec::new();
     for name in [KEPT, LENT, OPEN] {
         let mut upstream = fixture_upstream_config(name);
@@ -167,11 +175,7 @@ async fn gateway(code_mode: bool, route: McpRouteScope) -> Gateway {
     let pool = Arc::new(UpstreamPool::new());
     pool.seed_lazy_upstreams(&upstreams).await;
     let manager = code_mode_manager_with_test_runner(code_mode, upstreams, Some(pool)).await;
-    let server = test_server(
-        completion_test_registry(),
-        Some(Arc::clone(&manager)),
-        route,
-    );
+    let server = test_server(registry, Some(Arc::clone(&manager)), route);
     let (transport, client) = tokio::io::duplex(1024 * 1024);
     let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
@@ -181,7 +185,21 @@ async fn gateway(code_mode: bool, route: McpRouteScope) -> Gateway {
         manager,
         _client: client,
     };
-    gateway.connect().await;
+    // Connect every upstream first, as a gateway in use would have, so that a
+    // missing entry below is never an upstream that was not connected yet.
+    let service = gateway.running.service();
+    service
+        .list_tools(None, gateway.context(None))
+        .await
+        .unwrap();
+    service
+        .list_resources(None, gateway.context(None))
+        .await
+        .unwrap();
+    service
+        .list_prompts(None, gateway.context(None))
+        .await
+        .unwrap();
     gateway
 }
 
@@ -475,4 +493,69 @@ async fn the_code_mode_tool_names_only_the_upstreams_its_caller_reaches() {
         assert_eq!(description.contains("`kept`"), kept, "{description}");
         assert!(description.contains("`lent`"), "{description}");
     }
+}
+
+/// A snippet runs with what its caller may use, over MCP and over HTTP alike.
+#[test]
+fn a_snippet_reaches_only_the_upstreams_its_caller_does() {
+    let Some(home) = super::snippet_authority::isolated_case(
+        "mcp::handlers_tools::tests::member_access::a_snippet_reaches_only_the_upstreams_its_caller_does",
+        "LABBY_MEMBER_SNIPPET_TEST_CHILD",
+    ) else {
+        return;
+    };
+    let source = "---\nname: reach\ndescription: Calls each upstream\ntools: []\n---\n```js\nasync () => { const reached = []; for (const name of ['kept', 'lent', 'open']) { try { reached.push(JSON.stringify(await callTool(name + '::' + name + '_tool', {}))); } catch (error) {} } return reached; }\n```";
+    crate::dispatch::snippets::store::create_user_snippet(&home, "reach", source, None, false)
+        .unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let registry = crate::registry::build_default_registry();
+            let gateway = gateway_with(registry.clone(), true, McpRouteScope::Root).await;
+            let action = json!({ "action": "snippets.exec", "params": { "name": "reach" } });
+            for (scope, kept) in [("lab:admin", true), ("lab", false)] {
+                let answer = gateway
+                    .call(Some(&[scope]), "snippets", action.clone())
+                    .await;
+                assert!(answer.contains("lent-answered"), "{answer}");
+                assert_eq!(answer.contains("kept-answered"), kept, "{scope}: {answer}");
+
+                let state = crate::api::state::AppState::from_registry(registry.clone())
+                    .with_gateway_manager(Arc::clone(&gateway.manager));
+                let answer = over_http(state, scope, &action).await;
+                assert!(answer.contains("lent-answered"), "{answer}");
+                assert_eq!(answer.contains("kept-answered"), kept, "{scope}: {answer}");
+            }
+        });
+}
+
+async fn over_http(state: crate::api::state::AppState, scope: &str, action: &Value) -> String {
+    use tower::ServiceExt;
+    let auth = labby_auth::auth_context::AuthContext {
+        sub: "reader".to_owned(),
+        actor_key: None,
+        scopes: vec![scope.to_owned()],
+        issuer: "test".to_owned(),
+        via_session: false,
+        csrf_token: None,
+        email: None,
+    };
+    let response = crate::api::services::snippets::routes(state.clone())
+        .router
+        .layer(axum::Extension(auth))
+        .with_state(state)
+        .oneshot(
+            axum::http::Request::post("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(action.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
 }
