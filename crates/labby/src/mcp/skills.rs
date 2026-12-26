@@ -601,6 +601,9 @@ pub(crate) fn skill_read_error(error: ToolError) -> ErrorData {
     if kind == "invalid_param" {
         return ErrorData::invalid_params("Invalid skill request", data);
     }
+    if kind == "invalid_cursor" {
+        return ErrorData::invalid_params("Skill listing cursor is invalid or stale", data);
+    }
     if kind == "not_found" {
         return ErrorData::invalid_params("Unknown skill resource", None);
     }
@@ -664,6 +667,23 @@ mod serve_tests {
             skill_oauth_subject(Some(&auth(&["lab:read"])), None, AbsentAuth::Untrusted),
             None
         );
+    }
+
+    #[test]
+    fn skill_cursor_error_matches_other_list_error_classification() {
+        let mapped = skill_read_error(ToolError::Sdk {
+            sdk_kind: "invalid_cursor".into(),
+            message: "skills/list cursor is invalid or stale".into(),
+        });
+        assert_eq!(mapped.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(mapped.message, "Skill listing cursor is invalid or stale");
+        let data = mapped.data.unwrap();
+        let ordinary = crate::mcp::pagination::invalid_cursor("cursor is malformed")
+            .data
+            .unwrap();
+        for field in ["kind", "origin", "recovery", "side_effects"] {
+            assert_eq!(data[field], ordinary[field], "{field}");
+        }
     }
 
     #[test]

@@ -667,10 +667,9 @@ impl NativeCatalogSnapshot {
             .transpose()?
             .unwrap_or(0);
         if offset >= self.entry_count || !offset.is_multiple_of(NATIVE_SKILLS_LIST_PAGE_SIZE) {
-            return Err(ToolError::InvalidParam {
-                param: "cursor".into(),
-                message: "skills/list cursor is outside the current catalog".into(),
-            });
+            return Err(invalid_cursor(
+                "skills/list cursor is outside the current catalog",
+            ));
         }
         let mut page = self.listing.clone();
         page.skills = Self::unpack(&self.packed_pages[offset / NATIVE_SKILLS_LIST_PAGE_SIZE])?;
@@ -922,10 +921,9 @@ fn paginate_visible_skills_with_digest(
         Some(cursor) => decode_list_cursor(context, digest, cursor)?,
     };
     if offset > listing.skills.len() {
-        return Err(ToolError::InvalidParam {
-            message: "skills/list cursor is outside the current catalog".to_owned(),
-            param: "cursor".to_owned(),
-        });
+        return Err(invalid_cursor(
+            "skills/list cursor is outside the current catalog",
+        ));
     }
     let end = offset
         .saturating_add(NATIVE_SKILLS_LIST_PAGE_SIZE)
@@ -977,10 +975,15 @@ fn decode_list_cursor(
             }
         }
     }
-    Err(ToolError::InvalidParam {
-        message: "skills/list cursor is invalid or stale".to_owned(),
-        param: "cursor".to_owned(),
-    })
+    Err(invalid_cursor("skills/list cursor is invalid or stale"))
+}
+
+/// Match the error classification used by the other MCP list methods.
+fn invalid_cursor(message: &str) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "invalid_cursor".to_owned(),
+        message: message.to_owned(),
+    }
 }
 
 pub(crate) async fn get_visible_skill(
@@ -1736,6 +1739,18 @@ mod tests {
     use crate::skills::providers::{ArtifactSkillAccess, FirstPartySkillProviders};
     use labby_runtime::artifacts::LibraryOwnership;
     use labby_runtime::skills::wire::SkillResource;
+
+    #[test]
+    fn invalid_cursor_keeps_the_list_error_kind_and_message() {
+        for message in [
+            "skills/list cursor is invalid or stale",
+            "skills/list cursor is outside the current catalog",
+        ] {
+            let error = invalid_cursor(message);
+            assert_eq!(error.kind(), "invalid_cursor");
+            assert_eq!(error.user_message(), message);
+        }
+    }
 
     #[test]
     fn emitted_provider_errors_have_registered_origins() {
