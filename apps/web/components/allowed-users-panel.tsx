@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { Loader2, Plus, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { AURORA_STRONG_PANEL } from '@/components/aurora/tokens'
@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { cn, getErrorMessage } from '@/lib/utils'
+import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import {
   authAdminApi,
   AuthAdminApiError,
@@ -29,13 +30,19 @@ import {
   type AllowedEmailRole,
 } from '@/lib/api/auth-admin-client'
 
+interface AddDraft { email: string; role: AllowedEmailRole }
+const DRAFT_KEY = 'settings:allowed-users'
+
 export function AllowedUsersPanel() {
   const [entries, setEntries] = useState<AllowedEmailEntry[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  const [addEmail, setAddEmail] = useState('')
-  const [addRole, setAddRole] = useState<AllowedEmailRole>('member')
+  const [kept] = useState(() => readKeptDraft<AddDraft>(DRAFT_KEY))
+  const [addEmail, setAddEmail] = useState(kept?.email ?? '')
+  const [addRole, setAddRole] = useState<AllowedEmailRole>(kept?.role ?? 'member')
+  const draft = useMemo(() => addEmail.trim() && mayKeepText(addEmail) ? { email: addEmail, role: addRole } : null, [addEmail, addRole])
+  useKeptDraft(DRAFT_KEY, draft)
   const [isAdding, setIsAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
 
@@ -68,6 +75,7 @@ export function AllowedUsersPanel() {
     setAddError(null)
     try {
       await authAdminApi.addAllowedEmail(email, addRole)
+      forgetKeptDraft(DRAFT_KEY, draft)
       setAddEmail('')
       setAddRole('member')
       toast.success(`${email} can now sign in as ${addRole}.`)
