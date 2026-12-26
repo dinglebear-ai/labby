@@ -13,6 +13,9 @@ pub mod state;
 /// HTTP error re-exports — canonical type is `ToolError` from `dispatch::error`.
 pub mod error;
 
+/// Request extractors that refuse in the JSON error envelope.
+pub mod extract;
+
 /// Router builder — composes all feature-gated route groups.
 pub mod router;
 

@@ -315,6 +315,13 @@ so the `oauth_needs_reauth` refinement below is preserved.
 - timeouts: 504;
 - unknown/internal kind: 500.
 
+A `/v1` request that Labby cannot read gets the same envelope: 422 with kind
+`validation_failed` for malformed JSON, a missing or mistyped field, a missing
+`Content-Type: application/json` or an unusable query string, and 413 with kind
+`content_too_large` for a body over the route's limit. The extractors in
+`crates/labby/src/api/extract.rs` do this; use them instead of the framework's
+own, which answer in plain text.
+
 MCP and CLI retain the same serialized error envelope even when HTTP assigns a
 status code.
 

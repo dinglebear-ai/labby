@@ -1,6 +1,6 @@
 use axum::{
-    Extension, Json,
-    extract::{ConnectInfo, Query, State},
+    Extension,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, HeaderValue, Response, StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use crate::api::error::ApiError;
+use crate::api::extract::{Json, Query};
 use crate::api::oauth::AuthContext;
 use crate::api::state::AppState;
 use crate::dispatch::error::ToolError;
@@ -1667,7 +1668,7 @@ mod tests {
                 axum::extract::State(AppState::from_registry(test_registry())),
                 axum::http::HeaderMap::new(),
                 Some(axum::Extension(auth)),
-                axum::extract::Query(super::SearchQuery {
+                super::Query(super::SearchQuery {
                     q: id.to_string(),
                     limit: 0,
                 }),
@@ -1751,7 +1752,7 @@ mod tests {
                 axum::extract::State(state.clone()),
                 axum::http::HeaderMap::new(),
                 Some(axum::Extension(auth)),
-                axum::extract::Query(super::SearchQuery {
+                super::Query(super::SearchQuery {
                     q: "mcp:github::ping".to_string(),
                     limit: 1,
                 }),

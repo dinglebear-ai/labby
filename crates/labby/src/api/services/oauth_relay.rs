@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{
-    Extension, Json,
+    Extension,
     body::{Body, Bytes},
     extract::{Path, State},
     http::{HeaderMap, HeaderName, Method, StatusCode, Uri, header},
@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::api::error::{ApiError, ToolError};
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::state::AppState;
 use crate::oauth::public_relay::forward::oauth_callback_query_presence;

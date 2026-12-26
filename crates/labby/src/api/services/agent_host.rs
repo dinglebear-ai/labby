@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Path, State};
 use axum::{
-    Extension, Json,
+    Extension,
     http::{
         Extensions, HeaderMap,
         header::{AUTHORIZATION, COOKIE},
@@ -46,6 +46,7 @@ use crate::access::identity_move::MoveRefusal;
 use crate::access::{AccessRuntime, PeriodicRevalidator};
 use crate::api::ActionRequest;
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::router::platform_admin_elevation::elevate_request;

@@ -1125,7 +1125,7 @@ async fn download(
     auth: Option<axum::Extension<AuthContext>>,
     identity: Option<axum::Extension<VerifiedIdentity>>,
     Path(file_id): Path<String>,
-    Query(owner): Query<OwnerQuery>,
+    crate::api::extract::Query(owner): crate::api::extract::Query<OwnerQuery>,
 ) -> Result<Response, ApiError> {
     let started = std::time::Instant::now();
     let result: Result<Response, ApiError> = async {

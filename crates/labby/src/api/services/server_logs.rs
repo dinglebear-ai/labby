@@ -5,8 +5,7 @@
 //! removed syslog/fleet log-ingestion service.
 
 use axum::{
-    Extension, Json,
-    extract::Query,
+    Extension,
     http::HeaderMap,
     routing::{get, post},
 };
@@ -14,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::error::ApiError;
+use crate::api::extract::{Json, Query};
 use crate::api::oauth::AuthContext;
 use crate::api::services::helpers::{
     dispatch_meta_from_headers, handle_action_with_meta, require_action_admin,
