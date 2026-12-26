@@ -909,9 +909,9 @@ async fn run_server(
             tracing::warn!(
                 subsystem = "notifications",
                 error = %error,
-                "stored notification inbox unavailable; showing an empty inbox"
+                "stored notification inbox unavailable; GET /v1/notifications answers service_unavailable"
             );
-            Arc::new(crate::notifications::NotificationCenter::default())
+            Arc::new(crate::notifications::NotificationCenter::unreadable())
         }
     };
 

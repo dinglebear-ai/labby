@@ -1,4 +1,5 @@
 //! Operator feed plus authenticated publication into the separate agent inbox.
+use crate::api::error::{ApiError, ToolError};
 use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
@@ -41,7 +42,19 @@ async fn list(
             Json(json!({"kind":"forbidden","message":"lab:admin scope required"})),
         ));
     }
-    Ok(Json(json!({"notifications":state.notifications.list()})))
+    match state.notifications.list() {
+        Some(records) => Ok(Json(json!({ "notifications": records }))),
+        None => Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(
+                ApiError::new(ToolError::Sdk {
+                    sdk_kind: "service_unavailable".into(),
+                    message: "the stored notifications could not be read when Labby started; see its log, then repair or remove notifications.json and restart Labby".into(),
+                })
+                .body(),
+            ),
+        )),
+    }
 }
 #[cfg(feature = "gateway")]
 async fn publish_agent(
@@ -206,3 +219,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "notifications_list_tests.rs"]
+mod list_tests;
