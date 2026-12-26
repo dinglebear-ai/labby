@@ -433,7 +433,7 @@ pub(super) async fn protected_route_upstream_url(
 /// backend 429 keeps its status and says how long to wait.
 fn backend_refusal(
     status: StatusCode,
-    headers: &reqwest::header::HeaderMap,
+    headers: &header::HeaderMap,
     upstream: Option<&crate::config::UpstreamConfig>,
 ) -> Option<axum::response::Response> {
     let server = upstream.map_or_else(

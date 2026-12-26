@@ -61,7 +61,7 @@ async fn publish_agent(
     State(state): State<AppState>,
     auth: Option<Extension<AuthContext>>,
     Json(input): Json<crate::dispatch::codemode_notices::PublishNotice>,
-) -> Result<Json<crate::dispatch::codemode_notices::PublishReceipt>, crate::api::error::ApiError> {
+) -> Result<Json<crate::dispatch::codemode_notices::PublishReceipt>, ApiError> {
     use crate::dispatch::codemode_notices::NoticeProducer;
     let producer = NoticeProducer {
         actor: auth
@@ -78,7 +78,7 @@ async fn publish_agent(
         .await
         .map(Json)
         .map_err(|error| {
-            crate::api::error::ApiError::new(crate::api::error::ToolError::Sdk {
+            ApiError::new(ToolError::Sdk {
                 sdk_kind: error.kind().to_owned(),
                 message: error.to_string(),
             })
