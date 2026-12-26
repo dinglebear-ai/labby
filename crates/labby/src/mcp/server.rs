@@ -1274,6 +1274,7 @@ impl ServerHandler for LabMcpServer {
         // requests which never execute this branch.
         Box::pin(async move {
             let caller_view = self.for_caller(&context.extensions).await;
+            let caller_view = &*caller_view;
             #[cfg(feature = "gateway")]
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
@@ -1350,6 +1351,7 @@ impl ServerHandler for LabMcpServer {
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send {
         Box::pin(async move {
             let caller_view = self.for_caller(&context.extensions).await;
+            let caller_view = &*caller_view;
             #[cfg(feature = "gateway")]
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
@@ -1426,6 +1428,7 @@ impl ServerHandler for LabMcpServer {
         mut context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let caller_view = self.for_caller(&context.extensions).await;
+        let caller_view = &*caller_view;
         #[cfg(feature = "proxy-testkit")]
         if crate::mcp::context::verified_identity_from_extensions(&context.extensions).is_none()
             && let Some(identity) = crate::testkit::local_stdio_fixture_identity(

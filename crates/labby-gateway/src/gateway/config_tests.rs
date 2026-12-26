@@ -774,7 +774,7 @@ fn update_upstream_shares_and_stops_sharing_an_upstream() {
     let shared_after = |cfg: &mut GatewayConfig, patch: &str| {
         update_upstream(cfg, "a", serde_json::from_str(patch).unwrap())?;
         let upstream = cfg.upstream.iter().find(|u| u.name == "a").unwrap();
-        Ok::<_, labby_runtime::error::ToolError>(upstream.share_with_members)
+        Ok::<_, ToolError>(upstream.share_with_members)
     };
     assert!(shared_after(&mut cfg, r#"{"share_with_members": true}"#).unwrap());
     assert!(
@@ -808,7 +808,7 @@ fn sharing_an_upstream_with_a_sign_in_per_person_is_refused() {
     )
     .unwrap_err();
     assert!(
-        matches!(&error, labby_runtime::error::ToolError::InvalidParam { param, .. } if param == "share_with_members"),
+        matches!(&error, ToolError::InvalidParam { param, .. } if param == "share_with_members"),
         "{error:?}"
     );
 }
