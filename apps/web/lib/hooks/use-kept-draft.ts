@@ -36,6 +36,20 @@ export function updateKeptDraft<T>(key: string, update: (draft: T) => T | null):
   else own.set(key, next)
 }
 
+/** Let go of the draft that was just saved, unless something else was typed since. Also works after the page was left. */
+export function forgetKeptDraft<T>(key: string, saved: T): void {
+  updateKeptDraft<T>(key, (draft) => JSON.stringify(draft) === JSON.stringify(saved) ? null : draft)
+}
+
+/**
+ * Whether text of an ordinary field may be kept. Fields for a credential never
+ * are; this is for one that was pasted into the field next to it: a token, a
+ * join code, or an address with a password in it.
+ */
+export function mayKeepText(...texts: string[]): boolean {
+  return !texts.some((text) => /^\s*(?:sk-|op:)|[#?]|:[^/@\s]*@|[\w-]{40}/i.test(text))
+}
+
 /**
  * Keep `draft` under `key` for the next visit, or nothing when it is `null`.
  * While there is a draft, closing or reloading the tab, which would lose it,

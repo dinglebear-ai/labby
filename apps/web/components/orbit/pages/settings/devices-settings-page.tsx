@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, Circle, CircleAlert, Loader2, Plus } from 'lucide-react'
 
@@ -22,12 +22,17 @@ import {
 } from '@/lib/api/agent-devices-client'
 import { gatewayAction } from '@/lib/api/gateway-client'
 import { isAbortError } from '@/lib/api/service-action-client'
+import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
 import { AgentAccounts } from './agent-accounts-settings-page'
 import { SettingsPageHead } from './settings-nav'
 
 /** What turning it on means, said wherever it can be. */
 const SHARING = 'The device can then use the accounts and pools marked Shared under Agent accounts. So can anybody who uses that machine as the SSH user, and the agents that run there.'
+
+/** What is typed for a new device. Sharing accounts with it is not kept: that is turned on for each device anew. */
+interface DeviceDraft { ssh: string; name?: string }
+const DRAFT_KEY = 'settings:agent-device'
 
 const WORKING_POLL_MS = 2000
 const IDLE_POLL_MS = 30_000
@@ -101,9 +106,12 @@ export function DevicesSettingsPage(): React.ReactElement {
   const [devices, setDevices] = useState<AgentDevice[]>()
   const [loadError, setLoadError] = useState<string>()
   const [hosts, setHosts] = useState<string[]>([])
-  const [ssh, setSsh] = useState('')
+  const [restored] = useState(() => readKeptDraft<DeviceDraft>(DRAFT_KEY))
+  const [ssh, setSsh] = useState(restored?.ssh ?? '')
   // Undefined until typed: then the name follows the host.
-  const [typedName, setTypedName] = useState<string>()
+  const [typedName, setTypedName] = useState(restored?.name)
+  const kept = useMemo(() => (ssh.trim() || typedName?.trim()) && mayKeepText(ssh, typedName ?? '') ? { ssh, name: typedName } : null, [ssh, typedName])
+  useKeptDraft(DRAFT_KEY, kept)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string>()
   // Why a failed device could not be tried again, said on its own row.
@@ -215,6 +223,7 @@ export function DevicesSettingsPage(): React.ReactElement {
     setNewKey(undefined)
     // Trying a device again leaves what is typed for another one.
     if (!retried) {
+      forgetKeptDraft(DRAFT_KEY, kept)
       setSsh('')
       setShare(false)
       setTypedName(undefined)
