@@ -75,19 +75,29 @@ fn default_registration(
     Ok(UpstreamOauthRegistration::Dynamic)
 }
 
+mod address_copy;
+
 pub(crate) fn server_url(raw: &str) -> Result<Url> {
+    server_url_with_copy(raw, address_copy::BROWSER_SIGN_IN)
+}
+
+pub(crate) fn setup_server_url(raw: &str) -> Result<Url> {
+    server_url_with_copy(raw, address_copy::CLIENT_SETUP)
+}
+
+fn server_url_with_copy(raw: &str, copy: address_copy::AddressCopy) -> Result<Url> {
     let refused = |why: &str| {
         failure::with_next(
             "invalid_param",
             labby_runtime::agent_error::AgentRecoveryAction::ReviseAndRetry,
             format!("{why}."),
-            "Use the server's own address, such as `--server https://labby.example`. For a Labby at another kind of address, set LABBY_SERVER_URL and LABBY_MCP_HTTP_TOKEN instead of signing in.".into(),
+            copy.guidance.into(),
         )
     };
     let url = Url::parse(raw)
         .map_err(|error| refused(&format!("The server is not a web address: {error}")))?;
     if url.scheme() != "https" || url.host_str().is_none() {
-        return Err(refused("Browser sign-in needs an https address").into());
+        return Err(refused(copy.https).into());
     }
     if !url.username().is_empty()
         || url.password().is_some()
@@ -96,7 +106,7 @@ pub(crate) fn server_url(raw: &str) -> Result<Url> {
         || url.path() != "/"
     {
         return Err(refused(
-            "Browser sign-in needs only the server's address, with no path, query or password in it",
+            copy.origin,
         )
         .into());
     }
