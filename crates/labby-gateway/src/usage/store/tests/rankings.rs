@@ -24,5 +24,6 @@ async fn metrics_rankings_break_ties_at_the_cutoff() {
     assert_eq!(metrics.top_tools[TOP_N - 1].tool, "item-08");
     assert_eq!(metrics.least_tools[TOP_N - 1].tool, "item-09");
     assert_eq!(metrics.slowest_tools[0].tool, "item-10");
+    assert!((metrics.slowest_tools[0].avg_elapsed_ms - 50.0).abs() < f64::EPSILON);
     assert_eq!(metrics.slowest_tools[TOP_N - 1].tool, "item-08");
 }
