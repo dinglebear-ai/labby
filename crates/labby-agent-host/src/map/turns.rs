@@ -9,10 +9,12 @@
 //! original does; [`super`] parses them into `StateAction`s.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use ahp_types::state::{ActiveTurn, ResponsePart};
 use serde_json::{Map, Value, json};
 
+use super::late::LateTurn;
 use super::{prompt, proposed};
 use crate::client_tools;
 use crate::provider::MARK;
@@ -303,6 +305,43 @@ struct DeferredSteer {
     pending_id: Option<String>,
 }
 
+/// A turn that a client stopped, as its tools go on.
+#[derive(Debug)]
+struct Stopped {
+    turn: TurnContext,
+    /// The calls the agent started since, in order, and whether each ran.
+    new: Vec<(String, bool)>,
+}
+
+impl Stopped {
+    /// What the chat may not show yet. A call the stop ended is cancelled, and
+    /// one that never ran is nothing to show.
+    fn into_late(mut self) -> Option<LateTurn> {
+        let new = std::mem::take(&mut self.new);
+        let ran = |call: &Call| new.iter().any(|(id, ran)| *ran && *id == call.id);
+        let mut calls: Vec<_> = self
+            .turn
+            .calls
+            .values_mut()
+            .filter(|call| {
+                // A client tells what came of its own tool.
+                let own = call.client.is_none() && call.id != self.turn.plan;
+                let completed = call.finished && call.status.as_deref() == Some("completed");
+                own && (completed || ran(call))
+            })
+            .collect();
+        calls.sort_by_key(|call| new.iter().position(|(id, _)| *id == call.id));
+        let calls: Vec<_> = calls
+            .into_iter()
+            .map(|call| tool_so_far(&self.turn.id, call))
+            .collect();
+        (!calls.is_empty()).then_some(LateTurn {
+            id: self.turn.id,
+            calls,
+        })
+    }
+}
+
 /// Translates one chat's ACP update stream into AHP chat actions.
 #[derive(Debug)]
 pub(super) struct ChatMapper {
@@ -336,6 +375,10 @@ pub(super) struct ChatMapper {
     /// The turn a client stopped last, while what the agent still sends for it
     /// is dropped.
     stopped: Option<String>,
+    /// That turn, with what its tools do meanwhile.
+    late: Option<Stopped>,
+    /// The turns whose tools went on, until their chat shows that.
+    late_turns: Vec<Arc<LateTurn>>,
     /// The last message from another session, by its id here.
     received: Option<String>,
     /// The last message sent to another session, by its id here.
@@ -389,6 +432,8 @@ impl ChatMapper {
             left_calls: VecDeque::new(),
             past: Past::default(),
             stopped: None,
+            late: None,
+            late_turns: Vec::new(),
             received: None,
             sent: None,
             links: HashMap::new(),
@@ -755,6 +800,8 @@ impl ChatMapper {
     pub(super) fn stopped(mut self) -> Self {
         let mut next = Self::new(false);
         next.notices = std::mem::take(&mut self.notices);
+        self.settle_late();
+        next.late_turns = std::mem::take(&mut self.late_turns);
         next.follow(self.into_past());
         next
     }
@@ -778,6 +825,7 @@ impl ChatMapper {
     fn map_update(&mut self, update: &Value, at: i64) -> Option<Vec<Value>> {
         let kind = text(update, "sessionUpdate")?;
         if self.silenced && self.turn.is_none() && CONTENT_KINDS.contains(&kind) {
+            self.note_late(update, at);
             if let Some(id) = text(update, "toolCallId").filter(|_| !self.is_left(update)) {
                 // Its updates must not bring the stopped work back later.
                 self.leave([id.to_owned()]);
@@ -936,10 +984,14 @@ impl ChatMapper {
         if self.active_turn_id() != Some(turn_id) {
             return Vec::new();
         }
+        let Some(mut turn) = self.turn.take() else {
+            return Vec::new();
+        };
+        self.settle_late();
         // A split held for an answer belonged to the cancelled prompt.
         let held = std::mem::take(&mut self.deferred_steer);
         let mut actions: Vec<Value> = self
-            .end("cancelled", at, None)
+            .end_turn(&mut turn, "cancelled", at, None)
             .into_iter()
             .filter(|action| action["type"] != "chat/turnCancelled")
             .collect();
@@ -951,6 +1003,10 @@ impl ChatMapper {
         }
         self.silenced = true;
         self.stopped = Some(turn_id.to_owned());
+        self.late = Some(Stopped {
+            turn,
+            new: Vec::new(),
+        });
         actions
     }
 
@@ -1852,6 +1908,62 @@ impl ChatMapper {
         })])
     }
 
+    /// Keep what a tool of the stopped turn does, for that turn to show.
+    fn note_late(&mut self, update: &Value, at: i64) {
+        let kind = text(update, "sessionUpdate");
+        let Some(id) = text(update, "toolCallId")
+            .filter(|_| matches!(kind, Some("tool_call" | "tool_call_update")))
+        else {
+            return;
+        };
+        let Some(mut late) = self.late.take() else {
+            return;
+        };
+        if !late.turn.calls.contains_key(id) {
+            // One of an earlier turn has no place in this one.
+            if self.left_calls.iter().any(|left| left == id) || late.new.len() >= MAX_LEFT_CALLS {
+                self.late = Some(late);
+                return;
+            }
+            late.new.push((id.to_owned(), false));
+        }
+        // Mapped as if the turn still ran, for the state it leaves the call in.
+        self.turn = Some(late.turn);
+        drop(self.tool_call(update, at));
+        self.unmapped = false;
+        let Some(turn) = self.turn.take() else {
+            return;
+        };
+        let status = turn.calls.get(id).and_then(|call| call.status.as_deref());
+        if status == Some("in_progress")
+            && let Some((_, ran)) = late.new.iter_mut().find(|(new, _)| new == id)
+        {
+            *ran = true;
+        }
+        late.turn = turn;
+        self.late = Some(late);
+    }
+
+    /// The agent has settled the stopped turn, so its tools do no more.
+    fn settle_late(&mut self) {
+        let late = self.late.take().and_then(Stopped::into_late);
+        self.late_turns.extend(late.map(Arc::new));
+    }
+
+    /// The stopped turns to show again, with what their tools did.
+    pub(super) fn late_turns(&mut self) -> Vec<Arc<LateTurn>> {
+        if !self.silenced {
+            self.settle_late();
+        }
+        self.late_turns.clone()
+    }
+
+    /// The chat shows these now.
+    pub(super) fn forget_late(&mut self, shown: &[Arc<LateTurn>]) {
+        self.late_turns
+            .retain(|late| !shown.iter().any(|shown| Arc::ptr_eq(late, shown)));
+    }
+
     /// Calls no later turn may show.
     fn leave(&mut self, calls: impl IntoIterator<Item = String>) {
         self.left_calls.extend(calls);
@@ -1952,6 +2064,16 @@ impl ChatMapper {
         let Some(mut turn) = self.turn.take() else {
             return Vec::new();
         };
+        self.end_turn(&mut turn, stop, at, error)
+    }
+
+    fn end_turn(
+        &mut self,
+        turn: &mut TurnContext,
+        stop: &str,
+        at: i64,
+        error: Option<&str>,
+    ) -> Vec<Value> {
         self.open_forms = 0;
         let mut actions = Vec::new();
         let plan = turn.plan.clone();
@@ -2251,6 +2373,25 @@ fn tool_ready(turn_id: &str, call: &mut Call) -> Value {
     extend(&mut action, intention_of(call));
     extend(&mut action, call_meta(call));
     action
+}
+
+/// What shows a call as it stands, from its start.
+fn tool_so_far(turn_id: &str, call: &mut Call) -> Vec<Value> {
+    let mut actions = vec![tool_start(turn_id, call)];
+    if call.readied {
+        let mut ready = tool_ready(turn_id, call);
+        if call.asked {
+            ready["confirmed"] = json!("user-action");
+        }
+        actions.push(ready);
+    }
+    if call.finished {
+        let raw = call.raw_output.clone();
+        actions.push(tool_complete(turn_id, call, raw.as_ref()));
+    } else if call.readied && !call_content(call).is_empty() {
+        actions.push(tool_content(turn_id, call));
+    }
+    actions
 }
 
 fn tool_content(turn_id: &str, call: &Call) -> Value {

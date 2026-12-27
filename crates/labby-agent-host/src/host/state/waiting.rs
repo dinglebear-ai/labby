@@ -91,6 +91,12 @@ impl Core {
         chat.is_some_and(|chat| chat.state.turns.iter().all(unsent))
     }
 
+    #[cfg(test)]
+    pub(in crate::host) fn unsent_turn(&self, uri: &str) -> Option<String> {
+        let started = self.sessions.get(uri)?.extras.waiting.started.as_ref();
+        started.map(|turn| turn.id.clone())
+    }
+
     /// Keep what waits in a session's own chat, which has just taken `action`.
     pub(super) fn keep_waiting(&mut self, chat: &str, action: &StateAction, source: Source) {
         let Some(uri) = self.session_of(chat) else {
@@ -106,6 +112,8 @@ impl Core {
         }
         let started = &mut entry.extras.waiting.started;
         match action {
+            // The turns come back at once, a message that waits among them.
+            StateAction::ChatTruncated(_) if self.reloading => return,
             // What the mapper starts, the agent has.
             StateAction::ChatTurnStarted(_) if source == Source::Mapper => {}
             StateAction::ChatTurnStarted(start) => {
