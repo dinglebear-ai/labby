@@ -88,9 +88,9 @@ pub async fn authorize(
     Query(query): Query<AuthorizeQuery>,
 ) -> Result<Response, AuthError> {
     state.check_authorize_rate_limit(remote_ip(addr)).await?;
-    policy::validate_query_size(&query)?;
     state.ensure_pending_oauth_state_capacity().await?;
     let client_state_id = secret_diagnostic_id("authorize.client_state.v1", &query.state);
+    policy::validate_query_size(&query)?;
     let client = crate::cimd::resolve_client(&state, &query.client_id)
         .await?
         .ok_or_else(|| {
