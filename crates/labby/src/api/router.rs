@@ -6088,7 +6088,10 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
-    pub(super) fn issue_test_route_token(auth_state: &labby_auth::state::AuthState, audience: &str) -> String {
+    pub(super) fn issue_test_route_token(
+        auth_state: &labby_auth::state::AuthState,
+        audience: &str,
+    ) -> String {
         issue_test_token(auth_state, audience, "mcp:read mcp:write")
     }
 
