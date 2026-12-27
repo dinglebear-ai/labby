@@ -271,6 +271,13 @@ Server authentication topology is selected independently from the OAuth provider
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
 token.
 
+A saved `LABBY_MCP_HTTP_TOKEN` belongs to one server. Client setup takes a bearer
+token from the caller's environment or the prompt, and reuses the one saved in
+`.env` only for the server it was saved for. One `.env` cannot hold both a local
+server's token and a different token for another gateway: configuration-only
+server setup refuses a file that connects to another server. Use a separate `LABBY_HOME` for each. A managed native installation
+instead moves the local connection to the installed server.
+
 For a fresh bearer-only server, explicit setup creates the durable first owner
 for its static credential, with or without `--deployment`. A Labby that is already
 running sees its owner after a restart. Setup preserves an existing owner and refuses a blocked
