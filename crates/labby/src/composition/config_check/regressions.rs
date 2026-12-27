@@ -57,13 +57,13 @@ fn retired_config_section_is_reported_non_fatal() {
     let raw = "[phoenix]\nenabled = true\n";
     std::fs::write(&path, raw).unwrap();
 
+    let problems = check_config_candidates(std::slice::from_ref(&path));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].code, "config_key_ignored");
+    assert!(!problems[0].fatal);
     assert_eq!(
-        check_config_candidates(std::slice::from_ref(&path)),
-        [ConfigProblem {
-            code: "config_key_ignored",
-            fatal: false,
-            message: "config.toml section `phoenix` was removed and is ignored".to_owned(),
-        }],
+        problems[0].message,
+        "config.toml section `phoenix` was removed and is ignored"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
 }
