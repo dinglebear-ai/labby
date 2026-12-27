@@ -13,6 +13,7 @@ import {
 import { cn } from '../../lib/utils.ts'
 import { redeemSetupBrowserHandoff } from '../../lib/auth/session-store.ts'
 import { BearerTokenRefusedError, exchangeBearerBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
+import { takeSetupHandoff } from '../../lib/auth/setup-link.ts'
 
 type LoginScreenProps = {
   errorMessage?: string
@@ -32,11 +33,9 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   const latestAttempt = useRef(0)
   useEffect(() => {
     function redeemSetupLink() {
-      const fragment = new URLSearchParams(window.location.hash.slice(1))
-      const handoff = fragment.get('setup_handoff')
-      if (!handoff) return
       // Remove the capability before any request, telemetry, render, or navigation.
-      window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
+      const handoff = takeSetupHandoff()
+      if (!handoff) return
       const attempt = ++latestAttempt.current
       setBearerError(undefined)
       setTokenRefused(false)

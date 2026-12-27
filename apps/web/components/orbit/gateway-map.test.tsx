@@ -120,6 +120,20 @@ test('the home count uses the full measured window independently of visible serv
   } finally { await view.unmount() }
 })
 
+test('the measured hour labels calls from servers outside the current server list', async () => {
+  const { view, rerender } = await mount(data({ totalCalls: 120, unlistedServerCalls: 79 }))
+  try {
+    assert.equal(view.container.querySelector('.orbit-hero-num')?.textContent, '120')
+    assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '2 calls/min')
+    assert.match(view.container.querySelector('.orbit-hero')?.textContent ?? '', /79 calls to servers not in this list/)
+    assert.equal(view.container.querySelectorAll('[data-server]').length, 2)
+    await rerender(data({ totalCalls: 120, unlistedServerCalls: 0 }))
+    assert.doesNotMatch(view.container.querySelector('.orbit-hero')?.textContent ?? '', /not in this list/)
+    await rerender(data({ totalCalls: 120, unlistedServerCalls: 79, reads: { servers: 'failed', calls: 'ready', clients: 'ready' } }))
+    assert.doesNotMatch(view.container.querySelector('.orbit-hero')?.textContent ?? '', /not in this list/)
+  } finally { await view.unmount() }
+})
+
 test('attention notes stack on the map and link to their page', async () => {
   const { GatewayMap } = await import('./gateway-map.tsx')
   const { renderClient } = await import('@/lib/testing/dom-test-utils.tsx')

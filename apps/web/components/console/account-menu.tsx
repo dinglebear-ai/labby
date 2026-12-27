@@ -7,6 +7,7 @@ import { BookOpen, Check, ChevronsUpDown, Lock, LogOut, Moon, Settings, Sun } fr
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 
+import { mayOpenPage } from '@/components/auth/page-access'
 import { sessionPrimaryEmail } from '@/lib/auth/session-presenter'
 import { getBrowserSessionContextIdentity } from '@/lib/auth/session-store'
 import { LogoutRevocationError, WorkspaceSelectionError, logoutBrowserSession, selectSessionWorkspace, useBrowserSession } from '@/lib/auth/session'
@@ -278,6 +279,7 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
               </span>
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>{isDark ? 'Light appearance' : 'Dark appearance'}</span>
             </button>
+            {mayOpenPage(session, '/settings') ? (
             <Link
               href="/settings"
               role="menuitem"
@@ -299,14 +301,19 @@ export function AccountMenu({ placement = 'sidebar' }: { placement?: 'sidebar' |
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Settings</span>
               <kbd className="orbit-kbd" aria-hidden="true">⌘,</kbd>
             </Link>
+            ) : null}
+            {mayOpenPage(session, '/settings/credentials') ? (
             <Link href="/settings/credentials" role="menuitem" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
               <span style={{ flexShrink: 0, display: 'grid', placeItems: 'center', width: 16, height: 16 }}><Lock size={14} strokeWidth={1.7} /></span>
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Credentials and tokens</span>
             </Link>
+            ) : null}
+            {mayOpenPage(session, '/docs') ? (
             <Link href="/docs" role="menuitem" data-menurow="1" onClick={() => setOpen(false)} style={{ ...menuRowStyle, textDecoration: 'none' }}>
               <span style={{ flexShrink: 0, display: 'grid', placeItems: 'center', width: 16, height: 16 }}><BookOpen size={14} strokeWidth={1.7} /></span>
               <span style={{ flex: 1, whiteSpace: 'nowrap' }}>Docs</span>
             </Link>
+            ) : null}
           </div>
 
           {user ? (

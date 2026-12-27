@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { clientNodes, foldClientsByName, joinServers, parseSlowTools } from './use-gateway-map-data.ts'
+import { clientNodes, foldClientsByName, joinServers, parseSlowTools, unlistedServerCalls } from './use-gateway-map-data.ts'
 import type { Gateway } from '@/lib/types/gateway.ts'
 
 const gateway = (id: string, name: string, connected: boolean, enabled = true) =>
@@ -39,4 +39,12 @@ test('clients with the same name fold into one node with their sessions summed',
     { key: 'c', name: 'codex', lastSeenAt: '2026-01-01T02:00:00Z', sessions: 1 },
   ])
   assert.deepEqual(folded.map((node) => [node.name, node.sessions, node.lastSeenAt]), [['claude-code', 3, '2026-01-01T03:00:00Z'], ['codex', 1, '2026-01-01T02:00:00Z']])
+})
+
+test('only measured calls to names absent from the current server list are unlisted', () => {
+  const rows = [{ name: 'configured', calls: 41, failed: 0 }, { name: 'earlier', calls: 79, failed: 1 }, { name: 'other', calls: 0, failed: 0 }]
+  assert.equal(unlistedServerCalls([gateway('1', 'configured', true)], rows), 79)
+  assert.equal(unlistedServerCalls([], rows), 120)
+  assert.equal(unlistedServerCalls([gateway('1', 'configured', true), gateway('2', 'earlier', false, false)], rows), 0)
+  assert.equal(unlistedServerCalls([], []), 0)
 })

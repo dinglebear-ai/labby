@@ -67,6 +67,8 @@ export type GatewayMapData = {
   slowest: SlowTool[]
   /** All recorded calls in the shown window, including calls without a current server node. */
   totalCalls?: number
+  /** Recorded calls to names absent from the server list, when both reads answered. */
+  unlistedServerCalls?: number
   /** Gateway-wide p50 over the window, in milliseconds. */
   p50Ms?: number
   /** Gateway views by id, for the inspector's status fields. */
@@ -99,6 +101,12 @@ export function joinServers(gateways: readonly Gateway[], upstreams: readonly Up
       ...(typeof row?.p50Ms === 'number' ? { p50Ms: row.p50Ms } : {}),
     }
   })
+}
+
+/** Count observed history outside the current server list, not an inferred difference between totals. */
+export function unlistedServerCalls(gateways: readonly Gateway[], upstreams: readonly UpstreamUsage[]): number {
+  const names = new Set(gateways.map((gateway) => gateway.name))
+  return upstreams.reduce((count, upstream) => count + (names.has(upstream.name) ? 0 : upstream.calls), 0)
 }
 
 /** One map node per client identity, newest observation first. */
@@ -161,6 +169,7 @@ export function useGatewayMapData(): GatewayMapData {
     clients: foldClientsByName(clientNodes(clients.data ?? [])),
     slowest: parseSlowTools(metrics.data?.latency.slowest ?? []),
     totalCalls: metrics.data?.tool_calls.total,
+    ...(gateways.data && metrics.data ? { unlistedServerCalls: unlistedServerCalls(views, metrics.data.upstreams) } : {}),
     ...(typeof metrics.data?.latency.p50 === 'number' ? { p50Ms: metrics.data.latency.p50 } : {}),
     gateways: views,
     loading: Boolean(gateways.isLoading && !gateways.data),

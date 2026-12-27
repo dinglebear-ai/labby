@@ -179,6 +179,8 @@ export class PhoenixAgentHost {
   private readonly rejected = new Map<string, string>()
   // Sessions another client closed, or closed the first chat of: nothing more is said on them.
   private readonly removed = new Set<string>()
+  // Sessions the host no longer has. It says nothing to what is asked of them.
+  private readonly gone = new Set<string>()
   private failure?: Error
   /** Per session: what this page last asked for, and why it did not take. */
   private readonly asked = new Map<string, Record<string, PhoenixSettingValue>>()
@@ -285,6 +287,7 @@ export class PhoenixAgentHost {
     this.answered.clear()
     this.failure = undefined
     this.removed.clear()
+    this.gone.clear()
     void this.pump(client, this.generation, client.attachSubscription(ROOT))
     const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
     checkWanted()
@@ -315,7 +318,7 @@ export class PhoenixAgentHost {
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
       if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(`${envelope.channel} ${action.requestId}`, envelope.rejectionReason)
-      if (action.type === 'chat/toolCallConfirmed' && action.toolCallId) this.rejected.set(`${envelope.channel} ${action.toolCallId}`, envelope.rejectionReason)
+      if ((action.type === 'chat/toolCallConfirmed' || action.type === 'chat/toolCallResultConfirmed') && action.toolCallId) this.rejected.set(`${envelope.channel} ${action.toolCallId}`, envelope.rejectionReason)
       if (action.type === 'session/configChanged') this.settingErrors.set(envelope.channel, envelope.rejectionReason)
       this.changed()
       return
@@ -387,6 +390,11 @@ export class PhoenixAgentHost {
     return this.mirror.getSession(sessionId)?.provider
   }
 
+  /** The name the host has for a watched session, empty when it has none. */
+  titleOf(sessionId: string): string | undefined {
+    return this.mirror.getSession(sessionId)?.title
+  }
+
   /** What a watched session can change now. The same object until it differs. */
   settings(sessionId: string): PhoenixSettings | undefined {
     const config = this.mirror.getSession(sessionId)?.config
@@ -416,7 +424,10 @@ export class PhoenixAgentHost {
       for await (const event of events) {
         if (generation !== this.generation) continue
         if (event.type === 'action') this.applyAction(event.params)
-        else if (event.type === 'sessionRemoved') this.sessionClosed(event.params.session)
+        else if (event.type === 'sessionRemoved') {
+          this.gone.add(event.params.session)
+          this.sessionClosed(event.params.session)
+        }
       }
     } catch (error) {
       failure = error
@@ -705,6 +716,7 @@ export class PhoenixAgentHost {
   async rename(sessionId: string, title: string): Promise<PhoenixSessionSummary> {
     await this.subscribe(sessionId)
     const client = await this.connection()
+    if (this.gone.has(sessionId)) throw new Error(CLOSED)
     client.dispatch(sessionId, { type: 'session/titleChanged', title } as unknown as StateAction)
     return { session_id: sessionId, title, preview: '', message_count: 0, turn_status: 'ready' }
   }
@@ -767,14 +779,17 @@ export class PhoenixAgentHost {
     })
   }
 
-  /** Answers a tool call's approval with what the operator picked of its options. Rejects with the reason when the agent host refuses the answer. */
+  /** Answers a tool call's approval, or its result's, with what the operator picked of its options. Rejects with the reason when the agent host refuses the answer. */
   async confirm(sessionId: string, approval: PhoenixPendingApproval, option: PhoenixApprovalOption): Promise<void> {
     const { asker, toolCallId } = approval
     const base = { type: 'chat/toolCallConfirmed', turnId: approval.turnId, toolCallId, ...(option.id === undefined ? {} : { selectedOptionId: option.id }) }
-    const action = option.kind === 'deny'
+    const result = approval.result !== undefined
+    const action = result
+      ? { type: 'chat/toolCallResultConfirmed', turnId: approval.turnId, toolCallId, approved: option.kind === 'approve' }
+      : option.kind === 'deny'
       ? { ...base, approved: false, reason: 'denied' }
       : { ...base, approved: true, confirmed: 'user-action' }
-    await this.answer(sessionId, asker, toolCallId, action, ({ approvals }) => approvals?.some((each) => each.toolCallId === toolCallId && each.asker?.chat === asker?.chat) === true)
+    await this.answer(sessionId, asker, toolCallId, action, ({ approvals }) => approvals?.some((each) => each.toolCallId === toolCallId && (each.result !== undefined) === result && each.asker?.chat === asker?.chat) === true)
   }
 
   /** Answers a question, says that a link was opened, or declines either. Rejects with the reason when the agent host refuses the answer. */
@@ -807,7 +822,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
 let testHost: PhoenixHost | undefined

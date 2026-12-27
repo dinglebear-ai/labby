@@ -116,3 +116,14 @@ test('mock upstreams carry a positive average latency', async () => {
     assert.ok((upstream.avgMs ?? 0) > 0)
   }
 })
+
+test('a mock hour reconciles with its timeline and gives its median latency', async () => {
+  const { fetchActivityTimeline, fetchUsageSlice } = await client()
+  const { buckets } = await fetchActivityTimeline()
+  const busy = buckets.reduce((best, bucket) => (bucket.calls > best.calls ? bucket : best))
+  const hour = await fetchUsageSlice(busy.ts, busy.ts + 3_600_000)
+  assert.ok((hour.total ?? 0) > 0)
+  assert.equal(sum(hour.upstreams.map((upstream) => upstream.calls)), hour.total)
+  assert.ok(hour.p50Ms! > 0 && hour.p50Ms! <= hour.p95Ms!)
+  for (const upstream of hour.upstreams) assert.ok((upstream.p50Ms ?? 0) > 0, upstream.name)
+})
