@@ -199,11 +199,24 @@ done
     config.command = Some(script.to_string_lossy().into_owned());
     let command = config.command.as_deref().expect("command");
 
+    use crate::test_support::{SharedBuf, captured_logs};
+    use tracing::instrument::WithSubscriber as _;
+
+    let logs = SharedBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .finish();
     let (_connection, tools) =
         connect_stdio_upstream(command, &config.args, &config, None, None, (), None)
+            .with_subscriber(subscriber)
             .await
             .expect("a method-not-found rejection should lead to initialize");
     assert_eq!(tools.len(), 1);
+    let events = captured_logs(&logs);
+    assert!(events.contains("upstream.lifecycle.fallback"));
+    assert!(events.contains("upstream.protocol.discovered"));
+    assert!(!events.contains("upstream.protocol.discovery_failed"));
 }
 
 /// A child gets the allowlisted parent variables and what its own config

@@ -745,6 +745,18 @@ pub fn ignored_config_key_message(key: &str) -> String {
     if RETIRED_TOP_LEVEL_KEYS.contains(&key) {
         return format!("config.toml section `{key}` was removed and is ignored");
     }
+    if matches!(
+        key,
+        "depot.public_enabled"
+            | "depot.public_read_binding"
+            | "depot.publish"
+            | "depot.read_project_id"
+    ) {
+        return format!(
+            "config.toml setting `{key}` belonged to the retired Depot client and is ignored. \
+             Back up the file and remove this setting. For Depot access, configure its /mcp URL as an upstream."
+        );
+    }
     let leaf = key.rsplit('.').next().unwrap_or(key);
     if key.contains('.') && TOP_LEVEL_ONLY_KEYS.contains(&leaf) {
         format!(
