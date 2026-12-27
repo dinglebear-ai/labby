@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use fd_lock::RwLock;
-use tempfile::NamedTempFile;
 
 use crate::upstream::spawn_guard;
 use labby_runtime::error::ToolError;
@@ -14,7 +13,10 @@ use super::params::GatewayUpdatePatch;
 
 pub fn load_gateway_config(path: &Path) -> Result<GatewayConfig, ToolError> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => parse_gateway_config(&raw, path),
+        Ok(raw) => {
+            refuse_emptied_config(path, &raw)?;
+            parse_gateway_config(&raw, path)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GatewayConfig::default()),
         Err(e) => Err(ToolError::Sdk {
             sdk_kind: "internal_error".to_string(),
@@ -23,11 +25,37 @@ pub fn load_gateway_config(path: &Path) -> Result<GatewayConfig, ToolError> {
     }
 }
 
+/// Refuse the blank file a failed save leaves, so neither a reload nor a
+/// mutation takes it for a gateway without servers.
+pub(crate) fn refuse_emptied_config(path: &Path, raw: &str) -> Result<(), ToolError> {
+    match labby_runtime::gateway_config::emptied_config_problem(path, raw) {
+        Some(message) => Err(ToolError::InvalidParam {
+            message,
+            param: "config.toml".to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Parse, normalize, and validate gateway config text already read from `path`.
 pub(crate) fn parse_gateway_config(raw: &str, path: &Path) -> Result<GatewayConfig, ToolError> {
-    let mut cfg = toml::from_str::<GatewayConfig>(raw).map_err(|e| ToolError::Sdk {
+    // Before the settings: they can mean something else in another version.
+    if let Some(problem) = labby_runtime::gateway_config::unsupported_config_version(raw) {
+        return Err(ToolError::InvalidParam {
+            message: format!("invalid config {}: {problem}", path.display()),
+            param: "config_version".to_string(),
+        });
+    }
+    // The detail names the key and line but never the value: the file can hold
+    // secrets, and this message reaches API answers and logs.
+    let mut cfg = toml::from_str::<GatewayConfig>(raw).map_err(|_| ToolError::Sdk {
         sdk_kind: "internal_error".to_string(),
-        message: format!("failed to parse {}: {e}", path.display()),
+        message: format!(
+            "failed to parse {}: {}",
+            path.display(),
+            labby_runtime::gateway_config::describe_config_parse_error::<GatewayConfig>(raw)
+                .unwrap_or_else(|| "invalid configuration type or syntax".to_string())
+        ),
     })?;
     cfg.normalize_protected_mcp_routes()
         .map_err(|e| ToolError::Sdk {
@@ -40,13 +68,12 @@ pub(crate) fn parse_gateway_config(raw: &str, path: &Path) -> Result<GatewayConf
 }
 
 // Gateway-owned top-level keys. This is the labby-gateway FS-store render path
-// used by tests and any caller that persists a bare `GatewayConfig`. It strips
-// and rewrites ONLY the gateway-owned sections, preserving every other key
-// (including all non-gateway `LabConfig` sections) byte-for-byte.
+// used by tests and any caller that persists a bare `GatewayConfig`. It edits
+// ONLY the gateway-owned sections, preserving every other key (including all
+// non-gateway `LabConfig` sections) byte-for-byte.
 //
-// The PRODUCTION host store (`lab`'s `config_store`) keeps the full `LabConfig`
-// key list and the verbatim `render_gateway_config` toml_edit logic, so the
-// host preserves the exact foreign-key + non-gateway-section behavior.
+// The PRODUCTION host store (`lab`'s `config_store`) has its own key list and
+// shares the edit itself through `config_render::render_owned_config`.
 pub(crate) const KNOWN_LAB_CONFIG_KEYS: &[&str] = &[
     "code_mode",
     "mcp_apps",
@@ -55,6 +82,7 @@ pub(crate) const KNOWN_LAB_CONFIG_KEYS: &[&str] = &[
     "upstream",
     "upstream_import_tombstones",
     "upstream_pending",
+    "loadouts",
     "protected_mcp_routes",
     "gateway",
 ];
@@ -118,7 +146,7 @@ pub fn write_gateway_config(path: &Path, cfg: &GatewayConfig) -> Result<(), Tool
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let raw = render_gateway_config(path, cfg)?;
 
-    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| ToolError::Sdk {
+    let mut tmp = labby_runtime::private_temp::new_in(parent).map_err(|e| ToolError::Sdk {
         sdk_kind: "internal_error".to_string(),
         message: format!("failed to create temp file in {}: {e}", parent.display()),
     })?;
@@ -156,32 +184,35 @@ pub fn write_gateway_config(path: &Path, cfg: &GatewayConfig) -> Result<(), Tool
 }
 
 fn render_gateway_config(path: &Path, cfg: &GatewayConfig) -> Result<String, ToolError> {
-    let serialized = toml::to_string(cfg).map_err(|e| ToolError::Sdk {
-        sdk_kind: "internal_error".to_string(),
-        message: format!("failed to serialize gateway config: {e}"),
-    })?;
-    let desired = serialized
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| ToolError::Sdk {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            refuse_emptied_config(path, &raw)?;
+            raw
+        }
+        Err(_) => String::new(),
+    };
+    let parse = |raw: &str| {
+        let mut cfg = toml::from_str::<GatewayConfig>(raw)?;
+        cfg.normalize_protected_mcp_routes()?;
+        Ok(cfg)
+    };
+    let render = |raw: &str| {
+        super::config_render::render_owned_config(raw, cfg, KNOWN_LAB_CONFIG_KEYS, &[], parse)
+    };
+    // Settings that cannot be loaded cannot be compared with `cfg`: replace
+    // them, and keep the other sections when the file is at least valid TOML.
+    render(&raw)
+        .or_else(|_| {
+            let mut others = raw.parse::<toml_edit::DocumentMut>().unwrap_or_default();
+            others
+                .as_table_mut()
+                .retain(|key, _| !KNOWN_LAB_CONFIG_KEYS.contains(&key));
+            render(&others.to_string())
+        })
+        .map_err(|error| ToolError::Sdk {
             sdk_kind: "internal_error".to_string(),
-            message: format!("failed to parse serialized gateway config: {e}"),
-        })?;
-
-    let Ok(existing_raw) = std::fs::read_to_string(path) else {
-        return Ok(serialized);
-    };
-    let Ok(mut existing) = existing_raw.parse::<toml_edit::DocumentMut>() else {
-        return Ok(serialized);
-    };
-
-    for key in KNOWN_LAB_CONFIG_KEYS {
-        existing.as_table_mut().remove(key);
-    }
-    for (key, item) in desired.as_table() {
-        existing[key] = item.clone();
-    }
-
-    Ok(existing.to_string())
+            message: format!("failed to render gateway config: {error}"),
+        })
 }
 
 pub fn insert_upstream(cfg: &mut GatewayConfig, upstream: UpstreamConfig) -> Result<(), ToolError> {
@@ -296,6 +327,9 @@ pub(crate) fn update_upstream(
     }
     if let Some(proxy_apps) = patch.proxy_apps {
         cfg.upstream[index].proxy_apps = proxy_apps;
+    }
+    if let Some(share_with_members) = patch.share_with_members {
+        cfg.upstream[index].share_with_members = share_with_members;
     }
     // All four exposure fields share one tri-state: null = expose all,
     // [] = expose none, values = allowlist. `deserialize_nullable` on the patch
@@ -710,6 +744,13 @@ fn name_config_file(error: ToolError, path: &Path) -> ToolError {
         },
         other => other,
     }
+}
+
+/// The validation a gateway runs before it accepts a startup config, for hosts
+/// that must know the answer without starting one.
+pub fn validate_startup_config(mut cfg: GatewayConfig) -> Result<(), ToolError> {
+    normalize_config(&mut cfg)?;
+    validate_config(&cfg)
 }
 
 pub(crate) fn validate_config(cfg: &GatewayConfig) -> Result<(), ToolError> {
@@ -1196,8 +1237,13 @@ fn validate_backend_target(origin: &str) -> Result<(), ToolError> {
         message: format!("invalid backend_url: {e}"),
         param: "backend_url".to_string(),
     })?;
-    let host = parsed.host_str().unwrap_or_default();
-    if host.eq_ignore_ascii_case("localhost") {
+    // A trailing dot only marks the name as fully qualified.
+    let host = parsed
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
         return Err(ToolError::InvalidParam {
             message: "backend_url must not target localhost".to_string(),
             param: "backend_url".to_string(),
@@ -1205,7 +1251,8 @@ fn validate_backend_target(origin: &str) -> Result<(), ToolError> {
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        let blocked = match ip {
+        // `::ffff:a.b.c.d` reaches the IPv4 address it embeds.
+        let blocked = match ip.to_canonical() {
             std::net::IpAddr::V4(v4) => {
                 v4.is_loopback()
                     || v4.is_unspecified()
@@ -1282,6 +1329,12 @@ pub(crate) fn validate_upstream(
                 ToolError::InvalidParam {
                     message: e.to_string(),
                     param: "url".to_string(),
+                }
+            }
+            labby_runtime::gateway_config::ConfigError::NothingToShare { .. } => {
+                ToolError::InvalidParam {
+                    message,
+                    param: "share_with_members".to_string(),
                 }
             }
             labby_runtime::gateway_config::ConfigError::InvalidTransport { reason, .. } => {
@@ -1498,17 +1551,23 @@ fn is_valid_env_var_name(value: &str) -> bool {
 }
 
 fn validate_gateway_url(url: &str) -> Result<(), ToolError> {
+    // These errors reach logs, terminals and API answers; the URL may hold
+    // credentials.
+    let shown = || labby_runtime::redact::redact_refused_url(url);
     // Accept both http:// and https:// — OAuth and other auth layers provide
     // security for servers that need it; homelab services routinely use http://.
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(ToolError::InvalidParam {
-            message: format!("gateway URL must use http:// or https:// scheme, got `{url}`"),
+            message: format!(
+                "gateway URL must use http:// or https:// scheme, got `{}`",
+                shown()
+            ),
             param: "url".to_string(),
         });
     }
 
     let parsed = url::Url::parse(url).map_err(|e| ToolError::InvalidParam {
-        message: format!("invalid gateway URL `{url}`: {e}"),
+        message: format!("invalid gateway URL `{}`: {e}", shown()),
         param: "url".to_string(),
     })?;
 
@@ -1524,7 +1583,8 @@ fn validate_gateway_url(url: &str) -> Result<(), ToolError> {
             if is_unspecified {
                 return Err(ToolError::InvalidParam {
                     message: format!(
-                        "gateway URL must not use the bind-all/unspecified address: {url}"
+                        "gateway URL must not use the bind-all/unspecified address: {}",
+                        shown()
                     ),
                     param: "url".to_string(),
                 });

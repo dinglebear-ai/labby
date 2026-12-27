@@ -55,7 +55,7 @@
 
 [data-observe-page] .observe-log-head + div > .observe-log-row { border-top: 0; }
 [data-observe-page] .observe-log-line { cursor: pointer; }
-[data-observe-page] .observe-log-line:hover, [data-observe-page] .observe-log-line:focus-visible { background: var(--aurora-hover-bg); outline: none; }
+[data-observe-page] .observe-log-row:not(.observe-log-head):hover, [data-observe-page] .observe-log-line:focus-visible { background: var(--aurora-hover-bg); outline: none; }
 [data-observe-page] .observe-log-line:focus-visible { box-shadow: inset 3px 0 0 var(--aurora-accent-primary); }
 [data-observe-page] .observe-log-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-observe-page] .observe-log-row-error { background: color-mix(in srgb, var(--aurora-error) 6%, transparent); }
@@ -67,7 +67,7 @@
 [data-observe-page] .observe-lvl-error { color: var(--aurora-error); }
 
 [data-observe-page] .observe-log-copy { display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--aurora-text-muted); cursor: pointer; opacity: 0; }
-[data-observe-page] .observe-log-line:hover .observe-log-copy, [data-observe-page] .observe-log-copy:focus-visible { opacity: 1; }
+[data-observe-page] .observe-log-row:hover .observe-log-copy, [data-observe-page] .observe-log-copy:focus-visible { opacity: 1; }
 [data-observe-page] .observe-log-copy:hover { color: var(--aurora-accent-strong); background: var(--aurora-hover-bg); }
 
 [data-observe-page] .observe-log-detail {

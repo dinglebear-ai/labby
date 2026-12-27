@@ -92,6 +92,14 @@ impl StdioConnectError {
         &self.error
     }
 
+    /// Replace the MCP-level failure, keeping the captured diagnostics.
+    pub(super) fn map_error(self, map: impl FnOnce(anyhow::Error) -> anyhow::Error) -> Self {
+        Self {
+            error: map(self.error),
+            ..self
+        }
+    }
+
     pub(super) fn diagnostics_with_error(&self) -> String {
         let message = format!("{:#}", self.error);
         if self.diagnostics.trim().is_empty() {
@@ -250,6 +258,43 @@ impl<R: tokio::io::AsyncRead + Unpin> BoundedStderrLines<R> {
     }
 }
 
+/// Removes credentials from a child's stderr, line by line, before any of it is
+/// logged or retained for diagnostics.
+#[derive(Default)]
+struct StderrRedactor {
+    /// Inside a PEM private key whose header line has already passed.
+    in_private_key: bool,
+}
+
+impl StderrRedactor {
+    /// Whether LINE is part of a private key. Every line has to pass here in
+    /// order, also one that is dropped, because it can open or close a block.
+    fn is_key_material(&mut self, line: &str) -> bool {
+        if self.in_private_key {
+            // The body is base64 lines plus the legacy encryption headers.
+            // Anything else means the block was cut short.
+            let body = line.trim();
+            let closing = body.contains("-----END");
+            if closing
+                || body.starts_with("Proc-Type:")
+                || body.starts_with("DEK-Info:")
+                || body
+                    .trim_end_matches("…[truncated]")
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+            {
+                self.in_private_key = !closing;
+                return true;
+            }
+            self.in_private_key = false;
+        }
+        if let Some((_, after)) = line.rsplit_once("-----BEGIN") {
+            self.in_private_key = after.contains("PRIVATE KEY") && !after.contains("-----END");
+        }
+        false
+    }
+}
+
 /// Drain a piped child stderr to EOF, forwarding non-empty lines into tracing
 /// and retaining a bounded redacted tail for startup-failure diagnosis.
 pub(super) fn forward_upstream_stderr(
@@ -267,8 +312,8 @@ pub(super) fn forward_upstream_stderr(
         return;
     };
     tokio::spawn(async move {
-        use labby_runtime::redact::redact_stdio_value;
         let mut lines = BoundedStderrLines::new(stderr);
+        let mut redactor = StderrRedactor::default();
         let mut window_start = std::time::Instant::now();
         let mut lines_this_window: u32 = 0;
         let mut dropped_this_window: u32 = 0;
@@ -279,6 +324,8 @@ pub(super) fn forward_upstream_stderr(
                     if line.trim().is_empty() {
                         continue;
                     }
+                    let line = labby_runtime::redact::strip_terminal_escapes(&line);
+                    let key_material = redactor.is_key_material(&line);
 
                     if window_start.elapsed().as_secs() >= 1 {
                         if dropped_this_window > 0 {
@@ -300,7 +347,13 @@ pub(super) fn forward_upstream_stderr(
                     }
                     lines_this_window += 1;
 
-                    let redacted = redact_stdio_value(&line);
+                    // After the rate cap: this is the expensive step, and a
+                    // dropped line goes nowhere.
+                    let redacted = if key_material {
+                        "[REDACTED]".to_string()
+                    } else {
+                        labby_runtime::redact::redact_log_line(&line)
+                    };
                     diagnostics.push(redacted.clone()).await;
 
                     let Some(level) = level else {
@@ -340,6 +393,9 @@ pub(super) fn forward_upstream_stderr(
         }
     });
 }
+
+#[cfg(test)]
+mod redaction_tests;
 
 #[cfg(test)]
 mod tests {

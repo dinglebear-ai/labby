@@ -115,7 +115,7 @@ rustdoc-audit:
     export RUSTDOCFLAGS="${RUSTDOCFLAGS:-} --force-warn missing_docs"
     cargo doc --workspace --all-features --no-deps --document-private-items --locked
 
-# Run integration tests (requires running services)
+# Run every ignored test; each fails without its own setup, see docs/dev/TESTING.md
 test-integration:
     cargo nextest run --workspace --all-features --run-ignored ignored-only
 

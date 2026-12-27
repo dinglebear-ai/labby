@@ -681,6 +681,56 @@ test('saving a custom server saves the MCP App trust toggle', async () => {
   }
 })
 
+test('saving a custom server shares it only when the toggle is on', async () => {
+  const window = installGatewayDialogDom()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input, init) => {
+    const path = String(input)
+    if (path === '/v1/gateway' && init?.method === 'POST') {
+      return gatewayActionResponse(init, {})
+    }
+    if (path === '/v1/gateway/oauth/probe') {
+      return jsonResponse({
+        upstream: 'deepwiki',
+        url: 'https://mcp.deepwiki.com/mcp',
+        oauth_discovered: false,
+      })
+    }
+    throw new Error(`unexpected fetch ${path}`)
+  }) as typeof fetch
+
+  try {
+    const onSaveInputs: unknown[] = []
+    const view = await renderOpenGatewayDialog(null, async (input) => {
+      onSaveInputs.push(input)
+    })
+
+    const nameInput = document.querySelector('#name') as HTMLInputElement | null
+    const urlInput = document.querySelector('#url') as HTMLInputElement | null
+    const shareSwitch = document.querySelector('#share-with-members') as HTMLElement | null
+    assert.ok(nameInput)
+    assert.ok(urlInput)
+    assert.ok(shareSwitch)
+
+    await setInputValue(window, nameInput, 'deepwiki')
+    await setInputValue(window, urlInput, 'https://mcp.deepwiki.com/mcp')
+    await act(async () => {
+      shareSwitch.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    await clickSave()
+
+    await waitFor(() => {
+      assert.equal(onSaveInputs.length, 1)
+      assert.equal((onSaveInputs[0] as CreateGatewayInput).config.share_with_members, true)
+    })
+
+    await view.unmount()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('saving a custom server preserves Agent Skills trust and exposure patterns', async () => {
   const window = installGatewayDialogDom()
   const originalFetch = globalThis.fetch
@@ -1113,6 +1163,33 @@ for (const authLabel of ['No auth', 'Bearer token']) test(`switching an existing
     })
   } finally {
     await view?.unmount()
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('a server that signs in for everybody can be shared, and one where each person signs in cannot', async () => {
+  installGatewayDialogDom()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (_input, init) => gatewayActionResponse(init, {})) as typeof fetch
+  try {
+    for (const admin_only of [true, false]) {
+      const existing = gatewayFixture('mail')
+      Object.assign(existing.config, { oauth_enabled: true, admin_only })
+      const inputs: Array<CreateGatewayInput | UpdateGatewayInput> = []
+      const view = await renderOpenGatewayDialog(existing, async (input) => { inputs.push(input) })
+      try {
+        await waitFor(() => assert.equal((document.querySelector('#name') as HTMLInputElement | null)?.value, 'mail'))
+        const share = document.querySelector('#share-with-members') as HTMLElement | null
+        assert.equal(Boolean(share), admin_only)
+        if (!share) continue
+        await act(async () => { share.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+        await clickSave()
+        await waitFor(() => assert.equal(inputs[0]?.config?.share_with_members, true))
+      } finally {
+        await view.unmount()
+      }
+    }
+  } finally {
     globalThis.fetch = originalFetch
   }
 })
@@ -1887,5 +1964,92 @@ test('JSON that could not be read asks before it is discarded', async () => {
     await clickNamed('Cancel')
     assert.ok(discardDialog())
     assert.deepEqual(closed, [])
+  })
+})
+
+test('JSON with unsupported headers stays unsynced and is not silently imported', async () => {
+  await withGatewayDialog(null, async ({ closed, saves }) => {
+    let paste = JSON.stringify({ example: { url: 'https://example.invalid/mcp', headers: { 'X-Example': 'synthetic-value' } } })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => paste } })
+    await clickNamed('JSON')
+    await clickNamed('Paste')
+    const drawer = () => document.querySelector<HTMLElement>('[data-gateway-json-drawer]')!
+    assert.match(drawer().textContent ?? '', /Unsynced/)
+    const warning = () => document.querySelector<HTMLElement>('[data-json-headers-warning]')
+    assert.match(warning()?.textContent ?? '', /This form cannot import headers/)
+    assert.doesNotMatch(warning()?.textContent ?? '', /synthetic-value/)
+    assert.equal(buttonNamed('Add server')?.disabled, true)
+    assert.match(drawer().textContent ?? '', /X-Example/)
+    await clickNamed('JSON')
+    assert.equal(buttonNamed('Add server')?.disabled, true)
+    await clickNamed('Cancel')
+    assert.ok(discardDialog(), 'unimported JSON is not silently discarded when drawer is closed')
+    await clickNamed('Keep editing', discardDialog()!)
+    await clickNamed('JSON')
+    assert.match(drawer().textContent ?? '', /X-Example/, 'the raw draft was not replaced by the form')
+    paste = JSON.stringify({ example: { url: 'https://example.invalid/mcp' } })
+    await clickNamed('Paste')
+    assert.match(drawer().textContent ?? '', /Synced/)
+    assert.equal(warning(), null)
+    assert.equal(buttonNamed('Add server')?.disabled, false)
+    assert.deepEqual(saves, [])
+    assert.deepEqual(closed, [])
+  })
+})
+
+test('a pasted Authorization header fills in the bearer token, and other headers are named until removed', async () => {
+  await withGatewayDialog(null, async ({ window, saves }) => {
+    let paste = ''
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => paste } })
+    const entry = (headers: Record<string, string>, url = 'https://example.invalid/mcp') => JSON.stringify({ mcpServers: { example: { url, headers } } })
+    const drawer = () => document.querySelector<HTMLElement>('[data-gateway-json-drawer]')!.textContent ?? ''
+    const warning = () => document.querySelector<HTMLElement>('[data-json-headers-warning]')?.textContent ?? ''
+    await clickNamed('JSON')
+    paste = entry({ Authorization: 'Bearer made-up-token', 'X-Example': 'made-up-value', 'X-Other': 'made-up-value' })
+    await clickNamed('Paste')
+    assert.match(drawer(), /Unsynced/)
+    assert.match(warning(), /Not imported: X-Example, X-Other\./)
+    assert.doesNotMatch(warning(), /made-up/)
+    assert.equal(buttonNamed('Add server')?.disabled, true)
+
+    paste = entry({ Authorization: 'Bearer made-up-token' })
+    await clickNamed('Paste')
+    assert.match(drawer(), /Synced/)
+    assert.equal(warning(), '')
+    await setInputValue(window, document.querySelector<HTMLInputElement>('#display_name')!, 'Example')
+    assert.match(drawer(), /Bearer made-up-token/, 'the JSON made from the form keeps the header')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(saves[0]?.config?.url, 'https://example.invalid/mcp')
+    assert.equal(saves[0]?.config?.bearer_token_value, 'made-up-token')
+  })
+})
+
+test('a pasted token goes away with the JSON it came in', async () => {
+  await withGatewayDialog(null, async ({ saves }) => {
+    let paste = JSON.stringify({ first: { url: 'https://first.invalid/mcp', headers: { Authorization: 'Bearer made-up-token' } } })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => paste } })
+    await clickNamed('JSON')
+    await clickNamed('Paste')
+    paste = JSON.stringify({ second: { url: 'https://second.invalid/mcp' } })
+    await clickNamed('Paste')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(saves[0]?.name, 'second')
+    assert.equal(saves[0]?.config?.bearer_token_value, undefined)
+    assert.equal(saves[0]?.config?.bearer_token_env, null)
+  })
+})
+
+test('a pasted header that names a variable fills in the variable, not a token', async () => {
+  await withGatewayDialog(null, async ({ saves }) => {
+    const paste = JSON.stringify({ example: { url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer ${MADE_UP_TOKEN}' } } })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => paste } })
+    await clickNamed('JSON')
+    await clickNamed('Paste')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(saves[0]?.config?.bearer_token_env, 'MADE_UP_TOKEN')
+    assert.equal(saves[0]?.config?.bearer_token_value, undefined)
   })
 })

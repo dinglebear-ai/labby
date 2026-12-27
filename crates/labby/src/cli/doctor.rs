@@ -14,12 +14,11 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use crate::dispatch::clients::ServiceClients;
 use crate::dispatch::doctor::{
     Finding, Report, Severity, run_auth_checks_with_config, run_system_checks,
 };
-use crate::output::OutputFormat;
 use crate::output::theme::CliTheme;
+use crate::output::{OutputError, OutputFormat, write_line};
 
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
@@ -94,7 +93,6 @@ async fn run_full_audit(
     config: &crate::config::LabConfig,
 ) -> Result<ExitCode> {
     use tokio::sync::mpsc;
-    let clients = Arc::new(ServiceClients::from_env());
     let (tx, mut rx) = mpsc::channel(64);
     let public_relay = load_optional_public_relay_manager().await;
     let (resolved_auth, auth_config_error) = match crate::config::resolve_auth_for_config(config) {
@@ -103,11 +101,12 @@ async fn run_full_audit(
         Err(error) => (None, Some(format!("{error:#}"))),
     };
 
+    let config = config.clone();
     tokio::spawn(async move {
-        crate::dispatch::doctor::service::stream_audit_full_with_relay_and_auth(
-            clients,
+        crate::dispatch::doctor::service::stream_command_audit(
             public_relay,
             resolved_auth,
+            config,
             tx.clone(),
         )
         .await;
@@ -129,12 +128,12 @@ async fn run_full_audit(
             findings.push(f);
         }
         let report = Report { findings };
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        write_line(serde_json::to_string_pretty(&report)?)?;
         Ok(exit_code(&report))
     } else {
         let theme = CliTheme::from_context(format.render_context());
         while let Some(f) = rx.recv().await {
-            print_finding(theme, &f);
+            print_finding(theme, &f)?;
             findings.push(f);
         }
         Ok(exit_code(&Report { findings }))
@@ -159,12 +158,12 @@ async fn run_auth(
                 )],
             };
             if format.is_json() {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                write_line(serde_json::to_string_pretty(&report)?)?;
             } else {
                 let theme = CliTheme::from_context(format.render_context());
-                print_section(theme, "Auth / OAuth configuration");
+                print_section(theme, "Auth / OAuth configuration")?;
                 for finding in &report.findings {
-                    print_finding_indented(theme, finding);
+                    print_finding_indented(theme, finding)?;
                 }
             }
             return Ok(exit_code(&report));
@@ -183,12 +182,12 @@ async fn run_auth(
     let report = Report { findings };
 
     if format.is_json() {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        write_line(serde_json::to_string_pretty(&report)?)?;
         return Ok(exit_code(&report));
     }
 
     let theme = CliTheme::from_context(format.render_context());
-    print_section(theme, "Auth / OAuth configuration");
+    print_section(theme, "Auth / OAuth configuration")?;
 
     // Group and label findings by check category
     let groups: &[(&str, &str)] = &[
@@ -224,14 +223,17 @@ async fn run_auth(
             .unwrap_or("Other");
         if group_label != last_group {
             if !last_group.is_empty() {
-                println!();
+                write_line("")?;
             }
-            println!("  {}", theme.primary(&format!("{group_label}:")));
+            write_line(format_args!(
+                "  {}",
+                theme.primary(&format!("{group_label}:"))
+            ))?;
             last_group = group_label;
         }
-        print_finding_indented(theme, f);
+        print_finding_indented(theme, f)?;
     }
-    println!();
+    write_line("")?;
 
     Ok(exit_code(&report))
 }
@@ -241,16 +243,16 @@ async fn run_oauth_relay(args: DoctorOauthRelayArgs, format: OutputFormat) -> Re
     let report = crate::dispatch::doctor::check_public_relay(manager, args.probe_targets).await;
 
     if format.is_json() {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        write_line(serde_json::to_string_pretty(&report)?)?;
         return Ok(exit_code(&report));
     }
 
     let theme = CliTheme::from_context(format.render_context());
-    print_section(theme, "OAuth callback relay");
+    print_section(theme, "OAuth callback relay")?;
     for finding in &report.findings {
-        print_finding_indented(theme, finding);
+        print_finding_indented(theme, finding)?;
     }
-    println!();
+    write_line("")?;
 
     Ok(exit_code(&report))
 }
@@ -299,16 +301,16 @@ async fn run_proxy(args: DoctorProxyArgs, format: OutputFormat) -> Result<ExitCo
         let report: Report = serde_json::from_value(value)?;
 
         if format.is_json() {
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            write_line(serde_json::to_string_pretty(&report)?)?;
             return Ok(exit_code(&report));
         }
 
         let theme = CliTheme::from_context(format.render_context());
-        print_section(theme, "Stdio proxy preflight");
+        print_section(theme, "Stdio proxy preflight")?;
         for finding in &report.findings {
-            print_finding_indented(theme, finding);
+            print_finding_indented(theme, finding)?;
         }
-        println!();
+        write_line("")?;
         return Ok(exit_code(&report));
     };
     let app_url = args
@@ -341,16 +343,16 @@ async fn run_proxy(args: DoctorProxyArgs, format: OutputFormat) -> Result<ExitCo
     let report: Report = serde_json::from_value(value)?;
 
     if format.is_json() {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        write_line(serde_json::to_string_pretty(&report)?)?;
         return Ok(exit_code(&report));
     }
 
     let theme = CliTheme::from_context(format.render_context());
-    print_section(theme, "Reverse proxy checks");
+    print_section(theme, "Reverse proxy checks")?;
     for finding in &report.findings {
-        print_finding_indented(theme, finding);
+        print_finding_indented(theme, finding)?;
     }
-    println!();
+    write_line("")?;
 
     Ok(exit_code(&report))
 }
@@ -365,12 +367,12 @@ async fn run_system(format: OutputFormat) -> Result<ExitCode> {
     let report = Report { findings };
 
     if format.is_json() {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        write_line(serde_json::to_string_pretty(&report)?)?;
         return Ok(exit_code(&report));
     }
 
     let theme = CliTheme::from_context(format.render_context());
-    print_section(theme, "System checks");
+    print_section(theme, "System checks")?;
 
     // Group by check prefix (before ':')
     let groups: &[(&str, &str)] = &[
@@ -378,6 +380,7 @@ async fn run_system(format: OutputFormat) -> Result<ExitCode> {
         ("config:", "Config files"),
         ("rust:", "Toolchain"),
         ("disk:", "Disk"),
+        ("state:", "State files"),
     ];
 
     let mut last_group = "";
@@ -390,14 +393,17 @@ async fn run_system(format: OutputFormat) -> Result<ExitCode> {
             .unwrap_or("Other");
         if group_label != last_group {
             if !last_group.is_empty() {
-                println!();
+                write_line("")?;
             }
-            println!("  {}", theme.primary(&format!("{group_label}:")));
+            write_line(format_args!(
+                "  {}",
+                theme.primary(&format!("{group_label}:"))
+            ))?;
             last_group = group_label;
         }
-        print_finding_indented(theme, f);
+        print_finding_indented(theme, f)?;
     }
-    println!();
+    write_line("")?;
 
     Ok(exit_code(&report))
 }
@@ -406,35 +412,35 @@ async fn run_system(format: OutputFormat) -> Result<ExitCode> {
 // Formatting helpers
 // ---------------------------------------------------------------------------
 
-fn print_section(theme: CliTheme, title: &str) {
+fn print_section(theme: CliTheme, title: &str) -> Result<(), OutputError> {
     // Aurora section style: bold-cyan title over a muted underline divider.
-    println!("{}", theme.heading(title));
-    println!();
+    write_line(theme.heading(title))?;
+    write_line("")
 }
 
-fn print_finding(theme: CliTheme, f: &Finding) {
-    println!(
+fn print_finding(theme: CliTheme, f: &Finding) -> Result<(), OutputError> {
+    write_line(format_args!(
         "{badge} {service} {check}: {msg}",
         badge = severity_badge(theme, f.severity),
         service = theme.muted(format!("[{}]", f.service)),
         check = theme.section(&f.check),
         msg = theme.muted(&f.message),
-    );
+    ))
 }
 
-fn print_finding_indented(theme: CliTheme, f: &Finding) {
+fn print_finding_indented(theme: CliTheme, f: &Finding) -> Result<(), OutputError> {
     // Strip the category prefix (auth:, config:, etc.) from the check name for cleaner display
     let check_label = f
         .check
         .split_once(':')
         .map(|(_, rest)| rest)
         .unwrap_or(&f.check);
-    println!(
+    write_line(format_args!(
         "    {badge}  {check}: {msg}",
         badge = severity_badge(theme, f.severity),
         check = theme.section(check_label),
         msg = theme.muted(&f.message),
-    );
+    ))
 }
 
 /// Status glyph painted via the Aurora success/warn/error tokens, symbol-mode aware.

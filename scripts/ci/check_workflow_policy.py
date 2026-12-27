@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import pathlib
 import re
 import sys
@@ -27,6 +28,36 @@ FARM_ACCEPTANCE_FILE = "farm-runner-smoke.yml"
 # Reviewed fixed probe only; changing its body requires a new explicit review.
 # This is a repository policy guard, not a trust boundary against repo writers.
 FARM_ACCEPTANCE_PROBE_SHA256 = "b7958d4255b0bc96cf31d1116bc3b1d3e7345f891b8512a95dae14e3b314517c"
+
+
+# Runner labels that GitHub hosts and this repository uses. Any other selector
+# may match a self-hosted runner, whose labels and groups can have any name.
+HOSTED_RUNNERS = {"ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"}
+MATRIX_RUNNER = re.compile(r"\$\{\{\s*(?:matrix\.([\w-]+)|(fromJSON)\(\s*matrix\.([\w-]+)\s*\))\s*\}\}")
+
+
+def github_hosted(job: dict) -> bool:
+    """True when every runner `job` can select is a known GitHub-hosted one."""
+    runner = job.get("runs-on")
+    selectors = [runner]
+    expression = MATRIX_RUNNER.fullmatch(runner.strip()) if isinstance(runner, str) else None
+    if expression:
+        key = expression[1] or expression[3]
+        strategy = job.get("strategy")
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+        if not isinstance(matrix, dict):
+            return False
+        values, include = matrix.get(key, []), matrix.get("include", [])
+        if not isinstance(values, list) or not isinstance(include, list):
+            return False
+        selectors = values + [entry[key] for entry in include if isinstance(entry, dict) and key in entry]
+        if expression[2]:
+            try:
+                selectors = [json.loads(selector) for selector in selectors]
+            except (TypeError, ValueError):
+                return False
+    labels = [label for selector in selectors for label in (selector if isinstance(selector, list) else [selector])]
+    return bool(labels) and all(isinstance(label, str) and label in HOSTED_RUNNERS for label in labels)
 
 
 def farm_acceptance_errors(path: pathlib.Path, workflow: dict) -> list[str]:
@@ -122,13 +153,16 @@ def main() -> int:
             if "timeout-minutes" not in job:
                 errors.append(f"{path}:{name}: missing timeout-minutes")
             runner = str(job.get("runs-on", ""))
-            farm_routed = "self-hosted" in runner or "ci-pool-" in runner
+            farm_routed = not github_hosted(job)
             if farm_routed and path.name == FARM_ACCEPTANCE_FILE:
                 # The separately reviewed manual acceptance has no PR/push
                 # trigger, source checkout, secret, or product merge-gate role.
                 pass
             elif farm_routed and (path.name, name) not in FARM_ROUTED_JOBS:
-                errors.append(f"{path}:{name}: self-hosted runner selector {runner}")
+                errors.append(
+                    f"{path}:{name}: self-hosted runner selector {runner};"
+                    f" GitHub-hosted labels are {', '.join(sorted(HOSTED_RUNNERS))}"
+                )
             elif farm_routed:
                 # The farm is privileged (DinD on an Unraid host). A sanctioned
                 # job must neither gate a merge nor execute fork-PR code.

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, CircleAlert, Copy, KeyRound, Loader2, Plus } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
@@ -26,6 +26,7 @@ import {
 } from '@/lib/api/agent-accounts-client'
 import { shareWithMachines } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
+import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
 import { AgentMachinesCard } from './agent-machines-card'
 import { AgentPoolsCard } from './agent-pools-card'
@@ -42,6 +43,9 @@ const named = (account: AgentAccount): string => `${PROVIDER_NAMES[account.provi
 const USAGE_FRESH_MS = 60_000
 
 type Notice = { ok: boolean; text: string }
+
+/** What is kept of the form for a new account. Its token never is. */
+interface AccountDraft { provider: AgentProvider; label: string; byHand: boolean; onMachine: boolean }
 
 function loadFailure(reason: unknown, device?: string): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
@@ -69,12 +73,16 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   const host = device ?? 'the gateway’s host'
   const [accounts, setAccounts] = useState<AgentAccount[]>()
   const [loadError, setLoadError] = useState<string>()
-  const [provider, setProvider] = useState<AgentProvider>('claude')
-  const [label, setLabel] = useState('')
+  const draftKey = `settings:agent-account:${device ?? ''}`
+  const [restored] = useState(() => readKeptDraft<AccountDraft>(draftKey))
+  const [provider, setProvider] = useState<AgentProvider>(restored?.provider ?? 'claude')
+  const [label, setLabel] = useState(restored?.label ?? '')
   // A Claude token, or Codex's command to run on the host, instead of the sign-in.
-  const [byHand, setByHand] = useState(false)
+  const [byHand, setByHand] = useState(restored?.byHand ?? false)
   // The login the gateway's machine already has, instead of a new one.
-  const [onMachine, setOnMachine] = useState(false)
+  const [onMachine, setOnMachine] = useState(restored?.onMachine ?? false)
+  const kept = useMemo(() => label.trim() && mayKeepText(label) ? { provider, label, byHand, onMachine } : null, [provider, label, byHand, onMachine])
+  useKeptDraft(draftKey, kept)
   const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string; accountId?: string }>()
   const [hasToken, setHasToken] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -182,6 +190,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
           : provider === 'claude' ? { provider, label: name, token: secret } : { provider, label: name },
         device,
       )
+      forgetKeptDraft(draftKey, kept)
       if (token.current) token.current.value = ''
       setHasToken(false)
       setLabel('')
@@ -415,10 +424,10 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
         open={removing !== undefined}
         title={`Remove ${removing ? named(removing) : 'this account'}?`}
         description={`${removing?.machine_login
-          ? 'Its chats can no longer go on, or be deleted from the agent, until you add this login again. The machine itself stays signed in.'
+          ? 'Chats that are running go on with the login until their agent stops. After that none of its chats can go on until you add this login again. Until then they cannot be deleted from the agent either. The machine itself stays signed in.'
           : removing?.provider === 'codex'
-          ? 'Labby deletes this Codex login and the chat history in its folder. Its chats can no longer go on.'
-          : 'Labby deletes the stored token. Its chats can no longer go on. Claude keeps their history, and Labby can no longer delete it there, also not after you add the login again. The token itself stays valid at Anthropic.'} A pool it is in goes on with its other accounts.`}
+          ? 'Labby deletes this Codex login and the chat history in its folder. Chats that are running go on with the login until their agent stops, and Labby then deletes what they left. After that none of its chats can go on.'
+          : 'Labby deletes the stored token. Chats that are running go on with the login until their agent stops. After that none of its chats can go on. Claude keeps their history, and Labby can no longer delete it there, also not after you add the login again. The token itself stays valid at Anthropic.'} A pool it is in goes on with its other accounts.`}
         confirmLabel="Remove account"
         busy={busy !== undefined}
         onOpenChange={(open) => { if (!open) setRemoving(undefined) }}

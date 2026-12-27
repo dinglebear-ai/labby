@@ -30,8 +30,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "api-docs")]
-use axum::response::Html;
 use axum::{
     Json, Router,
     body::Body,
@@ -63,6 +61,9 @@ use super::app_routes::{
     apps_launcher_page, apps_manifest, labby_app_host_js, server_logs_app_page,
 };
 use super::dev_mockup::{dev_mockup, dev_mockup_named};
+use super::route_observability::{
+    keep_only_safe_request_id, loggable_client_value, loggable_request_path,
+};
 use super::{health, services, state::AppState};
 use crate::api::error::ApiError;
 use crate::dispatch::error::ToolError;
@@ -112,8 +113,7 @@ async fn request_timeout(
     next: Next,
 ) -> axum::response::Response {
     // Relay tickets in the path are bearer-like; never log one.
-    let path =
-        crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
+    let path = loggable_request_path(request.uri().path()).into_owned();
     let timeout = http_request_timeout(&state.config);
     // A relayed upload has its own, longer bound; the backstop stays behind it.
     #[cfg(feature = "gateway")]
@@ -189,8 +189,8 @@ async fn auth_protected_resource_metadata(
         .await
     {
         tracing::info!(
-            host = %host,
-            path = %request.uri().path(),
+            host = %loggable_client_value(&host),
+            path = %loggable_request_path(request.uri().path()),
             route = %route.name,
             resource = %route.public_resource(),
             scopes = ?route.scopes,
@@ -245,15 +245,15 @@ async fn protected_route_resource_metadata(
     let path = request.uri().path();
     let Some(route) = manager.resolve_protected_route_metadata(&host, path).await else {
         tracing::warn!(
-            host = %host,
-            path = %path,
+            host = %loggable_client_value(&host),
+            path = %loggable_request_path(path),
             "oauth protected resource metadata not found"
         );
         return StatusCode::NOT_FOUND.into_response();
     };
     tracing::info!(
-        host = %host,
-        path = %path,
+        host = %loggable_client_value(&host),
+        path = %loggable_request_path(path),
         route = %route.name,
         resource = %route.public_resource(),
         scopes = ?route.scopes,
@@ -473,6 +473,8 @@ fn build_v1_router(
             Arc::new(String::from(r#"{"error":"spec generation failed"}"#))
         });
     #[cfg(feature = "api-docs")]
+    let docs_page: Arc<str> = super::openapi_docs::render(&openapi_spec).into();
+    #[cfg(feature = "api-docs")]
     let spec_for_route = openapi_spec;
 
     let mut v1 = RouteGroup::empty().route(
@@ -598,7 +600,10 @@ fn build_v1_router(
             .route(
                 RouteDescriptor::new("GET", "/docs", "openapi_docs", "openapi", RouteAuth::V1)
                     .feature("api-docs"),
-                get(|| async { Html(include_str!("openapi_docs.html")) }),
+                get(move || {
+                    let page = Arc::clone(&docs_page);
+                    async move { super::openapi_docs::response(&page) }
+                }),
             );
     }
 
@@ -1329,6 +1334,10 @@ pub(crate) fn build_router_with_external_auth(
             request_timeout_state,
             request_timeout,
         ))
+        // Before every reader of the request's host.
+        .layer(axum::middleware::map_request(
+            crate::api::host_validation::fill_host_from_authority,
+        ))
         // This must remain the outermost request layer so the original target
         // is checked before matchit's dot-segment normalization can select a
         // valid route such as `/health`.
@@ -1346,8 +1355,8 @@ pub(crate) fn build_router_with_external_auth(
                 tracing::span!(
                     Level::INFO,
                     "request",
-                    method = %req.method(),
-                    path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
+                    method = %loggable_client_value(req.method().as_str()),
+                    path = %loggable_request_path(req.uri().path()),
                     request_id,
                     status = tracing::field::Empty,
                 )
@@ -1355,6 +1364,10 @@ pub(crate) fn build_router_with_external_auth(
         )
         // SetRequestId generates a UUID for every request that lacks one.
         .layer(SetRequestIdLayer::new(x_request_id, MakeRequestUuid))
+        // Outermost: a client id that is not one short token counts as absent.
+        .layer(tower::util::MapRequestLayer::new(
+            keep_only_safe_request_id::<Body>,
+        ))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1476,8 +1489,15 @@ async fn service_actions(
     Ok(Json(actions))
 }
 
+#[cfg(all(test, feature = "gateway"))]
+#[path = "router_http2_tests.rs"]
+mod http2_tests;
+
 #[cfg(test)]
+#[path = "router"]
 mod tests {
+    mod regressions;
+
     use std::fs;
     use std::sync::Arc;
 
@@ -2493,14 +2513,7 @@ mod tests {
     #[tokio::test]
     async fn ready_endpoint_open_without_auth() {
         // /ready must be reachable by monitoring probes without any token (lab-3qn.5).
-        let state = AppState::new();
-        let expected = if state.registry.service("stash").is_some() {
-            // The default fixture has an enabled but unwired Stash runtime.
-            StatusCode::SERVICE_UNAVAILABLE
-        } else {
-            StatusCode::OK
-        };
-        let app = build_router_with_bearer(state, Some("secret-token".into()), None);
+        let app = build_router_with_bearer(AppState::new(), Some("secret-token".into()), None);
         let response = app
             .oneshot(
                 Request::builder()
@@ -2511,7 +2524,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), expected);
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -2569,9 +2582,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_health_ready_and_discovery_stay_outside_bearer_protection() {
-        let state = AppState::new();
-        let stash_unwired = state.registry.service("stash").is_some();
-        let app = build_router_with_bearer(state, Some("secret-token".into()), None);
+        let app = build_router_with_bearer(AppState::new(), Some("secret-token".into()), None);
         for path in ["/health", "/ready", "/.well-known/labby.json"] {
             let response = app
                 .clone()
@@ -2584,12 +2595,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let expected = if path == "/ready" && stash_unwired {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::OK
-            };
-            assert_eq!(response.status(), expected, "{path} became protected");
+            assert_eq!(response.status(), StatusCode::OK, "{path} became protected");
         }
         let protected = app
             .oneshot(
@@ -2671,7 +2677,6 @@ mod tests {
             .await
             .unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
-        assert!(html.contains("scalar"), "HTML should reference Scalar");
         assert!(
             html.contains("openapi.json"),
             "HTML should reference spec URL"
@@ -3895,7 +3900,7 @@ mod tests {
     #[tokio::test]
     async fn dynamic_registration_product_route_preserves_rfc7591_responses() {
         let mut auth_state = test_lab_auth_state().await;
-        let config = std::sync::Arc::make_mut(&mut auth_state.config);
+        let config = Arc::make_mut(&mut auth_state.config);
         config.enable_dynamic_registration = true;
         let redirect_uri =
             "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-test-client";
@@ -4625,6 +4630,7 @@ mod tests {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -5687,15 +5693,7 @@ mod tests {
 
         let state = AppState::new().with_web_assets_dir(dir.path().to_path_buf());
         let app = build_router_with_bearer(state, None, None);
-        for route in [
-            "/gateways/",
-            "/browsers",
-            "/browsers/",
-            "/stash",
-            "/stash/",
-            "/projects",
-            "/projects/",
-        ] {
+        for route in ["/gateways/", "/browsers", "/browsers/", "/stash", "/stash/"] {
             let response = app
                 .clone()
                 .oneshot(
@@ -6038,7 +6036,7 @@ mod tests {
         assert!(!auth.set_sign_in_gate(Arc::new(Anyone)), "no gate was set");
     }
 
-    async fn test_lab_auth_state() -> labby_auth::state::AuthState {
+    pub(super) async fn test_lab_auth_state() -> labby_auth::state::AuthState {
         test_lab_auth_state_with_admins(&["browser@example.com"]).await
     }
 
@@ -6078,7 +6076,10 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
-    fn issue_test_route_token(auth_state: &labby_auth::state::AuthState, audience: &str) -> String {
+    pub(super) fn issue_test_route_token(
+        auth_state: &labby_auth::state::AuthState,
+        audience: &str,
+    ) -> String {
         issue_test_token(auth_state, audience, "mcp:read mcp:write")
     }
 
@@ -6111,7 +6112,7 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
-    fn protected_route_config(
+    pub(super) fn protected_route_config(
         name: &str,
         host: &str,
         path: &str,
@@ -6136,7 +6137,7 @@ mod tests {
     }
 
     #[cfg(feature = "gateway")]
-    fn protected_named_upstream_config(backend_url: &str) -> crate::config::LabConfig {
+    pub(super) fn protected_named_upstream_config(backend_url: &str) -> crate::config::LabConfig {
         crate::config::LabConfig {
             upstream: vec![crate::config::UpstreamConfig {
                 secret_env: Default::default(),
@@ -6158,6 +6159,7 @@ mod tests {
                 proxy_prompts: true,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_tools: Some(vec!["safe.*".to_string()]),
                 expose_resources: Some(vec!["public://*".to_string()]),
                 expose_prompts: Some(vec!["safe-*".to_string()]),

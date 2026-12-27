@@ -2199,3 +2199,28 @@ async fn an_agent_that_read_a_history_out_can_say_how_full_its_context_is() {
     let shown = super::super::meta_of(&f.host.dispatcher(), &f.session, super::super::CONTEXT_KEY);
     assert_eq!(shown, Some(json!({"used": 100, "size": 1000})));
 }
+
+/// A client can tell such a chat from a new one, also when its agent does not
+/// start.
+#[tokio::test]
+async fn a_restored_session_says_that_it_has_messages_it_does_not_show_yet() {
+    let unread = |f: &Fixture| {
+        let meta = f.host.dispatcher().session_state(SESSION).unwrap().meta;
+        meta.unwrap_or_default().get("historyUnread").cloned()
+    };
+    assert_eq!(unread(&Fixture::new().await), None);
+
+    let f = Fixture::restored().await;
+    assert_eq!(unread(&f), Some(json!(true)));
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({"failed": true}))
+        .await;
+    assert_eq!(unread(&f), Some(json!(true)));
+
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "question")).await;
+    f.update(text_chunk("agent_message_chunk", "answer")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns.len(), 1);
+    assert_eq!(unread(&f), None);
+}

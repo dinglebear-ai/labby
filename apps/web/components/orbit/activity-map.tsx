@@ -5,6 +5,7 @@ import useSWR from 'swr'
 import { useSyncExternalStore } from 'react'
 
 import { fetchActivityTimeline, fetchUsageSlice } from '@/lib/api/metrics-client'
+import { retryFailedRead } from '@/lib/hooks/retry-failed-read'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { HourInspector } from './map-inspector'
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
@@ -44,42 +45,59 @@ export function ActivityMap() {
   const epoch = useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionEpoch, () => 0)
   const context = getBrowserSessionContextIdentity()
   const api = normalizeGatewayApiBase()
-  const timeline = useSWR(['activity-timeline', api, context, epoch] as const, () => fetchActivityTimeline(), { refreshInterval: 60_000, shouldRetryOnError: false })
+  const timeline = useSWR(['activity-timeline', api, context, epoch] as const, () => fetchActivityTimeline(), { refreshInterval: 60_000, ...retryFailedRead })
   const buckets = timeline.data?.buckets ?? []
   const [selected, setSelected] = React.useState<number | null>(null)
   const index = selected ?? Math.max(0, buckets.length - 1)
   // No hour to slice until the timeline has one. A clock-based stand-in would
   // be a new key, and so a new request, on every render.
   const since = buckets[index]?.ts
-  const slice = useSWR(since === undefined ? null : ['activity-slice', api, context, epoch, since] as const, ([, , , , from]) => fetchUsageSlice(from, from + HOUR), { shouldRetryOnError: false })
+  // The timeline slides with the clock, so each poll moves every hour's start a
+  // little. The same hour keeps its last answer until the moved one is read;
+  // another hour, or another session, never borrows it.
+  const place = JSON.stringify([api, context, epoch, index])
+  const read = useSWR(
+    since === undefined ? null : ['activity-slice', place, since] as const,
+    async ([, at, from]) => ({ at, slice: await fetchUsageSlice(from, from + HOUR) }),
+    { shouldRetryOnError: false, keepPreviousData: true },
+  )
+  const hour = read.data?.at === place ? read.data.slice : undefined
 
   const data = React.useMemo<GatewayMapData>(() => {
-    const rows = new Map((slice.data?.upstreams ?? []).map((row) => [row.name, row]))
+    const rows = new Map((hour?.upstreams ?? []).map((row) => [row.name, row]))
     const servers = base.servers.map((server) => {
       const row = rows.get(server.name)
-      return { ...server, calls: row?.calls ?? 0, ...(typeof row?.avgMs === 'number' ? { avgMs: row.avgMs } : {}) }
+      // Once the hour is read its latency replaces the last hour's, also when it has none.
+      return { ...server, calls: row?.calls ?? 0, ...(hour ? { avgMs: row?.avgMs, p50Ms: row?.p50Ms } : {}) }
     })
     const seen = new Set(base.clients.map((client) => client.name))
-    const extra = (slice.data?.clients ?? []).filter((client) => !seen.has(client.name)).map((client) => ({ key: `slice:${client.name}`, name: client.name }))
+    const extra = (hour?.clients ?? []).filter((client) => !seen.has(client.name)).map((client) => ({ key: `slice:${client.name}`, name: client.name }))
     // This map's calls are the slice's: known once the timeline named an hour and that hour was read.
     const timelineRead = mapRead(timeline)
+    const slice = { data: hour, error: read.error }
     const calls = since === undefined ? timelineRead : mapReadBoth(timelineRead, mapRead(slice))
+    const total = hour?.total ?? hour?.upstreams.reduce((sum, row) => sum + row.calls, 0)
     return {
       ...base,
       servers,
       // Never carry the rolling Home total into an Activity hour.
-      totalCalls: slice.data?.total ?? slice.data?.upstreams.reduce((sum, row) => sum + row.calls, 0),
+      totalCalls: total,
+      p50Ms: total ? hour?.p50Ms : undefined,
       clients: [...base.clients, ...extra],
-      error: calls === 'failed' ? readError(timeline, slice) : base.error,
+      error: calls === 'failed' ? readError(timeline, slice) : base.error ?? readError(timeline, slice),
       reads: { ...(base.reads ?? ALL_READ), calls },
+      staleReads: [
+        ...(base.staleReads ?? []).filter((source) => source !== 'calls'),
+        ...(calls === 'ready' && [timeline, slice].some((read) => read.error) ? ['calls' as const] : []),
+      ],
       retry: () => {
         base.retry?.()
         if (timeline.error) void timeline.mutate()
-        if (slice.error) void slice.mutate()
+        if (read.error) void read.mutate()
       },
     }
-  }, [base, since, slice, timeline])
-  const clientCounts = React.useMemo(() => new Map((slice.data?.clients ?? []).map((client) => [client.name, client.calls])), [slice.data])
+  }, [base, since, hour, read, timeline])
+  const clientCounts = React.useMemo(() => new Map((hour?.clients ?? []).map((client) => [client.name, client.calls])), [hour])
 
   const shell = useOptionalConsoleShell()
   /** Scrub the map to an hour and inspect it, as the prototype does. */

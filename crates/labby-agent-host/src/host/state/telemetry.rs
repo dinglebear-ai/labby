@@ -287,7 +287,7 @@ impl Core {
         let cancel = action(json!({
             "type": "chat/turnCancelled",
             "turnId": turn.id,
-            "duration": super::elapsed_ms(&turn.started_at),
+            "duration": entry.elapsed_ms(),
         }));
         apply_action_to_chat(&mut entry.state, &cancel);
         self.record_step(chat, &cancel);

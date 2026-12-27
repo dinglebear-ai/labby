@@ -270,11 +270,12 @@ directory is used.
 | `funnel` exposure | Binds HTTP to loopback and publishes one public HTTPS port with Tailscale Funnel. Requires OAuth and port 443, 8443, or 10000. Random mode tries 443, 8443, then 10000. |
 | `local` exposure | Binds and prints a loopback HTTP URL only. Use `--local`; it never binds a LAN wildcard. |
 | `tailnet` auth | Adds no application token. Reachability and grants are owned by Tailscale. Valid only with Tailscale exposure. This is the default. |
-| `bearer` auth | Requires the separate proxy bearer token on every MCP request and SSE stream. |
+| `bearer` auth | Requires the separate proxy bearer token on every MCP request and SSE stream. A request without it gets `401` with a plain `WWW-Authenticate: Bearer` challenge: there is no OAuth server to discover. |
 | `oauth` auth | Validates Labby-issued JWTs for the exact proxy resource URL and configured scopes. Funnel hosts its own OAuth router; Serve uses a live OAuth daemon. |
 | `none` auth | Adds no application authentication. Intended for explicit loopback use such as `--local --auth none`. |
 | random port | Chooses an unused external Serve port from the configured range, with collision retries. |
 | fixed port | Uses the numeric `proxy.port` or one-run `--port`; startup fails rather than replacing an existing mapping. |
+| port with `local` exposure | A fixed port is the loopback port; `random` lets the operating system choose. `--local` ignores a `proxy.port` saved for `tailscale` or `funnel` exposure. |
 
 One-run examples:
 
@@ -330,7 +331,7 @@ shutdown_grace_ms = 3000
 | `proxy.exposure` | `tailscale`, `funnel`, or `local`; default `tailscale`. |
 | `proxy.auth` | `tailnet`, `bearer`, `oauth`, or `none`; default `tailnet`. `local` plus `tailnet` is rejected. |
 | `proxy.path` | Absolute, non-root path without query, fragment, `.` segments, or `..` segments; default `/mcp`. |
-| `proxy.port` | `"random"` or a nonzero integer. It is the external HTTPS port for Tailscale publication. |
+| `proxy.port` | `"random"` or a nonzero integer. It is the external HTTPS port for Tailscale publication, and the loopback port for `local` exposure. |
 | `proxy.port_range_start` | First random candidate; default `49152`, minimum `1024`. |
 | `proxy.port_range_end` | Last random candidate; default `65535`, and not below the start. |
 | `proxy.bearer_token_env` | Valid environment-variable name containing the bearer secret; default `LABBY_PROXY_BEARER_TOKEN`. |

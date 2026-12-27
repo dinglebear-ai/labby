@@ -85,6 +85,19 @@ fn modern_discovery_error_must_not_downgrade(error: &anyhow::Error) -> bool {
     })
 }
 
+/// The peer answered the handshake request with the standard "method not found"
+/// code. The code decides; the message is free text that each server words its
+/// own way.
+pub(super) fn handshake_method_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ClientInitializeError>(),
+            Some(ClientInitializeError::JsonRpcError(error))
+                if error.code == ErrorCode::METHOD_NOT_FOUND
+        )
+    })
+}
+
 // Older middleware uses generic JSON-RPC error codes rather than the modern
 // typed protocol contract. Require the attempted version and an advertised
 // supported retry version, not merely a message mentioning a protocol error.
@@ -137,6 +150,13 @@ pub(super) fn compatibility_retry(
         return None;
     }
     if discovery_response_was_misclassified(error) || no_compatible_protocol_version(error) {
+        return Some(LifecycleAttempt::LegacyInitialize);
+    }
+
+    // Ahead of every text check: HTTP statuses that must not downgrade arrive as
+    // transport errors, never as a typed JSON-RPC error, so a status quoted in
+    // this message is only the server's wording.
+    if handshake_method_not_found(error) {
         return Some(LifecycleAttempt::LegacyInitialize);
     }
 
@@ -202,12 +222,31 @@ pub(super) fn compatibility_retry(
     None
 }
 
+/// Name the cause when a peer that rejected `server/discover` rejects the
+/// `initialize` fallback as an unknown method too. Any other fallback failure is
+/// returned as it came, so auth and rate-limit handling still sees it.
+pub(super) fn explain_failed_fallback(error: anyhow::Error) -> anyhow::Error {
+    if !handshake_method_not_found(&error) {
+        return error;
+    }
+    anyhow::anyhow!(
+        "upstream knows neither MCP handshake method (server/discover, initialize); \
+         check that its address or command is an MCP server: {error}"
+    )
+}
+
 pub(super) fn log_fallback(
     upstream: &str,
     transport: &str,
     attempt: LifecycleAttempt,
     error: &anyhow::Error,
 ) {
+    let reason = error
+        .to_string()
+        .lines()
+        .map(labby_runtime::redact::redact_log_line)
+        .collect::<Vec<_>>()
+        .join("\n");
     tracing::info!(
         surface = "dispatch",
         service = "upstream.pool",
@@ -217,13 +256,16 @@ pub(super) fn log_fallback(
         transport,
         from = LifecycleAttempt::Modern.label(),
         to = attempt.label(),
-        reason = %error,
+        reason = %reason,
         "upstream is incompatible with the modern MCP lifecycle; retrying with compatibility negotiation"
     );
 }
 
 #[cfg(test)]
+#[path = "lifecycle_compat"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[test]

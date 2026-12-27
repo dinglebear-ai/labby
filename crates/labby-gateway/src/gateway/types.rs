@@ -103,6 +103,15 @@ pub struct GatewayConfigView {
     /// Whether this upstream's MCP App widgets are trusted for proxying.
     #[serde(default)]
     pub proxy_apps: bool,
+    /// Whether people who are not administrators may use this upstream with
+    /// the installation's access.
+    #[serde(default)]
+    pub share_with_members: bool,
+    /// Derived: only administrators reach this upstream outside a protected
+    /// route that names it, because it uses the installation's access and is
+    /// not shared.
+    #[serde(default)]
+    pub admin_only: bool,
     #[serde(default)]
     pub expose_skills: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

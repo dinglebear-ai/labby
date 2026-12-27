@@ -105,7 +105,17 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         cfg: RunnerConfig,
         deadline: tokio::time::Instant,
     ) -> Result<CodeModeExecutionResponse, CodeModeExecutionError> {
-        let mut lease = pool.checkout(deadline).await?;
+        let lease = pool.checkout_for(cfg.caller.subject(), deadline).await?;
+        crate::pool::holding_runner(self.run_on_lease(pool, lease, cfg, deadline)).await
+    }
+
+    async fn run_on_lease(
+        &self,
+        pool: &RunnerPool,
+        mut lease: RunnerLease,
+        cfg: RunnerConfig,
+        deadline: tokio::time::Instant,
+    ) -> Result<CodeModeExecutionResponse, CodeModeExecutionError> {
         // Pauses for human input extend the run, so cleanup after the drive is
         // bounded by the clock rather than the admission-time deadline.
         let clock = RunClock::new(deadline);

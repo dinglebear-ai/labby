@@ -154,7 +154,7 @@ export function PaletteAddServer({
           <div className="pal-add-col">
             <span
               className="pal-add-label"
-              style={{ color: 'color-mix(in srgb, var(--aurora-text-muted) 55%, transparent)' }}
+              style={{ color: 'var(--aurora-text-muted)' }}
             >
               Options
             </span>

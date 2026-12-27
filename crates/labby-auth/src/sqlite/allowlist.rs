@@ -2,7 +2,7 @@ use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use super::rows::row_to_allowed_user;
-use super::{SqliteStore, sqlite_error};
+use super::{SqliteStore, sqlite_error, write_transaction};
 use crate::error::AuthError;
 use crate::types::{AllowedUserRole, AllowedUserRow};
 use crate::util::{fingerprint, normalize_email, now_unix};
@@ -110,7 +110,7 @@ impl SqliteStore {
     ) -> Result<crate::types::AllowedUserRevocation, AuthError> {
         let email = normalize_email(email);
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let transaction = write_transaction(conn)?;
             let subjects = {
                 let mut statement = transaction
                     .prepare(

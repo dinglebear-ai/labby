@@ -228,6 +228,7 @@ mod unix {
                 .as_fd()
                 .try_clone_to_owned()
                 .map_err(|error| error.to_string())?;
+            take_ignored_signals();
             // Labby's own environment holds its secrets, so only what an agent
             // gets of it goes in.
             let child = pty_process::Command::new(&program)
@@ -291,6 +292,42 @@ mod unix {
                 tracing::debug!(%error, "a terminal was not resized");
             }
         }
+    }
+
+    /// Handle the signals of a terminal that Labby was started to ignore, as
+    /// `nohup` and a script that starts it in the background do. Programs
+    /// inherit an ignored signal, and Ctrl-C would stop none of them; one that
+    /// Labby handles, they get as usual. For Labby nothing changes: it does
+    /// nothing on them.
+    fn take_ignored_signals() {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let ignored = ignored_signals();
+        for ours in [Signal::HUP, Signal::INT, Signal::QUIT, Signal::TSTP] {
+            let number = ours.as_raw();
+            if ignored & (1 << (number - 1)) == 0 {
+                continue;
+            }
+            // It stays handled when what listens for it is dropped.
+            if let Err(error) = signal(SignalKind::from_raw(number)) {
+                tracing::warn!(number, %error, "the programs of a terminal ignore a signal");
+            }
+        }
+    }
+
+    /// The signals this process ignores, the first in the lowest bit.
+    #[cfg(target_os = "linux")]
+    fn ignored_signals() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+        mask.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+            .unwrap_or_default()
+    }
+
+    /// Nothing tells them here.
+    #[cfg(not(target_os = "linux"))]
+    fn ignored_signals() -> u64 {
+        0
     }
 
     impl Follower {

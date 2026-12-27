@@ -41,6 +41,8 @@ export interface PhoenixSession {
   provider?: string
   /** A turn is running, whether or not this page started it. */
   running?: boolean
+  /** Says that the chat has earlier messages which are not in `messages`, and why when the host knows. */
+  unread?: string
 }
 
 export interface PhoenixSessionSummary {

@@ -158,6 +158,12 @@ stdio frames: a fresh heap does not remove replies already in the pipes.
 - **Backpressure.** When all pooled slots are busy, a checkout spawns a bounded
   ephemeral (overflow) runner (`max_overflow` cap) — never unbounded growth, never
   an indefinite queue. Overflow is logged at `action = "pool.overflow"`.
+- **Turns.** `RunnerPool::checkout_for` admits executions through
+  `pool/admission.rs`: at once while capacity (`size + max_overflow`) is free,
+  otherwise the waiting caller (subject) with the fewest running goes first. The
+  lease holds the turn until the runner is available again. An execution started
+  by one that holds a runner bypasses the turns, or it would come last while its
+  own parents wait for it.
 - **Config + kill switch** (env, read at manager construction):
   - `LABBY_CODE_MODE_POOL_SIZE` — pooled runners (default 2, clamped to 16).
     **`0` disables pooling** → the drive layer falls back to spawn-per-execution
@@ -296,6 +302,7 @@ env_clear lands" comment — that state is in the past.
 | `pool/runner_handle.rs` | `PooledRunner`: one long-lived runner process + its stdin/lines/stderr-drain, process-group/Job-Object guard, spawn (`env_clear`, `process_group`, `kill_on_drop`). |
 | `pool/microsandbox.rs` | Opt-in microVM create, `exec --stream` attachment, bounded startup, and force-remove lifecycle guard. |
 | `runner_backend.rs` | Fail-closed selection and validation for the direct-process and opt-in Microsandbox runner transports. |
+| `pool/admission.rs` | `AdmissionQueue`: turns among callers once every runner is taken. |
 | `pool/config.rs` | `PoolConfig`: env-driven pool size / recycle / overflow knobs and the kill switch. |
 | `runner_io.rs` | Framed stdio line protocol with the child process. |
 | `execute.rs` + `execute/` | `execute()` entry point: build context, inject preamble, call driver, return result. The host extracts widget metadata before unwrapping its tool result; the broker captures the returned `ToolCallOutcome.ui` (last-wins), and `apply_ui_opt_in` surfaces it on the final response while preserving `{ __ui: <result> }` unwrapping compatibility. |

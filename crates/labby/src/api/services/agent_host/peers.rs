@@ -10,76 +10,164 @@
 
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{Sink, SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 use tokio_tungstenite::{WebSocketStream, tungstenite};
+
+use super::SILENT;
+use crate::dispatch::agent_host::pulse::{self, Pulse};
 
 pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 
 /// The most a side is waited for to take its close.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
+/// The most a side is waited for to take a message, however small.
+const WRITE_LIMIT: Duration = Duration::from_mins(1);
+/// The slowest a side can take what it is sent, in bytes a second.
+const SLOWEST: usize = 32 << 10;
+/// The most time a side gets for what it was sent before, which 16 MiB take.
+const MOST_AHEAD: Duration = Duration::from_secs((16 << 20) / SLOWEST as u64);
+
+/// How far a side can be with what it was sent, if it reads as slowly as it may.
+///
+/// A write is done once the next buffer has the message. The system, a proxy or
+/// a relay can still be passing on an earlier, larger one, and takes no more
+/// meanwhile.
+#[derive(Default)]
+pub(super) struct Pace {
+    done: Option<Instant>,
+}
+
+impl Pace {
+    /// Whether a message of this many bytes was written before its side was
+    /// waited for too long. One that does not read would otherwise hold it for
+    /// ever.
+    pub(super) async fn sent<E>(
+        &mut self,
+        bytes: usize,
+        write: impl Future<Output = Result<(), E>>,
+    ) -> bool {
+        let now = Instant::now();
+        let ahead = self
+            .done
+            .map_or(Duration::ZERO, |done| done.saturating_duration_since(now));
+        let micros = (bytes as u64).saturating_mul(1_000_000) / SLOWEST as u64;
+        let takes = ahead.min(MOST_AHEAD) + Duration::from_micros(micros);
+        self.done = Some(now + takes);
+        let limit = WRITE_LIMIT + takes;
+        if let Ok(written) = tokio::time::timeout(limit, write).await {
+            return written.is_ok();
+        }
+        tracing::warn!(
+            surface = "api",
+            service = crate::dispatch::agent_host::SERVICE,
+            bytes,
+            seconds = limit.as_secs(),
+            "closing an agent host connection that does not take a message"
+        );
+        false
+    }
+}
+
 /// Copy text frames both ways until either side closes, or what the peer was
 /// opened with has ENDED, which gives the code and reason; a close on one side closes the other. The peer's own
 /// close is passed on; any other tells the client whether to open it again.
+/// Each side is also asked whether it is there, since neither can see the other;
+/// one that says nothing for too long has ended it.
 /// Returns which of them ended it.
 pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     client: WebSocket,
     peer: WebSocketStream<S>,
     ended: impl Future<Output = (u16, &'static str)>,
 ) -> &'static str {
-    let (mut client_sink, mut client_source) = client.split();
-    let (mut peer_sink, mut peer_source) = peer.split();
+    let (client_sink, mut client_source) = client.split();
+    let (peer_sink, mut peer_source) = peer.split();
+    let (client_sink, peer_sink) = (Mutex::new(client_sink), Mutex::new(peer_sink));
+    let (client_pulse, peer_pulse) = (Pulse::default(), Pulse::default());
     let lost = || {
         let why = "the connection to the other machine ended: open it again";
         ("peer", close(close_code::RESTART, why))
     };
-    let too_big = || close(close_code::SIZE, "a message was larger than Labby relays");
+    let too_big = |from: &str| {
+        let why = "a message was larger than Labby relays";
+        tracing::warn!(surface = "api", service = "agent_host", from, "{why}");
+        close(close_code::SIZE, why)
+    };
     // Each gives who ended it, and the close the client gets.
     let up = async {
+        let mut pace = Pace::default();
         loop {
-            match client_source.next().await {
+            let Some(said) = client_pulse.hear(client_source.next()).await else {
+                return ("client", close(SILENT.0, SILENT.1));
+            };
+            match said {
                 Some(Ok(Message::Text(text))) => {
+                    peer_pulse.sends(&text);
+                    let bytes = text.len();
                     let text = tungstenite::Message::Text(text.as_str().into());
-                    if peer_sink.send(text).await.is_err() {
+                    let write = async { peer_sink.lock().await.send(text).await };
+                    if !pace.sent(bytes, write).await {
                         return lost();
                     }
                 }
+                Some(Ok(Message::Pong(carried))) => client_pulse.pong(&carried),
                 Some(Ok(Message::Close(_))) | None => return ("client", None),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => {
                     let error = error.into_inner();
                     let big = matches!(error.downcast_ref(), Some(tungstenite::Error::Capacity(_)));
-                    return ("client", if big { too_big() } else { None });
+                    return ("client", if big { too_big("client") } else { None });
                 }
             }
         }
     };
     let down = async {
+        let mut pace = Pace::default();
         loop {
-            match peer_source.next().await {
+            let Some(said) = peer_pulse.hear(peer_source.next()).await else {
+                return lost();
+            };
+            match said {
                 Some(Ok(tungstenite::Message::Text(text))) => {
+                    client_pulse.sends(&text);
+                    let bytes = text.len();
                     let text = Message::Text(text.as_str().into());
-                    if client_sink.send(text).await.is_err() {
+                    let write = async { client_sink.lock().await.send(text).await };
+                    if !pace.sent(bytes, write).await {
                         return ("client", None);
                     }
                 }
+                Some(Ok(tungstenite::Message::Pong(carried))) => peer_pulse.pong(&carried),
                 Some(Ok(tungstenite::Message::Close(said))) => {
                     let said = said.and_then(|said| close(said.code.into(), said.reason.as_str()));
                     return ("peer", said);
                 }
                 Some(Ok(_)) => {}
-                Some(Err(tungstenite::Error::Capacity(_))) => return ("peer", too_big()),
+                Some(Err(tungstenite::Error::Capacity(_))) => return ("peer", too_big("peer")),
                 Some(Err(_)) | None => return lost(),
             }
         }
     };
+    // On their own, so that each side hears of Labby while the other is slow.
+    let asking = async {
+        tokio::join!(
+            ask(&client_sink, &client_pulse, Message::Ping),
+            ask(&peer_sink, &peer_pulse, tungstenite::Message::Ping),
+        );
+        std::future::pending().await
+    };
     let (ended_by, said) = tokio::select! {
         end = up => end,
         end = down => end,
+        end = asking => end,
         (code, reason) = ended => ("revoked", close(code, reason)),
     };
+    let (mut client_sink, mut peer_sink) = (client_sink.into_inner(), peer_sink.into_inner());
     let closing = async {
         if said.is_some() {
             drop(client_sink.send(Message::Close(said)).await);
@@ -91,6 +179,19 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     ended_by
 }
 
+/// Ask the side behind `sink` whether it is there until it takes no more, which
+/// whoever reads from it hears as well.
+async fn ask<M>(sink: &Mutex<impl Sink<M> + Unpin>, pulse: &Pulse, ping: fn(Bytes) -> M) {
+    let mut pings = pulse::pings();
+    loop {
+        pings.tick().await;
+        let mut sink = sink.lock().await;
+        if sink.send(ping(pulse.ping().into())).await.is_err() {
+            return;
+        }
+    }
+}
+
 fn close(code: u16, reason: &str) -> Option<CloseFrame> {
     Some(CloseFrame {
         code,
@@ -99,7 +200,10 @@ fn close(code: u16, reason: &str) -> Option<CloseFrame> {
 }
 
 #[cfg(test)]
+#[path = "peers"]
 mod tests {
+    mod regressions;
+
     use axum::{Router, extract::ws::WebSocketUpgrade, routing::any};
     use tokio::io::DuplexStream;
     use tokio::sync::{mpsc, oneshot};

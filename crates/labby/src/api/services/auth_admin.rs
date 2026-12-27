@@ -19,12 +19,13 @@ use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, routing};
+use axum::routing;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::api::auth_helpers::{log_auth_dispatch, log_auth_dispatch_start, request_id};
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::state::AppState;
 use crate::dispatch::error::ToolError;

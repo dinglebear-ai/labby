@@ -1,7 +1,7 @@
 ---
 title: "Operations"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Operations
@@ -12,7 +12,7 @@ This document covers operator-facing workflows, verification surfaces, CI, and r
 
 The Justfile is the source of truth for repo-local operator/developer helpers. High-value current helpers include:
 
-- `just mcp-token` — rotate the checkout's `./.env` token and print it to stdout; this is not a production secret-rotation workflow and does not update the daemon's selected dotenv file
+- `just mcp-token` — write a new random `LABBY_MCP_HTTP_TOKEN` to `$LABBY_HOME/.env` (default `~/.labby/.env`, which must exist) and print the file's path, not the token. It does not touch the checkout's `./.env`. A running server keeps the old token until it restarts, and a server with another Labby home is not changed
 - `just docs-check` — verify code-generated documentation remains fresh
 - `just validate-plugin` — run `labby setup check --json` against a temporary `LABBY_HOME`; it does not validate plugin manifests or perform an MCP connection smoke
 - `just host-sync` — rebuild/reinstall/restart the source checkout on the supported system-container host path
@@ -35,7 +35,9 @@ Rules:
 - `LABBY_AUTH_ADMIN_EMAIL` must name one or more administrators' verified email addresses; OAuth selects exactly one login (Google, Authelia, Linear or another OpenID Connect login) and fails closed without this admission configuration
 - both files must use restrictive permissions; on Unix, Labby requires they are not group- or world-readable
 - new files are created with `0600` permissions on Unix
+- if the first start is interrupted and leaves an empty `auth.db` readable by others, the next start replaces it; an `auth.db` with content and open permissions is always refused until you check it and run `chmod 600`
 - the SQLite store is opened in WAL mode with a non-zero busy timeout
+- an auth store change that reads before it writes takes the write lock first, so it waits up to that timeout for another writer instead of failing at once
 - the current auth store opens a small local SQLite pool, so login/code/token traffic is no longer funneled through one in-process mutex lane
 - Provider tokens stay server-side. Google renewable grants require a reusable Google refresh credential; Authelia renews Labby refresh grants through local policy without an IdP refresh token
 
@@ -177,7 +179,16 @@ commands are `labby doctor system`, `labby doctor auth`, `labby doctor proxy`,
 and `labby doctor relay`. Use `--json` for machine output, `auth --live` for
 provider discovery/JWKS probes, and `relay --probe-targets` for target sockets.
 The CLI has no generic single-service selector or quick-mode flag. Exit codes
-are 0 for success, 1 for warnings, and 2 for failures.
+are 0 for success, 1 for warnings, and 2 for failures. Settings that the
+installation does not use (OAuth credentials in bearer mode, the callback relay,
+`cargo`) are reported as ok.
+
+The full audit asks the running gateway for the state of its upstreams and for
+anything it runs without. When none answers on the configured address,
+`gateway` / `daemon` is a warning; when a gateway was selected with `--server`, a
+context or `LABBY_SERVER_URL` and cannot be used, it is a failure. Run doctor as
+the user that runs Labby: another user, root included, cannot judge its private
+files.
 
 ### `labby gateway status`
 
@@ -185,14 +196,38 @@ are 0 for success, 1 for warnings, and 2 for failures.
 runtime state. `labby server status` reports upstream discovery and process
 state through the shared gateway lifecycle operation.
 
+### Gateway runtime state file
+
+The gateway records the processes of its stdio upstreams in
+`config.runtime.json`, next to `config.toml`. The file is generated; do not edit
+it. When its content is damaged, whether invalid JSON or not text at all, the
+next command that needs it (for example `labby server add` or
+`labby gateway reload`) fails once with `is corrupt and was quarantined at`,
+followed by the path of the untouched copy,
+`config.runtime.corrupt-<timestamp>.json`. Run the command again: the gateway
+starts from an empty record and writes a new file. The copy is only kept for
+inspection and can be deleted.
+
+The failed command changes nothing: an added or updated server is rolled back,
+so running it again does not create a duplicate.
+
+Two messages mean that nothing was moved and that every retry fails until you
+fix the cause:
+
+- `failed to read gateway runtime state`: the file could not be read, for
+  example because of its permissions.
+- `could not be quarantined`: the content is damaged and the file could not be
+  renamed, for example because the directory is read-only.
+
 ## Operator notifications
 
 Settings → Notifications shows a read-only inbox. `GET /v1/notifications`
 requires `lab:admin` and returns the records already stored in
 `$LABBY_HOME/notifications.json` (normally `~/.labby/notifications.json`).
 Nothing in Labby writes new records, so an installation without that file has an
-empty inbox. If the file cannot be read, `labby serve` warns and the inbox is
-empty.
+empty inbox. If the file cannot be read, `labby serve` warns, and the page and
+the route report the inbox as unavailable (`503`, kind `service_unavailable`)
+until the file is repaired or removed and Labby restarts.
 
 This inbox is separate from MCP catalog-change subscriptions and from the agent
 inbox at `POST /v1/notifications/agent`; see
@@ -227,6 +262,10 @@ Actions:
 Symptoms:
 
 - Code Mode calls queue behind long-running snippets.
+- Once every runner is taken (10 by default), callers take turns: a freed runner
+  goes to the waiting caller with the fewest executions running, not to the
+  oldest request. A caller is one credential subject, and the trusted local
+  operator is one more, so clients that share a credential queue together.
 - The `pool.saturated` warning and retryable `queue_saturated` error identify requests that exhausted their admission deadline before starting. Execution timeouts and runner start failures are reported separately.
 
 Actions:

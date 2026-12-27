@@ -57,12 +57,17 @@ pub(super) fn validate_upstream_config(config: &UpstreamConfig) -> Result<(), St
             && !url_str.starts_with("wss://")
         {
             return Err(format!(
-                "upstream URL must use http://, https://, ws://, or wss:// scheme, got: {url_str}"
+                "upstream URL must use http://, https://, ws://, or wss:// scheme, got: {}",
+                labby_runtime::redact::redact_refused_url(url_str)
             ));
         }
         // Parse with url::Url to reliably check the host.
-        let parsed = url::Url::parse(url_str)
-            .map_err(|e| format!("invalid upstream URL `{url_str}`: {e}"))?;
+        let parsed = url::Url::parse(url_str).map_err(|e| {
+            format!(
+                "invalid upstream URL `{}`: {e}",
+                labby_runtime::redact::redact_refused_url(url_str)
+            )
+        })?;
         if let Some(host) = parsed.host_str() {
             // Reject bind-all addresses (0.0.0.0 or ::).
             let normalized = host.trim_start_matches('[').trim_end_matches(']');
@@ -144,6 +149,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -178,6 +184,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -213,6 +220,7 @@ mod tests {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -251,6 +259,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -286,6 +295,7 @@ mod tests {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -324,6 +334,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -358,6 +369,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -392,6 +404,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -438,6 +451,7 @@ mod tests {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -483,6 +497,7 @@ mod tests {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -537,6 +552,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,

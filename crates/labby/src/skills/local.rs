@@ -23,6 +23,11 @@
 //! the per-file cap, skills over the manifest cap, and any skill whose
 //! directory name does not match its frontmatter `name`. A rejected skill is
 //! skipped with a logged reason; it never degrades the rest of the tree.
+//!
+//! The shared limits are spent in root order. A git skill source that breaks
+//! one is refused whole and gives its room back, so a source never costs the
+//! operator directory, or a source listed before it, anything. The operator
+//! directory itself loads completely or not at all.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -60,6 +65,32 @@ pub(crate) struct LocalSkillLoad {
     pub(crate) skills: BTreeMap<String, LocalSkill>,
     pub(crate) rejections: Vec<LocalSkillRejection>,
     pub(crate) counters: LocalLoadCounters,
+    /// The git skill source each skill came from; operator skills are absent.
+    pub(crate) skill_sources: BTreeMap<String, String>,
+    /// Git skill sources that broke a limit, none of whose skills are loaded.
+    pub(crate) refused: BTreeMap<String, LocalLoadLimit>,
+}
+
+/// The rejection key of a git skill source as a whole. Not a skill name.
+pub(crate) fn source_rejection_key(source: &str) -> String {
+    format!("<source:{source}>")
+}
+
+impl LocalSkillLoad {
+    /// Record that a whole git skill source was refused for breaking `limit`.
+    /// Publication logs it, so a scan that is not published stays quiet.
+    pub(crate) fn refuse_source(&mut self, source: &str, limit: LocalLoadLimit) {
+        let reason = format!(
+            "none of this source's skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
+            limit.kind, limit.limit, limit.actual
+        );
+        self.rejections.push(LocalSkillRejection {
+            skill: source_rejection_key(source),
+            reason,
+            source: Some(source.to_string()),
+        });
+        self.refused.insert(source.to_string(), limit);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -385,6 +416,9 @@ impl SkillRoot {
 /// Git checkouts are scanned more quietly than the operator directory: a
 /// repository holds more than skills, so hidden directories and directories
 /// without a `SKILL.md` are skipped without a rejection.
+///
+/// A git source that breaks a limit is refused whole and reported in
+/// `refused`; `Err` means the operator directory itself broke one.
 pub(crate) fn load_skill_roots_bounded(
     roots: &[SkillRoot],
     limits: Option<LocalLoadLimits>,
@@ -420,10 +454,13 @@ fn load_skill_roots_with_hook(
     let mut loaded = LocalSkillLoad::default();
     let mut local_bytes = 0;
     let mut local_resources = 0;
-    for skill_root in roots {
+    'roots: for skill_root in roots {
         let root = skill_root.path.as_path();
         let source = skill_root.source.as_deref();
         let before = loaded.skills.len();
+        let bytes_before = local_bytes;
+        let resources_before = local_resources;
+        let rejections_before = loaded.rejections.len();
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -435,7 +472,7 @@ fn load_skill_roots_with_hook(
                     "operator skill root is unavailable"
                 );
                 loaded.rejections.push(LocalSkillRejection {
-                    skill: source.map_or_else(|| "<root>".to_string(), |s| format!("<source:{s}>")),
+                    skill: source.map_or_else(|| "<root>".to_string(), source_rejection_key),
                     reason,
                     source: source.map(str::to_string),
                 });
@@ -505,10 +542,29 @@ fn load_skill_roots_with_hook(
                     local_bytes += skill.byte_len();
                     local_resources += skill.resource_len();
                     loaded.skills.insert(name.to_string(), skill);
+                    if let Some(source) = source {
+                        loaded
+                            .skill_sources
+                            .insert(name.to_string(), source.to_string());
+                    }
                 }
                 Err(SkillLoadError::Limit(mut limit)) => {
                     limit.counters = loaded.counters;
-                    return Err(limit);
+                    let Some(source) = source else {
+                        return Err(limit);
+                    };
+                    // Undo everything this source added, so later sources can
+                    // use its names and its share of the limits.
+                    let owners = &mut loaded.skill_sources;
+                    loaded
+                        .skills
+                        .retain(|name, _| owners.get(name).is_none_or(|owner| owner != source));
+                    owners.retain(|_, owner| owner != source);
+                    local_bytes = bytes_before;
+                    local_resources = resources_before;
+                    loaded.rejections.truncate(rejections_before);
+                    loaded.refuse_source(source, limit);
+                    continue 'roots;
                 }
                 Err(SkillLoadError::Invalid(reason)) => {
                     tracing::warn!(
@@ -549,265 +605,4 @@ impl LocalSkill {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    fn write(root: &Path, relative: &str, body: &str) {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        fs::write(path, body).expect("write");
-    }
-
-    fn valid_skill_md(name: &str) -> String {
-        format!("---\nname: {name}\ndescription: an operator skill\n---\n\n# Body\n")
-    }
-
-    fn load_test_skill(name: &str, dir: &Path) -> Result<LocalSkill, SkillLoadError> {
-        load_skill(name, dir, &mut LocalLoadCounters::default(), None, &|_| {})
-    }
-
-    #[test]
-    fn loads_a_well_formed_skill_and_digests_what_it_serves() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("my-skill");
-        write(&dir, "SKILL.md", &valid_skill_md("my-skill"));
-        write(&dir, "references/notes.md", "notes body");
-
-        let skill = load_test_skill("my-skill", &dir).expect("loads");
-        let resources = skill.entry.resources.as_ref().expect("manifest");
-        assert_eq!(resources.len(), 2);
-        // Every published digest matches the bytes that will be served — the
-        // property a conforming client checks on every read.
-        for resource in resources {
-            let body = skill.files.get(&resource.uri).expect("served bytes");
-            let digest =
-                labby_runtime::skills::parse_digest(&resource.digest).expect("valid digest");
-            assert!(digest.matches(body.as_bytes()));
-        }
-        assert!(resources.iter().any(|r| r.uri == skill.entry.uri));
-    }
-
-    #[test]
-    fn a_symlink_anywhere_in_the_skill_refuses_the_whole_skill() {
-        // A link could point outside the root and its target would then be
-        // served as Labby's own first-party content.
-        #[cfg(unix)]
-        {
-            let temp = tempfile::tempdir().expect("tempdir");
-            let dir = temp.path().join("linky");
-            write(&dir, "SKILL.md", &valid_skill_md("linky"));
-            let outside = temp.path().join("secret.txt");
-            fs::write(&outside, "secret").expect("write");
-            std::os::unix::fs::symlink(&outside, dir.join("leak.md")).expect("symlink");
-
-            let error = load_test_skill("linky", &dir).expect_err("refused");
-            assert!(matches!(error, SkillLoadError::Invalid(reason) if reason.contains("symlink")));
-        }
-    }
-
-    #[test]
-    fn a_directory_name_that_disagrees_with_frontmatter_is_refused() {
-        // The SEP makes the name recoverable from the URI; a mismatch would
-        // make that recovery a lie.
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("stated-name");
-        write(&dir, "SKILL.md", &valid_skill_md("different-name"));
-        assert!(load_test_skill("stated-name", &dir).is_err());
-    }
-
-    #[test]
-    fn a_skill_without_skill_md_is_refused() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("empty");
-        write(&dir, "README.md", "not a skill");
-        let error = load_test_skill("empty", &dir).expect_err("refused");
-        assert!(matches!(error, SkillLoadError::Invalid(reason) if reason.contains("SKILL.md")));
-    }
-
-    #[test]
-    fn an_oversized_file_refuses_the_skill() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("big");
-        write(&dir, "SKILL.md", &valid_skill_md("big"));
-        write(
-            &dir,
-            "huge.md",
-            &"x".repeat((MAX_LOCAL_SKILL_FILE_BYTES + 1) as usize),
-        );
-        let error = load_test_skill("big", &dir).expect_err("refused");
-        assert!(matches!(error, SkillLoadError::Invalid(reason) if reason.contains("exceeds")));
-    }
-
-    #[test]
-    fn too_many_files_refuses_the_skill() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("many");
-        write(&dir, "SKILL.md", &valid_skill_md("many"));
-        for index in 0..=limits::MAX_RESOURCES_PER_SKILL {
-            write(&dir, &format!("f{index}.md"), "x");
-        }
-        let error = load_test_skill("many", &dir).expect_err("refused");
-        assert!(matches!(error, SkillLoadError::Invalid(reason) if reason.contains("cap")));
-    }
-
-    #[test]
-    fn an_absent_root_is_the_normal_case_and_yields_nothing() {
-        // Most deployments have no operator skills; that must not warn or fail.
-        let missing = Path::new("/nonexistent-labby-skills-root");
-        let mut out = Vec::new();
-        assert!(
-            collect_files(
-                missing,
-                missing,
-                &mut out,
-                &mut LocalLoadCounters::default()
-            )
-            .is_err()
-        );
-        assert!(out.is_empty());
-        let loaded = load_local_skills_bounded(missing, None).expect("missing root is normal");
-        assert!(loaded.skills.is_empty());
-        assert_eq!(loaded.rejections, Vec::<LocalSkillRejection>::new());
-    }
-
-    #[test]
-    fn an_unscannable_root_is_reported_instead_of_looking_empty() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let root = temp.path().join("not-a-directory");
-        fs::write(&root, "not a directory").expect("write root file");
-        let loaded = load_local_skills_bounded(&root, None).expect("load result");
-
-        assert!(loaded.skills.is_empty());
-        assert_eq!(loaded.rejections.len(), 1);
-        assert_eq!(loaded.rejections[0].skill, "<root>");
-        assert!(loaded.rejections[0].reason.contains("cannot scan"));
-    }
-
-    #[test]
-    fn aggregate_cap_plus_one_is_rejected_before_any_file_is_read() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("bounded");
-        let manifest = valid_skill_md("bounded");
-        write(&dir, "SKILL.md", &manifest);
-        let limits = LocalLoadLimits {
-            active_skills: 1,
-            aggregate_bytes: manifest.len() - 1,
-            per_skill_bytes: usize::MAX,
-            total_resources: 1,
-            live_candidate_bytes: usize::MAX,
-            bundled_skills: 0,
-            bundled_bytes: 0,
-            bundled_resources: 0,
-        };
-        let rejection = load_local_skills_bounded(temp.path(), Some(limits)).unwrap_err();
-        assert_eq!(rejection.kind, "aggregate_bytes");
-        assert_eq!(rejection.actual, rejection.limit + 1);
-        assert_eq!(rejection.counters.files_scanned, 1);
-        assert_eq!(rejection.counters.files_read, 0);
-        assert_eq!(rejection.counters.bytes_read, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn changed_directory_after_scan_is_rejected_before_read() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("skills");
-        let dir = root.join("racy");
-        write(&dir, "SKILL.md", &valid_skill_md("racy"));
-        let loaded = load_local_skills_bounded_with_hook(&root, None, &|path| {
-            fs::rename(path, temp.path().join("old")).unwrap();
-            write(path, "SKILL.md", &valid_skill_md("racy"));
-        })
-        .unwrap();
-        assert!(loaded.skills.is_empty());
-        assert_eq!(loaded.rejections.len(), 1);
-        assert_eq!(loaded.counters.bytes_read, 0);
-    }
-
-    #[test]
-    fn file_growth_after_stat_is_bounded_and_rejected() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("racy");
-        let manifest = valid_skill_md("racy");
-        write(&dir, "SKILL.md", &manifest);
-        let limits = LocalLoadLimits {
-            active_skills: 1,
-            aggregate_bytes: manifest.len(),
-            per_skill_bytes: usize::MAX,
-            total_resources: 1,
-            live_candidate_bytes: usize::MAX,
-            bundled_skills: 0,
-            bundled_bytes: 0,
-            bundled_resources: 0,
-        };
-        let replacement = format!("{manifest}x");
-        let rejection =
-            load_local_skills_bounded_with_hook(temp.path(), Some(limits), &|skill_dir| {
-                fs::write(skill_dir.join("SKILL.md"), &replacement).expect("replace")
-            })
-            .unwrap_err();
-        assert_eq!(rejection.kind, "aggregate_bytes");
-        assert_eq!(rejection.counters.files_read, 1);
-        assert_eq!(rejection.counters.bytes_read, manifest.len() + 1);
-    }
-
-    #[test]
-    fn real_loader_accepts_caps_and_rejects_cap_plus_one_for_each_budget() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join("boundary");
-        let manifest = valid_skill_md("boundary");
-        write(&dir, "SKILL.md", &manifest);
-        let base = LocalLoadLimits {
-            active_skills: 1,
-            aggregate_bytes: manifest.len(),
-            per_skill_bytes: manifest.len(),
-            total_resources: 1,
-            live_candidate_bytes: manifest.len(),
-            bundled_skills: 0,
-            bundled_bytes: 0,
-            bundled_resources: 0,
-        };
-        assert!(load_local_skills_bounded(temp.path(), Some(base)).is_ok());
-        for (kind, limits) in [
-            (
-                "active_skills",
-                LocalLoadLimits {
-                    active_skills: 0,
-                    ..base
-                },
-            ),
-            (
-                "per_skill_bytes",
-                LocalLoadLimits {
-                    per_skill_bytes: manifest.len() - 1,
-                    ..base
-                },
-            ),
-            (
-                "total_resources",
-                LocalLoadLimits {
-                    total_resources: 0,
-                    ..base
-                },
-            ),
-            (
-                "aggregate_bytes",
-                LocalLoadLimits {
-                    aggregate_bytes: manifest.len() - 1,
-                    ..base
-                },
-            ),
-            (
-                "live_candidate_bytes",
-                LocalLoadLimits {
-                    live_candidate_bytes: manifest.len() - 1,
-                    ..base
-                },
-            ),
-        ] {
-            let rejection = load_local_skills_bounded(temp.path(), Some(limits)).unwrap_err();
-            assert_eq!(rejection.kind, kind);
-        }
-    }
-}
+mod tests;

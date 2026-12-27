@@ -107,6 +107,22 @@ class AuthSpecificationMatrixTests(unittest.TestCase):
         self.assertEqual(urlopen.call_count, 2)
         sleep.assert_called_once_with(1)
 
+    def test_mcp_source_fetch_waits_out_a_busy_backend(self) -> None:
+        url = "https://example.test/source"
+        busy = urllib.error.HTTPError(url, 503, "Backend.max_conn reached", {}, None)
+        response = Mock()
+        response.read.return_value = b"source"
+        with (
+            patch.object(
+                refresh_mcp_auth_denominator.urllib.request,
+                "urlopen",
+                side_effect=[busy, busy, busy, response],
+            ),
+            patch.object(refresh_mcp_auth_denominator.time, "sleep") as sleep,
+        ):
+            self.assertEqual(refresh_mcp_auth_denominator.fetch_source(url), "source")
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,), (4,)])
+
     def test_mcp_source_fetch_fails_after_bounded_retries(self) -> None:
         failure = urllib.error.URLError("reset")
         with (
@@ -121,8 +137,8 @@ class AuthSpecificationMatrixTests(unittest.TestCase):
             refresh_mcp_auth_denominator.fetch_source(
                 "https://example.test/source"
             )
-        self.assertEqual(urlopen.call_count, 3)
-        self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,)])
+        self.assertEqual(urlopen.call_count, 6)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,), (4,), (8,), (16,)])
 
     def test_authoritative_denominator_is_complete_and_evidenced(self) -> None:
         data = json.loads(MATRIX.read_text())

@@ -8,6 +8,7 @@ import {
   filterSnippets,
   inputPlaceholder,
   parseSnippetBody,
+  withRenamedSource,
   withSnippetDescription,
   withWorkflowDraft,
   workflowIntroduction,
@@ -281,4 +282,14 @@ test('a rebuilt workflow updates its introduction in a source with CRLF line end
     withWorkflowDraft({ name: 'flow', description: 'Old', body: body('Old', '\r\n') }, { name: 'flow', description: 'New', declarations: [], code: 'async () => 1' }),
     body('New', '\n'),
   )
+})
+
+test('a source follows a new workflow name unless it declares another one', () => {
+  const body = (name: string) => `---\r\nname: ${name}\r\ncustom:\r\n  name: flow\r\n---\r\n\r\nname: flow\r\n`
+  assert.equal(withRenamedSource(body('flow'), 'flow', 'next'), body('next'))
+  assert.equal(withRenamedSource(body('"flow"'), 'flow', 'next'), body('next'))
+  assert.equal(withRenamedSource('---\nname: old\nname: flow\n---\n', 'flow', 'next'), '---\nname: next\nname: next\n---\n')
+  for (const kept of [body('mine'), 'async () => 1', '---\ndescription: No name\n---\n', ''])
+    assert.equal(withRenamedSource(kept, 'flow', 'next'), kept)
+  assert.equal(withRenamedSource(body('"flow"'), 'flow', 'flow'), body('"flow"'))
 })

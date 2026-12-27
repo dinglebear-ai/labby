@@ -32,8 +32,11 @@ function Test-LabbyRunningOnWindows { return $runningOnWindows }
 function Resolve-LabbyReleaseVersion {
     param([string]$Repo, [string]$RequestedVersion, [string]$AssetName)
     if ($RequestedVersion -ne 'latest') { return $RequestedVersion }
-    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -TimeoutSec 300
+    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=100" -TimeoutSec 300
+    # Only stable releases: development prereleases carry the same assets.
     $release = $releases | Where-Object {
+        -not $_.draft -and -not $_.prerelease -and
+        $_.tag_name -match '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -and
         @($_.assets | ForEach-Object { $_.name }) -contains $AssetName
     } | Select-Object -First 1
     if (-not $release -or -not $release.tag_name) {
@@ -365,11 +368,27 @@ function Write-LabbyReceipt {
     Move-LabbyFileAtomically -Source $temporary -Destination $Path
 }
 
+function Get-LabbyReceiptDigest {
+    param([string]$Path)
+    # Returns an empty string for a receipt that cannot be read.
+    try { return [string](Get-Content -Raw $Path | ConvertFrom-Json).sha256 } catch { return '' }
+}
+
+function Get-LabbyBinaryVersion {
+    param([string]$Path)
+    # Returns $null when the program cannot start or exits with an error.
+    try { $output = @(& $Path --version) } catch { return $null }
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return ($output -join "`n")
+}
+
 function Install-LabbyVerifiedBinary {
     param(
         [string]$SourcePath, [string]$InstallDir,
         [ValidateSet('release', 'source', 'local')][string]$Source,
-        [string]$RequestedVersion, [string]$ResolvedVersion
+        [string]$RequestedVersion, [string]$ResolvedVersion,
+        # Release tag that the binary must report; empty accepts any version.
+        [string]$ExpectedRelease
     )
     $metadata = Join-Path $InstallDir '.labby-install'
     $artifacts = Join-Path $metadata 'artifacts'
@@ -399,6 +418,17 @@ function Install-LabbyVerifiedBinary {
     Protect-LabbyMetadataDirectory $transaction
     $staged = Join-Path $transaction 'new-labby.exe'
     Copy-Item $artifact $staged
+    # Run it from the install directory: a policy may forbid execution elsewhere.
+    # Repair-LabbyActivation discards the journal, because it has no state yet.
+    $reported = Get-LabbyBinaryVersion -Path $staged
+    if ($null -eq $reported) {
+        throw "labby $ResolvedVersion does not run on this system; the installed version was not changed"
+    }
+    if ($ExpectedRelease -and ($reported.Trim() -split '\s+')[-1] -cne ($ExpectedRelease -replace '^v', '')) {
+        $trustError = [Security.SecurityException]::new("release $ExpectedRelease contains a binary that reports '$reported'; the installed version was not changed")
+        $trustError.Data['LabbyTrustFailure'] = $true
+        throw $trustError
+    }
     Write-LabbyReceipt -Path (Join-Path $transaction 'new-receipt.json') -Source $Source `
         -RequestedVersion $RequestedVersion -ResolvedVersion $ResolvedVersion -Sha256 $digest
     if (Test-Path $target -PathType Leaf) {
@@ -407,7 +437,10 @@ function Install-LabbyVerifiedBinary {
     }
     if (Test-Path $receipt -PathType Leaf) {
         Copy-Item $receipt (Join-Path $transaction 'old-receipt.json')
-        Copy-Item $receipt (Join-Path $transaction 'new-previous.json')
+        # Reinstalling the active binary keeps the older version for rollback.
+        if ((Get-LabbyReceiptDigest -Path $receipt) -ne $digest) {
+            Copy-Item $receipt (Join-Path $transaction 'new-previous.json')
+        }
         New-Item -ItemType File (Join-Path $transaction 'old-receipt.present') | Out-Null
     }
     if (Test-Path $previous -PathType Leaf) {
@@ -462,6 +495,10 @@ function Restore-LabbyPreviousInstall {
     if (-not (Test-Path $previous -PathType Leaf)) { throw 'no previous verified installation is available for offline rollback' }
     $prior = Get-Content -Raw $previous | ConvertFrom-Json
     if ($prior.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'previous install receipt has an invalid artifact digest' }
+    $active = Join-Path $InstallDir 'labby.exe'
+    if ((Test-Path $active -PathType Leaf) -and (Get-FileHash $active -Algorithm SHA256).Hash -eq $prior.sha256) {
+        throw "the only version kept for rollback, $($prior.resolved_version), is already installed"
+    }
     $artifact = Join-Path $metadata "artifacts/$($prior.sha256)/labby.exe"
     if (-not (Test-Path $artifact -PathType Leaf)) { throw "previous verified artifact is unavailable: $($prior.sha256)" }
     $actual = (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -510,7 +547,7 @@ function Install-LabbyFromRelease {
         $binary = Get-ChildItem -Path $temporary -Recurse -Filter 'labby.exe' | Select-Object -First 1
         if (-not $binary) { throw "archive $asset did not contain labby.exe" }
         Install-LabbyVerifiedBinary -SourcePath $binary.FullName -InstallDir $InstallDir -Source release `
-            -RequestedVersion $Version -ResolvedVersion $resolved
+            -RequestedVersion $Version -ResolvedVersion $resolved -ExpectedRelease $resolved
     } finally {
         Remove-Item -Recurse -Force $temporary -ErrorAction SilentlyContinue
     }

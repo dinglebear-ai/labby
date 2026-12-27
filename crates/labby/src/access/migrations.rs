@@ -2290,7 +2290,10 @@ CREATE TABLE access_audit (
 ";
 
 #[cfg(test)]
+#[path = "migrations"]
 mod credential_migration_tests {
+    mod regressions;
+
     use super::*;
     use labby_auth::{Authenticator, VerifiedIdentity};
     use sha2::{Digest, Sha256};

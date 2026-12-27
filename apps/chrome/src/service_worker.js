@@ -1,6 +1,6 @@
 import {LabbyBrowserChannel} from "./channel.js";
 import {bridgeFailureKind} from "./errors.js";
-import {discoverCurrentDocument, canScanTab, ignoredObservationTabIds, stableStringify} from "./scanning.js";
+import {catalogFingerprint, discoverCurrentDocument, canScanTab, ignoredObservationTabIds, stableStringify} from "./scanning.js";
 import {cancelWebMcp, invokeWebMcp} from "./probe.js";
 import {reconcileModeAfterRemoval} from "./permissions.js";
 import {parseBaseUrl} from "./base_url.js";
@@ -333,10 +333,14 @@ async function executeToolCall(payload, connection) {
   const sendError = (/** @type {string} */ kind, /** @type {string} */ message) => connection.messageNow("tool.error", {call_id: payload.call_id, error: {kind, message}});
   try {
     const observation = observations.get(payload.tab_id);
-    if (!observation || observation.document_id !== payload.document_id || stableStringify(observation.tools) !== payload.catalog_fingerprint) {
+    // Registered before the first wait, so a cancel or a disconnect finds the call.
+    pendingCalls.set(payload.call_id, call);
+    const current = observation?.document_id === payload.document_id
+      && await catalogFingerprint(observation.tools) === payload.catalog_fingerprint;
+    if (call.cancelled || !connection.isCurrent()) return;
+    if (!observation || !current) {
       return await sendError("stale_document", "The requested document is no longer active");
     }
-    pendingCalls.set(payload.call_id, call);
     const settings = {...DEFAULTS, ...await chrome.storage.local.get(["scanningPaused"])};
     const permissionGranted = await canScanTab(await chrome.tabs.get(payload.tab_id).catch(() => undefined), chrome.permissions);
     if (call.cancelled || !connection.isCurrent()) return;
@@ -514,14 +518,16 @@ async function scanTabOnce(tab, allowActiveTab, generation) {
       await closeObservation(tabId);
       return;
     }
+    let refused = false;
     await publishCurrentObservation(
       generation,
       () => scanGenerations.get(tabId),
       async () => {
         const reply = await requireChannel().message("discovery.observed", {observations: [observation]});
+        refused = forgetRejected(reply);
         await persistIgnoredOrigins(reply);
       },
-      () => observations.set(tabId, observation)
+      () => { if (!refused) observations.set(tabId, observation); }
     );
   } catch (error) {
     if (!expectedScanError(error)) console.error("Labby browser tab scan failed", {tabId: tab.id, error});
@@ -562,11 +568,26 @@ async function closeIneligibleObservations() {
   })));
 }
 
+/**
+ * Labby keeps no session for a page it refused, so neither does the extension.
+ * @param {{payload?: {rejected?: Array<{tab_id: number, document_id: string}>}} | undefined} reply
+ * @returns {boolean} whether any page was refused
+ */
+function forgetRejected(reply) {
+  const rejected = reply?.payload?.rejected ?? [];
+  for (const {tab_id, document_id} of rejected) {
+    console.info("Labby browser refused a page's catalog", {tabId: tab_id});
+    if (observations.get(tab_id)?.document_id === document_id) observations.delete(tab_id);
+  }
+  return rejected.length > 0;
+}
+
 async function resync() {
   const active = [...observations.values()].filter(
     (observation) => pendingClosures.get(observation.tab_id) !== observation.document_id
   );
   const reply = await requireChannel().message("browser.resync", {observations: active});
+  forgetRejected(reply);
   for (const [tabId, documentId] of pendingClosures) {
     if (observations.get(tabId)?.document_id === documentId) observations.delete(tabId);
   }

@@ -175,7 +175,7 @@ impl Core {
             "resource": resource_of(spec),
             "reason": reason,
         });
-        self.send_root(owner, &notification("auth/required", params));
+        self.send_root(owner, notification("auth/required", params));
     }
 }
 

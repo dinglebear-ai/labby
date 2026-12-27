@@ -418,6 +418,18 @@ pub(crate) async fn serve(runtime: RelayRuntime, request: Request<Body>) -> Resp
     let Some(manager) = runtime.manager.as_ref() else {
         return plain(StatusCode::BAD_GATEWAY, "The upstream is not available.");
     };
+    if runtime.route_scope.is_root()
+        && !crate::mcp::context::admin_only_upstreams_allowed(
+            request.extensions().get::<labby_auth::AuthContext>(),
+            request
+                .extensions()
+                .get::<labby_auth::auth_context::AccessTokenId>()
+                .map(|id| id.0.as_ref()),
+        )
+        && manager.is_admin_only_upstream(&ticket.upstream).await
+    {
+        return plain(StatusCode::NOT_FOUND, "Not found.");
+    }
     let Some(config) = manager
         .upstream_config(&ticket.upstream)
         .await

@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Path, State};
 use axum::{
-    Extension, Json,
+    Extension,
     http::{
         Extensions, HeaderMap,
         header::{AUTHORIZATION, COOKIE},
@@ -46,6 +46,7 @@ use crate::access::identity_move::MoveRefusal;
 use crate::access::{AccessRuntime, PeriodicRevalidator};
 use crate::api::ActionRequest;
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::router::platform_admin_elevation::elevate_request;
@@ -54,6 +55,7 @@ use crate::api::state::AppState;
 use crate::dispatch::agent_events::{EventAuthorityDecision, EventAuthorizer, recheck_authority};
 use crate::dispatch::agent_host::activity;
 use crate::dispatch::agent_host::peers::Links;
+use crate::dispatch::agent_host::pulse::{self, Pulse};
 use crate::dispatch::agent_host::usage::{self, UsageCaller};
 use crate::dispatch::agent_host::{self as accounts, AgentHostDispatchContext};
 use crate::dispatch::codemode_notices::NoticeError;
@@ -63,6 +65,8 @@ const MAX_MESSAGE_BYTES: usize = 4 << 20;
 
 mod peers;
 pub(crate) mod relay;
+#[cfg(test)]
+mod silence;
 pub mod webhooks;
 
 pub fn routes(_state: AppState) -> RouteGroup {
@@ -346,6 +350,11 @@ const SIGNED_OUT: Close = (
 const UNCHECKED: Close = (
     close_code::AGAIN,
     "Labby could not check your sign-in: open the connection again",
+);
+
+const SILENT: Close = (
+    close_code::AGAIN,
+    "this client did not answer for a while: open the connection again",
 );
 
 /// The sign-in a socket was opened with, asked again while it is open.
@@ -738,7 +747,8 @@ async fn device_action(
     Ok((status, Json(body)).into_response())
 }
 
-/// Copy text frames both ways until either side closes.
+/// Copy text frames both ways until either side closes, or the client is gone
+/// without a word.
 async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future<Output = Close>) {
     let Connection {
         inbound,
@@ -746,29 +756,44 @@ async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future
         dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
+    let pulse = Pulse::default();
     let writer = async {
-        while let Some(message) = outbound.recv().await {
-            if sink.send(Message::Text(message.into())).await.is_err() {
+        let mut pace = peers::Pace::default();
+        let mut pings = pulse::pings();
+        loop {
+            let (bytes, message) = tokio::select! {
+                message = outbound.recv() => match message {
+                    Some(text) => {
+                        pulse.sends(&text);
+                        (text.len(), Message::Text(text.into()))
+                    }
+                    None => break,
+                },
+                _ = pings.tick() => (0, Message::Ping(pulse.ping().into())),
+            };
+            if !pace.sent(bytes, sink.send(message)).await {
                 break;
             }
         }
     };
     let reader = async {
-        while let Some(Ok(message)) = source.next().await {
-            match message {
-                Message::Text(text) => {
+        while let Some(said) = pulse.hear(source.next()).await {
+            match said {
+                Some(Ok(Message::Text(text))) => {
                     if inbound.send(text.as_str().to_owned()).await.is_err() {
-                        break;
+                        return None;
                     }
                 }
-                Message::Close(_) => break,
-                _ => {}
+                Some(Ok(Message::Pong(carried))) => pulse.pong(&carried),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(_)) => {}
             }
         }
+        Some(SILENT)
     };
     let why = tokio::select! {
         () = writer => dropped.get().map(|why| (close_code::AGAIN, why.as_str())),
-        () = reader => None,
+        gone = reader => gone,
         close = signed_out => {
             tracing::info!(
                 surface = "api",
@@ -794,7 +819,10 @@ async fn end(mut sink: SplitSink<WebSocket, Message>, why: Option<(u16, &str)>) 
 }
 
 #[cfg(test)]
+#[path = "agent_host"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use labby_auth::static_session::StaticBrowserSessionState;
 
@@ -914,157 +942,6 @@ mod tests {
         tokio::time::pause();
         let ended = tokio::time::timeout(SIGNED_IN_CHECK * 100, peer.ended()).await;
         assert!(ended.is_err());
-    }
-
-    /// An OAuth client is asked about its grant, not its short-lived token.
-    #[tokio::test]
-    async fn an_open_socket_ends_with_its_grant() {
-        use labby_auth::config::{AuthConfig, AuthMode, GoogleConfig};
-        use labby_auth::types::{RefreshTokenRow, RegisteredClient};
-
-        let directory = crate::access::test_support::secure_tempdir();
-        let root = directory.path().canonicalize().unwrap();
-        let key = labby_auth::at_rest::TokenEncryptionKey::from_encoded(&"11".repeat(32));
-        let config = AuthConfig {
-            mode: AuthMode::OAuth,
-            public_url: Some("https://lab.example.com".parse().unwrap()),
-            sqlite_path: root.join("auth.db"),
-            key_path: root.join("auth-key.pem"),
-            admin_emails: vec!["owner@corp.example".into()],
-            google: GoogleConfig {
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                callback_url: None,
-                callback_path: "/auth/google/callback".into(),
-                scopes: vec!["openid".into()],
-            },
-            token_encryption_key: Some(key.unwrap()),
-            ..Default::default()
-        };
-        let auth_state = labby_auth::state::AuthState::new(config).await.unwrap();
-        let store = auth_state.store.clone();
-        let now = jiff::Timestamp::now().as_second();
-        let client = RegisteredClient {
-            client_id: "vml".into(),
-            redirect_uris: vec!["http://127.0.0.1:7777/callback".into()],
-            created_at: now,
-            token_endpoint_auth_method: "none".into(),
-            token_endpoint_auth_methods: Vec::new(),
-            jwks: None,
-            jwks_uri: None,
-        };
-        store.register_client(client).await.unwrap();
-        let resource = "https://lab.example.com/mcp";
-        let saved = RefreshTokenRow {
-            refresh_token: "made-up".into(),
-            client_id: "vml".into(),
-            subject: "owner-subject".into(),
-            resource: resource.into(),
-            scope: "lab:admin".into(),
-            provider_refresh_token: None,
-            created_at: now,
-            expires_at: now + 3600,
-        };
-        store.upsert_refresh_token(saved).await.unwrap();
-        let address = async |email: &str| {
-            store
-                .upsert_google_provider_credential("owner-subject", Some(email), "made-up")
-                .await
-                .unwrap();
-        };
-        address("owner@corp.example").await;
-        let family = store.refresh_grant_family("made-up").await.unwrap();
-        let open = async |grant_family: Option<String>| {
-            let issued = usize::try_from(now).unwrap();
-            let token = auth_state
-                .signing_keys
-                .issue_access_token(&labby_auth::jwt::AccessClaims {
-                    iss: "https://lab.example.com".into(),
-                    sub: "owner-subject".into(),
-                    aud: resource.into(),
-                    exp: issued + 600,
-                    iat: issued,
-                    jti: "made-up".into(),
-                    scope: "lab:admin".into(),
-                    azp: "vml".into(),
-                    identity_issuer: Some("https://accounts.google.com".into()),
-                    grant_family,
-                    ..Default::default()
-                })
-                .unwrap();
-            let layer = AuthLayer::from_state(Arc::new(auth_state.clone()));
-            let sent = headers(&[("authorization", &format!("Bearer {token}"))]);
-            let mut request = axum::extract::Request::default();
-            *request.headers_mut() = sent.clone();
-            let request = layer.authenticate(request).await.unwrap();
-            let mut extensions = request.extensions().clone();
-            extensions.insert(layer);
-            let auth = extensions.get::<AuthContext>().unwrap().clone();
-            let state = unreadable().0.with_oauth_state(auth_state.clone());
-            SignedIn::new(&state, &sent, &auth, &extensions)
-                .ok()
-                .unwrap()
-        };
-        let named = open(family).await;
-        assert!(matches!(named.proof, Proof::Grant(_)));
-        // One that does not name its grant lasts as long as the token.
-        let unnamed = open(None).await;
-        assert!(matches!(unnamed.proof, Proof::Request(..)));
-
-        assert_eq!(named.check().await, EventAuthorityDecision::Current);
-        address("gone@corp.example").await;
-        assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
-        address("owner@corp.example").await;
-        assert_eq!(named.check().await, EventAuthorityDecision::Current);
-        assert!(named.admit().await.is_ok());
-
-        // The access token itself still has minutes to go.
-        store.revoke_refresh_token("made-up").await.unwrap();
-        assert_eq!(named.check().await, EventAuthorityDecision::Revoked);
-        let refused = named.admit().await.unwrap_err().error;
-        assert_eq!(refused.kind(), "auth_failed");
-        assert!(refused.user_message().contains("signed out"));
-        // Both routes ask before they open anything.
-        let Proof::Grant(grant) = &named.proof else {
-            unreachable!("checked above");
-        };
-        let router = axum::Router::new()
-            .route("/", get(upgrade))
-            .route("/peers/{name}", get(peer_upgrade))
-            .layer(Extension(grant.clone()))
-            .layer(Extension(unreadable().1))
-            .with_state(named.state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await });
-        for path in ["", "peers/other"] {
-            let refused = tokio_tungstenite::connect_async(format!("ws://{address}/{path}")).await;
-            let Err(tokio_tungstenite::tungstenite::Error::Http(refused)) = refused else {
-                panic!("a sign-in that is over opened /{path}");
-            };
-            assert_eq!(refused.status(), 401, "/{path}");
-        }
-        server.abort();
-        let list = || {
-            let request = serde_json::json!({ "action": "agent_host.accounts.list" });
-            Json(serde_json::from_value(request).unwrap())
-        };
-        let state = State(named.state.clone());
-        let admin = Some(Extension(unreadable().1));
-        let sent = Some(Extension(grant.clone()));
-        let to_device = device_action(
-            state.clone(),
-            Path("other".into()),
-            admin.clone(),
-            None,
-            sent.clone(),
-            list(),
-        );
-        assert_eq!(to_device.await.unwrap_err().error.kind(), "auth_failed");
-        let here = handle_action(state, None, HeaderMap::new(), admin, None, sent, list());
-        assert_eq!(here.await.unwrap_err().error.kind(), "auth_failed");
-        assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
-        assert_eq!(named.ended().await, SIGNED_OUT);
     }
 
     #[tokio::test]

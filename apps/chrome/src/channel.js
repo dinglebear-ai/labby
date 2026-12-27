@@ -1,7 +1,10 @@
 import {bridgeFailureKind} from "./errors.js";
+import {catalogFingerprint, stableStringify, wellFormed} from "./scanning.js";
 
 const VERSION = 1;
 const HEARTBEAT_INTERVAL_MS = 20_000;
+/** Labby's byte limit for a page path; an encoded path is ASCII. */
+const MAX_PATH_LENGTH = 2_048;
 /** @typedef {{isCurrent: () => boolean, messageNow: (type: string, payload: any) => Promise<any>}} Connection */
 
 /** Plain JSON WebSocket adapter for Labby's Rust browser bridge. */
@@ -114,8 +117,17 @@ export class LabbyBrowserChannel {
     if (this.socket !== socket) throw new Error("channel_disconnected");
     if (type === "browser.hello" || type === "browser.settings") return {payload: {ignored_origins: []}};
     if (type === "browser.resync" || type === "discovery.observed") {
-      for (const observation of payload.observations || []) await this.request(observeMessage(observation), socket);
-      return {payload: {ignored_origins: []}};
+      const rejected = [];
+      for (const observation of payload.observations || []) {
+        try {
+          await this.request(await observeMessage(observation), socket);
+        } catch (error) {
+          // This refusal is about one page. Anything else is about the connection.
+          if (!(error instanceof Error) || error.message !== "invalid_request") throw error;
+          rejected.push({tab_id: observation.tab_id, document_id: observation.document_id});
+        }
+      }
+      return {payload: {ignored_origins: [], rejected}};
     }
     const reply = await this.request(translateOutbound(type, payload, this.extensionId), socket);
     return translateReply(reply);
@@ -126,7 +138,7 @@ export class LabbyBrowserChannel {
     if (this.socket !== socket) return Promise.reject(new Error("channel_disconnected"));
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("channel_not_ready"));
     const requestId = crypto.randomUUID();
-    this.socket.send(JSON.stringify({version: VERSION, request_id: requestId, ...message}));
+    this.socket.send(JSON.stringify(wellFormed({version: VERSION, request_id: requestId, ...message})));
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => { this.pending.delete(requestId); reject(new Error("channel_reply_timeout")); }, this.replyTimeoutMs);
       this.pending.set(requestId, {resolve, reject, timeout});
@@ -187,12 +199,11 @@ function translateOutbound(type, payload, extensionId) {
 }
 
 /** @param {any} observation */
-function observeMessage(observation) {
+async function observeMessage(observation) {
   const url = new URL(observation.url);
-  const fingerprint = stableStringify(observation.tools);
   return {type: "observe", tab_id: observation.tab_id, document_id: observation.document_id, origin: url.origin,
-    sanitized_path: url.pathname || "/", page_title: observation.title || "", catalog_revision: hashRevision(fingerprint),
-    catalog_fingerprint: fingerprint, tools: observation.tools};
+    sanitized_path: (url.pathname || "/").slice(0, MAX_PATH_LENGTH), page_title: observation.title || "", catalog_revision: hashRevision(stableStringify(observation.tools)),
+    catalog_fingerprint: await catalogFingerprint(observation.tools), tools: observation.tools};
 }
 
 /** @param {string} value */
@@ -200,14 +211,6 @@ function hashRevision(value) {
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
   return (hash >>> 0) + 1;
-}
-
-/** @param {any} value */
-function stableStringify(value) {
-  /** @type {(item: any) => any} */
-  const stable = (item) => Array.isArray(item) ? item.map(stable) : item && typeof item === "object"
-    ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, stable(item[key])])) : item;
-  return JSON.stringify(stable(value));
 }
 
 /** @param {any} envelope */

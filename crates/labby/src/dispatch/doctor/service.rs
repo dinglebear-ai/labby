@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use super::types::Finding;
+use super::types::{Finding, Severity};
 use crate::dispatch::clients::ServiceClients;
 
 /// Run the local portion of `audit.full`: system, auth, and access-store checks.
@@ -41,6 +41,33 @@ pub async fn stream_audit_full_with_relay_and_auth(
     .await
     {
         send_remote_findings(&tx, public_relay).await;
+    }
+}
+
+/// Run the full audit for a one-shot command: the gateway part asks the running
+/// daemon, and an optional feature nobody configured is not a warning.
+pub(crate) async fn stream_command_audit(
+    public_relay: Option<Arc<crate::oauth::public_relay::PublicRelayRegistryManager>>,
+    auth: Option<labby_auth::config::AuthConfig>,
+    config: crate::config::LabConfig,
+    tx: tokio::sync::mpsc::Sender<Finding>,
+) {
+    let auth_findings = super::system::run_auth_checks_with_config(auth.as_ref());
+    if send_local_findings(&tx, auth_findings).await
+        && send_findings(&tx, super::gateway::check_daemon(&config).await).await
+    {
+        let relay = super::relay::check_public_relay(public_relay, false).await;
+        let relay = relay.findings.into_iter().map(|mut finding| {
+            if finding.check == super::relay::REGISTRY_MISSING {
+                finding.severity = Severity::Ok;
+                finding.message = format!(
+                    "the public OAuth callback relay is not set up ({})",
+                    finding.message
+                );
+            }
+            finding
+        });
+        send_findings(&tx, relay).await;
     }
 }
 

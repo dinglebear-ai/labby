@@ -11,7 +11,7 @@ use std::{
 
 const TEAM: &str = "bootstrap-initial-team";
 
-fn isolated_case(name: &str, flag: &str) -> Option<std::path::PathBuf> {
+pub(super) fn isolated_case(name: &str, flag: &str) -> Option<std::path::PathBuf> {
     if let Ok(home) = std::env::var(flag) {
         return Some(home.into());
     }

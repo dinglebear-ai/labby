@@ -13,7 +13,7 @@
 
 use axum::{
     body::Body,
-    http::{HeaderMap, Request, Response, StatusCode, header::HOST},
+    http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header::HOST},
     middleware::Next,
 };
 
@@ -108,6 +108,27 @@ fn is_allowed_host_value(host_value: &str, allowed_hosts: &[String]) -> bool {
     allowed_hosts.iter().any(|allowed| allowed == &host)
 }
 
+/// Give a request without a `Host` header the host of its target.
+///
+/// HTTP/2 names the host in `:authority`, which arrives in the request target,
+/// and clients then send no `Host`. Everything behind this layer reads the
+/// header. One that was sent is kept.
+pub(super) async fn fill_host_from_authority(mut request: Request<Body>) -> Request<Body> {
+    if !request.headers().contains_key(HOST)
+        && let Some(host) = request.uri().host()
+    {
+        // Without a user name, which `:authority` must not carry.
+        let host = match request.uri().port_u16() {
+            Some(port) => HeaderValue::try_from(format!("{host}:{port}")),
+            None => HeaderValue::from_str(host),
+        };
+        if let Ok(host) = host {
+            request.headers_mut().insert(HOST, host);
+        }
+    }
+    request
+}
+
 /// Axum middleware function. Use with
 /// `Router::layer(axum::middleware::from_fn(host_validation_layer))`.
 pub async fn host_validation_layer(
@@ -138,7 +159,7 @@ pub async fn host_validation_layer(
         tracing::warn!(
             surface = "api",
             kind = "host_validation_failed",
-            host = %host,
+            host = %crate::api::route_observability::loggable_client_value(host),
             path = %crate::api::route_observability::loggable_request_path(req.uri().path()),
             "rejecting non-loopback Host header"
         );

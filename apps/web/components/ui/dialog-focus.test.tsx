@@ -69,6 +69,36 @@ test('a dialog opened from page state returns focus to the button that opened it
   } finally { await view.unmount() }
 })
 
+test('Escape during IME composition leaves the dialog open until a fresh Escape', async () => {
+  const { Dialog, DialogContent, DialogTitle, DialogDescription, renderClient } = await load()
+  function Page() {
+    const [open, setOpen] = React.useState(false)
+    return <>
+      <button onClick={() => setOpen(true)}>Open</button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent><DialogTitle>Title</DialogTitle><DialogDescription>Body</DialogDescription><input autoFocus aria-label="Name" /></DialogContent>
+      </Dialog>
+    </>
+  }
+  const view = await renderClient(<Page />)
+  try {
+    await press('Open')
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+      await act(async () => {
+        const event = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        for (const [name, value] of Object.entries(extra)) Object.defineProperty(event, name, { value })
+        document.activeElement?.dispatchEvent(event)
+      })
+      await settle()
+      assert.ok(document.querySelector('[role="dialog"]'), 'composing Escape does not close the dialog')
+      assert.equal(document.activeElement?.getAttribute('aria-label'), 'Name')
+    }
+    await escape()
+    assert.equal(document.querySelector('[role="dialog"]'), null)
+    assertFocused('Open')
+  } finally { await view.unmount() }
+})
+
 test('a dialog that unmounts as it closes still returns focus', async () => {
   const { Dialog, DialogContent, DialogTitle, DialogDescription, renderClient } = await load()
   function Page() {

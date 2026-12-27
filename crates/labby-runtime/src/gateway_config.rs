@@ -681,6 +681,26 @@ const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
     "workspace",
 ];
 
+/// The `config.toml` schema version that this build reads and writes.
+pub const CONFIG_VERSION: u32 = 1;
+
+/// Why this build must not apply `raw`, the text of a `config.toml`, because of
+/// its `config_version`. `None` when the version is supported or missing, and
+/// for text that is not TOML: the loader owns that error.
+#[must_use]
+pub fn unsupported_config_version(raw: &str) -> Option<String> {
+    let table = raw.parse::<toml::Table>().ok()?;
+    match table.get("config_version")? {
+        toml::Value::Integer(version) if *version == i64::from(CONFIG_VERSION) => None,
+        toml::Value::Integer(version) => Some(format!(
+            "config_version {version} is unsupported; expected {CONFIG_VERSION}"
+        )),
+        _ => Some(format!(
+            "config_version must be the integer {CONFIG_VERSION}"
+        )),
+    }
+}
+
 /// Dotted paths of keys in a `config.toml` document that `T` does not read.
 ///
 /// Reports keys under a top-level name in `owned`, and retired top-level
@@ -803,6 +823,36 @@ pub fn describe_config_parse_error<T: serde::de::DeserializeOwned>(raw: &str) ->
         (true, Some(at)) => format!("{at}: {reason}"),
         (true, None) => reason,
     })
+}
+
+/// The copy of `config.toml` that last applied cleanly, kept beside it.
+#[must_use]
+pub fn last_good_config_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension("toml.last-good")
+}
+
+/// Why `raw`, just read from the existing file `path`, must not be used: it is
+/// blank while the last good copy beside it is not.
+///
+/// That is what an interrupted or failed save leaves behind, for example on a
+/// full disk. Reading it as "no configuration" would drop every setting, so
+/// each reader treats it like an unparseable file. A file that only holds a
+/// comment is not blank and does start from defaults.
+#[must_use]
+pub fn emptied_config_problem(path: &std::path::Path, raw: &str) -> Option<String> {
+    if !raw.trim().is_empty() {
+        return None;
+    }
+    let last_good = last_good_config_path(path);
+    let saved = std::fs::read(&last_good).ok()?;
+    if saved.trim_ascii().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} is empty, which looks like a failed save; restore it from {}, or put a comment line in it to start from defaults",
+        path.display(),
+        last_good.display()
+    ))
 }
 
 /// Keep the schema half of a serde message and drop any echoed value.
@@ -944,6 +994,17 @@ pub struct UpstreamConfig {
     /// CLI, Gateway Admin) default to **false** unless the operator opts in.
     #[serde(default = "default_true")]
     pub proxy_apps: bool,
+    /// Whether people who are not administrators may use this upstream with
+    /// the installation's own access.
+    ///
+    /// Matters only where [`UpstreamConfig::uses_installation_access`] holds:
+    /// a local command, a Unix socket, or a saved credential. Such an upstream
+    /// acts as the person who set Labby up, whoever calls it, so on the main
+    /// MCP address, in Code Mode, and in snippets only administrators reach it
+    /// until this is true. A protected route or Loadout that names the
+    /// upstream is a share of its own and does not need it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_with_members: bool,
     /// Optional allowlist of skill names/patterns to expose from this upstream.
     #[serde(default)]
     pub expose_skills: Option<Vec<String>>,
@@ -1182,6 +1243,53 @@ impl UpstreamConfig {
         self.enabled && self.proxy_resources
     }
 
+    /// Whether a call to this upstream runs with the installation's access
+    /// instead of the caller's own: a local command, a Unix socket, a saved
+    /// token or header, a URL that carries user info or a query (either may
+    /// hold a key), an unattended OAuth grant, or the central Google sign-in,
+    /// which is one account for every caller.
+    ///
+    /// An upstream where each person signs in on their own does not, and
+    /// neither does a plain URL that anybody could call.
+    #[must_use]
+    pub fn uses_installation_access(&self) -> bool {
+        if self.oauth.is_some() {
+            return !self.signs_in_each_person();
+        }
+        match self.effective_transport() {
+            Some(UpstreamTransport::Http | UpstreamTransport::Websocket) => {
+                self.bearer_token_env.is_some()
+                    || !self.headers.is_empty()
+                    || !self.headers_env.is_empty()
+                    || self
+                        .url
+                        .as_deref()
+                        .and_then(|raw| url::Url::parse(raw.trim()).ok())
+                        .is_none_or(|url| {
+                            url.query().is_some()
+                                || !url.username().is_empty()
+                                || url.password().is_some()
+                        })
+            }
+            Some(UpstreamTransport::Stdio | UpstreamTransport::UnixSocket) | None => true,
+        }
+    }
+
+    /// Whether each person signs in to this upstream on their own.
+    fn signs_in_each_person(&self) -> bool {
+        self.oauth.as_ref().is_some_and(|oauth| {
+            matches!(oauth.mode, UpstreamOauthMode::AuthorizationCodePkce)
+                && !oauth.credential.is_google_provider()
+        })
+    }
+
+    /// Whether only administrators may use this upstream outside a protected
+    /// route that names it.
+    #[must_use]
+    pub fn is_admin_only(&self) -> bool {
+        self.uses_installation_access() && !self.share_with_members
+    }
+
     /// Validate the upstream name and mutually-exclusive auth shapes.
     /// `bearer_token_env` and `oauth` both configured is a config error.
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -1286,6 +1394,11 @@ impl UpstreamConfig {
             });
         }
         self.validate_transport()?;
+        if self.share_with_members && self.signs_in_each_person() {
+            return Err(ConfigError::NothingToShare {
+                name: self.name.clone(),
+            });
+        }
         if self.oauth.is_some() && self.url.is_none() {
             return Err(ConfigError::MissingOauthUrl {
                 name: self.name.clone(),
@@ -1478,7 +1591,7 @@ impl UpstreamConfig {
             let canonical =
                 canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: crate::redact::redact_url(raw),
+                    url: crate::redact::redact_refused_url(raw),
                 })?;
             // Only HTTP(S) and WebSocket upstream URLs are allowed.
             // Other schemes (file://, ftp://, etc.) are rejected at validation time
@@ -1487,7 +1600,7 @@ impl UpstreamConfig {
             if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
                 return Err(ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: crate::redact::redact_url(raw),
+                    url: crate::redact::redact_refused_url(raw),
                 });
             }
         }
@@ -1700,7 +1813,7 @@ impl UpstreamConfig {
         self.url.as_deref().map(|raw| {
             canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                 name: self.name.clone(),
-                url: crate::redact::redact_url(raw),
+                url: crate::redact::redact_refused_url(raw),
             })
         })
     }
@@ -2075,6 +2188,14 @@ pub enum ConfigError {
         /// Upstream missing the required URL.
         name: String,
     },
+    #[error(
+        "upstream '{name}' sets share_with_members, but each person signs in to it on their own, so there is no access to share; remove share_with_members"
+    )]
+    /// Sharing was requested for an upstream with per-person sign-in.
+    NothingToShare {
+        /// Upstream name that failed validation.
+        name: String,
+    },
     #[error("upstream '{name}' has invalid oauth configuration: {reason}")]
     /// Outbound OAuth settings failed validation.
     InvalidOauth {
@@ -2187,6 +2308,22 @@ pub enum ConfigError {
         /// Rejected notification timeout in milliseconds.
         value: u64,
     },
+    #[error("{}", unsupported_config_version_message(*found, *supported))]
+    /// The file declares a schema version this build does not read.
+    UnsupportedConfigVersion {
+        /// `config_version` in the file.
+        found: u32,
+        /// The one version this build reads.
+        supported: u32,
+    },
+    #[error("invalid [{section}] configuration: {reason}")]
+    /// A `config.toml` section without a variant of its own failed validation.
+    InvalidSection {
+        /// Table name, without brackets.
+        section: &'static str,
+        /// Explanation of the validation failure.
+        reason: String,
+    },
     #[error("invalid proxy configuration: {reason}")]
     /// Proxy preferences failed cross-field validation.
     InvalidProxyConfig {
@@ -2263,6 +2400,15 @@ pub enum ConfigError {
         /// Provider label with the invalid OAuth upstream reference.
         label: String,
     },
+}
+
+fn unsupported_config_version_message(found: u32, supported: u32) -> String {
+    let problem = if found > supported {
+        "was written by a newer Labby"
+    } else {
+        "is unsupported"
+    };
+    format!("config_version {found} {problem}; this version reads {supported}")
 }
 
 // ─── Outbound OAuth ──────────────────────────────────────────────────────────
@@ -2745,7 +2891,7 @@ impl GatewayConfig {
                         .map_err(|_| ConfigError::InvalidProtectedRoute {
                             name: route.name.clone(),
                             field: "backend_url",
-                            value: route.backend_url.clone(),
+                            value: crate::redact::redact_refused_url(&route.backend_url),
                         })?;
             }
             route.backend_mcp_path = default_mcp_path();
@@ -2773,7 +2919,14 @@ fn normalize_string_list(
 }
 
 #[cfg(test)]
+#[path = "gateway_config/sharing_tests.rs"]
+mod sharing_tests;
+
+#[cfg(test)]
+#[path = "gateway_config"]
 mod tests {
+    mod regressions;
+
     #[test]
     fn public_host_port_normalizes_host_and_keeps_non_default_ports() {
         use super::normalize_public_host_port as norm;

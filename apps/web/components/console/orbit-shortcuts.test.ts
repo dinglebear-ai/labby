@@ -74,3 +74,11 @@ test('the shortcuts dialog lists the prototype rows', () => {
     'Settings', 'Phoenix', 'Logs drawer', 'Next / previous row', 'Inspect from palette', 'Back to the map', 'Shortcuts',
   ])
 })
+
+test('a held Escape cannot close the next layer after its menu has closed', () => {
+  const held = { ...key({ key: 'Escape' }), repeat: true }
+  for (const state of [ctx({ inspectorOpen: true }), ctx({ phoenixOpen: true }), ctx({ logsOpen: true }), ctx({ mapAvailable: true }), ctx()]) {
+    assert.equal(resolveShortcut(held, state), null)
+  }
+  assert.deepEqual(resolveShortcut(key({ key: 'Escape' }), ctx({ mapAvailable: true })), { kind: 'closeSheet' })
+})

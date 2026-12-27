@@ -1,8 +1,8 @@
 //! `GET /v1/catalog` — filtered service+action catalog for the ⌘K palette.
 //!
 //! Returns the aggregated catalog serialized as JSON, filtered to only the
-//! services present in `state.enabled_services`. Disabled services (missing
-//! required env vars at startup) are not leaked.
+//! enabled services with an HTTP surface. Disabled services (missing required
+//! env vars at startup) and services without an HTTP route are not listed.
 //!
 //! The response shape matches `lib/types/command-catalog.ts` in gateway-admin:
 //! ```json
@@ -250,12 +250,16 @@ fn catalog_projection(services: Vec<crate::catalog::ServiceCatalog>) -> CatalogP
     }
 }
 
+fn catalog_service_enabled(enabled: &HashSet<String>, service: &str) -> bool {
+    enabled.contains(service) && crate::api::route_registry::service_has_http_surface(service)
+}
+
 fn enabled_catalog(state: &AppState) -> Vec<crate::catalog::ServiceCatalog> {
     state
         .catalog
         .services
         .iter()
-        .filter(|service| state.enabled_services.contains(&service.name))
+        .filter(|service| catalog_service_enabled(&state.enabled_services, &service.name))
         .cloned()
         .collect()
 }
@@ -459,7 +463,7 @@ fn project_catalog_projection<'a>(
         .iter()
         .filter_map(|service| {
             let actions = published.get(service.name.as_str())?;
-            if !state.enabled_services.contains(&service.name) {
+            if !catalog_service_enabled(&state.enabled_services, &service.name) {
                 return None;
             }
             let mut service = service.clone();
@@ -479,6 +483,14 @@ fn project_catalog_projection<'a>(
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "catalog_http_surface_tests.rs"]
+mod http_surface_tests;
+
+#[cfg(test)]
+#[path = "catalog/http_only_tests.rs"]
+mod http_only_tests;
 
 #[cfg(test)]
 mod tests {
@@ -546,6 +558,7 @@ mod tests {
                 requires_admin: false,
                 required_scopes: vec![],
                 returns: "Queue[]".to_string(),
+                http_only: false,
                 params: vec![ParamEntry {
                     name: "page".to_string(),
                     ty: "integer".to_string(),
@@ -656,6 +669,7 @@ mod tests {
             required_scopes: vec!["lab:admin".to_string()],
             params: vec![],
             returns: "()".to_string(),
+            http_only: false,
         });
         let state = test_state_with_catalog(
             vec![gateway, make_service("setup"), make_service("disabled")],

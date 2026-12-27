@@ -94,7 +94,7 @@ for (const label of ['Account menu', 'Switch workspace']) {
 }
 
 test('the settings key shown in the account menu works from inside it', async (t) => {
-  const shell = await renderShell(t)
+  const shell = await renderShell(t, '/settings/surfaces', null, ['scope.read', 'platform.manage'])
   const button = shell.button('Account menu')
   await click(button)
   const rows = shell.view.container.querySelectorAll<HTMLElement>('[data-accountmenu] [data-menurow]')
@@ -159,7 +159,7 @@ test('a held Escape closes the inspector and keeps the page', async (t) => {
 })
 
 test('a held shell key acts once', async (t) => {
-  const { pushed, press } = await renderShell(t)
+  const { pushed, press } = await renderShell(t, '/settings/surfaces', null, ['scope.read', 'platform.manage'])
   await press(',', { metaKey: true })
   const repeat = new window.KeyboardEvent('keydown', { key: ',', metaKey: true, repeat: true, bubbles: true, cancelable: true })
   await act(async () => { document.body.dispatchEvent(repeat as never) })

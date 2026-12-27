@@ -17,6 +17,8 @@
 //!   logic.
 //! - `canonicalize_and_reject_read_path` / `canonicalize_and_reject_write_path`
 //!   — separate policy entry points for local filesystem reads and writes.
+//! - `resolve_store_root` — policy for the directory Labby keeps its own state
+//!   in, which the operator chooses.
 //! - `reject_existing_symlink_ancestors` — rejects writes whose existing
 //!   destination root/parents contain symlinks before the final file is opened.
 //!
@@ -84,6 +86,120 @@ pub const SENSITIVE_READ_PATH_DENYLIST: &[&str] = &[
 /// Sensitive paths that stash must never write to. Kept separate from the read
 /// denylist so future read/write policy differences are explicit.
 pub const SENSITIVE_WRITE_PATH_DENYLIST: &[&str] = SENSITIVE_READ_PATH_DENYLIST;
+
+/// Operating-system directories that Labby must never keep its own state in.
+///
+/// Unlike the import/export lists above, this one covers a root the operator
+/// chose for Labby itself (`LABBY_HOME`, or `~/.labby`). Persistent-state
+/// locations such as `/root`, `/var/lib`, `/opt`, `/srv`, `/data`, `/config`,
+/// and `/mnt` are ordinary homes for it, so only system roots are refused.
+pub const SYSTEM_STORE_ROOT_DENYLIST: &[&str] = &[
+    "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run",
+    // Usually a link to `/run`, but a real directory in some containers.
+    "/var/run",
+];
+
+/// Directories the whole system shares, which must not be Labby's home itself:
+/// Labby treats its home as private and can make it owner-only. A container's
+/// `/data` or `/config` volume is not one of them.
+const SHARED_HOME_DENYLIST: &[&str] = &[
+    "/",
+    "/home",
+    // Fedora Atomic and bootc hosts keep the homes here, with a link at /home.
+    "/var/home",
+    "/var",
+    "/var/cache",
+    "/var/lib",
+    "/var/log",
+    "/var/spool",
+    "/opt",
+    "/srv",
+    "/mnt",
+    "/media",
+];
+
+/// Resolve the directory Labby will own as a private store and reject unsafe
+/// ones.
+///
+/// `path` may not exist yet: its nearest existing ancestor is canonicalized, so
+/// a link cannot redirect the store into a refused root. The filesystem root
+/// and every directory named by [`SENSITIVE_WRITE_PATH_DENYLIST`] are refused
+/// as the store itself, because opening a store makes it owner-only. So is a
+/// store directly in a directory the whole system shares, such as `/var` or
+/// `/mnt`, because Labby's home is the store's parent. A private directory below
+/// those is accepted.
+///
+/// # Errors
+///
+/// `path_traversal`, naming the refused path and the reason.
+pub fn resolve_store_root(path: &Path) -> Result<PathBuf, ToolError> {
+    let refuse = |reason: String| ToolError::Sdk {
+        sdk_kind: "path_traversal".into(),
+        message: format!(
+            "Labby cannot keep its state in `{}`: {reason}",
+            path.display()
+        ),
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return Err(refuse("the path must be absolute and without `..`".into()));
+    }
+    // Step up only over names that do not exist. A dangling link, a component
+    // that is not a directory, and an unreadable parent do exist or cannot be
+    // judged, so they are refused instead of being taken for a missing name.
+    let mut existing = path;
+    let mut resolved = loop {
+        match std::fs::canonicalize(existing) {
+            Ok(resolved) => break resolved,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(existing).is_err() =>
+            {
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| refuse("no parent directory exists".into()))?;
+            }
+            Err(error) => {
+                return Err(refuse(format!(
+                    "`{}` cannot be resolved: {error}",
+                    existing.display()
+                )));
+            }
+        }
+    };
+    if let Ok(missing) = path.strip_prefix(existing)
+        && !missing.as_os_str().is_empty()
+    {
+        resolved.push(missing);
+    }
+    if let Some(system) = SYSTEM_STORE_ROOT_DENYLIST
+        .iter()
+        .find(|system| resolved.starts_with(system))
+    {
+        return Err(refuse(format!(
+            "it is inside the system directory `{system}`"
+        )));
+    }
+    if resolved.parent().is_none()
+        || SENSITIVE_WRITE_PATH_DENYLIST
+            .iter()
+            .any(|shared| resolved == Path::new(shared))
+        || resolved.parent().is_some_and(|home| {
+            SHARED_HOME_DENYLIST
+                .iter()
+                .any(|shared| home == Path::new(shared))
+        })
+    {
+        return Err(refuse(
+            "it is, or is directly in, a directory the whole system shares; set LABBY_HOME to a private directory below it"
+                .into(),
+        ));
+    }
+    Ok(resolved)
+}
 
 /// Canonicalize a local read source and reject sensitive roots.
 pub fn canonicalize_and_reject_read_path(path: &Path) -> Result<PathBuf, ToolError> {
@@ -364,204 +480,4 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::tempdir;
-
-    #[test]
-    fn reject_symlink_accepts_regular_file() {
-        let dir = tempdir().unwrap();
-        let file = dir.path().join("regular.txt");
-        std::fs::write(&file, b"hi").unwrap();
-        assert!(reject_symlink(&file).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn open_beneath_no_follow_refuses_links_and_escapes() {
-        use std::io::Read as _;
-        use std::os::unix::fs::symlink;
-
-        let dir = tempdir().unwrap();
-        let root = dir.path().join("root");
-        std::fs::create_dir_all(root.join("a/b")).unwrap();
-        std::fs::write(root.join("a/b/file.txt"), b"inside").unwrap();
-        std::fs::write(dir.path().join("secret.txt"), b"outside").unwrap();
-        symlink(dir.path(), root.join("a/out")).unwrap();
-        symlink(dir.path().join("secret.txt"), root.join("a/link.txt")).unwrap();
-        symlink(&root, dir.path().join("root-link")).unwrap();
-
-        let mut body = String::new();
-        open_beneath_no_follow(&root, Path::new("a/b/file.txt"))
-            .unwrap()
-            .read_to_string(&mut body)
-            .unwrap();
-        assert_eq!(body, "inside");
-        for refused in [
-            "a/link.txt",
-            "a/out/secret.txt",
-            "../secret.txt",
-            "a/../../secret.txt",
-            "/etc/hostname",
-            "",
-        ] {
-            assert!(
-                open_beneath_no_follow(&root, Path::new(refused)).is_err(),
-                "{refused}"
-            );
-        }
-        assert!(
-            open_beneath_no_follow(&dir.path().join("root-link"), Path::new("a/b/file.txt"))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn rel_to_unix_string_joins_components_with_forward_slash() {
-        // Multi-component relative path renders with `/` on every platform —
-        // this is what keeps artifact keys stable across the Windows runner and
-        // Linux. Build via `join` so the input uses the platform separator.
-        let path = Path::new("skills").join("demo").join("SKILL.md");
-        assert_eq!(rel_to_unix_string(&path), "skills/demo/SKILL.md");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rel_to_unix_string_preserves_backslash_in_unix_filename() {
-        // On Unix a `\` is an ordinary filename byte, not a separator, so it must
-        // survive as part of a single component rather than being rewritten.
-        assert_eq!(
-            rel_to_unix_string(Path::new(r"weird\name.txt")),
-            r"weird\name.txt"
-        );
-    }
-
-    #[test]
-    fn reject_symlink_accepts_directory() {
-        let dir = tempdir().unwrap();
-        assert!(reject_symlink(dir.path()).is_ok());
-    }
-
-    #[test]
-    fn symlink_path_check_accepts_canonical_root_and_missing_descendants() {
-        let directory = tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("regular.txt");
-        std::fs::write(&file, b"contents").unwrap();
-        for path in [&root, &file, &root.join("new").join("nested.txt")] {
-            reject_existing_symlinks_in_path(path).unwrap();
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn symlink_path_check_rejects_drive_relative_paths() {
-        for path in [r"C:", r"C:relative\file.txt"] {
-            assert_eq!(
-                reject_existing_symlinks_in_path(Path::new(path))
-                    .unwrap_err()
-                    .kind(),
-                "path_traversal"
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn symlink_path_checks_reject_windows_directory_junctions() {
-        let directory = tempdir().unwrap();
-        let outside = tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let link = root.join("junction");
-        let sentinel = outside.path().join("sentinel.txt");
-        std::fs::write(&sentinel, b"unchanged").unwrap();
-        let output = std::process::Command::new("cmd.exe")
-            .args(["/D", "/C", "mklink", "/J"])
-            .arg(directory.path().join("junction"))
-            .arg(outside.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "create test junction: {output:?}");
-
-        let results = [
-            reject_symlink(&link),
-            reject_existing_symlinks_in_path(&link.join("new.txt")),
-            reject_existing_symlink_ancestors(&root, &link.join("new.txt")),
-        ];
-        std::fs::remove_dir(&link).unwrap();
-        for result in results {
-            assert_eq!(result.unwrap_err().kind(), "symlink_rejected");
-        }
-        assert_eq!(std::fs::read(&sentinel).unwrap(), b"unchanged");
-    }
-
-    #[test]
-    fn reject_symlink_rejects_missing_path() {
-        let dir = tempdir().unwrap();
-        let missing = dir.path().join("missing");
-        let err = reject_symlink(&missing).unwrap_err();
-        assert_eq!(err.kind(), "not_found");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn reject_symlink_rejects_symlink() {
-        let dir = tempdir().unwrap();
-        let target = dir.path().join("target.txt");
-        std::fs::write(&target, b"hi").unwrap();
-        let link = dir.path().join("link.txt");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let err = reject_symlink(&link).unwrap_err();
-        assert_eq!(err.kind(), "symlink_rejected");
-    }
-
-    #[test]
-    fn reject_path_traversal_rejects_dotdot() {
-        let err = reject_path_traversal("../escape").unwrap_err();
-        // Canonical path-escape kind, shared with this module's
-        // `canonicalize_and_reject_*` guards (see docs/dev/ERRORS.md).
-        assert_eq!(err.kind(), "path_traversal");
-    }
-
-    #[test]
-    fn reject_path_traversal_accepts_relative_normal() {
-        assert!(reject_path_traversal("sub/path.txt").is_ok());
-    }
-
-    // Unix-only: asserts unix-absolute operator paths (`/workspace`, `/home`,
-    // `/tmp`) are allowed. These are unix filesystem locations; the denylist
-    // logic itself is cross-platform.
-    #[cfg(unix)]
-    #[test]
-    fn system_path_check_allows_operator_workspace_paths() {
-        assert!(canonicalize_and_reject_write_path(Path::new("/workspace")).is_ok());
-        assert!(canonicalize_and_reject_write_path(Path::new("/home/stash-src")).is_ok());
-        assert!(canonicalize_and_reject_write_path(Path::new("/tmp/stash-src")).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlink_ancestor_check_rejects_redirected_parent() {
-        let dir = tempdir().unwrap();
-        let outside = tempdir().unwrap();
-        let root = dir.path().join("out");
-        std::fs::create_dir_all(&root).unwrap();
-        let link = root.join("link");
-        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-
-        let err = reject_existing_symlink_ancestors(&root, &link.join("file.txt")).unwrap_err();
-        assert_eq!(err.kind(), "symlink_rejected");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlink_path_check_rejects_redirected_parent_before_root_exists() {
-        let dir = tempdir().unwrap();
-        let outside = tempdir().unwrap();
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-
-        let err = reject_existing_symlinks_in_path(&link.join("out")).unwrap_err();
-        assert_eq!(err.kind(), "symlink_rejected");
-    }
-}
+mod tests;

@@ -893,9 +893,13 @@ async fn a_read_that_is_given_up_leaves_the_store_open() {
     let folder = folder();
     let usage = started(folder.path()).await;
     let owner = OwnerId::new("alice");
-    let session = SessionId::new("s9");
+    // A read that is not done before it is let go.
+    let (let_go, held) = std::sync::mpsc::channel::<()>();
     {
-        let read = usage.turns_of(&owner, &session, 10);
+        let read = usage.with_store(move |_| {
+            held.recv().ok();
+            Ok(())
+        });
         // As a time limit does: started, and dropped before it is done.
         tokio::select! {
             biased;
@@ -903,6 +907,7 @@ async fn a_read_that_is_given_up_leaves_the_store_open() {
             () = std::future::ready(()) => {}
         }
     }
+    drop(let_go);
     tokio::time::sleep(Duration::from_secs(3)).await;
     let now = Timestamp::now().as_millisecond();
     let saved = usage

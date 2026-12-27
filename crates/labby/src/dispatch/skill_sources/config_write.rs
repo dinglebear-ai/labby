@@ -141,11 +141,20 @@ pub(super) fn remove(config_path: &Path, name: &str) -> Result<SkillsPreferences
             }
         }
     }
+    // A blank file beside a last good copy counts as a failed save, so removing
+    // the only entry must not leave one.
+    if document.to_string().trim().is_empty() {
+        document["config_version"] =
+            toml_edit::value(i64::from(crate::config::CURRENT_CONFIG_VERSION));
+    }
     commit(&lock, &document)
 }
 
 #[cfg(test)]
+#[path = "config_write"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     fn source(name: &str) -> GitSkillSourceConfig {

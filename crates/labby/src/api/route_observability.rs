@@ -14,6 +14,10 @@ use super::route_registry::RouteDescriptor;
 /// relay transfers (`crate::mcp::files_relay`).
 pub(crate) const FILES_RELAY_SEGMENT: &str = "labby-files";
 
+/// Longest part of a client-supplied value (path, host, method) one log field
+/// holds. Requests are logged before authentication.
+const MAX_LOGGED_VALUE_BYTES: usize = 512;
+
 /// `path` with a files relay ticket or a webhook's address replaced, for logs
 /// and spans. A relay ticket names an upstream target and must never be logged.
 pub(crate) fn loggable_request_path(path: &str) -> std::borrow::Cow<'_, str> {
@@ -23,9 +27,57 @@ pub(crate) fn loggable_request_path(path: &str) -> std::borrow::Cow<'_, str> {
     }
     let marker = format!("/{FILES_RELAY_SEGMENT}/");
     match path.find(&marker) {
-        Some(index) => std::borrow::Cow::Owned(format!("{}{marker}<ticket>", &path[..index])),
-        None => std::borrow::Cow::Borrowed(path),
+        Some(index) => std::borrow::Cow::Owned(format!(
+            "{}{marker}<ticket>",
+            loggable_client_value(&path[..index])
+        )),
+        None => loggable_client_value(path),
     }
+}
+
+/// `value`, cut to [`MAX_LOGGED_VALUE_BYTES`].
+pub(crate) fn loggable_client_value(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.len() <= MAX_LOGGED_VALUE_BYTES {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    std::borrow::Cow::Owned(format!(
+        "{}...",
+        &value[..value.floor_char_boundary(MAX_LOGGED_VALUE_BYTES)]
+    ))
+}
+
+/// Longest client-supplied `x-request-id` that is kept.
+const MAX_REQUEST_ID_BYTES: usize = 128;
+
+/// Keep a client's `x-request-id` only when it is one short token. The id is
+/// repeated in every log line of the request and echoed in the response, so
+/// anything else is dropped here and the caller gets a generated id.
+pub(crate) fn keep_only_safe_request_id<B>(
+    mut request: axum::http::Request<B>,
+) -> axum::http::Request<B> {
+    let mut ids = request.headers().get_all("x-request-id").iter();
+    let safe = match (ids.next(), ids.next()) {
+        (None, _) => true,
+        (Some(id), None) => {
+            let id = id.as_bytes();
+            !id.is_empty()
+                && id.len() <= MAX_REQUEST_ID_BYTES
+                && id
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/+=@#".contains(byte))
+        }
+        (Some(_), Some(_)) => false,
+    };
+    if !safe {
+        request.headers_mut().remove("x-request-id");
+    }
+    request
+}
+
+/// Whether this is a successful liveness or readiness probe. Supervisors poll
+/// those every few seconds, so their evidence is recorded at DEBUG.
+fn is_routine_probe(template: &str, status: axum::http::StatusCode) -> bool {
+    matches!(template, "/health" | "/ready") && status.is_success()
 }
 
 #[derive(Clone)]
@@ -177,25 +229,37 @@ pub(crate) async fn record_matched_route(
             runtime_condition.is_some(),
             response.status(),
         );
-        tracing::info!(
-            surface = "api",
-            http_route_evidence = true,
-            request_id = request_id.as_deref().unwrap_or("-"),
-            method,
-            matched_route = template,
-            route_group,
-            handler,
-            route_match_kind = match_kind,
-            runtime_condition = runtime_condition.unwrap_or("-"),
-            status = response.status().as_u16(),
-            "HTTP route completed"
-        );
+        macro_rules! record {
+            ($level:ident) => {
+                tracing::$level!(
+                    surface = "api",
+                    http_route_evidence = true,
+                    request_id = request_id.as_deref().unwrap_or("-"),
+                    method,
+                    matched_route = template,
+                    route_group,
+                    handler,
+                    route_match_kind = match_kind,
+                    runtime_condition = runtime_condition.unwrap_or("-"),
+                    status = response.status().as_u16(),
+                    "HTTP route completed"
+                )
+            };
+        }
+        if is_routine_probe(template, response.status()) {
+            record!(debug);
+        } else {
+            record!(info);
+        }
     }
     response
 }
 
 #[cfg(test)]
+#[path = "route_observability"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use crate::api::route_registry::RouteAuth;
 

@@ -3,6 +3,12 @@ description: >
   Install Node + pnpm, test the frontend, and generate the ignored static export
   consumed by release and full-product Rust builds.
 
+inputs:
+  enable-cache:
+    description: Restore and save the pnpm download cache. Published builds pass "false".
+    required: false
+    default: "true"
+
 runs:
   using: composite
   steps:
@@ -13,7 +19,8 @@ runs:
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
       with:
         node-version: 22
-        cache: pnpm
+        cache: ${{ inputs.enable-cache == 'true' && 'pnpm' || '' }}
+        package-manager-cache: false
         cache-dependency-path: apps/web/pnpm-lock.yaml
 
     - name: Install gateway-admin deps

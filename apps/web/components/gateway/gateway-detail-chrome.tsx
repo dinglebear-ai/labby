@@ -95,7 +95,7 @@ export const DETAIL_MICRO_LABEL_STYLE: React.CSSProperties = {
   fontWeight: 700,
   letterSpacing: '0.14em',
   textTransform: 'uppercase',
-  color: 'color-mix(in srgb, var(--aurora-text-muted) 75%, transparent)',
+  color: 'var(--aurora-text-muted)',
   whiteSpace: 'nowrap',
 }
 
@@ -197,7 +197,7 @@ export function DetailStatCard({
             style={{
               display: 'grid',
               placeItems: 'center',
-              color: 'color-mix(in srgb, var(--aurora-text-muted) 80%, transparent)',
+              color: 'var(--aurora-text-muted)',
             }}
             aria-hidden="true"
           >
@@ -480,7 +480,7 @@ export function DetailMetricPill({
           style={{
             display: 'grid',
             placeItems: 'center',
-            color: 'color-mix(in srgb, var(--aurora-text-muted) 80%, transparent)',
+            color: 'var(--aurora-text-muted)',
           }}
         >
           {icon}

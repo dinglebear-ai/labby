@@ -1,8 +1,10 @@
 //! Operator feed plus authenticated publication into the separate agent inbox.
+use crate::api::error::{ApiError, ToolError};
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::state::AppState;
-use axum::{Extension, Json, extract::State, http::StatusCode, routing::get};
+use axum::{Extension, extract::State, http::StatusCode, routing::get};
 use serde_json::{Value, json};
 
 pub fn routes(_state: AppState) -> RouteGroup {
@@ -40,14 +42,26 @@ async fn list(
             Json(json!({"kind":"forbidden","message":"lab:admin scope required"})),
         ));
     }
-    Ok(Json(json!({"notifications":state.notifications.list()})))
+    match state.notifications.list() {
+        Some(records) => Ok(Json(json!({ "notifications": records }))),
+        None => Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(
+                ApiError::new(ToolError::Sdk {
+                    sdk_kind: "service_unavailable".into(),
+                    message: "the stored notifications could not be read when Labby started; see its log, then repair or remove notifications.json and restart Labby".into(),
+                })
+                .body(),
+            ),
+        )),
+    }
 }
 #[cfg(feature = "gateway")]
 async fn publish_agent(
     State(state): State<AppState>,
     auth: Option<Extension<AuthContext>>,
     Json(input): Json<crate::dispatch::codemode_notices::PublishNotice>,
-) -> Result<Json<crate::dispatch::codemode_notices::PublishReceipt>, crate::api::error::ApiError> {
+) -> Result<Json<crate::dispatch::codemode_notices::PublishReceipt>, ApiError> {
     use crate::dispatch::codemode_notices::NoticeProducer;
     let producer = NoticeProducer {
         actor: auth
@@ -64,7 +78,7 @@ async fn publish_agent(
         .await
         .map(Json)
         .map_err(|error| {
-            crate::api::error::ApiError::new(crate::api::error::ToolError::Sdk {
+            ApiError::new(ToolError::Sdk {
                 sdk_kind: error.kind().to_owned(),
                 message: error.to_string(),
             })
@@ -205,3 +219,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "notifications_list_tests.rs"]
+mod list_tests;

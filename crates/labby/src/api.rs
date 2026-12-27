@@ -13,6 +13,9 @@ pub mod state;
 /// HTTP error re-exports — canonical type is `ToolError` from `dispatch::error`.
 pub mod error;
 
+/// Request extractors that refuse in the JSON error envelope.
+pub mod extract;
+
 /// Router builder — composes all feature-gated route groups.
 pub mod router;
 
@@ -70,6 +73,8 @@ pub mod services;
 #[cfg(feature = "api-docs")]
 #[allow(clippy::needless_for_each)]
 pub mod openapi;
+#[cfg(feature = "api-docs")]
+mod openapi_docs;
 
 /// Shared request type for all service action dispatchers.
 ///

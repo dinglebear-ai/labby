@@ -254,7 +254,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         })}
       </div>}
 
-      <MapReadNotice reads={{ ...reads, calls: mapReadBoth(reads.calls, serverCalls) }} error={data.error} onRetry={data.retry} clientsStale={data.clientsStale} corner={counts.devices > 0 || counts.servers > 0 || agentsKnown} />
+      <MapReadNotice reads={{ ...reads, calls: mapReadBoth(reads.calls, serverCalls) }} error={data.error} onRetry={data.retry} stale={data.staleReads} corner={counts.devices > 0 || counts.servers > 0 || agentsKnown} />
       {!data.loading && agentsKnown && counts.devices === 0 ? (
         <div className="orbit-map-empty">
           <strong>{data.clientsStale ? 'No clients in the last available read' : 'No clients in the last hour'}</strong>

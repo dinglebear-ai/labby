@@ -29,6 +29,8 @@ pub(crate) struct GatewayActionAuthorization {
     identity: VerifiedIdentity,
     owner: OwnerScope,
     capability: Capability,
+    /// The admitted decision, kept so it can be taken again later.
+    request: AuthorityRequest,
     lease: AuthorityLease,
     action: String,
 }
@@ -49,6 +51,24 @@ impl GatewayActionAuthorization {
             .map_err(|_| denied())
     }
 
+    /// Take the admission decision again from current durable facts.
+    ///
+    /// The lease only covers starting work: it expires after seconds, and any
+    /// policy change in the installation retires it. Neither says that this
+    /// caller lost authority, so a check after the work decides afresh and
+    /// requires the same Principal, resource and capability as at admission.
+    pub(crate) async fn confirm_current_authority(&self) -> Result<(), ToolError> {
+        let current =
+            authorize_action(&self.store, self.request.clone().reissued_at(now_millis()?))
+                .await
+                .map_err(|error| map_authority_error(&self.action, error))?;
+        if current.binding() == self.lease.binding() {
+            Ok(())
+        } else {
+            Err(denied())
+        }
+    }
+
     /// Fence response disclosure without misclassifying an executed mutation
     /// as a denial before dispatch. No operation result is retained here.
     pub(crate) async fn validate_after_external_effect(&self) -> Result<(), ToolError> {
@@ -57,7 +77,7 @@ impl GatewayActionAuthorization {
             AgentSideEffectRisk,
         };
 
-        self.validate_before_external_effect().await.map_err(|error| {
+        self.confirm_current_authority().await.map_err(|error| {
             ToolError::contract(
                 "authority_changed",
                 "Gateway authority could not be confirmed after the operation executed",
@@ -117,6 +137,7 @@ pub(crate) async fn prepare_gateway_action_params(
     action: &str,
     team_id: Option<&str>,
     params: Value,
+    reserved_upstreams: &std::collections::BTreeSet<String>,
 ) -> Result<Value, ToolError> {
     if let Some(team) = team_id
         && crate::dispatch::gateway::team_scoped_gateway_action(action)
@@ -127,6 +148,7 @@ pub(crate) async fn prepare_gateway_action_params(
             team,
             action,
             &params,
+            reserved_upstreams,
         )
         .await?;
     }
@@ -322,34 +344,33 @@ pub(crate) async fn authorize_gateway_action(
         ResourceId::new(resource_id).map_err(|_| denied())?,
     );
     let now = now_millis()?;
-    let lease = authorize_action(
-        &store,
-        AuthorityRequest::new(
-            identity.clone(),
-            ActionAuthoritySpec::SCHEMA_VERSION,
-            action_ref.clone(),
-            resource,
-            ceiling,
-            None,
-            now,
-            vec![
-                AuthoritySafeBoundary::BeforeDispatch,
-                AuthoritySafeBoundary::BeforeExternalEffect,
-            ],
-            vec![ActionAuthoritySpec::new(
-                action_ref,
-                ResourceFamily::Gateway,
-                capability,
-            )],
-        ),
-    )
-    .await
-    .map_err(|error| map_authority_error(action, error))?;
+    let request = AuthorityRequest::new(
+        identity.clone(),
+        ActionAuthoritySpec::SCHEMA_VERSION,
+        action_ref.clone(),
+        resource,
+        ceiling,
+        None,
+        now,
+        vec![
+            AuthoritySafeBoundary::BeforeDispatch,
+            AuthoritySafeBoundary::BeforeExternalEffect,
+        ],
+        vec![ActionAuthoritySpec::new(
+            action_ref,
+            ResourceFamily::Gateway,
+            capability,
+        )],
+    );
+    let lease = authorize_action(&store, request.clone())
+        .await
+        .map_err(|error| map_authority_error(action, error))?;
     Ok(Some(GatewayActionAuthorization {
         store,
         identity,
         owner,
         capability,
+        request,
         lease,
         action: action.to_owned(),
     }))
@@ -401,7 +422,10 @@ fn unavailable() -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "gateway_authority"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[test]

@@ -1,6 +1,5 @@
 use axum::{
-    Json,
-    extract::{Extension, Query, State},
+    extract::{Extension, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect},
     routing::{get, post},
@@ -9,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use crate::api::error::ApiError;
+use crate::api::extract::{Json, Query};
 use crate::api::services::gateway::require_platform_authority;
 use crate::api::state::AppState;
 use crate::dispatch::agent_host::peers::Filed;
@@ -221,7 +221,7 @@ async fn upstreams(
         .ok_or_else(|| ToolError::internal_message("gateway manager not wired"))?;
     authority.validate_before_external_effect().await?;
     let configs = manager.oauth_upstream_configs().await;
-    authority.validate_before_external_effect().await?;
+    authority.confirm_current_authority().await?;
     Ok(Json(
         configs
             .into_iter()

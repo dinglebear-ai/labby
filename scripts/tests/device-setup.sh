@@ -95,6 +95,18 @@ tool "$device/bin/labby" <<'STUB'
 exit 2
 STUB
 expect 'a release without the agent host' 1 $'step checking\nstep labby\nerror unsupported Labby 1.2.3, as released, has no agent host*' install 1.2.3 dev
+rm "$device/bin/labby"
+# The gateway sends its installer ahead of the script.
+with_installer() {
+    { printf 'labby_installer() { echo "exit %s"; }\n' "$1"; cat "$setup"; } >"$root/setup.sh"
+}
+setup=$script script=$root/setup.sh
+with_installer 3
+expect 'a program that does not run here' 1 $'step checking\nstep labby\nerror unsupported Labby 1.2.3 does not run on the device; *' install 1.2.3 dev
+with_installer 1
+expect 'a failed installer' 1 $'step checking\nstep labby\nerror download_failed Labby 1.2.3 could not be installed. *' install 1.2.3 dev
+script=$setup
+rm "$device/.setup-pending"
 mv "$root/labby" "$device/bin/labby"
 
 echo inst_1 >"$device/installation-id"

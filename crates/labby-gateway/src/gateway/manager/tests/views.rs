@@ -116,6 +116,7 @@ async fn manager_get_preserves_bearer_token_env_reference() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -166,6 +167,7 @@ async fn manager_get_redacts_sensitive_stdio_arguments() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -212,6 +214,7 @@ async fn server_view_redacts_sensitive_target_url_components() {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -252,6 +255,7 @@ async fn server_view_redacts_invalid_target_urls() {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -296,6 +300,7 @@ async fn server_view_redacts_stdio_env_targets() {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -528,6 +533,34 @@ async fn lazily_seeded_healthy_upstream_reports_connected_before_first_use() {
     assert_eq!(view.warnings.len(), 1);
     assert_eq!(view.warnings[0].code, "catalog_warming");
     assert!(view.warnings[0].message.contains("catalog"));
+}
+
+#[tokio::test]
+async fn an_upstream_whose_first_probe_failed_is_not_reported_as_connected() {
+    // Bind and drop a listener so nothing answers on the port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("free port")
+        .port();
+    let pool = UpstreamPool::new();
+    let mut upstream = fixture_http_upstream("dead-upstream");
+    upstream.url = Some(format!("http://127.0.0.1:{port}/mcp"));
+    pool.seed_lazy_upstreams(std::slice::from_ref(&upstream))
+        .await;
+
+    pool.reprobe_tools_for_upstream_as(&upstream, None, None)
+        .await
+        .expect_err("nothing listens");
+
+    let view = server_view_from_upstream(Some(&pool), &upstream).await;
+    assert!(!view.connected && !view.surfaces.mcp.connected);
+    assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
+    assert_ne!(view.warnings[0].code, "catalog_warming");
+    assert!(
+        pool.upstream_last_error("dead-upstream")
+            .await
+            .is_some_and(|error| error.starts_with("upstream connect failed:"))
+    );
 }
 
 #[tokio::test]

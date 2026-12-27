@@ -63,12 +63,13 @@ pub enum AccountCommand {
     Add(AddArgs),
     /// Sign in again to an account you have, such as after its login expired.
     Login(AccountRef),
-    /// Remove an account with its stored token or Codex login. Its chats can no
-    /// longer go on.
+    /// Remove an account with its stored token or Codex login.
     ///
-    /// The history in a Codex account's folder goes with it. Claude keeps it, and
-    /// Labby can no longer delete it there. The machine's own login stays signed
-    /// in, and gets its chats back when it is added again.
+    /// Chats that are running go on with the login until their agent stops. After
+    /// that none of the account's chats can go on. The history in a Codex account's
+    /// folder goes with it. Claude keeps it, and Labby can no longer delete it
+    /// there. The machine's own login stays signed in, and gets its chats back when
+    /// it is added again.
     Remove(RemoveArgs),
     /// Use an account for its provider's sessions that name none.
     Default(AccountRef),
@@ -388,11 +389,11 @@ async fn list_accounts(live: &LiveGateway) -> Result<Value, ToolError> {
 /// What goes with an account, and what becomes of its chats.
 fn removal_note(account: &Value) -> &'static str {
     if account["machine_login"] == true {
-        ". That machine stays signed in. The account's chats can no longer go on, or be deleted from the agent, until you add this login again"
+        ". That machine stays signed in. Chats that are running go on with the login until their agent stops. After that none of the account's chats can go on until you add this login again. Until then they cannot be deleted from the agent either"
     } else if account["provider"] == "codex" {
-        ", with its stored login and the chat history in its folder. Its chats can no longer go on"
+        ", with its stored login and the chat history in its folder. Chats that are running go on with the login until their agent stops, and Labby then deletes what they left. After that none of its chats can go on"
     } else {
-        ", with its stored login. Its chats can no longer go on. Claude keeps their history, and Labby can no longer delete it there, also not after you add the login again"
+        ", with its stored login. Chats that are running go on with the login until their agent stops. After that none of its chats can go on. Claude keeps their history, and Labby can no longer delete it there, also not after you add the login again"
     }
 }
 
@@ -516,7 +517,10 @@ fn token_error(message: &str) -> anyhow::Error {
 }
 
 #[cfg(test)]
+#[path = "agent_accounts"]
 mod tests {
+    mod regressions;
+
     use clap::Parser as _;
 
     use super::*;

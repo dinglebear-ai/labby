@@ -30,11 +30,11 @@ async function open(methods: Record<string, unknown>) {
 }
 
 for (const [server, methods, browser, bearer] of [
-  ['with only the token', { login_available: false, bearer_login_available: true }, 'Off', 'Active'],
-  ['with only OAuth', { login_available: true, bearer_login_available: false }, 'Active', 'Off'],
-  ['with OAuth and the token', { login_available: true, bearer_login_available: true }, 'Active', 'Active'],
-  ['with browser sign-in turned off', { login_available: false }, 'Off', 'Off'],
-  ['that does not say which ways it offers', {}, 'Off', 'Off'],
+  ['with only the token', { login_available: false, bearer_login_available: true }, 'Not offered', 'Available'],
+  ['with only OAuth', { login_available: true, bearer_login_available: false }, 'Available', 'Not offered'],
+  ['with OAuth and the token', { login_available: true, bearer_login_available: true }, 'Available', 'Available'],
+  ['with browser sign-in turned off', { login_available: false }, 'Not offered', 'Not reported'],
+  ['that does not say which ways it offers', {}, 'Not reported', 'Not reported'],
 ] as const) {
   test(`a server ${server} shows browser sign-in as ${browser} and the bearer as ${bearer}`, async () => {
     assert.deepEqual(await open(methods), { browser, bearer })
@@ -59,5 +59,26 @@ test('the mock preview, which never asks a server for a session, shows no way to
   const shown = [...view.container.querySelectorAll('.orbit-badge, .hs-value')].map((control) => control.textContent)
   await view.unmount()
   assert.equal(requests, 0)
-  assert.deepEqual(shown, ['Off', 'Off', 'Mock preview'])
+  assert.deepEqual(shown, ['Not offered', 'Not offered', 'Mock preview'])
+})
+
+test("console labels the actual session state and does not invent a token configuration", async () => {
+  const { renderClient } = await import("@/lib/testing/dom-test-utils")
+  const { __setBrowserSessionStateForTests } = await import("@/lib/auth/session")
+  const { SignInSettingsPage } = await import("./sign-in-settings-page")
+  let requests = 0
+  globalThis.fetch = async () => { requests += 1; throw new Error("No requests in this fixture") }
+  const cases = [
+    [{ status: "unauthenticated", loginAvailable: false, bearerLoginAvailable: true }, ["Not offered", "Available", "No browser session"]],
+    [{ status: "loading" }, ["Not reported", "Not reported", "Checking session…"]],
+    [{ status: "auth_error", message: "Example unavailable" }, ["Not reported", "Not reported", "Session unavailable"]],
+  ] as const
+  for (const [state, expected] of cases) {
+    __setBrowserSessionStateForTests(state)
+    const view = await renderClient(<SignInSettingsPage />)
+    try {
+      assert.deepEqual([...view.container.querySelectorAll(".orbit-badge, .hs-value")].map(control => control.textContent), [...expected])
+    } finally { await view.unmount() }
+  }
+  assert.equal(requests, 0)
 })

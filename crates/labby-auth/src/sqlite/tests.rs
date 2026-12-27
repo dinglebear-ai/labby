@@ -117,10 +117,231 @@ async fn sqlite_store_refuses_world_readable_database_file() {
     use std::os::unix::fs::PermissionsExt;
 
     let path = temp_db_path();
-    std::fs::write(&path, []).unwrap();
+    std::fs::write(&path, b"content").unwrap();
     std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
     let err = SqliteStore::open(path).await.unwrap_err();
     assert!(err.to_string().contains("permissions"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_finishes_an_interrupted_first_start() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_db_path();
+    // A directory in the journal's place stops the first start right after the
+    // database file is created.
+    let journal = path.with_file_name("auth.db-journal");
+    std::fs::create_dir(&journal).unwrap();
+    SqliteStore::open(path.clone()).await.unwrap_err();
+    let metadata = std::fs::metadata(&path).unwrap();
+    assert_eq!(metadata.len(), 0);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+
+    std::fs::remove_dir(&journal).unwrap();
+    let _store = SqliteStore::open(path.clone()).await.unwrap();
+    for name in ["auth.db", "auth.db-wal", "auth.db-shm"] {
+        let metadata = std::fs::metadata(path.with_file_name(name)).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_replaces_an_empty_database_file_with_open_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_db_path();
+    let old = std::fs::File::create(&path).unwrap();
+    old.set_permissions(PermissionsExt::from_mode(0o644))
+        .unwrap();
+    let store = SqliteStore::open(path.clone()).await.unwrap();
+    assert_eq!(store.pragma("journal_mode").await.unwrap(), "wal");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // A handle opened while the file was readable sees none of the content.
+    assert_eq!(old.metadata().unwrap().len(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_drops_sidecars_left_beside_an_empty_database_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Real sidecars of another database, so that SQLite accepts their format.
+    let donor = temp_db_path();
+    let conn = Connection::open(&donor).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; CREATE TABLE leftover (value TEXT);
+         INSERT INTO leftover VALUES ('old');",
+    )
+    .unwrap();
+    let rollback = temp_db_path();
+    let writer = Connection::open(&rollback).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE leftover (value TEXT); PRAGMA cache_size=1; PRAGMA cache_spill=1;
+             BEGIN IMMEDIATE; INSERT INTO leftover VALUES (zeroblob(200000));",
+        )
+        .unwrap();
+
+    let path = temp_db_path();
+    let sources = [
+        (donor.with_file_name("auth.db-wal"), "auth.db-wal"),
+        (donor.with_file_name("auth.db-shm"), "auth.db-shm"),
+        (
+            rollback.with_file_name("auth.db-journal"),
+            "auth.db-journal",
+        ),
+    ];
+    for (source, name) in &sources {
+        let target = path.with_file_name(name);
+        assert!(std::fs::copy(source, &target).unwrap() > 0, "{name}");
+        std::fs::set_permissions(&target, PermissionsExt::from_mode(0o644)).unwrap();
+    }
+    std::fs::write(&path, []).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+
+    let store = SqliteStore::open(path.clone()).await.unwrap();
+    for name in ["auth.db", "auth.db-wal", "auth.db-shm"] {
+        let metadata = std::fs::metadata(path.with_file_name(name)).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+    assert!(!path.with_file_name("auth.db-journal").exists());
+    drop(store);
+    let conn = Connection::open(&path).unwrap();
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+    let leftover: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'leftover'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(leftover, 0);
+}
+
+/// Runs in the child processes of the test below, and does nothing elsewhere.
+#[cfg(unix)]
+#[tokio::test]
+async fn first_open_child_process() {
+    let Some(path) = std::env::var_os("LABBY_TEST_FIRST_OPEN_DB").map(PathBuf::from) else {
+        return;
+    };
+    let go = path.with_file_name("go");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !go.exists() {
+        assert!(std::time::Instant::now() < deadline, "no start signal");
+        std::hint::spin_loop();
+    }
+    let store = SqliteStore::open(path.clone()).await.unwrap();
+    register_test_client(&store, &format!("client-{}", std::process::id())).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn processes_that_start_together_share_the_replaced_database_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for round in 0..5 {
+        let path = temp_db_path();
+        std::fs::write(&path, []).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+        let children: Vec<_> = (0..3)
+            .map(|_| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "sqlite::extracted_tests::first_open_child_process",
+                    ])
+                    .env("LABBY_TEST_FIRST_OPEN_DB", &path)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        std::fs::write(path.with_file_name("go"), []).unwrap();
+        for mut child in children {
+            assert!(child.wait().unwrap().success(), "round {round}");
+        }
+        // A process left with the removed file would have lost its row.
+        let conn = Connection::open(&path).unwrap();
+        let clients: i64 = conn
+            .query_row("SELECT count(*) FROM registered_clients", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(clients, 3, "round {round}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_refuses_a_link_to_an_empty_file_with_open_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_db_path();
+    let target = path.with_file_name("target");
+    std::fs::write(&target, []).unwrap();
+    std::fs::set_permissions(&target, PermissionsExt::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let err = SqliteStore::open(path.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("permissions"), "{err}");
+    assert!(path.is_symlink() && target.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_refuses_a_socket_with_open_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_db_path();
+    let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+    let err = SqliteStore::open(path.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("permissions"), "{err}");
+    assert!(path.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_refuses_another_users_empty_file_with_open_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_db_path();
+    std::fs::write(&path, []).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+    // Only root can give a file away.
+    if std::os::unix::fs::chown(&path, Some(65_534), None).is_err() {
+        return;
+    }
+    let err = SqliteStore::open(path.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("permissions"), "{err}");
+    assert!(path.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_opens_through_a_link_to_a_new_database() {
+    let path = temp_db_path();
+    let target = path.with_file_name("target.db");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    SqliteStore::open(path.clone()).await.unwrap();
+    SqliteStore::open(path.clone()).await.unwrap();
+    assert!(path.is_symlink() && target.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_store_names_the_database_it_cannot_create() {
+    let path = temp_db_path();
+    std::os::unix::fs::symlink(path.with_file_name("missing").join("auth.db"), &path).unwrap();
+    let err = SqliteStore::open(path.clone()).await.unwrap_err();
+    let expected = format!("create `{}`", path.display());
+    assert!(err.to_string().contains(&expected), "{err}");
 }
 
 #[tokio::test]

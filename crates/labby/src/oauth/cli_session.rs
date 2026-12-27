@@ -14,13 +14,22 @@ use labby_auth::config::AuthConfig;
 use labby_auth::upstream::runtime::build_upstream_oauth_runtime_with_redirect;
 use labby_runtime::gateway_config::{UpstreamConfig, UpstreamOauthRegistration};
 use sha2::{Digest, Sha256};
-use url::Url;
+use url::{Host, Url};
 
 pub(crate) mod failure;
 mod native_login;
 mod profile_store;
 #[cfg(test)]
 pub(crate) mod test_support;
+
+pub(crate) fn is_loopback_url(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
 
 const SUBJECT: &str = "gateway";
 /// What the lock file says while somebody signs in.
@@ -75,19 +84,30 @@ fn default_registration(
     Ok(UpstreamOauthRegistration::Dynamic)
 }
 
+mod address_copy;
+
 pub(crate) fn server_url(raw: &str) -> Result<Url> {
+    server_url_with_copy(raw, address_copy::BROWSER_SIGN_IN)
+}
+
+pub(crate) fn setup_server_url(raw: &str) -> Result<Url> {
+    server_url_with_copy(raw, address_copy::CLIENT_SETUP)
+}
+
+fn server_url_with_copy(raw: &str, copy: address_copy::AddressCopy) -> Result<Url> {
     let refused = |why: &str| {
         failure::with_next(
             "invalid_param",
             labby_runtime::agent_error::AgentRecoveryAction::ReviseAndRetry,
             format!("{why}."),
-            "Use the server's own address, such as `--server https://labby.example`. For a Labby at another kind of address, set LABBY_SERVER_URL and LABBY_MCP_HTTP_TOKEN instead of signing in.".into(),
+            copy.guidance.into(),
         )
     };
     let url = Url::parse(raw)
         .map_err(|error| refused(&format!("The server is not a web address: {error}")))?;
-    if url.scheme() != "https" || url.host_str().is_none() {
-        return Err(refused("Browser sign-in needs an https address").into());
+    let local = copy.loopback_http && url.scheme() == "http" && is_loopback_url(&url);
+    if !(url.scheme() == "https" || local) || url.host_str().is_none() {
+        return Err(refused(copy.https).into());
     }
     if !url.username().is_empty()
         || url.password().is_some()
@@ -95,10 +115,7 @@ pub(crate) fn server_url(raw: &str) -> Result<Url> {
         || url.fragment().is_some()
         || url.path() != "/"
     {
-        return Err(refused(
-            "Browser sign-in needs only the server's address, with no path, query or password in it",
-        )
-        .into());
+        return Err(refused(copy.origin).into());
     }
     Ok(url)
 }
@@ -157,19 +174,24 @@ async fn choose_registration(
     default_registration(server, available, metadata.registration_endpoint.is_some())
 }
 
+fn check_client_metadata_url(raw: &str) -> Result<()> {
+    let url = Url::parse(raw).context("invalid client metadata URL")?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() != "/",
+        "client metadata must have a public HTTPS URL without credentials, query or fragment"
+    );
+    Ok(())
+}
+
 fn upstream(server: &Url, registration: &UpstreamOauthRegistration) -> Result<UpstreamConfig> {
-    if let UpstreamOauthRegistration::ClientMetadataDocument { url: raw } = registration {
-        let url = Url::parse(raw).context("invalid client metadata URL")?;
-        ensure!(
-            url.scheme() == "https"
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && url.path() != "/",
-            "client metadata must have a public HTTPS URL without credentials, query or fragment"
-        );
+    if let UpstreamOauthRegistration::ClientMetadataDocument { url } = registration {
+        check_client_metadata_url(url)?;
     }
     Ok(serde_json::from_value(serde_json::json!({
         "name": "operator-server", "url": server.join("mcp")?.as_str(),
@@ -369,6 +391,12 @@ async fn login_to_profile(
     selection: Option<UpstreamOauthRegistration>,
     format: crate::output::OutputFormat,
 ) -> Result<()> {
+    // Refuse a mistyped option before anything is saved or sent.
+    if let Some(UpstreamOauthRegistration::ClientMetadataDocument { url }) = &selection {
+        check_client_metadata_url(url).map_err(|error| {
+            crate::config::cli::invalid(format!("--client-metadata-url: {error:#}"))
+        })?;
+    }
     let path = profile_path(server)?;
     let root = crate::installation::InstallationPaths::resolve()?;
     root.prepare_root()?;

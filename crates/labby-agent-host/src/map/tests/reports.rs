@@ -61,6 +61,56 @@ async fn each_model_calls_tokens_add_up_once() {
 }
 
 #[tokio::test]
+async fn a_final_model_name_never_relabels_streamed_model_overflow() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer("session/prompt",
+        json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": [{"model": "final-model"}]}}}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    for i in 0..17 {
+        f.update(tokens(Some(&format!("model-{i}")), 1, 2)).await;
+    }
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let usage = serde_json::to_value(&f.chat_state().turns[0].usage).unwrap();
+    assert_eq!(usage["inputTokens"], 17);
+    assert_eq!(usage["outputTokens"], 34);
+    assert_eq!(usage["cacheReadTokens"], 17);
+    let rows = usage["_meta"]["tokenUsage"].as_array().unwrap();
+    assert_eq!(rows.len(), 16);
+    for (i, row) in rows[..15].iter().enumerate() {
+        assert_eq!(row["model"], json!(format!("model-{i}")));
+        assert_eq!(row["usage"]["inputTokens"], 1);
+    }
+    assert_eq!(rows[15]["model"], Value::Null);
+    assert_eq!(rows[15]["usage"]["inputTokens"], 2);
+    assert_eq!(rows[15]["usage"]["outputTokens"], 4);
+    assert_eq!(rows[15]["usage"]["cachedReadTokens"], 2);
+}
+
+#[tokio::test]
+async fn a_final_model_name_does_not_guess_the_unnamed_part_of_mixed_usage() {
+    let mut f = Fixture::new().await;
+    f.adapter.answer("session/prompt",
+        json!({"stopReason": "end_turn", "_meta": {"quota": {"model_usage": [{"model": "final-model"}]}}}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    f.update(tokens(None, 10, 5)).await;
+    f.update(tokens(Some("known"), 3, 2)).await;
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    let usage = serde_json::to_value(&f.chat_state().turns[0].usage).unwrap();
+    assert_eq!(usage["inputTokens"], 13);
+    assert_eq!(usage["outputTokens"], 7);
+    let rows = usage["_meta"]["tokenUsage"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["model"], Value::Null);
+    assert_eq!(rows[0]["usage"]["inputTokens"], 10);
+    assert_eq!(rows[1]["model"], "known");
+    assert_eq!(rows[1]["usage"]["inputTokens"], 3);
+}
+
+#[tokio::test]
 async fn a_subagents_tokens_count_in_its_own_chat() {
     let f = Fixture::new().await;
     announce(&f, "sub-1", json!({"state": {"state": "running"}})).await;

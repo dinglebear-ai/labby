@@ -676,81 +676,101 @@ async fn handle_tool_actions(
         "gateway.code_mode.get" => to_json(manager.code_mode_config().await),
         "gateway.code_mode.set" => {
             let params: CodeModeSetParams = parse_params(params_value)?;
-            let mut next = manager.code_mode_config().await;
-            if let Some(enabled) = params.enabled {
-                next.enabled = enabled;
-            }
-            if let Some(trusted_read_only_tools) = params.trusted_read_only_tools {
+            if params
+                .trusted_read_only_tools
+                .as_ref()
+                .is_some_and(|tools| !tools.is_empty())
+            {
                 // The read-only gate reads the live MCP `readOnlyHint` on each
                 // tool descriptor; this allowlist has no production caller.
                 // Persisting it would let an operator believe a security control
-                // is active when it is inert, so drop the value rather than
-                // storing it. The param is still accepted so a get/set round trip
+                // is active when it is inert, so the value is dropped rather than
+                // stored. The param is still accepted so a get/set round trip
                 // from an existing client does not start failing.
-                if !trusted_read_only_tools.is_empty() {
-                    tracing::warn!(
-                        surface = "dispatch",
-                        service = "gateway",
-                        action = "gateway.code_mode.set",
-                        entries = trusted_read_only_tools.len(),
-                        "`trusted_read_only_tools` is retired and was discarded; \
-                         Code Mode admits read-only tools from the upstream's own \
-                         `readOnlyHint` annotation. Remove the setting."
-                    );
-                }
-                next.trusted_read_only_tools.clear();
+                tracing::warn!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "gateway.code_mode.set",
+                    entries = params.trusted_read_only_tools.as_ref().map_or(0, Vec::len),
+                    "`trusted_read_only_tools` is retired and was discarded; \
+                     Code Mode admits read-only tools from the upstream's own \
+                     `readOnlyHint` annotation. Remove the setting."
+                );
             }
-            if let Some(mcp_ui_enabled) = params.mcp_ui_enabled {
-                next.mcp_ui_enabled = mcp_ui_enabled;
-            }
-            if let Some(read_tool_enabled) = params.read_tool_enabled {
-                next.read_tool_enabled = read_tool_enabled;
-            }
-            if let Some(task_promotion) = params.task_promotion {
-                next.task_promotion = task_promotion;
-            }
-            if let Some(task_after_ms) = params.task_after_ms {
-                next.task_after_ms = task_after_ms;
-            }
-            if let Some(input_wait_ms) = params.input_wait_ms {
-                next.input_wait_ms = input_wait_ms;
-            }
-            if let Some(trace_params) = params.trace_params {
-                next.trace_params = trace_params;
-            }
-            if let Some(result_shape_policy) = params.result_shape_policy {
-                next.result_shape_policy = result_shape_policy;
-            }
-            if let Some(timeout_ms) = params.timeout_ms {
-                next.timeout_ms = timeout_ms;
-            }
-            if let Some(max_response_bytes) = params.max_response_bytes {
-                next.max_response_bytes = max_response_bytes;
-            }
-            if let Some(max_response_tokens) = params.max_response_tokens {
-                next.max_response_tokens = max_response_tokens;
-            }
-            if let Some(max_programmatic_response_bytes) = params.max_programmatic_response_bytes {
-                next.max_programmatic_response_bytes = max_programmatic_response_bytes;
-            }
-            if let Some(token_estimate_divisor) = params.token_estimate_divisor {
-                next.token_estimate_divisor = token_estimate_divisor;
-            }
-            if let Some(max_log_entries) = params.max_log_entries {
-                next.max_log_entries = max_log_entries;
-            }
-            if let Some(max_log_bytes) = params.max_log_bytes {
-                next.max_log_bytes = max_log_bytes;
-            }
-            if let Some(search_sources) = params.search_sources {
-                next.search.sources = search_sources;
-            }
-            if let Some(search_kinds) = params.search_kinds {
-                next.search.kinds = search_kinds;
-            }
-            to_json(manager.set_code_mode_config(next, None, None).await?)
+            // Only the named fields change, applied to the durable settings
+            // under the mutation lease.
+            to_json(
+                manager
+                    .update_code_mode_config(
+                        |next| apply_code_mode_params(params, next),
+                        None,
+                        None,
+                    )
+                    .await?,
+            )
         }
         unknown => unknown_action(unknown),
+    }
+}
+
+/// Apply the fields PARAMS names to NEXT and leave every other field alone.
+fn apply_code_mode_params(
+    params: CodeModeSetParams,
+    next: &mut labby_runtime::gateway_config::CodeModeConfig,
+) {
+    if let Some(enabled) = params.enabled {
+        next.enabled = enabled;
+    }
+    if params.trusted_read_only_tools.is_some() {
+        next.trusted_read_only_tools.clear();
+    }
+    if let Some(mcp_ui_enabled) = params.mcp_ui_enabled {
+        next.mcp_ui_enabled = mcp_ui_enabled;
+    }
+    if let Some(read_tool_enabled) = params.read_tool_enabled {
+        next.read_tool_enabled = read_tool_enabled;
+    }
+    if let Some(task_promotion) = params.task_promotion {
+        next.task_promotion = task_promotion;
+    }
+    if let Some(task_after_ms) = params.task_after_ms {
+        next.task_after_ms = task_after_ms;
+    }
+    if let Some(input_wait_ms) = params.input_wait_ms {
+        next.input_wait_ms = input_wait_ms;
+    }
+    if let Some(trace_params) = params.trace_params {
+        next.trace_params = trace_params;
+    }
+    if let Some(result_shape_policy) = params.result_shape_policy {
+        next.result_shape_policy = result_shape_policy;
+    }
+    if let Some(timeout_ms) = params.timeout_ms {
+        next.timeout_ms = timeout_ms;
+    }
+    if let Some(max_response_bytes) = params.max_response_bytes {
+        next.max_response_bytes = max_response_bytes;
+    }
+    if let Some(max_response_tokens) = params.max_response_tokens {
+        next.max_response_tokens = max_response_tokens;
+    }
+    if let Some(max_programmatic_response_bytes) = params.max_programmatic_response_bytes {
+        next.max_programmatic_response_bytes = max_programmatic_response_bytes;
+    }
+    if let Some(token_estimate_divisor) = params.token_estimate_divisor {
+        next.token_estimate_divisor = token_estimate_divisor;
+    }
+    if let Some(max_log_entries) = params.max_log_entries {
+        next.max_log_entries = max_log_entries;
+    }
+    if let Some(max_log_bytes) = params.max_log_bytes {
+        next.max_log_bytes = max_log_bytes;
+    }
+    if let Some(search_sources) = params.search_sources {
+        next.search.sources = search_sources;
+    }
+    if let Some(search_kinds) = params.search_kinds {
+        next.search.kinds = search_kinds;
     }
 }
 

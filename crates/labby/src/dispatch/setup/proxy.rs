@@ -1,5 +1,6 @@
 //! Local stdio-proxy preference and bearer-secret setup.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -38,10 +39,22 @@ pub struct ProxySetupOutcome {
     pub changed: bool,
     pub config_changed: bool,
     pub secret_changed: bool,
+    /// Every setting and file mode that differs, whether written or previewed.
+    pub changes: Vec<ProxySetupChange>,
     pub config_path: PathBuf,
     pub env_path: PathBuf,
     pub exposure: crate::proxy::config::ProxyExposure,
     pub auth: ProxyAuthMode,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct ProxySetupChange {
+    pub file: PathBuf,
+    /// A dotted `config.toml` key, an environment variable, or `mode`.
+    pub setting: String,
+    /// Absent when the setting is new. A secret reads `<redacted>`.
+    pub before: Option<String>,
+    pub after: String,
 }
 
 /// Add the qualified Microsandbox adapter without replacing other servers or
@@ -255,7 +268,7 @@ fn preview_at(
     env_path: &Path,
     mut request: ProxySetupRequest,
 ) -> Result<ProxySetupOutcome, ToolError> {
-    let temp = tempfile::tempdir().map_err(io_error)?;
+    let temp = private_tempdir().map_err(io_error)?;
     let temp_config = temp.path().join("config.toml");
     let temp_env = temp.path().join(".env");
     copy_if_present(config_path, &temp_config)?;
@@ -263,9 +276,33 @@ fn preview_at(
     request.dry_run = false;
     let mut outcome = apply_at(&temp_config, &temp_env, request)?;
     outcome.dry_run = true;
+    for change in &mut outcome.changes {
+        change.file = if change.file == temp_env {
+            env_path.to_path_buf()
+        } else {
+            config_path.to_path_buf()
+        };
+    }
+    // The copies are in a private directory, the real files may not be.
+    if let Some(change) = mode_change(secret_parent(env_path), PRIVATE_DIRECTORY)? {
+        outcome.changes.push(change);
+        outcome.secret_changed = true;
+        outcome.changed = true;
+    }
     outcome.config_path = config_path.to_path_buf();
     outcome.env_path = env_path.to_path_buf();
     Ok(outcome)
+}
+
+/// For copies of the secret file. The default mode lets other users in.
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(PRIVATE_DIRECTORY));
+    }
+    builder.tempdir()
 }
 
 fn apply_at(
@@ -275,15 +312,25 @@ fn apply_at(
 ) -> Result<ProxySetupOutcome, ToolError> {
     let before_config = read_optional(config_path)?;
     let before_env = read_optional(env_path)?;
-    let mut secret_permissions_changed = ensure_secret_parent_permissions(env_path)?;
+    let mut secret_changes = Vec::from_iter(ensure_secret_parent_permissions(env_path)?);
 
     if request.preferences.auth == ProxyAuthMode::Bearer {
         let key = request.preferences.bearer_token_env.clone();
         let existing = env_value(env_path, &key)?;
         let token = request
             .bearer_token
-            .or(existing)
+            .or_else(|| existing.clone())
             .unwrap_or_else(super::token::generate_mcp_token);
+        if existing.as_ref() != Some(&token) {
+            secret_changes.push(ProxySetupChange {
+                file: env_path.to_path_buf(),
+                setting: key.clone(),
+                before: existing.map(|_| REDACTED.to_string()),
+                after: REDACTED.to_string(),
+            });
+        }
+        // The merge itself can already give the file its private mode.
+        secret_changes.extend(mode_change(env_path, PRIVATE_FILE)?);
         crate::config::env_merge::merge(
             env_path,
             crate::config::env_merge::MergeRequest {
@@ -296,21 +343,34 @@ fn apply_at(
             sdk_kind: error.kind().to_string(),
             message: "failed to store proxy bearer secret".to_string(),
         })?;
-        secret_permissions_changed |= ensure_secret_file_permissions(env_path)?;
+        ensure_mode(env_path, PRIVATE_FILE)?;
     }
 
+    // Saving the file gives it its private mode.
+    let config_mode = mode_change(config_path, PRIVATE_FILE)?;
     crate::config::patch_config_scalars(config_path, &preference_patches(&request.preferences))
         .map_err(|error| {
             invalid_proxy_config(format!("failed to persist proxy config: {error:#}"))
         })?;
 
-    let config_changed = before_config != read_optional(config_path)?;
-    let secret_changed = before_env != read_optional(env_path)? || secret_permissions_changed;
+    let after_config = read_optional(config_path)?;
+    let config_changed = before_config != after_config;
+    let secret_changed = before_env != read_optional(env_path)? || !secret_changes.is_empty();
+    let mut changes = config_changes(
+        config_path,
+        before_config.as_deref(),
+        after_config.as_deref(),
+    );
+    if config_changed {
+        changes.extend(config_mode);
+    }
+    changes.extend(secret_changes);
     Ok(ProxySetupOutcome {
         dry_run: false,
         changed: config_changed || secret_changed,
         config_changed,
         secret_changed,
+        changes,
         config_path: config_path.to_path_buf(),
         env_path: env_path.to_path_buf(),
         exposure: request.preferences.exposure,
@@ -318,45 +378,95 @@ fn apply_at(
     })
 }
 
-#[cfg(unix)]
-fn ensure_secret_parent_permissions(path: &Path) -> Result<bool, ToolError> {
-    use std::os::unix::fs::PermissionsExt as _;
+const REDACTED: &str = "<redacted>";
+const PRIVATE_DIRECTORY: u32 = 0o700;
+const PRIVATE_FILE: u32 = 0o600;
 
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+/// The settings that differ between two versions of `config.toml`.
+fn config_changes(
+    path: &Path,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+) -> Vec<ProxySetupChange> {
+    let settings = |bytes: Option<&[u8]>| {
+        let table = bytes
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|raw| raw.parse::<toml::Table>().ok())
+            .unwrap_or_default();
+        let mut settings = BTreeMap::new();
+        flatten("", table, &mut settings);
+        settings
+    };
+    let before = settings(before);
+    settings(after)
+        .into_iter()
+        .filter(|(key, value)| before.get(key) != Some(value))
+        .map(|(key, value)| ProxySetupChange {
+            file: path.to_path_buf(),
+            before: before.get(&key).cloned(),
+            setting: key,
+            after: value,
+        })
+        .collect()
+}
+
+fn flatten(prefix: &str, table: toml::Table, settings: &mut BTreeMap<String, String>) {
+    for (key, value) in table {
+        let key = if prefix.is_empty() {
+            key
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            toml::Value::Table(table) => flatten(&key, table, settings),
+            value => drop(settings.insert(key, value.to_string())),
+        }
+    }
+}
+
+fn secret_parent(path: &Path) -> &Path {
+    path.parent().unwrap_or_else(|| Path::new("."))
+}
+
+fn ensure_secret_parent_permissions(path: &Path) -> Result<Option<ProxySetupChange>, ToolError> {
+    let parent = secret_parent(path);
+    let existed = parent.is_dir();
     std::fs::create_dir_all(parent).map_err(io_error)?;
-    let metadata = std::fs::metadata(parent).map_err(io_error)?;
-    let current = metadata.permissions().mode() & 0o777;
-    if current == 0o700 {
-        return Ok(false);
-    }
-    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(io_error)?;
-    Ok(true)
+    // The mode of a folder that this creates is no change to report.
+    Ok(ensure_mode(parent, PRIVATE_DIRECTORY)?.filter(|_| existed))
 }
 
-#[cfg(not(unix))]
-fn ensure_secret_parent_permissions(path: &Path) -> Result<bool, ToolError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io_error)?;
+fn ensure_mode(path: &Path, mode: u32) -> Result<Option<ProxySetupChange>, ToolError> {
+    let change = mode_change(path, mode)?;
+    #[cfg(unix)]
+    if change.is_some() {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(io_error)?;
     }
-    Ok(false)
+    Ok(change)
 }
 
+/// What giving `path` this mode would change; nothing for a missing path.
 #[cfg(unix)]
-fn ensure_secret_file_permissions(path: &Path) -> Result<bool, ToolError> {
+fn mode_change(path: &Path, mode: u32) -> Result<Option<ProxySetupChange>, ToolError> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let metadata = std::fs::metadata(path).map_err(io_error)?;
-    let current = metadata.permissions().mode() & 0o777;
-    if current == 0o600 {
-        return Ok(false);
-    }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(io_error)?;
-    Ok(true)
+    let current = match std::fs::metadata(path) {
+        Ok(metadata) => metadata.permissions().mode() & 0o777,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    };
+    Ok((current != mode).then(|| ProxySetupChange {
+        file: path.to_path_buf(),
+        setting: "mode".to_string(),
+        before: Some(format!("{current:04o}")),
+        after: format!("{mode:04o}"),
+    }))
 }
 
 #[cfg(not(unix))]
-fn ensure_secret_file_permissions(_path: &Path) -> Result<bool, ToolError> {
-    Ok(false)
+fn mode_change(_path: &Path, _mode: u32) -> Result<Option<ProxySetupChange>, ToolError> {
+    Ok(None)
 }
 
 fn preference_patches(preferences: &ProxyPreferences) -> Vec<ConfigScalarPatch> {
@@ -416,12 +526,18 @@ fn env_value(path: &Path, key: &str) -> Result<Option<String>, ToolError> {
     }
     let iter = dotenvy::from_path_iter(path).map_err(|error| ToolError::Sdk {
         sdk_kind: "invalid_config".to_string(),
-        message: format!("failed to parse proxy secret file: {error}"),
+        message: format!(
+            "failed to parse proxy secret file: {}",
+            labby_runtime::dotenv::describe_file_error(path, &error)
+        ),
     })?;
     for item in iter {
         let (candidate, value) = item.map_err(|error| ToolError::Sdk {
             sdk_kind: "invalid_config".to_string(),
-            message: format!("failed to parse proxy secret file: {error}"),
+            message: format!(
+                "failed to parse proxy secret file: {}",
+                labby_runtime::dotenv::describe_file_error(path, &error)
+            ),
         })?;
         if candidate == key && !value.is_empty() {
             return Ok(Some(value));
@@ -458,3 +574,7 @@ fn invalid_proxy_config(message: String) -> ToolError {
         param: "proxy".to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod tests;

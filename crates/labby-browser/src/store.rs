@@ -24,6 +24,12 @@ const MAX_PENDING_PAIRINGS: i64 = 64;
 const CHALLENGE_TTL_SECONDS: i64 = 60;
 const MAX_PENDING_AUTH_CHALLENGES: i64 = 64;
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
+/// Text limits count UTF-16 units, as the extension does when it cuts page text.
+const MAX_TITLE_UNITS: usize = 512;
+const MAX_TOOL_NAME_UNITS: usize = 256;
+const MAX_TOOL_DESCRIPTION_UNITS: usize = 8_192;
+/// Room for an observation's own fields beside its tools.
+const MAX_OBSERVATION_BYTES: usize = MAX_CATALOG_BYTES + 16 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
 const MAX_SESSIONS_PER_BROWSER: i64 = 256;
 const CURRENT_SCHEMA_VERSION: i64 = 4;
@@ -79,6 +85,8 @@ pub struct DocumentSessionSummary {
     pub sanitized_path: String,
     pub page_title: String,
     pub catalog_revision: i64,
+    /// Fixed-size digest of the fingerprint the browser reported, which may be
+    /// the page's whole catalog. `session` returns the reported value.
     pub catalog_fingerprint: String,
     pub tool_count: usize,
     pub enabled: bool,
@@ -1055,16 +1063,19 @@ fn validate_observation(observation: &CatalogObservation) -> Result<()> {
     if observation.document_id.len() > 256
         || observation.origin.len() > 2_048
         || observation.sanitized_path.len() > 2_048
-        || observation.page_title.len() > 512
+        || exceeds_units(&observation.page_title, MAX_TITLE_UNITS)
         || observation.catalog_fingerprint.len() > MAX_CATALOG_BYTES
         || observation.tools.iter().any(|tool| {
             tool.name.is_empty()
-                || tool.name.len() > 256
-                || tool.description.len() > 8_192
+                || exceeds_units(&tool.name, MAX_TOOL_NAME_UNITS)
+                || exceeds_units(&tool.description, MAX_TOOL_DESCRIPTION_UNITS)
+                || tool.title.len() > 1_024
+                || tool.origin.len() > 1_024
                 || json_depth(&tool.input_schema) > MAX_JSON_DEPTH
                 || json_depth(&tool.annotations) > MAX_JSON_DEPTH
         })
-        || serde_json::to_vec(observation).is_ok_and(|encoded| encoded.len() > MAX_CATALOG_BYTES)
+        || serde_json::to_vec(&observation.tools)?.len() > MAX_CATALOG_BYTES
+        || serde_json::to_vec(observation)?.len() > MAX_OBSERVATION_BYTES
     {
         return Err(BrowserError::InvalidRequest(
             "catalog metadata exceeds protocol bounds".to_string(),
@@ -1078,12 +1089,18 @@ fn validate_observation(observation: &CatalogObservation) -> Result<()> {
     Ok(())
 }
 
+fn exceeds_units(text: &str, limit: usize) -> bool {
+    text.encode_utf16().nth(limit).is_some()
+}
+
+/// Levels below `value`, counted as the extension counts them: the root is zero.
 fn json_depth(value: &serde_json::Value) -> usize {
     match value {
-        serde_json::Value::Array(values) => 1 + values.iter().map(json_depth).max().unwrap_or(0),
-        serde_json::Value::Object(values) => 1 + values.values().map(json_depth).max().unwrap_or(0),
-        _ => 1,
+        serde_json::Value::Array(values) => values.iter().map(|item| 1 + json_depth(item)).max(),
+        serde_json::Value::Object(values) => values.values().map(|item| 1 + json_depth(item)).max(),
+        _ => None,
     }
+    .unwrap_or(0)
 }
 
 fn pairing_row(connection: &Connection, id: &str) -> Result<Option<PairingRequest>> {
@@ -1191,6 +1208,9 @@ fn map_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentSession> {
 }
 
 fn map_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentSessionSummary> {
+    let fingerprint = row.get_ref(8)?.as_str()?;
+    let catalog_fingerprint = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(Sha256::digest(fingerprint.as_bytes()));
     Ok(DocumentSessionSummary {
         id: row.get(0)?,
         browser_id: row.get(1)?,
@@ -1200,7 +1220,7 @@ fn map_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentSess
         sanitized_path: row.get(5)?,
         page_title: row.get(6)?,
         catalog_revision: row.get(7)?,
-        catalog_fingerprint: row.get(8)?,
+        catalog_fingerprint,
         tool_count: usize::try_from(row.get::<_, i64>(9)?).unwrap_or(usize::MAX),
         enabled: row.get(10)?,
         status: row.get(11)?,
@@ -1377,8 +1397,51 @@ pub(crate) fn decode_public_key(value: &str) -> Result<Vec<u8>> {
         .map_err(|_| BrowserError::InvalidRequest("invalid public_key encoding".to_string()))
 }
 
+/// A starting child process holds copies of this process's open files, storage
+/// locks included, until it runs its own program. A test directory therefore
+/// keeps process starts out while it exists: otherwise a store that a test just
+/// closed could still look owned.
 #[cfg(test)]
-pub(crate) fn private_test_directory() -> tempfile::TempDir {
+static PROCESS_START: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Private directory for on-disk store tests.
+#[cfg(test)]
+pub(crate) struct PrivateTestDirectory {
+    directory: tempfile::TempDir,
+    _no_process_start: std::sync::RwLockReadGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl PrivateTestDirectory {
+    pub(crate) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn private_test_directory() -> PrivateTestDirectory {
+    PrivateTestDirectory {
+        directory: unguarded_test_directory(),
+        _no_process_start: PROCESS_START.read().unwrap(),
+    }
+}
+
+/// Start a process while no [`PrivateTestDirectory`] exists. The caller must not
+/// hold one itself, so it uses [`unguarded_test_directory`].
+#[cfg(test)]
+fn start_test_process(command: &mut std::process::Command) -> std::process::Child {
+    loop {
+        // Never queue for the lock: a waiting writer would block a test that
+        // needs a second directory.
+        if let Ok(_guard) = PROCESS_START.try_write() {
+            return command.spawn().unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+fn unguarded_test_directory() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     {
@@ -1391,7 +1454,14 @@ pub(crate) fn private_test_directory() -> tempfile::TempDir {
 }
 
 #[cfg(test)]
+#[path = "store/tool_identity_tests.rs"]
+mod tool_identity_tests;
+
+#[cfg(test)]
+#[path = "store"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     fn extension_id() -> &'static str {
@@ -1699,9 +1769,11 @@ mod tests {
             tools: (0..65)
                 .map(|index| crate::protocol::ToolDescriptor {
                     name: format!("tool-{index}"),
+                    title: String::new(),
                     description: String::new(),
                     input_schema: serde_json::json!({"type":"object"}),
                     annotations: serde_json::Value::Null,
+                    origin: String::new(),
                 })
                 .collect(),
         };
@@ -1740,9 +1812,11 @@ mod tests {
                     catalog_fingerprint: "hash".into(),
                     tools: vec![crate::protocol::ToolDescriptor {
                         name: "search".into(),
+                        title: String::new(),
                         description: String::new(),
                         input_schema: serde_json::json!({"type":"object"}),
                         annotations: serde_json::Value::Null,
+                        origin: String::new(),
                     }],
                 },
             )
@@ -1782,9 +1856,11 @@ mod tests {
             catalog_fingerprint: "one".into(),
             tools: vec![crate::protocol::ToolDescriptor {
                 name: "search".into(),
+                title: String::new(),
                 description: String::new(),
                 input_schema: serde_json::json!({"type":"object"}),
                 annotations: serde_json::Value::Null,
+                origin: String::new(),
             }],
         };
         store.observe(&browser.id, &observation).unwrap();
@@ -2141,12 +2217,15 @@ mod tests {
                         sanitized_path: "/".into(),
                         page_title: "Example".into(),
                         catalog_revision: 1,
-                        catalog_fingerprint: format!("hash-{tab_id}"),
+                        // An extension may send its whole catalog here.
+                        catalog_fingerprint: format!("{tab_id}{}", "page text".repeat(1_000)),
                         tools: vec![crate::protocol::ToolDescriptor {
                             name: "search".into(),
+                            title: String::new(),
                             description: "large detail".repeat(100),
                             input_schema: serde_json::json!({"type":"object"}),
                             annotations: serde_json::Value::Null,
+                            origin: String::new(),
                         }],
                     },
                 )
@@ -2156,6 +2235,14 @@ mod tests {
         let first = store.sessions(None, Some(2)).await.unwrap();
         assert_eq!(first.sessions.len(), 2);
         assert!(first.next_cursor.is_some());
+        for session in &first.sessions {
+            assert_eq!(session.catalog_fingerprint.len(), 43);
+            assert!(!session.catalog_fingerprint.contains("page text"));
+        }
+        assert_ne!(
+            first.sessions[0].catalog_fingerprint,
+            first.sessions[1].catalog_fingerprint
+        );
         assert!(serde_json::to_vec(&first).unwrap().len() < 4096);
         let all_ids = store
             .sessions(None, Some(100))
@@ -2206,5 +2293,6 @@ mod tests {
         assert!(all_ids.iter().all(|id| traversed.contains(id.as_str())));
         let detail = store.session(&first.sessions[0].id).await.unwrap();
         assert_eq!(detail.tools.len(), 1);
+        assert!(detail.catalog_fingerprint.contains("page text"));
     }
 }

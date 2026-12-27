@@ -14,7 +14,7 @@ import { DONUT_RADIUS, ORBIT_OFFLINE, RING_LABEL_ANGLE, curvePath, edgeWidth, fo
 import { ClientInspector, CoreInspector, ServerInspector } from './map-inspector'
 import { ClientLogo } from './client-logo'
 import { clientLogoSlug } from './client-logo-slug'
-import { ALL_READ, unreadTitle, type GatewayMapData, type MapReads } from './use-gateway-map-data'
+import { ALL_READ, staleTitle, unreadTitle, type GatewayMapData, type MapReads } from './use-gateway-map-data'
 import { useMapSize } from './use-map-size'
 import { useOrbitDrift } from './use-orbit-drift'
 import { CoreHeartbeat } from './orbit-backdrop'
@@ -51,7 +51,7 @@ export function serverLabel(server: { name: string; calls: number; avgMs?: numbe
   if (!server.connected) return `${server.name}, offline`
   if (!callsKnown) return `${server.name}, call count unknown`
   const latency = serverLatency(server)
-  return `${server.name}, ${server.calls} calls${typeof latency === 'number' ? `, ${formatLatency(latency)}` : ''}`
+  return `${server.name}, ${server.calls} ${server.calls === 1 ? 'call' : 'calls'}${typeof latency === 'number' ? `, ${formatLatency(latency)}` : ''}`
 }
 
 /** Calls per minute over the one-hour window, one decimal below ten. */
@@ -61,19 +61,19 @@ export function callsPerMinute(callsInHour: number): string {
 }
 
 /**
- * Names what the map could not read and offers a retry. It takes the empty
+ * Names what the map could not read, or shows from an earlier read, and offers a retry. It takes the empty
  * state's place while the server list is missing, else a corner of the map.
  */
-export function MapReadNotice({ reads, error, onRetry, corner, clientsStale }: { reads: MapReads; error?: Error; onRetry?: () => void; corner: boolean; clientsStale?: boolean }) {
+export function MapReadNotice({ reads, error, onRetry, corner, stale = [] }: { reads: MapReads; error?: Error; onRetry?: () => void; corner: boolean; stale?: Array<keyof MapReads> }) {
   const title = unreadTitle(reads)
-  if (!title && !clientsStale) return null
-  const staleTitle = 'Connected clients are from the last successful read.'
+  const old = staleTitle(stale)
+  if (!title && !old) return null
   return (
     <div className={`orbit-map-empty orbit-map-unread${corner ? ' corner' : ''}`} role="alert">
-      <strong>{title ?? staleTitle}</strong>
-      {title && clientsStale ? <span>{staleTitle}</span> : null}
-      {title && error?.message ? <span>{error.message}</span> : null}
-      {title && onRetry ? <button type="button" data-visible-label className="orbit-btn orbit-btn-sm orbit-btn-outline" onClick={onRetry}>Retry</button> : null}
+      <strong>{title ?? old}</strong>
+      {title && old ? <span>{old}</span> : null}
+      {error?.message ? <span>{error.message}</span> : null}
+      {onRetry ? <button type="button" data-visible-label className="orbit-btn orbit-btn-sm orbit-btn-outline" onClick={onRetry}>Retry</button> : null}
     </div>
   )
 }
@@ -240,6 +240,8 @@ export function GatewayMap({
   const reads = data.reads ?? ALL_READ
   const callsKnown = reads.servers === 'ready' && reads.calls === 'ready'
   const total = data.totalCalls ?? data.servers.reduce((sum, server) => sum + server.calls, 0)
+  // The gateway's own total does not depend on the server list, as the sum over it does.
+  const totalKnown = reads.calls === 'ready' && (data.totalCalls !== undefined || reads.servers === 'ready')
   const maxCalls = data.servers.reduce((max, server) => Math.max(max, server.calls), 0)
   const healthy = data.servers.filter((server) => serverTone(server) === 'ok').length
   const scale = layout.scale
@@ -357,7 +359,7 @@ export function GatewayMap({
       />
       <span className="orbit-core-label" style={{ left: cx, top: cy + 66 }}>labby-gateway</span>
       <span className="orbit-core-meta" data-core-meta style={{ left: cx, top: cy + 82 }}>
-        {callsKnown ? callsPerMinute(total) : '—'} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
+        {totalKnown ? callsPerMinute(total) : '—'} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
       </span>
       {layout.rings.map((ring) => {
         const label = polar(layout.core, ring.r, RING_LABEL_ANGLE)
@@ -365,7 +367,7 @@ export function GatewayMap({
       })}
 
       {layout.clients.map((client) => {
-        const size = 9 + (client.sessions ?? 1) * 3
+        const size = Math.min(40, 9 + (client.sessions ?? 1) * 3)
         return (
           <button
             key={client.key}
@@ -428,7 +430,7 @@ export function GatewayMap({
               />
             </span>
             {server.name}
-            <small>{!callsKnown ? (server.connected ? '—' : 'offline') : labels === 'rate' ? `${server.calls}/h` : !server.connected ? 'offline' : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} calls`}</small>
+            <small>{!callsKnown ? (server.connected ? '—' : 'offline') : labels === 'rate' ? `${server.calls}/h` : !server.connected ? 'offline' : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} ${server.calls === 1 ? 'call' : 'calls'}`}</small>
           </button>
         )
       })}
@@ -468,7 +470,7 @@ export function GatewayMap({
         </div>
       ) : null}
 
-      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} clientsStale={data.clientsStale} corner={reads.servers !== 'failed'} />
+      <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} stale={data.staleReads} corner={reads.servers !== 'failed'} />
       {!data.loading && reads.servers === 'ready' && data.servers.length === 0 ? (
         <div className="orbit-map-empty">
           <strong>No servers configured</strong>
@@ -478,10 +480,13 @@ export function GatewayMap({
 
       {hero ? (
         <div className="orbit-hero" aria-live="polite" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: '0 100%' } : undefined}>
-          <span className="orbit-hero-num" key={callsKnown ? total : 'unknown'}>{callsKnown ? total.toLocaleString() : '—'}</span>
+          <span className="orbit-hero-num" key={totalKnown ? total : 'unknown'}>{totalKnown ? total.toLocaleString() : '—'}</span>
           <span className="orbit-hero-meta">
-            calls in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} servers healthy` : 'server health unknown'}{callsKnown ? ` · ${callsPerMinute(total)}/min` : ''}
+            {totalKnown && total === 1 ? 'call' : 'calls'} in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} ${data.servers.length === 1 ? 'server' : 'servers'} healthy` : 'server health unknown'}{totalKnown ? ` · ${callsPerMinute(total)}/min` : ''}
           </span>
+          {callsKnown && (data.unlistedServerCalls ?? 0) > 0 ? (
+            <span className="orbit-hero-meta">Includes {data.unlistedServerCalls!.toLocaleString()} {data.unlistedServerCalls === 1 ? 'call' : 'calls'} to servers not in this list</span>
+          ) : null}
         </div>
       ) : null}
       {shell?.inspector || shell?.phoenixDocked || !hint ? null : <span className="orbit-map-hint">Closer = faster · bigger = busier · click any node</span>}

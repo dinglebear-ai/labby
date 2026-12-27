@@ -658,6 +658,7 @@ impl ServerHandler for LabMcpServer {
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         tracing::warn!(
             surface = "mcp",
             service = "labby",
@@ -675,7 +676,9 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         self.add_inbox_binding(&context, &mut info);
         #[cfg(feature = "gateway")]
-        self.merge_upstream_extensions(&mut info.capabilities).await;
+        caller_view
+            .merge_upstream_extensions(&mut info.capabilities)
+            .await;
         // RMCP adapts subsequent request validation and wire behavior from the
         // negotiated peer version. Echo the requested version because every
         // SDK-known historical version is explicitly declared above.
@@ -821,8 +824,9 @@ impl ServerHandler for LabMcpServer {
     }
 
     async fn on_initialized(&self, _context: NotificationContext<RoleServer>) {
+        let caller_view = self.for_caller(&_context.extensions).await;
         tracing::info!("client initialized");
-        self.register_legacy_peer(&_context).await;
+        caller_view.register_legacy_peer(&_context).await;
         #[cfg(feature = "gateway")]
         if self.transport_label == "stdio"
             && _context.peer.peer_info().is_some()
@@ -857,11 +861,12 @@ impl ServerHandler for LabMcpServer {
     ) -> impl Future<Output = Result<rmcp::model::ListSkillsResult, ErrorData>> + Send {
         // Keep the SDK shared request-dispatch frame bounded, like get_prompt.
         Box::pin(async move {
+            let caller_view = self.for_caller(&context.extensions).await;
             let params = request
                 .map(serde_json::to_value)
                 .transpose()
                 .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-            let result = self
+            let result = caller_view
                 .handle_skills_request(
                     &CustomRequest::new(labby_runtime::skills::wire::SKILLS_LIST_METHOD, params),
                     &context,
@@ -879,9 +884,10 @@ impl ServerHandler for LabMcpServer {
     ) -> impl Future<Output = Result<rmcp::model::GetSkillResult, ErrorData>> + Send {
         // Keep the SDK shared request-dispatch frame bounded, like get_prompt.
         Box::pin(async move {
+            let caller_view = self.for_caller(&context.extensions).await;
             let params = serde_json::to_value(request)
                 .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-            let result = self
+            let result = caller_view
                 .handle_skills_request(
                     &CustomRequest::new(
                         labby_runtime::skills::wire::SKILLS_GET_METHOD,
@@ -903,9 +909,10 @@ impl ServerHandler for LabMcpServer {
     {
         // Keep the SDK shared request-dispatch frame bounded, like get_prompt.
         Box::pin(async move {
+            let caller_view = self.for_caller(&context.extensions).await;
             let params = serde_json::to_value(request)
                 .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-            let result = self
+            let result = caller_view
                 .handle_skill_directory_request(
                     &CustomRequest::new(
                         labby_runtime::skills::wire::RESOURCES_DIRECTORY_READ_METHOD,
@@ -925,6 +932,7 @@ impl ServerHandler for LabMcpServer {
     ) -> impl Future<Output = Result<CustomResult, ErrorData>> + Send {
         // The compatibility path also participates in the SDK dispatcher frame.
         Box::pin(async move {
+            let caller_view = self.for_caller(&context.extensions).await;
             #[cfg(not(feature = "skills"))]
             let _ = &context;
 
@@ -939,19 +947,19 @@ impl ServerHandler for LabMcpServer {
                 labby_runtime::skills::wire::SKILLS_LIST_METHOD
                     | labby_runtime::skills::wire::SKILLS_GET_METHOD
             ) {
-                return self.handle_skills_request(&request, &context).await;
+                return caller_view.handle_skills_request(&request, &context).await;
             }
 
             #[cfg(feature = "skills")]
             if request.method == labby_runtime::skills::wire::RESOURCES_DIRECTORY_READ_METHOD {
-                return self
+                return caller_view
                     .handle_skill_directory_request(&request, &context)
                     .await;
             }
 
             #[cfg(feature = "gateway")]
             if super::agent_events::is_method(&request.method) {
-                return self.handle_event_request(request, &context).await;
+                return caller_view.handle_event_request(request, &context).await;
             }
 
             if request.method != MCP_RELAY_CANCELLATION_REQUEST_METHOD {
@@ -959,7 +967,7 @@ impl ServerHandler for LabMcpServer {
                 // exposed upstream declared; Labby-owned methods above keep
                 // precedence.
                 #[cfg(feature = "gateway")]
-                if let Some(routed) = self
+                if let Some(routed) = caller_view
                     .route_extension_request(request.clone(), &context)
                     .await
                 {
@@ -995,6 +1003,7 @@ impl ServerHandler for LabMcpServer {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<DiscoverResult, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
 
@@ -1010,7 +1019,9 @@ impl ServerHandler for LabMcpServer {
                 .capabilities
                 .extensions
                 .get_or_insert_with(ExtensionCapabilities::new)
-                .extend(mcp_extensions(self.supports_skill_directories().await));
+                .extend(mcp_extensions(
+                    caller_view.supports_skill_directories().await,
+                ));
             // Route and configuration can change; do not share or retain the
             // optional namespace guarantee across authorization contexts.
             result.ttl_ms = 0;
@@ -1019,7 +1030,7 @@ impl ServerHandler for LabMcpServer {
         // Upstream extension keys depend on the caller's route and on which
         // upstreams are connected now; never let a client reuse them.
         #[cfg(feature = "gateway")]
-        if self
+        if caller_view
             .merge_upstream_extensions(&mut result.capabilities)
             .await
         {
@@ -1072,13 +1083,14 @@ impl ServerHandler for LabMcpServer {
     }
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let caller_view = self.for_caller(&context.request_context().extensions).await;
         // Seed from the contract this session actually completed through
         // `tools/list`, never from a fresh live-state sample. Re-sampling here
         // loses the list(A) -> mutate(B) -> subscribe race by treating B as if
         // the client had already received it. `None` is intentionally stale:
         // a client that subscribed before finishing pagination is owed the next
         // relevant list-changed signal.
-        let contract = self.peer_contract_for_request(context.request_context());
+        let contract = caller_view.peer_contract_for_request(context.request_context());
         let last_contract = if self.transport_label == "http" {
             // Each stateless HTTP request gets a fresh handler and MCP peer.
             // Neither the authenticated subject nor anonymous `None` proves
@@ -1177,13 +1189,14 @@ impl ServerHandler for LabMcpServer {
     async fn subscribe(
         &self,
         request: rmcp::model::SubscribeRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         let target = self
             .legacy_peer_target()
             .await
             .ok_or_else(ErrorData::method_not_found::<rmcp::model::SubscribeRequestMethod>)?;
-        if !self.resource_uri_subscribable(&request.uri) {
+        if !caller_view.resource_uri_subscribable(&request.uri) {
             return Err(super::agent_error::invalid_params(
                 "invalid_param",
                 format!(
@@ -1221,6 +1234,7 @@ impl ServerHandler for LabMcpServer {
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CompleteResult, ErrorData>> + Send {
         Box::pin(async move {
+            let caller_view = self.for_caller(&context.extensions).await;
             #[cfg(feature = "gateway")]
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
@@ -1233,7 +1247,7 @@ impl ServerHandler for LabMcpServer {
                     None,
                     &labby_runtime::agent_error::AgentErrorContext::for_service_action("labby", "completion.complete"),
                 )),
-                result = self.complete_impl(request, context) => result.map(provenance::stamp_complete_result),
+                result = caller_view.complete_impl(request, context) => result.map(provenance::stamp_complete_result),
             }
         })
     }
@@ -1243,10 +1257,11 @@ impl ServerHandler for LabMcpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         Ok(provenance::stamp_list_prompts_result(
-            self.list_prompts_impl(request, context).await?,
+            caller_view.list_prompts_impl(request, context).await?,
         ))
     }
 
@@ -1258,13 +1273,15 @@ impl ServerHandler for LabMcpServer {
         // Bound the SDK's shared request-dispatch frame, including discovery
         // requests which never execute this branch.
         Box::pin(async move {
+            let caller_view = self.for_caller(&context.extensions).await;
+            let caller_view = &*caller_view;
             #[cfg(feature = "gateway")]
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
             super::legacy_input::advertise_declared_capabilities_in(&mut request.meta, &context);
             let first = labby_runtime::usage_actor::scope_attributed(
                 self.request_usage_attribution(&context),
-                self.get_prompt_impl(request.clone(), context.clone()),
+                caller_view.get_prompt_impl(request.clone(), context.clone()),
             )
             .await;
             let result = match first {
@@ -1283,7 +1300,7 @@ impl ServerHandler for LabMcpServer {
                             async move {
                                 labby_runtime::usage_actor::scope_attributed(
                                     attribution,
-                                    self.get_prompt_impl(retry, context),
+                                    caller_view.get_prompt_impl(retry, context),
                                 )
                                 .await
                             }
@@ -1304,10 +1321,11 @@ impl ServerHandler for LabMcpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         Ok(provenance::stamp_list_resources_result(
-            self.list_resources_impl(request, context).await?,
+            caller_view.list_resources_impl(request, context).await?,
         ))
     }
 
@@ -1316,10 +1334,13 @@ impl ServerHandler for LabMcpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         Ok(provenance::stamp_list_resource_templates_result(
-            self.list_resource_templates_impl(request, context).await?,
+            caller_view
+                .list_resource_templates_impl(request, context)
+                .await?,
         ))
     }
 
@@ -1329,6 +1350,8 @@ impl ServerHandler for LabMcpServer {
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send {
         Box::pin(async move {
+            let caller_view = self.for_caller(&context.extensions).await;
+            let caller_view = &*caller_view;
             #[cfg(feature = "gateway")]
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
@@ -1344,7 +1367,7 @@ impl ServerHandler for LabMcpServer {
                 self.request_usage_attribution(&context),
                 // The native SDK response types enlarge this future. Keep the
                 // attribution wrappers from storing another full copy on stack.
-                Box::pin(self.read_resource_impl(request.clone(), context.clone())),
+                Box::pin(caller_view.read_resource_impl(request.clone(), context.clone())),
             )
             .await;
             let response = match first {
@@ -1363,7 +1386,7 @@ impl ServerHandler for LabMcpServer {
                             async move {
                                 labby_runtime::usage_actor::scope_attributed(
                                     attribution,
-                                    Box::pin(self.read_resource_impl(retry, context)),
+                                    Box::pin(caller_view.read_resource_impl(retry, context)),
                                 )
                                 .await
                             }
@@ -1391,10 +1414,11 @@ impl ServerHandler for LabMcpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         Ok(provenance::stamp_list_tools_result(
-            self.list_tools_impl(request, context).await?,
+            caller_view.list_tools_impl(request, context).await?,
         ))
     }
 
@@ -1403,6 +1427,8 @@ impl ServerHandler for LabMcpServer {
         mut request: CallToolRequestParams,
         mut context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
+        let caller_view = &*caller_view;
         #[cfg(feature = "proxy-testkit")]
         if crate::mcp::context::verified_identity_from_extensions(&context.extensions).is_none()
             && let Some(identity) = crate::testkit::local_stdio_fixture_identity(
@@ -1434,7 +1460,7 @@ impl ServerHandler for LabMcpServer {
             crate::dispatch::setup::client_evidence::binding_from_extensions(&context.extensions);
         let first = labby_runtime::usage_actor::scope_attributed(
             self.request_usage_attribution(&context),
-            self.boxed_call_tool_response_impl(request.clone(), context.clone()),
+            caller_view.boxed_call_tool_response_impl(request.clone(), context.clone()),
         )
         .await;
         // A legacy session cannot read `input_required`: answer it on the
@@ -1455,7 +1481,7 @@ impl ServerHandler for LabMcpServer {
                         async move {
                             labby_runtime::usage_actor::scope_attributed(
                                 attribution,
-                                self.boxed_call_tool_response_impl(retry, context),
+                                caller_view.boxed_call_tool_response_impl(retry, context),
                             )
                             .await
                         }
@@ -1482,6 +1508,7 @@ impl ServerHandler for LabMcpServer {
         request: GetTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
             return self
                 .get_tool_task(&request.task_id, &context)
@@ -1495,7 +1522,7 @@ impl ServerHandler for LabMcpServer {
                 .get_task_routed_typed(
                     request,
                     self.request_subject(&context),
-                    &self.route_scope.task_authorization(),
+                    &caller_view.route_scope.task_authorization(),
                     context.peer.clone(),
                     labby_gateway::upstream::pool::TaskCallContext {
                         capabilities: crate::mcp::context::forwardable_client_capabilities(Some(
@@ -1516,6 +1543,7 @@ impl ServerHandler for LabMcpServer {
         request: UpdateTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
             return self.update_tool_task(
                 &request.task_id,
@@ -1532,7 +1560,7 @@ impl ServerHandler for LabMcpServer {
                 .update_task_routed_typed(
                     request,
                     self.request_subject(&context),
-                    &self.route_scope.task_authorization(),
+                    &caller_view.route_scope.task_authorization(),
                     &gateway_task_id,
                     context.peer.clone(),
                     labby_gateway::upstream::pool::TaskCallContext {
@@ -1553,6 +1581,7 @@ impl ServerHandler for LabMcpServer {
         request: CancelTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
+        let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
             return self.cancel_tool_task(&request.task_id, &context);
         }
@@ -1565,7 +1594,7 @@ impl ServerHandler for LabMcpServer {
                 .cancel_task_routed_typed(
                     request,
                     self.request_subject(&context),
-                    &self.route_scope.task_authorization(),
+                    &caller_view.route_scope.task_authorization(),
                     &gateway_task_id,
                     context.peer.clone(),
                     labby_gateway::upstream::pool::TaskCallContext {

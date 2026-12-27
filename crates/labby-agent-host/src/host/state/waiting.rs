@@ -15,19 +15,38 @@ use crate::host::dispatchable::pending;
 /// than the largest message the route takes, so one alone always fits.
 const MOST_BYTES: usize = 8 << 20;
 
-/// Why the chat does not take one more waiting message, if it does not. One
-/// with the id of another replaces that.
+/// The most queued and steering messages that wait in a chat. Small ones take
+/// far more memory, and time to write down, than their text.
+const MOST: usize = 1_000;
+
+/// Why the chat does not take a waiting message, if it does not. One with the
+/// id of another replaces that, which adds none. It can always get smaller, as
+/// a chat can hold more than this from an earlier Labby or an automation's run.
 pub(super) fn refusal(chat: &ChatState, action: &StateAction) -> Option<String> {
     let StateAction::ChatPendingMessageSet(set) = action else {
         return None;
     };
-    let size = |message| serde_json::to_string(message).map_or(0, |text| text.len());
-    let others = chat.queued_messages.iter().flatten();
-    let others = others.filter(|other| other.id != set.id);
-    let others: usize = others
-        .map(|other| other.id.len() + size(&other.message))
-        .sum();
-    (others > 0 && others + set.id.len() + size(&set.message) > MOST_BYTES).then(|| {
+    let size =
+        |id: &str, message| id.len() + serde_json::to_string(message).map_or(0, |text| text.len());
+    let (mut count, mut others, mut old) = (0, 0, None);
+    // Steering messages are among them.
+    for waits in chat.queued_messages.iter().flatten() {
+        let size = size(&waits.id, &waits.message);
+        if waits.id == set.id {
+            old = Some(size);
+        } else {
+            count += 1;
+            others += size;
+        }
+    }
+    if old.is_none() && count >= MOST {
+        return Some(format!(
+            "{count} messages wait in this chat, the limit is {MOST}; let some go out or remove them first"
+        ));
+    }
+    let new = size(&set.id, &set.message);
+    let grows = old.is_none_or(|old| new > old);
+    (grows && others > 0 && others + new > MOST_BYTES).then(|| {
         "the messages that wait in this chat take no more than 8 MiB together; let some go out or remove them first".to_owned()
     })
 }

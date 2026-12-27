@@ -204,6 +204,15 @@ test('a server row opens the Home map inspector, and ⌘↵ inspects it', async 
   const second = await renderPalette()
   try {
     await waitFor(() => assert.equal(row('server:gw/http')?.getAttribute('data-selected'), 'true'))
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+      await act(async () => {
+        const event = new window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true })
+        for (const [name, value] of Object.entries(extra)) Object.defineProperty(event, name, { value })
+        input()?.dispatchEvent(event)
+      })
+      assert.deepEqual(second.pushes, [], 'composition never opens a highlighted row')
+      assert.ok(palette(), 'the palette stays open')
+    }
     await act(async () => {
       input()?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
     })

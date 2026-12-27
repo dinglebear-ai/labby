@@ -2,7 +2,51 @@ use tracing::{debug, warn};
 
 use crate::error::AuthError;
 use crate::state::AuthState;
+use crate::types::AuthorizeQuery;
 use crate::util::fingerprint;
+
+/// Longest value each `/authorize` parameter may have, in bytes. A pending
+/// request is stored before anyone has signed in.
+const MAX_CLIENT_STATE_BYTES: usize = 4096;
+const MAX_SCOPE_BYTES: usize = 4096;
+const MAX_URI_BYTES: usize = 2048;
+/// RFC 7636 section 4.2.
+const MAX_CODE_CHALLENGE_BYTES: usize = 128;
+/// Longest address a browser sign-in may return to. A longer one is replaced
+/// by the console's start page, like any other unusable address.
+pub(super) const MAX_RETURN_TO_BYTES: usize = 4096;
+
+/// Refuses oversized parameters before a client document is fetched or a
+/// pending request is stored. The answer is not a redirect, because the
+/// address and the state to redirect with may be the oversized values.
+pub(super) fn validate_query_size(query: &AuthorizeQuery) -> Result<(), AuthError> {
+    let resource = query.resource.as_deref().unwrap_or_default();
+    for (name, value, limit) in [
+        ("client_id", query.client_id.as_str(), MAX_URI_BYTES),
+        ("redirect_uri", &query.redirect_uri, MAX_URI_BYTES),
+        ("resource", resource, MAX_URI_BYTES),
+        ("state", &query.state, MAX_CLIENT_STATE_BYTES),
+        ("scope", &query.scope, MAX_SCOPE_BYTES),
+        (
+            "code_challenge",
+            &query.code_challenge,
+            MAX_CODE_CHALLENGE_BYTES,
+        ),
+    ] {
+        if value.len() > limit {
+            warn!(
+                parameter = name,
+                bytes = value.len(),
+                limit,
+                "oauth authorize rejected: parameter is too long"
+            );
+            return Err(AuthError::Validation(format!(
+                "{name} must not be longer than {limit} bytes"
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Enforces the configured email allowlist using verified provider identity claims.
 pub(crate) fn check_email_allowlist(

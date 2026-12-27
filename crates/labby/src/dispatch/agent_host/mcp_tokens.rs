@@ -46,8 +46,16 @@ pub struct AgentMcpTokens {
 struct Tokens {
     /// Each owner's latest OAuth connection to the agent host.
     owners: HashMap<OwnerId, SignIn>,
-    /// The sign-in subject and id of each session's live token.
-    live: HashMap<SessionId, (String, String)>,
+    /// Each session's live token.
+    live: HashMap<SessionId, LiveToken>,
+}
+
+struct LiveToken {
+    /// The sign-in subject it was minted for.
+    subject: String,
+    jti: String,
+    /// Whether that sign-in was an administrator's.
+    administrator: bool,
 }
 
 /// What an agent's token takes over from its owner's.
@@ -57,6 +65,8 @@ struct SignIn {
     /// is not the subject their accounts are filed under.
     subject: String,
     scopes: Vec<String>,
+    /// Whether the sign-in carried `lab:admin`, which `scopes` leaves out.
+    administrator: bool,
 }
 
 impl std::fmt::Debug for AgentMcpTokens {
@@ -102,6 +112,7 @@ impl AgentMcpTokens {
             let sign_in = SignIn {
                 subject: subject.to_owned(),
                 scopes: agent_scopes(scopes),
+                administrator: scopes.iter().any(|scope| scope == ADMIN_SCOPE),
             };
             self.state
                 .lock()
@@ -116,15 +127,24 @@ impl AgentMcpTokens {
     pub fn forget_subject(&self, subject: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.owners.retain(|_, sign_in| sign_in.subject != subject);
-        state.live.retain(|_, (held, _)| held != subject);
+        state.live.retain(|_, token| token.subject != subject);
     }
 
     /// The session whose agent holds the token `jti` now.
     pub fn session_of(&self, jti: &str) -> Option<SessionId> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut live = state.live.iter();
-        live.find(|(_, (_, held))| held == jti)
+        live.find(|(_, token)| token.jti == jti)
             .map(|(session, _)| session.clone())
+    }
+
+    /// Whether an agent that an administrator started holds the token `jti` now.
+    pub fn is_administrators(&self, jti: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .live
+            .values()
+            .any(|token| token.jti == jti && token.administrator)
     }
 
     fn mint(
@@ -205,7 +225,14 @@ impl McpTokens for AgentMcpTokens {
             &sign_in.scopes[..]
         };
         let (jti, token, url) = self.mint(&sign_in, scopes)?;
-        state.live.insert(session.clone(), (sign_in.subject, jti));
+        state.live.insert(
+            session.clone(),
+            LiveToken {
+                subject: sign_in.subject,
+                jti,
+                administrator: sign_in.administrator,
+            },
+        );
         Ok(McpEndpoint {
             name: LABBY_MCP_SERVER.to_owned(),
             url,
@@ -228,7 +255,7 @@ impl AccessTokenCheck for AgentMcpTokens {
             return true;
         }
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.live.values().any(|(_, jti)| jti == &claims.jti)
+        state.live.values().any(|token| token.jti == claims.jti)
             && !claims
                 .scope
                 .split_whitespace()
@@ -303,6 +330,8 @@ mod tests {
         assert_eq!(claims.scope, "lab lab:read");
         assert_eq!(claims.azp, AGENT_CLIENT_ID);
         assert!(tokens.admits(&claims));
+        // The token leaves `lab:admin` out, but Labby knows whose agent it is.
+        assert!(tokens.is_administrators(&claims.jti));
 
         // One that only reads can only read.
         let reading = tokens.issue(&owner, &session, true).unwrap();

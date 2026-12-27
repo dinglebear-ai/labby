@@ -571,6 +571,22 @@ async fn what_the_host_will_not_do_is_refused() {
     assert_eq!(answer["error"]["code"], -32602);
 }
 
+#[tokio::test]
+async fn an_automation_whose_account_is_not_an_id_is_refused() {
+    let rig = rig().await;
+    let mut alice = rig.client("alice").await;
+    let mut odd = definition("go");
+    odd["session"]["config"] = json!({"account": {"id": "work"}});
+    create_refused(&mut alice, 1, A, odd, "config.account").await;
+    create(&mut alice, 2, A, definition("go")).await;
+    let session = json!({"provider": "claude", "config": {"account": 5}});
+    let change = json!({"type": "automation/updateRequested", "resource": A,
+        "changes": {"session": session}});
+    alice.dispatch(CATALOGUE, 3, change).await;
+    let refused = refusal(&mut alice, 3).await;
+    assert!(refused.contains("config.account"), "{refused}");
+}
+
 async fn create_refused(client: &mut Client, seq: i64, uri: &str, what: Value, why: &str) {
     let action = json!({"type": "automation/createRequested", "resource": uri, "definition": what});
     client.dispatch(CATALOGUE, seq, action).await;

@@ -7,7 +7,7 @@ use ahp_types::actions::StateAction;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::{Core, STATUS_ERROR, STATUS_INPUT_NEEDED};
+use super::{ChatEntry, Core, STATUS_ERROR, STATUS_INPUT_NEEDED};
 use crate::OwnerId;
 use crate::map::NOTICE_TURN;
 use crate::usage::{Event, OpenTurn, Reason, Spot, Step, TurnOutcome};
@@ -207,7 +207,7 @@ impl Core {
             };
             for (chat_uri, chat) in chats {
                 let first = entry.state.default_chat.as_ref() == Some(chat_uri);
-                live.see(&chat.state, first, turns.get(chat_uri));
+                live.see(chat, first, turns.get(chat_uri));
             }
             // A session with chats beside its first shows the one that needs
             // a person most.
@@ -260,7 +260,8 @@ impl Core {
 
 impl LiveSession {
     /// Take in what one of its chats does.
-    fn see(&mut self, chat: &ahp_types::state::ChatState, first: bool, turn: Option<&OpenTurn>) {
+    fn see(&mut self, entry: &ChatEntry, first: bool, turn: Option<&OpenTurn>) {
+        let chat = &entry.state;
         let time = |ms: i64| Timestamp::from_millisecond(ms).ok();
         if first {
             let is = |status| chat.status & status == status;
@@ -282,7 +283,7 @@ impl LiveSession {
             SessionPhase::Working
         });
         let started = turn.and_then(|turn| time(turn.started_ms));
-        let started = started.or_else(|| active.started_at.parse().ok());
+        let started = started.or_else(|| entry.turn_began());
         self.turn_started = earlier(self.turn_started, started);
         if let Some(turn) = turn {
             let since = turn.waiting_since_ms.and_then(time);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CircleAlert, Loader2 } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
@@ -19,6 +19,7 @@ import {
 } from '@/lib/api/agent-accounts-client'
 import { shareWithMachines } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
+import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
 
 /** A pool being made, or changed when it is `of` one. */
@@ -28,6 +29,14 @@ interface Draft {
   label: string
   accounts: string[]
   switchAtLimit: boolean
+}
+
+const DRAFT_KEY = 'settings:agent-pool'
+
+/** Whether the form holds more than what it opened with. */
+function isTyped({ of, label, accounts, switchAtLimit }: Draft): boolean {
+  if (!of) return label.trim() !== '' || accounts.length > 0
+  return label !== of.label || accounts.join() !== of.accounts.join() || switchAtLimit !== of.switch_at_limit
 }
 
 /** The button that opens the form for a new pool, or for the pool `id`. */
@@ -40,7 +49,10 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
   reloadAccounts: () => Promise<void>
 }): React.ReactElement | null {
   const [pools, setPools] = useState<AgentPool[]>()
-  const [draft, setDraft] = useState<Draft>()
+  const [restored] = useState(() => readKeptDraft<Draft>(DRAFT_KEY))
+  const [draft, setDraft] = useState(restored)
+  const kept = useMemo(() => draft && isTyped(draft) && mayKeepText(draft.label) ? draft : null, [draft])
+  useKeptDraft(DRAFT_KEY, kept)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [removing, setRemoving] = useState<AgentPool>()
@@ -77,7 +89,7 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
     opener.current = null
   }, [draft, busy])
 
-  const nameOf = (id: string): string => accounts.find((account) => account.id === id)?.label ?? 'an account that was removed'
+  const nameOf = (id: string): string => accounts.find((account) => account.id === id)?.label ?? 'an account not in this list'
   const named = (pool: AgentPool): string => `${providerNames[pool.provider]} pool ${pool.label}`
 
   async function run(work: () => Promise<unknown>): Promise<void> {
@@ -116,6 +128,7 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
     const changed = chosen.join() !== of?.accounts.join()
     void run(async () => {
       await (of ? updateAgentPool(of.id, { label, ...(changed ? { account_ids: chosen } : {}), ...(switchAtLimit !== of.switch_at_limit ? { switch_at_limit: switchAtLimit } : {}) }) : createAgentPool(label, chosen))
+      forgetKeptDraft(DRAFT_KEY, kept)
       setDraft(undefined)
     })
   }
@@ -125,11 +138,12 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
     if (draft?.of?.id === pool.id) setDraft(undefined)
   }
 
-  if (accounts.length === 0 && !pools?.length) return null
+  if (accounts.length === 0 && pools?.length === 0 && !loadError) return null
 
   return (
     <SettingsCard title="Pools">
       <p className="hs-card-desc" style={{ paddingBottom: 14 }}>A pool groups accounts of one agent. Pick the pool instead of an account when you start a session, and it runs under the pool’s active account. Sessions that already run keep their account. A pool can also move a chat to its next account when one reaches its limit: edit the pool to turn that on.</p>
+      {!pools && !loadError ? <p role="status" className="hs-card-desc">Loading your pools…</p> : null}
       {pools?.map((pool) => (
         <SettingsRow
           key={pool.id}
@@ -173,7 +187,7 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
             layout="stacked"
             label="Pool name"
             htmlFor="agent-pool-label"
-            control={<Input id="agent-pool-label" autoFocus style={SETTINGS_CONTROL_STYLE} value={draft.label} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setDraft({ ...draft, label: event.target.value })} />}
+            control={<Input id="agent-pool-label" autoFocus={draft !== restored} style={SETTINGS_CONTROL_STYLE} value={draft.label} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setDraft({ ...draft, label: event.target.value })} />}
           />
           <SettingsRow layout="stacked" label="Accounts" description={choices.length ? `Chats move on in the order you tick the accounts.${draft.of ? '' : ' The first one is the active one at the start.'}` : `You have no ${providerNames[draft.provider]} accounts yet.`}>
             <div role="group" aria-label="Accounts in the pool">

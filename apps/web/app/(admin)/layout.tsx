@@ -17,8 +17,9 @@ export default function AdminLayout({
         <ConsoleShell overlay={<AppCommandPaletteEntry />}>
           <CapabilityRouteBoundary>{children}</CapabilityRouteBoundary>
         </ConsoleShell>
-        <Toaster />
       </AuthBootstrap>
+      {/* A deferred sign-out error may arrive after the console unmounts. */}
+      <Toaster />
     </>
   )
 }

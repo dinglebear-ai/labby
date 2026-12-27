@@ -91,6 +91,7 @@ pub(super) struct CodeModeEmbeddingFlight {
 mod code_mode_discovery;
 mod code_mode_resolve;
 pub use code_mode_resolve::CodeModeExampleTool;
+mod code_mode_checks;
 mod code_mode_runtime;
 mod config_ops;
 mod config_transaction;
@@ -110,6 +111,7 @@ mod secret_env;
 mod snippet_receipts;
 #[cfg(test)]
 mod tests;
+mod tool_discovery;
 mod usage;
 mod views;
 
@@ -120,6 +122,7 @@ mod views;
 pub use self::code_mode_resolve::CallbackToolLookup;
 #[allow(unused_imports)]
 pub use self::config_ops::BatchAddOutcome;
+pub use self::config_transaction::with_config_mutation_lease;
 pub use self::core::{GatewayManagerConfig, GatewayOauthConfig};
 pub use self::core::{
     PublishedPromptCallError, PublishedResourceReadError, PublishedToolCallError,
@@ -250,6 +253,8 @@ pub struct GatewayManager {
             std::collections::HashMap<CodeModeRefreshKey, std::sync::Weak<CodeModeRefreshFlight>>,
         >,
     >,
+    /// Upstream checks in progress for Code Mode runs and raw tool listings.
+    code_mode_upstream_checks: Arc<code_mode_checks::UpstreamChecks>,
     /// Next time a warm live catalog may publish its healthy non-OAuth tools
     /// to the one-shot CLI cache without making discovery wait for disk I/O.
     pub(super) code_mode_cache_sync_after: Arc<Mutex<Option<(usize, Instant)>>>,
@@ -361,9 +366,7 @@ impl GatewayManager {
             "gateway reconcile"
         );
         // Persistence (TOML render with foreign-key preservation + atomic write)
-        // is owned by the host through the `GatewayConfigStore` seam, reusing the
-        // existing `write_gateway_config`/`render_gateway_config` toml_edit logic
-        // verbatim.
+        // is owned by the host through the `GatewayConfigStore` seam.
         let store = Arc::clone(&self.store);
         let cfg_for_persist = cfg.clone();
         tokio::task::spawn_blocking(move || store.persist(&cfg_for_persist))
@@ -377,6 +380,20 @@ impl GatewayManager {
             "gateway reconcile"
         );
         Ok(())
+    }
+
+    /// Put the config file back after a failed commit.
+    pub(super) async fn roll_back_config_file(
+        &self,
+        previous: &GatewayConfig,
+    ) -> Result<(), ToolError> {
+        let store = Arc::clone(&self.store);
+        let previous = previous.clone();
+        tokio::task::spawn_blocking(move || store.roll_back(&previous))
+            .await
+            .map_err(|err| {
+                ToolError::internal_message(format!("gateway config rollback task failed: {err}"))
+            })?
     }
 
     pub(super) async fn persist_config(&self, cfg: GatewayConfig) -> Result<(), ToolError> {

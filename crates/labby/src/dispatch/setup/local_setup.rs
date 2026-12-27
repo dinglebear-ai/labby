@@ -90,14 +90,23 @@ fn run_for_paths_with(
     access_store: PathBuf,
     config_candidates: Option<&[PathBuf]>,
 ) -> Result<SetupReport, ToolError> {
-    let mut checks = Vec::with_capacity(4);
+    let mut checks = Vec::with_capacity(5);
     let mut changed = false;
 
-    checks.push(check_lab_home(mode, &lab_home, &mut changed)?);
-    checks.push(check_env_file(mode, &env, &mut changed)?);
+    let home = check_lab_home(mode, &lab_home, &mut changed)?;
+    // Creating a file creates the directories above it, so repair writes nothing
+    // below a root that failed.
+    let env_mode = if !home.ok && home.severity == SetupSeverity::Blocking {
+        Mode::Check
+    } else {
+        mode
+    };
+    checks.push(home);
+    checks.push(check_env_file(env_mode, &env, &mut changed)?);
     checks.push(check_access_store(&access_store));
     if let Some(candidates) = config_candidates {
         checks.push(check_config(candidates));
+        checks.push(check_state_files(&lab_home));
     }
 
     let blocking_failures = checks
@@ -145,6 +154,7 @@ fn check_config(candidates: &[PathBuf]) -> SetupCheck {
     let mut problems = crate::composition::config_check::check_config_candidates(candidates);
     problems
         .extend(crate::composition::config_check::check_runtime_guard_candidates(candidates, None));
+    problems.extend(crate::composition::config_check::auth_problem(candidates));
     let has_fatal = problems.iter().any(|problem| problem.fatal);
     SetupCheck {
         name: "config",
@@ -169,12 +179,39 @@ fn check_config(candidates: &[PathBuf]) -> SetupCheck {
     }
 }
 
+/// Open the other files that `labby serve` needs at startup.
+fn check_state_files(lab_home: &Path) -> SetupCheck {
+    use crate::dispatch::doctor::state_files;
+    let problems = crate::installation::InstallationPaths::from_root(lab_home)
+        .map(|paths| state_files::problems(&paths, state_files::installed_auth().as_ref()))
+        .unwrap_or_default();
+    SetupCheck {
+        name: "state_files",
+        ok: problems.is_empty(),
+        severity: if problems.iter().any(|problem| problem.blocks_serve) {
+            SetupSeverity::Blocking
+        } else {
+            SetupSeverity::Advisory
+        },
+        path: lab_home.display().to_string(),
+        repaired: None,
+        message: (!problems.is_empty()).then(|| {
+            problems
+                .iter()
+                .map(|problem| problem.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }),
+    }
+}
+
 fn check_access_store(path: &Path) -> SetupCheck {
     let health = inspect_health(path);
     let (ok, severity) = match health.status {
         AccessHealthStatus::Ready => (true, SetupSeverity::Advisory),
         AccessHealthStatus::Missing
         | AccessHealthStatus::Uninitialized
+        | AccessHealthStatus::MigrationRequired { .. }
         | AccessHealthStatus::Prepared => (false, SetupSeverity::Advisory),
         AccessHealthStatus::Insecure
         | AccessHealthStatus::Corrupt
@@ -189,21 +226,50 @@ fn check_access_store(path: &Path) -> SetupCheck {
         severity,
         path: path.display().to_string(),
         repaired: None,
-        message: (!ok).then(|| health.detail.to_string()),
+        message: match health.status {
+            AccessHealthStatus::MigrationRequired { found } => Some(format!(
+                "{}: {}",
+                health.detail,
+                crate::access::migration_guidance(found)
+            )),
+            _ => (!ok).then(|| health.detail.to_string()),
+        },
     }
 }
 
 fn check_lab_home(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCheck, ToolError> {
-    if path.is_dir() {
-        return Ok(ok_check("lab_home", path, None));
-    }
-    if path.exists() {
+    if path.exists() && !path.is_dir() {
         return Ok(failed_check(
             "lab_home",
             path,
             SetupSeverity::Blocking,
             "path exists but is not a directory",
         ));
+    }
+    // serve does not start on a root that its Artifact store may not live in:
+    // report that here with the same reason, and never create such a root.
+    if let Err(error) = labby_runtime::path_safety::resolve_store_root(&path.join("artifacts")) {
+        return Ok(failed_check(
+            "lab_home",
+            path,
+            SetupSeverity::Blocking,
+            error.user_message(),
+        ));
+    }
+    if path.is_dir() {
+        return Ok(
+            match crate::composition::config_check::installation_root_problem(path) {
+                None => ok_check("lab_home", path, None),
+                Some(problem) => {
+                    let severity = if problem.fatal {
+                        SetupSeverity::Blocking
+                    } else {
+                        SetupSeverity::Advisory
+                    };
+                    failed_check("lab_home", path, severity, &problem.message)
+                }
+            },
+        );
     }
     if mode == Mode::Repair {
         create_lab_home(path).map_err(|error| io_error("lab_home", path, error))?;
@@ -233,7 +299,13 @@ fn create_lab_home(path: &Path) -> std::io::Result<()> {
 
 fn check_env_file(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCheck, ToolError> {
     if path.is_file() {
-        return Ok(ok_check("env_file", path, None));
+        // Repair creates what is missing; it does not chmod an operator's file.
+        return Ok(
+            match crate::config::secret_files::shared_secret_file_warning(path) {
+                None => ok_check("env_file", path, None),
+                Some(warning) => failed_check("env_file", path, SetupSeverity::Advisory, &warning),
+            },
+        );
     }
     if path.exists() {
         return Ok(failed_check(
@@ -247,11 +319,7 @@ fn check_env_file(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCh
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| io_error("env_file", parent, error))?;
         }
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|error| io_error("env_file", path, error))?;
+        create_env_file(path).map_err(|error| io_error("env_file", path, error))?;
         *changed = true;
         return Ok(ok_check("env_file", path, Some(true)));
     }
@@ -261,6 +329,18 @@ fn check_env_file(mode: Mode, path: &Path, changed: &mut bool) -> Result<SetupCh
         SetupSeverity::Advisory,
         "file is missing; process env can supply setup values",
     ))
+}
+
+/// Create the empty secrets file, readable and writable by its owner only.
+fn create_env_file(path: &Path) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path).map(drop)
 }
 
 fn ok_check(name: &'static str, path: &Path, repaired: Option<bool>) -> SetupCheck {
@@ -278,7 +358,7 @@ fn failed_check(
     name: &'static str,
     path: &Path,
     severity: SetupSeverity,
-    message: &'static str,
+    message: &str,
 ) -> SetupCheck {
     SetupCheck {
         name,
@@ -298,7 +378,10 @@ fn io_error(check: &'static str, path: &Path, error: std::io::Error) -> ToolErro
 }
 
 #[cfg(test)]
+#[path = "local_setup"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[cfg(unix)]

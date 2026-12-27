@@ -10,8 +10,9 @@
 //! ```
 //!
 //! A fetch that lands a new commit extracts it into a fresh directory, renames
-//! that directory into place, and only then points `current` at it, so a scan
-//! never reads a half-written tree. The previous checkout is kept until the
+//! that directory into place, publishes its skills, and only then points
+//! `current` at it, so a scan never reads a half-written tree and `current`
+//! never names a commit that was refused. The previous checkout is kept until the
 //! next change, because a scan that started before the switch may still be
 //! reading it.
 //!
@@ -21,6 +22,13 @@
 //! reaches clients as `resources/list_changed`. A failed fetch keeps the last
 //! good checkout live, and a restart serves the cached checkout before the
 //! first fetch finishes, so a git host outage never removes skills.
+//!
+//! Sources share the first-party limits with the operator's skills, active
+//! Artifacts, and each other, and are admitted in configured order. One that
+//! does not fit is refused whole: a new commit that breaks a limit is not
+//! published and the source stays on its previous commit; a commit that no
+//! longer fits because something before it grew serves nothing until it fits
+//! again. Either way the reason is in the source's `last_error`.
 //!
 //! Credentials come from the host's git configuration (credential helpers, SSH
 //! agent). Git never prompts, never runs hooks, and never uses the `ext`
@@ -38,7 +46,7 @@ use serde::Serialize;
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 
 use super::local::SkillRoot;
-use super::registry::first_party_generation_manager;
+use super::registry::{FirstPartyGenerationManager, first_party_generation_manager};
 
 /// Directory under `$LABBY_HOME` that holds every source's cache.
 const SOURCES_DIR: &str = "skill-sources";
@@ -115,8 +123,17 @@ fn read_current(layout: &Layout) -> Option<Current> {
 /// The directory scanned for a source's skills, if it has a usable checkout
 /// fetched from its currently configured url and ref.
 fn cached_root(home: &Path, source: &GitSkillSourceConfig) -> Option<SkillRoot> {
+    let current = read_current(&Layout::new(home, &source.name))?;
+    checkout_root(home, source, &current)
+}
+
+/// Like [`cached_root`], for the fetched checkout `current` names.
+fn checkout_root(
+    home: &Path,
+    source: &GitSkillSourceConfig,
+    current: &Current,
+) -> Option<SkillRoot> {
     let layout = Layout::new(home, &source.name);
-    let current = read_current(&layout)?;
     if current.url != url_key(&source.url) || current.git_ref != ref_key(source) {
         return None;
     }
@@ -176,12 +193,8 @@ fn cached_roots(home: &Path, prefs: &SkillsPreferences) -> Vec<SkillRoot> {
 /// Result of one sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SyncOutcome {
-    /// A new commit is live.
-    Updated {
-        commit: String,
-        /// The checkout it replaced, to return to if publication is refused.
-        previous: Option<Current>,
-    },
+    /// A new commit has a checkout, but `current` does not name it yet.
+    Updated(Current),
     /// The remote still points at the live commit.
     Unchanged,
 }
@@ -270,8 +283,9 @@ fn os(value: &impl AsRef<std::ffi::OsStr>) -> &std::ffi::OsStr {
     value.as_ref()
 }
 
-/// Fetch one source and make its newest commit live.
-async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncOutcome, String> {
+/// Fetch one source's newest commit into a checkout. The caller publishes it
+/// and then records it as `current`.
+async fn fetch_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncOutcome, String> {
     let layout = Layout::new(home, &source.name);
     let repo = layout.repo();
     tokio::fs::create_dir_all(layout.checkouts())
@@ -392,15 +406,13 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
         }
     }
 
-    write_current(&layout, &record).await?;
-
     prune_checkouts(
         &layout,
         &commit,
         previous.as_ref().map(|p| p.commit.as_str()),
     )
     .await;
-    Ok(SyncOutcome::Updated { commit, previous })
+    Ok(SyncOutcome::Updated(record))
 }
 
 /// Remove `*.lock` files at the top of a bare repository.
@@ -454,7 +466,7 @@ async fn write_current(layout: &Layout, record: &Current) -> Result<(), String> 
         .map_err(|error| format!("cannot record the checkout: {error}"))
 }
 
-/// Remove every checkout except the live one and the one it replaced.
+/// Remove every checkout except the newest one and the one served before it.
 async fn prune_checkouts(layout: &Layout, live: &str, previous: Option<&str>) {
     let Ok(mut entries) = tokio::fs::read_dir(layout.checkouts()).await else {
         return;
@@ -531,7 +543,8 @@ pub(crate) struct SourceStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
     pub(crate) interval_secs: u64,
-    /// Commit being served, if any.
+    /// Commit in use, if any. Its skills are not served while the whole source
+    /// is refused; `last_error` then says why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) commit: Option<String>,
     /// Skills in the served checkout, with whether each one is served.
@@ -554,7 +567,8 @@ pub(crate) struct SourceSkill {
     pub(crate) description: Option<String>,
     /// `skill://` URI clients load it by.
     pub(crate) uri: String,
-    /// `served`, `shadowed` (an earlier root has the same name), or `invalid`.
+    /// `served`, `shadowed` (an earlier root has the same name), or `invalid`
+    /// (not served, for the given reason).
     pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
@@ -581,18 +595,42 @@ fn skill_description(dir: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Why the current generation left out a whole source, if it did.
+fn source_refusal<'a>(
+    source: &str,
+    rejected: &'a [super::local::LocalSkillRejection],
+) -> Option<&'a str> {
+    let key = super::local::source_rejection_key(source);
+    rejected
+        .iter()
+        .find(|rejection| rejection.skill == key)
+        .map(|rejection| rejection.reason.as_str())
+}
+
+/// What the live generation says about source skills.
+struct Live<'a> {
+    rejected: &'a [super::local::LocalSkillRejection],
+    /// Manifest URIs that are served.
+    uris: std::collections::BTreeSet<&'a str>,
+    /// Why the generation lags the directories, if it does.
+    stalled: Option<String>,
+}
+
 /// Skills in one root, marked against names earlier roots already serve and
-/// the current generation's rejections. Adds the served names to `taken`.
+/// the live generation. Adds the served names to `taken`.
 fn source_skills(
     source: &str,
     root: &Path,
     taken: &mut std::collections::BTreeSet<String>,
-    rejected: &[super::local::LocalSkillRejection],
+    live: &Live<'_>,
 ) -> Vec<SourceSkill> {
+    let rejected = live.rejected;
+    let refusal = source_refusal(source, rejected);
     skill_dirs(root)
         .into_iter()
         .map(|name| {
             let dir = root.join(&name);
+            let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
             let invalid = rejected
                 .iter()
                 .find(|rejection| {
@@ -606,7 +644,8 @@ fn source_skills(
                             None => rejection.reason == "active_skill_collision",
                         }
                 })
-                .map(|rejection| rejection.reason.clone());
+                .map(|rejection| rejection.reason.clone())
+                .or_else(|| refusal.map(str::to_string));
             let (status, reason) = if taken.contains(&name) {
                 (
                     "shadowed",
@@ -614,13 +653,19 @@ fn source_skills(
                 )
             } else if let Some(reason) = invalid {
                 ("invalid", Some(reason))
+            } else if !live.uris.contains(uri.as_str()) {
+                let reason = live
+                    .stalled
+                    .clone()
+                    .unwrap_or_else(|| "not in the published skill set yet".into());
+                ("invalid", Some(reason))
             } else {
                 taken.insert(name.clone());
                 ("served", None)
             };
             SourceSkill {
                 description: skill_description(&dir),
-                uri: first_party_skill_uri(&name, SKILL_MD_FILE),
+                uri,
                 name,
                 status,
                 reason,
@@ -668,6 +713,14 @@ fn skill_files(dir: &Path) -> Vec<String> {
     out
 }
 
+/// A source's last sync error together with the reason none of it is served.
+fn with_refusal(last_error: Option<String>, refusal: Option<&str>) -> Option<String> {
+    match (last_error, refusal) {
+        (Some(error), Some(refusal)) => Some(format!("{error}; {refusal}")),
+        (error, refusal) => error.or_else(|| refusal.map(str::to_string)),
+    }
+}
+
 /// Times and errors of the most recent syncs, by source name.
 #[derive(Debug, Default, Clone)]
 struct SyncState {
@@ -686,6 +739,7 @@ struct Running {
 /// Process-wide sync runtime, set once at startup.
 struct Runtime {
     home: PathBuf,
+    manager: &'static FirstPartyGenerationManager,
     on_change: Arc<dyn Fn() + Send + Sync>,
     /// Configured sources in precedence order, with their loops.
     sources: Mutex<Vec<Running>>,
@@ -736,7 +790,12 @@ impl Runtime {
         Arc::clone(lock(&self.gates).entry(name.to_string()).or_default())
     }
 
-    fn status(&self, source: &GitSkillSourceConfig, skills: Vec<SourceSkill>) -> SourceStatus {
+    fn status(
+        &self,
+        source: &GitSkillSourceConfig,
+        skills: Vec<SourceSkill>,
+        refusal: Option<&str>,
+    ) -> SourceStatus {
         let state = lock(&self.state)
             .get(&source.name)
             .cloned()
@@ -757,17 +816,29 @@ impl Runtime {
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,
-            last_error: state.last_error,
+            last_error: with_refusal(state.last_error, refusal),
         }
     }
 
     /// Status of every source, in precedence order, with each skill marked
     /// served, shadowed, or invalid against the live generation.
     fn statuses(&self) -> Vec<SourceStatus> {
-        let rejected = first_party_generation_manager()
-            .generation()
-            .rejected
-            .clone();
+        let generation = self.manager.generation();
+        let rejected = &generation.rejected;
+        let live = Live {
+            rejected,
+            uris: generation
+                .providers
+                .discover()
+                .iter()
+                .map(|entry| entry.descriptor().id.source_id())
+                .collect(),
+            stalled: self.manager.stalled().map(|reason| {
+                format!(
+                    "not served: no skill change is applied until the operator's own skills fit ({reason})"
+                )
+            }),
+        };
         // Operator skills take precedence only when they were admitted: an
         // invalid operator copy leaves the name free for a source.
         let mut taken = skill_dirs(&self.home.join("skills"))
@@ -791,21 +862,67 @@ impl Runtime {
             .iter()
             .map(|source| {
                 let skills = cached_root(&self.home, source)
-                    .map(|root| source_skills(&source.name, &root.path, &mut taken, &rejected))
+                    .map(|root| source_skills(&source.name, &root.path, &mut taken, &live))
                     .unwrap_or_default();
-                self.status(source, skills)
+                let held_back = live
+                    .stalled
+                    .as_deref()
+                    .filter(|_| skills.iter().any(|skill| skill.reason == live.stalled));
+                let refusal = source_refusal(&source.name, rejected).or(held_back);
+                self.status(source, skills, refusal)
             })
             .collect()
     }
 
     /// Point the skill registry at the current checkouts and rescan.
     /// Serialized, so a slower call never installs roots older than a faster one.
-    /// Returns `false` when the registry refused the new skill set.
-    async fn republish(&self) -> bool {
+    async fn republish(&self) -> Result<(), String> {
         let _held = self.publish.lock().await;
         let roots = cached_roots(&self.home, &self.prefs());
-        first_party_generation_manager().set_source_roots(roots);
-        super::watch::rescan(self.on_change.as_ref()).await
+        let manager = self.manager;
+        super::watch::publish(self.on_change.as_ref(), move || {
+            manager.set_source_roots(roots);
+            manager.rescan_local_skills()
+        })
+        .await
+    }
+
+    /// Like `republish`, with `source` on the fetched commit `record`, which
+    /// becomes its current one. When the source is refused, nothing changes and
+    /// the reason is returned. `current` is written only after publication, so
+    /// neither another source's publication nor a restart uses a refused commit.
+    async fn publish_update(
+        &self,
+        source: &GitSkillSourceConfig,
+        record: &Current,
+    ) -> Result<(), String> {
+        let _held = self.publish.lock().await;
+        let roots = self
+            .prefs()
+            .sources
+            .iter()
+            .filter_map(|configured| {
+                if configured == source {
+                    checkout_root(&self.home, configured, record)
+                } else {
+                    cached_root(&self.home, configured)
+                }
+            })
+            .collect();
+        let manager = self.manager;
+        let name = source.name.clone();
+        super::watch::publish(self.on_change.as_ref(), move || {
+            manager.publish_source_update(roots, &name)
+        })
+        .await?;
+        write_current(&Layout::new(&self.home, &source.name), record).await
+    }
+
+    /// Whether a rescan could bring back skills of the source `name`: it is
+    /// left out of the live generation, or that generation is behind.
+    fn held_back(&self, name: &str) -> bool {
+        self.manager.stalled().is_some()
+            || source_refusal(name, &self.manager.generation().rejected).is_some()
     }
 
     /// Sync one source now, publish any change, and record the outcome.
@@ -820,42 +937,36 @@ impl Runtime {
             state.syncing = true;
             state.last_attempt_at = Some(now());
         });
-        let mut result = sync_source(&self.home, &source).await;
-        if let Ok(SyncOutcome::Updated { commit, previous }) = &result
-            && !self.republish().await
+        let mut result = fetch_source(&self.home, &source).await;
+        if !matches!(result, Ok(SyncOutcome::Updated(_))) && self.held_back(name) {
+            // Room can appear without a file event, such as when an Artifact is
+            // deactivated. The commit in use needs no git host, so a failed
+            // fetch is no reason to wait. The outcome is in the source's status.
+            let _reported = self.republish().await;
+        }
+        if let Ok(SyncOutcome::Updated(record)) = &result
+            && let Err(reason) = self.publish_update(&source, record).await
         {
-            // The registry refused the new skill set (for example, it breaks a
-            // size limit) and kept the previous skills live. Point `current`
-            // back at the checkout that is still served, so a restart serves
-            // it too, and report the refusal.
-            let layout = Layout::new(&self.home, name);
-            let restored = match previous {
-                Some(previous) => write_current(&layout, previous).await,
-                None => tokio::fs::remove_file(layout.current())
-                    .await
-                    .map_err(|error| error.to_string()),
+            // Nothing was published or recorded. Serve what `current` names,
+            // which may fit by now even if it did not before.
+            let _reported = self.republish().await;
+            let kept = if cached_root(&self.home, &source).is_some() {
+                "the source stays on its previous commit"
+            } else {
+                "the source has no earlier commit to serve"
             };
-            if let Err(error) = restored {
-                tracing::warn!(
-                    subsystem = "skills",
-                    action = "skills.git_sync",
-                    source = %name,
-                    error = %error,
-                    "could not restore the previous skill source checkout"
-                );
-            }
-            let _published = self.republish().await;
             result = Err(format!(
-                "commit {commit} was fetched but its skills were not published (a skill limit was exceeded); the previous skills stay live"
+                "commit {} was fetched but not published ({reason}); {kept}",
+                record.commit
             ));
         }
         match &result {
-            Ok(SyncOutcome::Updated { commit, .. }) => {
+            Ok(SyncOutcome::Updated(record)) => {
                 tracing::info!(
                     subsystem = "skills",
                     action = "skills.git_sync",
                     source = %name,
-                    commit = %commit,
+                    commit = %record.commit,
                     "published a new commit of a git skill source"
                 );
             }
@@ -873,7 +984,7 @@ impl Runtime {
                     action = "skills.git_sync",
                     source = %name,
                     error = %error,
-                    "git skill source sync failed; its last fetched skills stay live"
+                    "git skill source sync failed; it stays on its previous commit"
                 );
             }
         }
@@ -1077,7 +1188,7 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
     );
     tokio::spawn(async move {
         runtime.prune_removed().await;
-        runtime.republish().await;
+        let _reported = runtime.republish().await;
     });
 }
 
@@ -1095,6 +1206,7 @@ pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Syn
     }
     let runtime = Runtime {
         home,
+        manager,
         on_change: Arc::new(on_change),
         sources: Mutex::new(Vec::new()),
         state: Mutex::new(BTreeMap::new()),
@@ -1113,362 +1225,4 @@ pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Syn
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::process::Command;
-
-    fn run(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    fn write(path: &Path, body: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn skill_md(name: &str, description: &str) -> String {
-        format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n")
-    }
-
-    fn upstream() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        run(dir.path(), &["init", "--quiet", "--initial-branch=main"]);
-        write(&dir.path().join("README.md"), "not a skill");
-        write(
-            &dir.path().join("skills/alpha/SKILL.md"),
-            &skill_md("alpha", "first"),
-        );
-        run(dir.path(), &["add", "-A"]);
-        run(dir.path(), &["commit", "--quiet", "-m", "one"]);
-        dir
-    }
-
-    fn source(url: &Path) -> GitSkillSourceConfig {
-        GitSkillSourceConfig {
-            name: "team".into(),
-            url: url.display().to_string(),
-            git_ref: None,
-            path: None,
-            interval_secs: None,
-        }
-    }
-
-    fn names(root: &SkillRoot) -> Vec<String> {
-        super::super::local::load_skill_roots_bounded(std::slice::from_ref(root), None)
-            .unwrap()
-            .skills
-            .into_keys()
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn fetches_updates_and_removes_skills_from_a_repository() {
-        let remote = upstream();
-        let home = tempfile::tempdir().unwrap();
-        let source = source(remote.path());
-        let prefs = SkillsPreferences {
-            sources: vec![source.clone()],
-        };
-        assert_eq!(cached_roots(home.path(), &prefs), Vec::<SkillRoot>::new());
-
-        let first = sync_source(home.path(), &source).await.unwrap();
-        assert!(matches!(first, SyncOutcome::Updated { .. }));
-        let root = cached_root(home.path(), &source).expect("a live checkout");
-        // `current` never stores the url, and the cache is private.
-        let layout = Layout::new(home.path(), &source.name);
-        let recorded = std::fs::read_to_string(layout.current()).unwrap();
-        assert!(!recorded.contains(&source.url));
-        // Extraction never touches the shared repository index.
-        assert!(!layout.repo().join("index").exists());
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&layout.dir).unwrap().permissions().mode();
-            assert_eq!(mode & 0o077, 0);
-        }
-        assert!(root.path.ends_with("skills"), "defaults to skills/");
-        assert_eq!(names(&root), ["alpha"]);
-        assert_eq!(
-            sync_source(home.path(), &source).await.unwrap(),
-            SyncOutcome::Unchanged
-        );
-
-        // A new commit adds one skill and removes another.
-        std::fs::remove_dir_all(remote.path().join("skills/alpha")).unwrap();
-        write(
-            &remote.path().join("skills/beta/SKILL.md"),
-            &skill_md("beta", "second"),
-        );
-        run(remote.path(), &["add", "-A"]);
-        run(remote.path(), &["commit", "--quiet", "-m", "two"]);
-        let SyncOutcome::Updated { commit, .. } = sync_source(home.path(), &source).await.unwrap()
-        else {
-            panic!("a new commit is fetched");
-        };
-        let root = cached_root(home.path(), &source).unwrap();
-        assert!(root.path.to_string_lossy().contains(&commit));
-        assert_eq!(names(&root), ["beta"]);
-
-        // A third commit prunes the first checkout but keeps the one it replaced.
-        write(
-            &remote.path().join("skills/beta/SKILL.md"),
-            &skill_md("beta", "edited"),
-        );
-        run(remote.path(), &["commit", "--quiet", "-am", "three"]);
-        sync_source(home.path(), &source).await.unwrap();
-        let kept = std::fs::read_dir(Layout::new(home.path(), "team").checkouts())
-            .unwrap()
-            .count();
-        assert_eq!(kept, 2);
-    }
-
-    #[tokio::test]
-    async fn a_failed_fetch_keeps_the_last_checkout_and_a_new_url_drops_it() {
-        let remote = upstream();
-        let home = tempfile::tempdir().unwrap();
-        let good = source(remote.path());
-        sync_source(home.path(), &good).await.unwrap();
-
-        let mut broken = good.clone();
-        broken.git_ref = Some("no-such-branch".into());
-        assert!(sync_source(home.path(), &broken).await.is_err());
-        assert!(cached_root(home.path(), &good).is_some());
-        // The live checkout belongs to another ref, so it is not served for this one.
-        assert!(cached_root(home.path(), &broken).is_none());
-    }
-
-    #[tokio::test]
-    async fn follows_a_configured_ref_and_path() {
-        let remote = upstream();
-        run(remote.path(), &["checkout", "--quiet", "-b", "release"]);
-        write(
-            &remote.path().join("custom/gamma/SKILL.md"),
-            &skill_md("gamma", "on release"),
-        );
-        run(remote.path(), &["add", "-A"]);
-        run(remote.path(), &["commit", "--quiet", "-m", "release"]);
-        run(remote.path(), &["checkout", "--quiet", "main"]);
-
-        let home = tempfile::tempdir().unwrap();
-        let mut source = source(remote.path());
-        source.git_ref = Some("release".into());
-        source.path = Some("custom".into());
-        sync_source(home.path(), &source).await.unwrap();
-        assert_eq!(
-            names(&cached_root(home.path(), &source).unwrap()),
-            ["gamma"]
-        );
-    }
-
-    #[test]
-    fn repository_root_scans_skip_non_skill_directories_quietly() {
-        let checkout = tempfile::tempdir().unwrap();
-        write(&checkout.path().join(".git/HEAD"), "ref");
-        write(&checkout.path().join("docs/index.md"), "docs");
-        write(
-            &checkout.path().join("delta/SKILL.md"),
-            &skill_md("delta", "root level"),
-        );
-        let loaded = super::super::local::load_skill_roots_bounded(
-            &[SkillRoot {
-                path: checkout.path().to_path_buf(),
-                source: Some("team".into()),
-            }],
-            None,
-        )
-        .unwrap();
-        assert_eq!(loaded.skills.keys().collect::<Vec<_>>(), ["delta"]);
-        assert!(loaded.rejections.is_empty(), "{:?}", loaded.rejections);
-    }
-
-    #[test]
-    fn an_operator_skill_wins_over_a_source_skill_of_the_same_name() {
-        let operator = tempfile::tempdir().unwrap();
-        let checkout = tempfile::tempdir().unwrap();
-        write(
-            &operator.path().join("same/SKILL.md"),
-            &skill_md("same", "operator"),
-        );
-        write(
-            &checkout.path().join("same/SKILL.md"),
-            &skill_md("same", "repo"),
-        );
-        let loaded = super::super::local::load_skill_roots_bounded(
-            &[
-                SkillRoot::operator(operator.path().to_path_buf()),
-                SkillRoot {
-                    path: checkout.path().to_path_buf(),
-                    source: Some("team".into()),
-                },
-            ],
-            None,
-        )
-        .unwrap();
-        let skill = &loaded.skills["same"];
-        assert_eq!(
-            skill
-                .entry
-                .frontmatter
-                .get("description")
-                .and_then(|v| v.as_str()),
-            Some("operator")
-        );
-        assert_eq!(loaded.rejections.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn deleting_every_file_upstream_publishes_an_empty_checkout() {
-        let remote = upstream();
-        let home = tempfile::tempdir().unwrap();
-        let source = source(remote.path());
-        sync_source(home.path(), &source).await.unwrap();
-        run(remote.path(), &["rm", "-r", "--quiet", "."]);
-        run(remote.path(), &["commit", "--quiet", "-m", "empty"]);
-        let outcome = sync_source(home.path(), &source).await.unwrap();
-        assert!(matches!(outcome, SyncOutcome::Updated { .. }));
-        let root = cached_root(home.path(), &source).expect("an empty live checkout");
-        assert_eq!(names(&root), Vec::<String>::new());
-    }
-
-    #[tokio::test]
-    async fn a_lock_left_by_a_killed_fetch_does_not_block_the_next_sync() {
-        let remote = upstream();
-        let home = tempfile::tempdir().unwrap();
-        let source = source(remote.path());
-        sync_source(home.path(), &source).await.unwrap();
-        let repo = Layout::new(home.path(), &source.name).repo();
-        std::fs::write(repo.join("shallow.lock"), "").unwrap();
-        write(
-            &remote.path().join("skills/beta/SKILL.md"),
-            &skill_md("beta", "second"),
-        );
-        run(remote.path(), &["add", "-A"]);
-        run(remote.path(), &["commit", "--quiet", "-m", "two"]);
-        let outcome = sync_source(home.path(), &source).await.unwrap();
-        assert!(matches!(outcome, SyncOutcome::Updated { .. }));
-        assert!(!repo.join("shallow.lock").exists());
-    }
-
-    #[test]
-    fn a_symlinked_skill_folder_is_not_listed() {
-        let outside = tempfile::tempdir().unwrap();
-        write(
-            &outside.path().join("private/SKILL.md"),
-            &skill_md("private", "host file"),
-        );
-        let root = tempfile::tempdir().unwrap();
-        write(&root.path().join("real/SKILL.md"), &skill_md("real", "ok"));
-        std::os::unix::fs::symlink(outside.path().join("private"), root.path().join("leak"))
-            .unwrap();
-        assert_eq!(skill_dirs(root.path()), vec!["real".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn a_symlinked_path_component_never_leaves_the_checkout() {
-        let outside = tempfile::tempdir().unwrap();
-        write(
-            &outside.path().join("skills/secret/SKILL.md"),
-            &skill_md("secret", "host file"),
-        );
-        let remote = upstream();
-        std::os::unix::fs::symlink(outside.path(), remote.path().join("nested")).unwrap();
-        std::fs::remove_dir_all(remote.path().join("skills")).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("skills"), remote.path().join("skills"))
-            .unwrap();
-        run(remote.path(), &["add", "-A"]);
-        run(remote.path(), &["commit", "--quiet", "-m", "links"]);
-
-        let home = tempfile::tempdir().unwrap();
-        let mut nested = source(remote.path());
-        nested.path = Some("nested/skills".into());
-        sync_source(home.path(), &nested).await.unwrap();
-        assert_eq!(cached_root(home.path(), &nested), None);
-
-        // The default `skills/` is a symlink too: fall back to the checkout
-        // root, which holds no skills.
-        let default = source(remote.path());
-        let mut default_named = default.clone();
-        default_named.name = "other".into();
-        sync_source(home.path(), &default_named).await.unwrap();
-        let root = cached_root(home.path(), &default_named).unwrap();
-        assert!(!root.path.ends_with("skills"));
-        assert_eq!(names(&root), Vec::<String>::new());
-    }
-
-    #[test]
-    fn source_skills_report_description_shadowing_and_invalid_skills() {
-        let root = tempfile::tempdir().unwrap();
-        write(
-            &root.path().join("alpha/SKILL.md"),
-            &skill_md("alpha", "does alpha"),
-        );
-        write(&root.path().join("alpha/references/notes.md"), "notes");
-        write(
-            &root.path().join("taken/SKILL.md"),
-            &skill_md("taken", "dup"),
-        );
-        write(&root.path().join("broken/SKILL.md"), "no frontmatter");
-        let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
-        write(
-            &root.path().join("gamma/SKILL.md"),
-            &skill_md("gamma", "valid here"),
-        );
-        let rejection = |skill: &str, source: &str| super::super::local::LocalSkillRejection {
-            skill: skill.into(),
-            reason: "frontmatter: missing".into(),
-            source: Some(source.into()),
-        };
-        // `gamma` is invalid only in another source, so this copy is served.
-        let rejected = vec![rejection("broken", "team"), rejection("gamma", "other")];
-        let skills = source_skills("team", root.path(), &mut taken, &rejected);
-        let by_name = |name: &str| skills.iter().find(|skill| skill.name == name).unwrap();
-        assert_eq!(by_name("alpha").status, "served");
-        assert_eq!(by_name("alpha").description.as_deref(), Some("does alpha"));
-        assert_eq!(by_name("alpha").uri, "skill://labby/alpha/SKILL.md");
-        assert_eq!(by_name("taken").status, "shadowed");
-        assert_eq!(by_name("broken").status, "invalid");
-        assert_eq!(by_name("gamma").status, "served");
-        assert!(taken.contains("alpha"));
-        assert_eq!(
-            skill_files(&root.path().join("alpha")),
-            ["SKILL.md", "references/notes.md"]
-        );
-    }
-
-    #[test]
-    fn redacts_userinfo_in_urls() {
-        assert_eq!(
-            redact("fatal: unable to access 'https://user:tok@github.com/a/b.git/': 403"),
-            "fatal: unable to access 'https://***@github.com/a/b.git/': 403"
-        );
-        assert_eq!(redact("no urls here"), "no urls here");
-    }
-
-    #[test]
-    fn prunes_only_unconfigured_source_caches() {
-        let home = tempfile::tempdir().unwrap();
-        let base = home.path().join(SOURCES_DIR);
-        std::fs::create_dir_all(base.join("kept/repo.git")).unwrap();
-        std::fs::create_dir_all(base.join("gone/checkouts")).unwrap();
-        std::fs::create_dir_all(base.join("unrelated")).unwrap();
-        let mut kept = source(Path::new("/nowhere"));
-        kept.name = "kept".into();
-        prune_unconfigured(
-            home.path(),
-            &SkillsPreferences {
-                sources: vec![kept],
-            },
-        );
-        assert!(base.join("kept").is_dir());
-        assert!(!base.join("gone").exists());
-        assert!(base.join("unrelated").is_dir());
-    }
-}
+mod tests;

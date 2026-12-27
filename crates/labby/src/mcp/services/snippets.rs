@@ -22,8 +22,8 @@ use crate::mcp::server::LabMcpServer;
 fn execution_scope_for_route(
     route_scope: &crate::mcp::route_scope::McpRouteScope,
 ) -> crate::dispatch::gateway::code_mode::ToolScope {
-    route_scope
-        .allowed_upstreams()
+    let scope = route_scope
+        .protected_upstreams()
         .map(|allowed| {
             crate::dispatch::gateway::code_mode::ToolScope::scoped_namespaces(
                 allowed.iter().cloned().collect(),
@@ -31,7 +31,8 @@ fn execution_scope_for_route(
             )
         })
         .unwrap_or_default()
-        .with_resources_visible(route_scope.exposes_resources())
+        .with_resources_visible(route_scope.exposes_resources());
+    route_scope.limit_tool_scope(scope)
 }
 
 impl LabMcpServer {

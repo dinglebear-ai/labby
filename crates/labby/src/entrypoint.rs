@@ -29,15 +29,19 @@ use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 use crate::cli::Cli;
+use crate::log_fmt::directory;
 use crate::log_fmt::formatter::PremiumEventFormatter;
-use crate::output::{ColorPolicy, RenderEnv, human_output_styling_enabled};
+use crate::log_fmt::rolling_file::RollingLog;
+use crate::output::{ColorPolicy, OutputError, RenderEnv, human_output_styling_enabled};
 use crate::{cli, config};
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{ColorChoice, CommandFactory, FromArgMatches};
-use labby_runtime::agent_error::{AgentErrorContext, build_agent_error_value};
+use labby_runtime::agent_error::{
+    AgentErrorContext, AgentRecoveryAction, AgentRecoveryAdvice, AgentSameArgumentsRetry,
+    build_agent_error_value,
+};
 use serde_json::{Value, json};
 use tracing::Instrument as _;
-use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, fmt, prelude::*};
 
 fn human_console_target_enabled(target: &str) -> bool {
@@ -99,39 +103,23 @@ fn init_tracing(
     }
 
     // ── Rolling file appender (survives OOM — guard must live as long as main) ──
-    // Priority: LABBY_LOG_DIR env var > config.toml [log].dir > default.
-    let log_dir = std::env::var("LABBY_LOG_DIR").ok().unwrap_or_else(|| {
-        log.dir.as_ref().map_or_else(
-            || {
-                format!(
-                    "{}/.local/share/labby/logs",
-                    std::env::var("HOME").unwrap_or_default()
-                )
-            },
-            |dir| dir.display().to_string(),
-        )
-    });
-    // The dependency prints retention-scan failures directly to stderr. Validate
-    // the directory first so an unavailable sink cannot corrupt JSON diagnostics.
-    let directory_ready = std::fs::create_dir_all(&log_dir)
-        .and_then(|()| std::fs::read_dir(&log_dir).map(drop))
-        .is_ok();
-    let file_appender = directory_ready
-        .then(|| {
-            RollingFileAppender::builder()
-                .rotation(Rotation::DAILY)
-                .filename_prefix("lab")
-                .filename_suffix("log")
-                .max_log_files(7)
-                .build(&log_dir)
-                .ok()
-        })
-        .flatten();
-    let file_logging_available = file_appender.is_some();
+    let log_dir = crate::dispatch::server_logs::log_dir_to_write(log.dir.as_deref());
+    let file_log = directory::create(&log_dir)
+        .and_then(|()| RollingLog::open(log_dir.clone(), console_enabled));
+    let file_logging_available = file_log.is_ok();
     // A read-only/full log directory must not panic before a useful CLI diagnostic.
-    let writer: Box<dyn std::io::Write + Send> = match file_appender {
-        Some(appender) => Box::new(appender),
-        None => Box::new(std::io::sink()),
+    let writer: Box<dyn std::io::Write + Send> = match file_log {
+        Ok(log) => Box::new(log),
+        Err(error) => {
+            crate::runtime_health::SubsystemHealth::process().record_degraded(
+                crate::runtime_health::LOG_FILE_UNAVAILABLE,
+                format!(
+                    "log records are not being written to {}: {error}",
+                    log_dir.display()
+                ),
+            );
+            Box::new(std::io::sink())
+        }
     };
     let (non_blocking_file, _log_guard) = tracing_appender::non_blocking(writer);
 
@@ -435,11 +423,35 @@ fn sanitize_json_string_values(value: &mut Value) {
     }
 }
 
+/// Whether the installation root setting itself was refused. Every command
+/// resolves the root before it works on it, so nothing was changed.
+fn names_unusable_root(error: &anyhow::Error) -> bool {
+    use crate::installation::InstallationError;
+
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<InstallationError>(),
+            Some(InstallationError::RelativeRoot(_) | InstallationError::HomeUnavailable)
+        )
+    })
+}
+
 fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) -> Value {
     let mut context = AgentErrorContext {
         command: Some(command.to_string()),
         ..AgentErrorContext::default()
     };
+
+    if error.downcast_ref::<OutputError>().is_some() {
+        // Only the result was lost, so say what to check instead of pointing
+        // at diagnostics of an operation that may have worked.
+        context.recovery = Some(AgentRecoveryAdvice {
+            action: AgentRecoveryAction::InspectAndEscalate,
+            same_arguments: AgentSameArgumentsRetry::Discouraged,
+            guidance: "Free disk space or send the output somewhere that accepts it. Check the current state before repeating a command that makes changes.".to_string(),
+            retry_after_ms: None,
+        });
+    }
 
     let agent_error = if let Some(tool_error) =
         error.downcast_ref::<crate::dispatch::error::ToolError>()
@@ -466,6 +478,11 @@ fn cli_error_value(command: &str, error: &anyhow::Error, fallback_kind: &str) ->
         // The parsed object comes from an untrusted error string, so every
         // extracted piece (kind, message, leftover extra values) is sanitized
         // before it reaches the JSON error envelope.
+        let fallback_kind = if names_unusable_root(error) {
+            "invalid_param"
+        } else {
+            fallback_kind
+        };
         let rendered = labby_runtime::agent_error::sanitize_error_text(&format!("{error:#}"), 4096);
         let parsed = serde_json::from_str::<Value>(&error.to_string()).ok();
         let (kind, message, extra) = match parsed {
@@ -508,13 +525,19 @@ fn emit_cli_failure(
     emit_failure_value(json_output, &value);
 }
 
-#[allow(clippy::print_stderr)]
 fn emit_failure_value(json_output: bool, value: &Value) {
     if json_output {
-        eprintln!("{value}");
+        write_failure_line(value);
     } else {
-        eprintln!("{}", cli::diagnostics::render_failure(value));
+        write_failure_line(cli::diagnostics::render_failure(value));
     }
+}
+
+/// Report a failure on stderr. When stderr is closed too (`2>&1 | head`) only
+/// the exit status is left to tell it, so a failed write is ignored.
+fn write_failure_line(line: impl std::fmt::Display) {
+    use std::io::Write as _;
+    writeln!(std::io::stderr().lock(), "{line}").ok();
 }
 
 pub async fn run() -> ExitCode {
@@ -547,17 +570,23 @@ pub async fn run() -> ExitCode {
                 error.kind(),
                 ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             );
-            if display_only || !argv_requests_json(&argv) {
-                #[allow(clippy::print_stderr)]
-                if let Err(print_error) = error.print() {
-                    eprintln!("failed to render command-line error: {print_error}");
+            if display_only {
+                if let Err(output_error) = crate::output::stdout::finish(error.print()) {
+                    emit_cli_failure(
+                        argv_requests_json(&argv),
+                        &argv_command_label(&argv),
+                        &output_error.into(),
+                        "internal_error",
+                        false,
+                    );
+                    return ExitCode::from(1);
                 }
-            } else {
+            } else if argv_requests_json(&argv) {
                 let command = argv_command_label(&argv);
-                #[allow(clippy::print_stderr)]
-                {
-                    eprintln!("{}", clap_error_value(&command, &error));
-                }
+                write_failure_line(clap_error_value(&command, &error));
+            } else {
+                // A usage error goes to stderr; see `write_failure_line`.
+                error.print().ok();
             }
             return ExitCode::from(exit_code);
         }
@@ -599,30 +628,45 @@ pub async fn run() -> ExitCode {
     // 1. Load config.toml first (lightweight, no tracing needed).
     //    eprintln is intentional — tracing isn't initialized yet.
     //    A daemon whose config.toml is broken starts on the last good copy
-    //    instead, so a bad hand edit doesn't take the gateway down.
+    //    instead, so a bad hand edit doesn't take the gateway down. That covers
+    //    a file that loads but that the gateway would refuse. With no usable
+    //    copy, keep such a file: `mcp` may only bridge to a running daemon, and
+    //    serve reports the refusal itself.
     let starts_daemon = matches!(&cli.command, cli::Command::Serve(_) | cli::Command::Mcp(_));
     let mut broken_config_error = None;
+    let load_last_good =
+        || config::config_toml_path().and_then(|path| config::load_last_good_config(&path));
     let config = match config::toml_candidates().and_then(|paths| config::load_toml(&paths)) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            match config::config_toml_path().and_then(|path| config::load_last_good_config(&path)) {
-                Ok(cfg) if starts_daemon => {
-                    #[allow(clippy::print_stderr)]
-                    {
-                        eprintln!(
-                            "WARNING: config.toml is invalid, so labby is starting on its last good copy (config.toml.last-good). Fix config.toml and restart or reload. Error: {err:#}"
-                        );
-                    }
+        Ok(cfg) => match starts_daemon.then(|| config::validate_for_serve(&cfg)) {
+            Some(Err(err)) => match load_last_good() {
+                Ok(last_good) => {
                     broken_config_error = Some(format!("{err:#}"));
-                    cfg
+                    last_good
                 }
-                _ => {
-                    emit_cli_failure(json_output, command_label, &err, "invalid_param", false);
-                    return ExitCode::from(2);
-                }
+                Err(_) => cfg,
+            },
+            _ => cfg,
+        },
+        Err(err) => match load_last_good() {
+            Ok(cfg) if starts_daemon => {
+                broken_config_error = Some(format!("{err:#}"));
+                cfg
             }
-        }
+            _ => {
+                emit_cli_failure(json_output, command_label, &err, "invalid_param", false);
+                return ExitCode::from(2);
+            }
+        },
     };
+
+    if let Some(error) = &broken_config_error {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "WARNING: config.toml is invalid, so labby is starting on its last good copy (config.toml.last-good). Fix config.toml and restart or reload. Error: {error}"
+            );
+        }
+    }
 
     // 2. Init tracing. If a serve-path `--log-level <level>` was given, pass it
     //    directly to avoid mutating the environment (crate forbids unsafe_code).
@@ -661,6 +705,10 @@ pub async fn run() -> ExitCode {
     // the catalog shim and clap's ColorChoice so help and log color stay in sync.
     let color_policy = resolve_color_policy(cli.color, config.log.color.as_deref());
 
+    if matches!(&cli.command, cli::Command::Serve(_)) {
+        directory::prepare_installation();
+    }
+
     // _log_guard MUST live for the entire process — dropping it stops file logging.
     let _log_guard = init_tracing(
         &config.log,
@@ -673,6 +721,9 @@ pub async fn run() -> ExitCode {
         matches!(&cli.command, cli::Command::Serve(_))
             || matches!(&cli.command, cli::Command::Mcp(args) if args.claude_channel || args.agent_messages),
     );
+    if starts_daemon {
+        crate::dispatch::server_logs::keep_server_log_dir(config.log.dir.as_deref());
+    }
 
     if let Some(error) = broken_config_error {
         tracing::warn!(

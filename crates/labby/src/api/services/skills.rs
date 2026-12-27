@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
-    Extension, Json,
+    Extension,
     extract::{ConnectInfo, State},
     http::HeaderMap,
     routing::post,
@@ -11,6 +11,7 @@ use labby_auth::{Authenticator, VerifiedIdentity};
 use serde_json::Value;
 
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::{ActionRequest, state::AppState};
@@ -256,14 +257,7 @@ pub(crate) async fn handle(
                 )
                 .await;
             }
-            Err(ToolError::UnknownAction {
-                message: format!("unknown action '{action}' for service 'artifacts'"),
-                valid: crate::dispatch::skills::api_actions()
-                    .iter()
-                    .map(|candidate| candidate.name.to_owned())
-                    .collect(),
-                hint: None,
-            })
+            crate::dispatch::artifacts::dispatch(&action, params).await
         },
     )
     .await

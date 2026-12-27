@@ -53,6 +53,7 @@ function DialogContent({
   showCloseButton = true,
   overlayClassName,
   onCloseAutoFocus,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -70,6 +71,13 @@ function DialogContent({
         )}
         {...props}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) {
+            event.preventDefault()
+            return
+          }
+          onEscapeKeyDown?.(event)
+        }}
       >
         {returnFocus.marker}
         {children}

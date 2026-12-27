@@ -277,7 +277,7 @@ export function BrowsersPage() {
                     <OrbitBadge tone={session.enabled ? 'success' : 'neutral'}>{session.tools.length} tool{session.tools.length === 1 ? '' : 's'}</OrbitBadge>
                     <span className="gw-meta self-center">Seen {formatUiRelativeTime(session.last_seen_at * 1000)}</span>
                   </div>
-                  <div className="gw-tool-chips">{session.tools.map((tool) => <div key={tool.name} className="gw-tool-chip"><div className="truncate font-mono text-[11.5px] font-semibold text-aurora-accent-strong">{tool.name}</div><p className="mt-1 text-[11px] leading-normal text-aurora-text-muted">{tool.description || 'No description provided by the page.'}</p></div>)}</div>
+                  <div className="gw-tool-chips">{session.tools.map((tool) => <div key={tool.name} className="gw-tool-chip"><div className="truncate font-mono text-[11.5px] font-semibold text-aurora-accent-strong">{tool.name}</div>{tool.title && tool.title !== tool.name ? <div className="truncate text-[11.5px] text-aurora-text-primary">{tool.title}</div> : null}{tool.origin && tool.origin !== session.origin ? <p className="mt-1 text-[11px] font-semibold leading-normal text-aurora-warn">Registered by {tool.origin}, not by this page.</p> : null}<p className="mt-1 text-[11px] leading-normal text-aurora-text-muted">{tool.description || 'No description provided by the page.'}</p></div>)}</div>
                 </div>
               ))}
             </div>

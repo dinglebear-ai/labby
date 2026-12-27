@@ -237,7 +237,10 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
 }
 
 #[cfg(test)]
+#[path = "codemode_native"]
 mod tests {
+    mod regressions;
+
     use std::sync::Arc;
 
     use rmcp::RoleServer;

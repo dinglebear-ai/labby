@@ -17,6 +17,8 @@ use tokio::process::Command;
 
 use crate::dispatch::error::ToolError;
 
+mod host;
+
 const COMMAND_TIMEOUT: Duration = Duration::from_mins(10);
 const CAPTURE_BYTES: usize = 16 * 1024;
 const STALE_LOCK_AFTER: Duration = Duration::from_hours(1);
@@ -29,6 +31,7 @@ const TS_AUTHKEY_ENV: &str = "TS_AUTHKEY";
 const TS_HOSTNAME_ENV: &str = "LABBY_TAILSCALE_HOSTNAME";
 const TS_AUTHKEY_PATH: &str = "/run/labby-ts-authkey";
 const LABBY_ZPROFILE: &str = "/home/labby/.zprofile";
+const LABBY_ZSH: &str = "/usr/bin/zsh";
 const LABBY_HOST_YAML: &str = include_str!("../../../../../.config/provision/labby-host.yaml");
 const LABBY_USER_DIRS: &[&str] = &[
     "/home/labby/.labby",
@@ -50,9 +53,12 @@ pub(crate) struct ProvisionOptions {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct ProvisionOutcome {
+    /// False for a preview on a machine that provisioning refuses.
     pub ok: bool,
     pub dry_run: bool,
     pub changed: bool,
+    /// Why provisioning refuses this machine; empty when it does not.
+    pub problems: Vec<String>,
     pub plan: String,
     pub executed: Vec<String>,
     pub skipped: Vec<String>,
@@ -144,13 +150,41 @@ pub(crate) async fn ensure_lab_user() -> Result<bool, ToolError> {
 }
 
 pub(crate) async fn provision(options: ProvisionOptions) -> Result<ProvisionOutcome, ToolError> {
+    provision_on(&host::Host::current(), options).await
+}
+
+/// Refuse a machine that provisioning cannot finish on, before it asks for a
+/// confirmation or changes anything.
+pub(crate) fn ensure_supported_host(skip_deps: bool) -> Result<(), ToolError> {
+    refuse_problems(&host::Host::current().problems(skip_deps))
+}
+
+fn refuse_problems(problems: &[String]) -> Result<(), ToolError> {
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(ToolError::Sdk {
+        sdk_kind: "validation_failed".into(),
+        message: format!(
+            "setup --provision cannot set up this machine: {}; nothing was changed",
+            problems.join("; ")
+        ),
+    })
+}
+
+async fn provision_on(
+    host: &host::Host,
+    options: ProvisionOptions,
+) -> Result<ProvisionOutcome, ToolError> {
     let plan = build_plan(options.skip_deps);
     let rendered = render_plan(&plan);
+    let problems = host.problems(options.skip_deps);
     if options.dry_run {
         return Ok(ProvisionOutcome {
-            ok: true,
+            ok: problems.is_empty(),
             dry_run: true,
             changed: false,
+            problems,
             plan: rendered,
             executed: Vec::new(),
             skipped: Vec::new(),
@@ -162,6 +196,7 @@ pub(crate) async fn provision(options: ProvisionOptions) -> Result<ProvisionOutc
         });
     }
 
+    refuse_problems(&problems)?;
     let lock = acquire_lock()?;
     let mut executed = Vec::new();
     let mut skipped = Vec::new();
@@ -179,6 +214,7 @@ pub(crate) async fn provision(options: ProvisionOptions) -> Result<ProvisionOutc
         ok: true,
         dry_run: false,
         changed: !executed.is_empty(),
+        problems,
         plan: rendered,
         executed,
         skipped,
@@ -271,7 +307,7 @@ fn build_plan(skip_deps: bool) -> Vec<ProvisionAction> {
     actions.push(ProvisionAction {
         privilege: Privilege::Root,
         label: Cow::Borrowed(
-            "write /etc/systemd/system/labby.service and systemctl enable --now labby",
+            "write /etc/systemd/system/labby.service and systemctl enable --now labby (installs this binary as /usr/local/bin/labby if absent)",
         ),
         kind: ActionKind::HostService,
     });
@@ -379,7 +415,7 @@ impl ProvisionAction {
             }
             ActionKind::HostService => {
                 drop(run_checked("systemctl", &["reset-failed", "labby.service"]).await);
-                super::host_service::install().await?;
+                super::host_service::provision().await?;
             }
         }
         Ok(())
@@ -486,7 +522,24 @@ async fn lab_user_ready() -> Result<bool, ToolError> {
     if !zprofile_ok {
         return Ok(false);
     }
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    if zsh_login_shell_missing(&passwd, Path::new(LABBY_ZSH)) {
+        return Ok(false);
+    }
     lab_command_success("test -w \"$HOME/.labby\" && test -w \"$HOME/.local/bin\"").await
+}
+
+/// Whether the local `labby` account logs in with the zsh that provisioning
+/// selects while `zsh` is not there. The `labby-user` action replaces exactly
+/// this shell; it leaves any other login shell, or an account kept outside
+/// `/etc/passwd`, alone.
+fn zsh_login_shell_missing(passwd: &str, zsh: &Path) -> bool {
+    let uses_zsh = passwd.lines().any(|line| {
+        line.strip_prefix("labby:")
+            .and_then(|fields| fields.rsplit(':').next())
+            == Some(LABBY_ZSH)
+    });
+    uses_zsh && !zsh.exists()
 }
 
 async fn apt_floor_installed() -> Result<bool, ToolError> {
@@ -906,7 +959,10 @@ fn io_error(err: std::io::Error) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "provision"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[cfg(unix)]
@@ -1052,17 +1108,19 @@ files:
         assert!(!text.contains("install node"));
         assert!(text.contains("useradd labby"));
         assert!(text.contains("systemctl enable --now labby"));
+        assert!(text.contains("installs this binary as /usr/local/bin/labby if absent"));
     }
 
     #[tokio::test]
     async fn dry_run_does_not_require_confirmation_or_lock() {
-        let outcome = provision(ProvisionOptions {
+        let options = ProvisionOptions {
             dry_run: true,
             yes: false,
             skip_deps: false,
-        })
-        .await
-        .unwrap();
+        };
+        let outcome = provision_on(&host::tests::supported(), options)
+            .await
+            .unwrap();
 
         assert!(outcome.ok);
         assert!(outcome.dry_run);

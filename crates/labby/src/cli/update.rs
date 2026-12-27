@@ -6,11 +6,11 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Args;
 
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 #[derive(Debug, Args, Clone)]
 pub struct UpdateArgs {
-    /// Release channel; stable by default. Automatic checks retain the saved selection.
+    /// Release channel. Defaults to the one saved with the installation, or stable for a new one.
     #[arg(long, value_enum)]
     pub channel: Option<crate::self_update::UpdateChannel>,
     /// Install a newer selected-channel release on this host only (macOS Apple Silicon).
@@ -25,7 +25,7 @@ pub struct UpdateArgs {
     /// Install directory for the host binary.
     #[arg(long)]
     pub install_dir: Option<PathBuf>,
-    /// Print what would happen without installing.
+    /// Look up the release and print what would be installed, without installing.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -33,7 +33,13 @@ pub struct UpdateArgs {
 #[derive(Debug, serde::Serialize)]
 struct UpdateOutcome {
     channel: crate::self_update::UpdateChannel,
+    /// The requested release, which can be `latest`.
     version: String,
+    /// The published release that a preview found for `version`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
+    previous_version: Option<String>,
+    installed_version: Option<String>,
     install_dir: PathBuf,
     binary: PathBuf,
     dry_run: bool,
@@ -41,6 +47,14 @@ struct UpdateOutcome {
 }
 
 pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
+    run_with_lookup(args, format, crate::self_update::published_release).await
+}
+
+async fn run_with_lookup(
+    args: UpdateArgs,
+    format: OutputFormat,
+    lookup: impl AsyncFnOnce(&str, crate::self_update::UpdateChannel) -> Result<String>,
+) -> Result<ExitCode> {
     if cfg!(windows) {
         anyhow::bail!(
             "labby host update is not supported on Windows; close Labby and rerun the verified PowerShell installer described at https://github.com/dinglebear-ai/labby#quick-start to update labby.exe"
@@ -58,15 +72,19 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
         print(&outcome, format)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let channel = args.channel.unwrap_or_default();
-    crate::self_update::validate_requested_release(&args.version, channel)?;
     let install_dir = resolve_install_dir(args.install_dir.as_ref())?;
+    let channel = crate::self_update::requested_channel(&install_dir, args.channel)?;
+    crate::self_update::validate_requested_release(&args.version, channel)?;
     let binary = install_dir.join("labby");
 
     if args.dry_run {
+        let release = lookup(&args.version, channel).await?;
         let outcome = UpdateOutcome {
             channel,
             version: args.version,
+            release: Some(release),
+            previous_version: None,
+            installed_version: None,
             install_dir,
             binary,
             dry_run: true,
@@ -76,11 +94,16 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    crate::self_update::install_requested_release(&args.version, &install_dir, channel).await?;
+    let release =
+        crate::self_update::install_requested_release(&args.version, &install_dir, args.channel)
+            .await?;
 
     let outcome = UpdateOutcome {
-        channel,
+        channel: release.channel,
         version: args.version,
+        release: None,
+        previous_version: release.previous,
+        installed_version: Some(release.version),
         install_dir,
         binary,
         dry_run: false,
@@ -106,16 +129,36 @@ fn render_outcome(outcome: UpdateOutcome, format: OutputFormat) -> Result<()> {
         print(&serde_json::to_value(outcome)?, format)?;
         return Ok(());
     }
-    if outcome.dry_run {
-        println!("dry-run: validated the requested Labby installation update");
-    } else {
-        println!("updated labby: {}", outcome.binary.display());
-    }
+    write_line(outcome_text(&outcome))?;
     Ok(())
 }
 
+fn outcome_text(outcome: &UpdateOutcome) -> String {
+    if let Some(release) = &outcome.release {
+        return format!(
+            "dry-run: would install labby {release} as {}; its download is verified during the installation",
+            outcome.binary.display()
+        );
+    }
+    let binary = outcome.binary.display();
+    let installed = outcome
+        .installed_version
+        .as_deref()
+        .unwrap_or(&outcome.version);
+    match outcome.previous_version.as_deref() {
+        Some(previous) if previous == installed => {
+            format!("reinstalled labby {installed}: {binary}")
+        }
+        Some(previous) => format!("updated labby from {previous} to {installed}: {binary}"),
+        None => format!("installed labby {installed}: {binary}"),
+    }
+}
+
 #[cfg(test)]
+#[path = "update"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[test]
@@ -152,9 +195,12 @@ mod tests {
             #[command(flatten)]
             options: UpdateArgs,
         }
-        let args = Fixture::try_parse_from(["labby", "--version", "v1.2.3-dev.1", "--dry-run"])
+        let mut args = Fixture::try_parse_from(["labby", "--version", "v1.2.3-dev.1", "--dry-run"])
             .unwrap()
             .options;
+        // Not the default directory: this host's own installation can be on dev.
+        let dir = tempfile::tempdir().unwrap();
+        args.install_dir = Some(dir.path().to_path_buf());
         assert!(
             run(
                 args,
@@ -190,3 +236,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, not(windows)))]
+mod channel_tests;

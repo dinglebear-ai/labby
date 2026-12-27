@@ -1407,6 +1407,9 @@ pub const ACTIONS: &[ActionSpec] = &[
                 ty: "json",
                 required: true,
                 description: "Gateway config payload to persist. \
+                    An upstream that uses the installation's own access (a local command, a Unix \
+                    socket, or a saved token, header or sign-in) is open to administrators only \
+                    unless `share_with_members` is true. \
                     TRUST BOUNDARY: when `command` is set (stdio transport), the gateway \
                     will spawn that command as a local subprocess with labby's full process \
                     environment. Only operators with admin access may call this action; \
@@ -1448,6 +1451,9 @@ pub const ACTIONS: &[ActionSpec] = &[
                 ty: "json",
                 required: true,
                 description: "Partial gateway update payload. \
+                    An upstream that uses the installation's own access (a local command, a Unix \
+                    socket, or a saved token, header or sign-in) is open to administrators only \
+                    unless `share_with_members` is true. \
                     TRUST BOUNDARY: if the patch sets or changes `command` (stdio transport), \
                     the gateway will spawn that command as a local subprocess. The command is \
                     validated against a spawn allowlist before being persisted, but this \
@@ -1837,7 +1843,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "aggressive",
                 ty: "boolean",
                 required: false,
-                description: "When true, use broader host-wide process matching during cleanup",
+                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
             },
         ],
     },
@@ -1854,7 +1860,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "aggressive",
                 ty: "boolean",
                 required: false,
-                description: "When true, use broader host-wide process matching during cleanup",
+                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
             },
             ParamSpec {
                 name: "wait_ms",
@@ -1866,7 +1872,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "gateway.mcp.cleanup",
-        description: "Kill or preview running processes associated with one upstream MCP server",
+        description: "Stop or preview the processes Labby started for one upstream MCP server",
         destructive: false,
         requires_admin: true,
         returns: "GatewayCleanupView",
@@ -1879,7 +1885,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "aggressive",
                 ty: "boolean",
                 required: false,
-                description: "When true, use broader host-wide process matching during cleanup",
+                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
             },
             ParamSpec {
                 name: "dry_run",

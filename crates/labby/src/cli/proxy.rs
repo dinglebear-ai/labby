@@ -11,7 +11,9 @@ use anyhow::{Context, Result};
 use clap::Args;
 
 use crate::config::LabConfig;
-use crate::output::{OutputFormat, print};
+use crate::output::OutputFormat;
+#[cfg(feature = "gateway")]
+use crate::output::{render::render, stdout::deliver};
 
 /// Exit code for the proxy command.
 pub type ExitCode = std::process::ExitCode;
@@ -77,6 +79,11 @@ impl ProxyArgs {
         let mut prefs = config.proxy.clone();
 
         if self.local {
+            // A port saved for publication is Tailscale's external HTTPS port,
+            // not a loopback one.
+            if prefs.exposure != crate::proxy::config::ProxyExposure::Local {
+                prefs.port = crate::proxy::config::ProxyPortPreference::default();
+            }
             prefs.exposure = crate::proxy::config::ProxyExposure::Local;
         }
         if self.funnel {
@@ -192,7 +199,12 @@ fn local_runtime_preferences(
     Ok(ProxyPreferences {
         exposure: ProxyExposure::Local,
         auth,
-        port: ProxyPortPreference::default(),
+        // With Tailscale in front the chosen port is the external one, and the
+        // loopback listener behind it stays ephemeral.
+        port: match preferences.exposure {
+            ProxyExposure::Local => preferences.port,
+            ProxyExposure::Tailscale | ProxyExposure::Funnel => ProxyPortPreference::default(),
+        },
         ..preferences.clone()
     })
 }
@@ -447,7 +459,7 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
         callback.set_path("/auth/google/callback");
         callback.set_query(None);
         callback.set_fragment(None);
-        print(
+        crate::output::print(
             &serde_json::json!({
                 "google_callback_url": callback,
                 "mcp_url": plan.public_url(),
@@ -584,10 +596,10 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
         crate::proxy::config::ProxyAuthMode::None => "none",
     };
 
-    let ready_output = if !should_publish_ready(&early_signal) {
-        Ok(())
+    let ready_text = if !should_publish_ready(&early_signal) {
+        Ok(None)
     } else if format.is_json() {
-        print(
+        render(
             &ProxyReadyOutput {
                 url: public_url.to_string(),
                 exposure,
@@ -600,39 +612,32 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
             },
             format,
         )
+        .map(|ready| Some(format!("{ready}\n")))
     } else {
-        #[allow(clippy::print_stdout)]
-        {
-            println!("MCP proxy ready");
-            println!();
-            println!("  Server   configured upstream command");
-            println!("  URL      {public_url}");
-            println!(
-                "  Exposure {}",
-                if tailscale.is_some() {
-                    if exposure == "funnel" {
-                        "Tailscale Funnel"
-                    } else {
-                        "Tailscale Serve"
-                    }
-                } else {
-                    "Local"
-                }
-            );
-            println!(
-                "  Auth     {}",
-                match prefs.auth {
-                    crate::proxy::config::ProxyAuthMode::Tailnet => "Tailnet",
-                    crate::proxy::config::ProxyAuthMode::Bearer => "Bearer token",
-                    crate::proxy::config::ProxyAuthMode::Oauth => "OAuth",
-                    crate::proxy::config::ProxyAuthMode::None => "None",
-                }
-            );
-            println!();
-            println!("Press Ctrl+C to stop.");
-        }
-        Ok(())
+        let exposure_label = if tailscale.is_none() {
+            "Local"
+        } else if exposure == "funnel" {
+            "Tailscale Funnel"
+        } else {
+            "Tailscale Serve"
+        };
+        let auth_label = match prefs.auth {
+            crate::proxy::config::ProxyAuthMode::Tailnet => "Tailnet",
+            crate::proxy::config::ProxyAuthMode::Bearer => "Bearer token",
+            crate::proxy::config::ProxyAuthMode::Oauth => "OAuth",
+            crate::proxy::config::ProxyAuthMode::None => "None",
+        };
+        Ok(Some(format!(
+            "MCP proxy ready\n\n  Server   configured upstream command\n  URL      {public_url}\n  Exposure {exposure_label}\n  Auth     {auth_label}\n\nPress Ctrl+C to stop.\n"
+        )))
     };
+    let ready_output = ready_text.and_then(|text| match text {
+        Some(text) => Ok(deliver(&text)?),
+        None => Ok(true),
+    });
+    // Whoever started the proxy is gone when nobody reads the ready output, so
+    // it shuts down below as it does for Ctrl+C.
+    let reader_left = matches!(ready_output, Ok(false));
     if let Err(output_error) = ready_output {
         let http_shutdown = proxy.stop_http().await;
         let tailscale_shutdown = match tailscale.take() {
@@ -654,7 +659,9 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
         ));
     }
 
-    let failure = if let Some(signal) = early_signal {
+    let failure = if reader_left {
+        None
+    } else if let Some(signal) = early_signal {
         Some(signal.map_err(anyhow::Error::from))
     } else if let (Some(serve), Some(lease)) = (tailscale.as_mut(), oauth_lease.as_mut()) {
         tokio::select! {
@@ -787,7 +794,10 @@ pub async fn run(_args: ProxyArgs, _config: &LabConfig, _format: OutputFormat) -
 }
 
 #[cfg(test)]
+#[path = "proxy"]
 mod tests {
+    mod regressions;
+
     use std::cell::Cell;
 
     use clap::Parser;

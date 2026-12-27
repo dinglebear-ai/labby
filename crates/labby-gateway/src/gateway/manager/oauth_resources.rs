@@ -10,6 +10,21 @@ use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
 
 use super::GatewayManager;
 
+/// Refuse a duration that cannot be represented by the existing monotonic clock.
+fn checked_authorization_deadline(
+    now: tokio::time::Instant,
+    timeout: std::time::Duration,
+) -> Result<tokio::time::Instant, ToolError> {
+    now.checked_add(timeout).ok_or_else(|| ToolError::Sdk {
+        sdk_kind: "invalid_param".to_string(),
+        message: "authorization timeout is too large".to_string(),
+    })
+}
+
+#[cfg(test)]
+#[path = "oauth_resources/deadline_tests.rs"]
+mod deadline_tests;
+
 impl GatewayManager {
     /// Poll `gateway.oauth.status` until the given upstream is authenticated
     /// for `subject`, or until `timeout` elapses (Q-H3).
@@ -26,7 +41,7 @@ impl GatewayManager {
         timeout: std::time::Duration,
     ) -> Result<bool, ToolError> {
         use tokio::time::{Instant, sleep};
-        let deadline = Instant::now() + timeout;
+        let deadline = checked_authorization_deadline(Instant::now(), timeout)?;
         loop {
             let status = crate::gateway::oauth::status(self, upstream, subject).await?;
             if status.authenticated {

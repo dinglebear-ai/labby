@@ -114,10 +114,12 @@ Rotate every credential an admin-scoped caller could read or replace:
 Do not rotate `LABBY_TOKEN_ENCRYPTION_KEY` as part of this step without a plan:
 without the old key, persisted provider credentials cannot be decrypted.
 
-Rotate with the service's own `.env`. Note that `just mcp-token` edits `./.env`
-in the repository checkout, not `$LABBY_HOME/.env` on the host or in the
-container, and it prints the new token to stdout (shell history, CI logs).
-Do not use it for production rotation.
+Rotate in the service's own `.env`, then restart the service. `just mcp-token`
+replaces only `LABBY_MCP_HTTP_TOKEN`, in `$LABBY_HOME/.env` of the user who runs
+it (default `~/.labby/.env`), and prints the file's path, not the token. It does
+not restart the server or change the `.env` of a service or container with
+another Labby home. Compare the printed path with the service's `.env` before
+you rely on it.
 
 ## 5. Invalidate sessions and re-verify the owner
 
@@ -138,8 +140,10 @@ If the owner identity itself was changed or lost, follow
 
 ## Config rollback
 
-`labby host service rollback` restores the binary and service unit state only. It does not restore `config.toml` or `.env`. Labby has no
-config-restore command today. To roll back configuration by hand:
+`labby host service rollback` restores the binary and service unit state only.
+It does not touch `config.toml`, `.env`, the `.env` backups or the drop-ins in
+`/etc/systemd/system/labby.service.d`, so a rotated credential stays rotated.
+Labby has no config-restore command today. To roll back configuration by hand:
 
 1. Stop the service.
 2. Copy the chosen `config.toml.bak.*` (and `.env` backup) over the live file.

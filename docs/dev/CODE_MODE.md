@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-26"
 ---
 
 # Code Mode
@@ -135,7 +135,7 @@ Inside the sandbox:
   resolved the target. When recovery suggests a narrower top-level `upstreams`
   scope, pass the canonical namespace returned by discovery (for example
   `linear-notification-worker`), not the underscored JavaScript helper namespace.
-- `await codemode.run("gateway-summary", input)` resolves and runs a snippet
+- `await codemode.run(name, input)` resolves and runs a snippet
   inside the same sandbox runtime.
 - `await codemode.github.list_pull_requests(params)` calls the generated helper.
 - `await callTool("github::list_pull_requests", params)` calls the raw bridge.
@@ -151,6 +151,35 @@ Inside the sandbox:
 - `await codemode.getSkill("skill://...")` fetches one authorized Skill
   entry, and `await codemode.readSkill("skill://...")` reads its verified
   manifest-bound content.
+
+### Identical runs at the same time
+
+Every `codemode` and `codemode_ui` call executes on its own. Those entry points
+may write, so five identical "add one" calls sent together make five additions
+and return five different `execution_id` values. The decision follows from what
+the entry point is allowed to do, not from the script: a script that only reads
+still gets its own run when it is sent to `codemode`.
+
+Identical `codemode_read` calls that overlap in time share one execution. The
+first one runs; the others wait and receive its result with the same
+`execution_id`. Cancelling one request never ends another: when the request
+whose run is shared is cancelled or its client goes away, one of the waiting
+calls runs the code next, under its own `execution_id` and with its own full
+time limit, and the rest wait for that one. Sharing spares runners and upstreams a retry storm, and it is
+safe because the run can only reach verified read-only tools. Two calls are
+identical only when the code, `upstreams`/`tools` filters, route, caller,
+response budget, and ability to answer input requests all match, and only when
+neither carries a grant issued for that one request. An authenticated HTTP
+request on a route that exposes Skills carries such a grant, and
+unauthenticated HTTP requests have no common caller, so those runs are always
+separate. In practice sharing applies to one stdio session of a standalone
+`labby mcp` and to authenticated HTTP callers on a route that hides Skills.
+
+Separate runs do not remove the limits that protect upstreams. Each upstream
+serves at most 8 calls at once across all runs (`LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`,
+1 through 128); further calls queue within their request timeout. The number of
+live runner processes is bounded by `LABBY_CODE_MODE_POOL_SIZE` plus
+`LABBY_CODE_MODE_POOL_MAX_OVERFLOW`.
 
 ### Tool descriptions
 
@@ -286,6 +315,19 @@ V1 git methods:
 - `git.commit({ message, authorName, authorEmail, cwd })`
 - `git.log({ limit, cwd })`
 - `git.diff({ path, cwd })`
+
+When Git exits unsuccessfully, the call fails with kind `git_failed` and Git's
+own explanation in `message`. That is its stderr when stderr holds a `fatal:` or
+`error:` line. Otherwise it is stderr followed by stdout, because Git reports
+some failures on stdout only: `git.commit` with nothing staged gives, for
+example, `nothing to commit, working tree clean`. Credentials are redacted,
+stdout lines naming reserved workspace metadata are left out, and an explanation
+taken from both streams keeps only its last 16 KiB. If that leaves nothing,
+`message` gives Git's exit status.
+
+A git call whose output exceeds 64 KiB of stdout or 16 KiB of stderr fails with
+kind `response_too_large` instead. Git may have finished its work by then, so
+check with `git.log` or `git.status` before repeating a commit.
 
 V2 state methods add:
 
@@ -447,18 +489,23 @@ values stay inside one sandbox execution.
 ## Snippets
 
 Snippet metadata appears in `codemode.search()` and `codemode.describe()` for
-trusted-local or `lab:admin` callers. Snippets are listed as `kind: "snippet"`
-and are invoked through the single helper:
+trusted-local or `lab:admin` callers. Snippets are listed as `kind: "snippet"`.
+The example below needs no upstream tools. If the Labby home used by your Code
+Mode gateway has no `hello-snippet` yet, create it there:
+
+```bash
+labby snippet add hello-snippet --code 'async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })'
+```
+
+Then invoke it in Code Mode:
 
 ```ts
 async () => {
-  const found = await codemode.search("snippet gateway");
-  const docs = await codemode.describe(found.results[0].id);
-  const summary = await codemode.run("gateway-summary", { includeHealth: true });
-  await writeArtifact("gateway-summary.json", JSON.stringify(summary, null, 2), {
+  const result = await codemode.run("hello-snippet", {});
+  await writeArtifact("greeting.json", JSON.stringify(result, null, 2), {
     contentType: "application/json"
   });
-  return { docs: docs.path, summary };
+  return result;
 }
 ```
 
@@ -664,6 +711,11 @@ When search results do not match live execution, check the layers in order:
    intentional policy result. Refresh client discovery when its descriptors are
    stale; a reload or reconnect is not a substitute for correcting scope.
 
+`codemode`, `codemode_read` and `codemode_ui` require `code`, a non-empty JSON
+string. An absent or blank value returns `invalid_param` with
+`code must not be empty`; `null` or any other JSON type returns `invalid_param`
+with `code must be a string`. The envelope names `param` (`code`).
+
 `codemode` accepts optional `upstreams` and `tools` arrays to narrow the per-run
 capability set. When present, each filter must be a JSON array of strings; other
 shapes reject with `invalid_param`, and so does an empty or whitespace-only
@@ -697,9 +749,12 @@ no suggestions.
 The proxy exposes each tool under its sanitized helper
 (`codemode.claude_macpoo.get_issue`) and also under the raw names
 (`codemode["claude-macpoo"]["get-issue"]`). A raw-name alias never replaces a
-built-in helper or a sanitized key. `codemode.search()` results include each
-tool's `helper`, and `codemode.describe()` accepts a returned `path`, `id`, or
-`helper` exactly.
+built-in helper or a sanitized key. An upstream named like a built-in `codemode`
+helper gets a trailing underscore: one named `search` is `codemode.search_`.
+Helpers and aliases are ordinary own properties, whatever the upstream or tool
+is called: one named `constructor` or `__proto__` is called like any other.
+`codemode.search()` results include each tool's `helper`, and
+`codemode.describe()` accepts a returned `path`, `id`, or `helper` exactly.
 
 ## Long runs as MCP Tasks
 
@@ -920,7 +975,8 @@ Rules:
   detect support and fall back.
 - A result larger than the granted budget is still truncated to a marker with
   an automatic artifact receipt, exactly as for agents.
-- Identical concurrent runs are shared only when they request the same budget.
+- Identical concurrent `codemode_read` runs are shared only when they request the
+  same budget.
 - The stdio bridge forwards request `_meta` unchanged, so the daemon's
   configuration decides the maximum when `labby mcp` bridges to it.
 
@@ -1022,9 +1078,11 @@ Semantics:
 
 ### Widget isolation in the Code Mode inspector
 
-An external MCP host applies its own sandbox to a widget. When the inspector page
-in `apps/web/app/mcp/code-mode/` renders an upstream `ui://` resource, it treats
-the HTML as untrusted content from that upstream:
+An external MCP host applies its own sandbox to a widget that it renders itself.
+Labby's two inspectors apply these limits to a widget that they render.
+
+The inspector page in `apps/web/app/mcp/code-mode/` treats the HTML of an
+upstream `ui://` resource as untrusted content from that upstream:
 
 - The iframe sandbox is `allow-scripts allow-forms`. There is no
   `allow-same-origin`, so the widget has an opaque origin and cannot read the
@@ -1043,6 +1101,23 @@ the HTML as untrusted content from that upstream:
   a widget's content private from its own upstream, and a Content Security
   Policy does not govern every browser feature. Do not type secrets into a
   widget.
+
+The packaged inspector (`ui://lab/code-mode/*`, served to external MCP hosts)
+renders a widget in the same two frames, with the same sandbox and the same
+policy, except that the widget also reaches the outside domains that its resource
+declares in `_meta.ui.csp`:
+
+- `connectDomains` allows `https` and `wss` connections; `resourceDomains` allows
+  remote scripts, styles, images, media, and fonts; `frameDomains` allows framed
+  pages, and lets the widget's own frame open one. `baseUriDomains` is not
+  honored. A widget that declares nothing loads nothing from the network.
+- An entry counts when it is one origin such as `https://api.example.com` or
+  `https://*.example.com`, optionally with a port. Every other entry is dropped:
+  a bare wildcard or scheme, another keyword, a path, plain `http` or `ws`, an IP
+  address, and `localhost`, `.local`, `.internal`, or `home.arpa` names.
+- The external host's own policy still applies on top. Labby's inspector
+  resources declare no outside domains for themselves, so a host that enforces
+  that keeps a nested widget offline whatever the widget declares.
 
 ### Widget → host callbacks
 
@@ -1139,8 +1214,14 @@ by nothing else. Full Code Mode execution is itself scope-gated — a caller nee
 additional per-call confirmation or pause step on top of that. Concretely:
 
 - **MCP:** an execute-capable caller (`lab` or `lab:admin`) may call any
-  destructive upstream tool from Code Mode with no separate confirmation. A
-  caller without execute permission is refused with `forbidden` before dispatch.
+  destructive tool of an upstream they may use from Code Mode with no separate
+  confirmation. A caller without execute permission is refused with `forbidden`
+  before dispatch.
+- **Which upstreams:** without `lab:admin`, a run on the root route leaves out
+  upstreams that run with the installation's own access and are not shared
+  (`share_with_members`). Search, describe, calls, resources, and prompts all
+  treat them as unknown. See
+  [Who may use an upstream](../services/UPSTREAM.md#who-may-use-an-upstream).
 - **Read-only MCP:** `codemode_read` never admits a tool unless its descriptor is
   explicitly read-only. Discovery filters the catalog, and invocation checks the
   live descriptor again immediately before dispatch. `writeArtifact`, local
@@ -1165,7 +1246,8 @@ enforced capability restriction, not a pause/confirm gate.
 
 ## Scope
 
-- `lab` or `lab:admin` can use `codemode`.
+- `lab` or `lab:admin` can use `codemode`. `lab:admin` also decides whether the
+  run reaches upstreams kept for administrators, as above.
 - `lab` or `lab:admin` can use `codemode_ui` when the app surface is enabled.
 - `lab:read`, `lab`, or `lab:admin` can use `codemode_read` while
   `code_mode.read_tool_enabled` is true (the default).

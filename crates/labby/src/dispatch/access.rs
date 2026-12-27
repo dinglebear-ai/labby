@@ -893,3 +893,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "access_team_tests.rs"]
+mod regressions;
+
+#[cfg(test)]
+#[path = "access_identifier_tests.rs"]
+mod identifier_tests;

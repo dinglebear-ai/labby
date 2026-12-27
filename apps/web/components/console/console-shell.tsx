@@ -15,6 +15,7 @@ import { isEditableTarget, isInsideOverlay, resolveShortcut } from '@/components
 import { OrbitShortcutsDialog } from '@/components/console/orbit-shortcuts-dialog'
 import { OrbitLogsDrawer } from '@/components/console/orbit-logs-drawer'
 import { OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
+import { mayOpenPage } from '@/components/auth/page-access'
 import { useBrowserSession } from '@/lib/auth/session'
 import { OrbitBackdrop } from '@/components/orbit/orbit-backdrop'
 import { activeSettingsPage, settingsPagesFor } from '@/components/orbit/pages/settings/settings-nav'
@@ -159,13 +160,13 @@ function ConsoleShellFrame({
           setInspector(null)
           break
         case 'settings':
-          router.push('/settings')
+          if (mayOpenPage(session, '/settings')) router.push('/settings')
           break
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [spaces, sheetOpen, mapAvailable, logsOpen, inspector, phoenixDocked, activeSpaceId, lastHrefs, router, setSheetOpen, setShortcutsOpen, setLogsOpen, setInspector])
+  }, [session, spaces, sheetOpen, mapAvailable, logsOpen, inspector, phoenixDocked, activeSpaceId, lastHrefs, router, setSheetOpen, setShortcutsOpen, setLogsOpen, setInspector])
 
   return (
     <div

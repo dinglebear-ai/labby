@@ -106,27 +106,28 @@ export function LogsPage() {
             const elapsed = typeof entry.fields.elapsed_ms === 'number' && Number.isFinite(entry.fields.elapsed_ms) ? entry.fields.elapsed_ms : null
             return (
               <div key={lineKey} className={entry.level === 'ERROR' ? 'observe-log-row-error' : entry.level === 'WARN' ? 'observe-log-row-warn' : undefined}>
-                <div
-                  data-log-line="1"
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedLine(expanded ? null : lineKey)}
-                  onKeyDown={(event) => {
-                    // Keys pressed on the copy button are the button's.
-                    if (event.target !== event.currentTarget) return
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      setExpandedLine(expanded ? null : lineKey)
-                    }
-                  }}
-                  className="observe-log-row observe-log-line"
-                >
-                  <span className="orbit-muted">{entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '--:--:--'}</span>
-                  <span className={cn('observe-lvl', level ? `observe-lvl-${level}` : null)}>{entry.level ?? '—'}</span>
-                  <span className="orbit-muted" title={logSource(entry)}>{logSource(entry)}</span>
-                  <span style={entry.level === 'ERROR' ? { color: 'var(--aurora-error)' } : entry.level === 'WARN' ? { color: 'var(--aurora-warn)' } : undefined}>{entry.message ?? entry.action ?? '—'}</span>
-                  <span className="orbit-muted" style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{elapsed === null ? '' : formatDuration(elapsed)}</span>
+                <div data-log-grid="1" className="observe-log-row">
+                  <button
+                    data-log-line="1"
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedLine(expanded ? null : lineKey)}
+                    onKeyDown={(event) => {
+                      // Keys pressed on the copy button are the button's.
+                      if (event.target !== event.currentTarget) return
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        setExpandedLine(expanded ? null : lineKey)
+                      }
+                    }}
+                    className="observe-log-line"
+                  >
+                    <span className="orbit-muted">{entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '--:--:--'}</span>
+                    <span className={cn('observe-lvl', level ? `observe-lvl-${level}` : null)}>{entry.level ?? '—'}</span>
+                    <span className="orbit-muted" title={logSource(entry)}>{logSource(entry)}</span>
+                    <span style={entry.level === 'ERROR' ? { color: 'var(--aurora-error)' } : entry.level === 'WARN' ? { color: 'var(--aurora-warn)' } : undefined}>{entry.message ?? entry.action ?? '—'}</span>
+                    <span className="orbit-muted" style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{elapsed === null ? '' : formatDuration(elapsed)}</span>
+                  </button>
                   <button
                     type="button"
                     aria-label={copiedLine === lineKey ? 'Log line copied' : 'Copy log line'}

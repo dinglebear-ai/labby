@@ -22,7 +22,9 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn every_registered_route_is_live_or_declared_runtime_conditional() {
+    // Successful health probes are recorded at DEBUG.
     let mut guard = LiveLabbyBuilder::new()
+        .env("LABBY_LOG", "labby=debug,rmcp=warn")
         .start()
         .await
         .expect("start live Labby");

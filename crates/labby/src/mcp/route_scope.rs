@@ -43,6 +43,16 @@ pub(crate) const TEAM_UPSTREAM: &str = "team-depot";
 pub(crate) enum McpRouteScope {
     #[default]
     Root,
+    /// The root route as a caller who is not an administrator sees it. Built
+    /// for each request by `LabMcpServer::for_caller`, never mounted: it is the
+    /// root route in every respect but the upstreams that only administrators
+    /// may use.
+    MemberRoot {
+        /// Configured upstreams this caller may use.
+        upstreams: BTreeSet<String>,
+        /// Configured upstreams kept for administrators.
+        admin_only: BTreeSet<String>,
+    },
     ProtectedSubset {
         route_name: String,
         upstreams: BTreeSet<String>,
@@ -114,6 +124,19 @@ impl McpRouteScope {
         }
     }
 
+    /// The root route for a caller who is not an administrator, from the
+    /// configuration as it is now.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn member_root(
+        manager: &crate::dispatch::gateway::manager::GatewayManager,
+    ) -> Self {
+        let (upstreams, admin_only) = manager.upstreams_by_audience().await;
+        Self::MemberRoot {
+            upstreams,
+            admin_only,
+        }
+    }
+
     pub(crate) fn from_protected_route(
         route: &ProtectedMcpRouteConfig,
         loadouts: &[GatewayLoadoutConfig],
@@ -157,7 +180,7 @@ impl McpRouteScope {
 
     pub(crate) fn label(&self) -> String {
         match self {
-            Self::Root => "root".to_string(),
+            Self::Root | Self::MemberRoot { .. } => "root".to_string(),
             Self::ProtectedSubset { route_name, .. } => format!("protected:{route_name}"),
         }
     }
@@ -235,7 +258,7 @@ impl McpRouteScope {
 
     pub(crate) fn allows_service(&self, service: &str) -> bool {
         match self {
-            Self::Root => true,
+            Self::Root | Self::MemberRoot { .. } => true,
             Self::ProtectedSubset { services, .. } => services.contains(service),
         }
     }
@@ -243,20 +266,22 @@ impl McpRouteScope {
     pub(crate) fn allows_upstream(&self, upstream: &str) -> bool {
         match self {
             Self::Root => true,
-            Self::ProtectedSubset { upstreams, .. } => upstreams.contains(upstream),
+            Self::MemberRoot { upstreams, .. } | Self::ProtectedSubset { upstreams, .. } => {
+                upstreams.contains(upstream)
+            }
         }
     }
 
     pub(crate) fn exposes_tools(&self) -> bool {
         match self {
-            Self::Root => true,
+            Self::Root | Self::MemberRoot { .. } => true,
             Self::ProtectedSubset { expose_tools, .. } => *expose_tools,
         }
     }
 
     pub(crate) fn exposes_resources(&self) -> bool {
         match self {
-            Self::Root => true,
+            Self::Root | Self::MemberRoot { .. } => true,
             Self::ProtectedSubset {
                 expose_resources, ..
             } => *expose_resources,
@@ -265,20 +290,20 @@ impl McpRouteScope {
 
     pub(crate) fn exposes_prompts(&self) -> bool {
         match self {
-            Self::Root => true,
+            Self::Root | Self::MemberRoot { .. } => true,
             Self::ProtectedSubset { expose_prompts, .. } => *expose_prompts,
         }
     }
 
     pub(crate) fn exposes_skills(&self) -> bool {
         match self {
-            Self::Root => true,
+            Self::Root | Self::MemberRoot { .. } => true,
             Self::ProtectedSubset { expose_skills, .. } => *expose_skills,
         }
     }
 
     pub(crate) fn is_root(&self) -> bool {
-        matches!(self, Self::Root)
+        matches!(self, Self::Root | Self::MemberRoot { .. })
     }
 
     pub(crate) fn matches_product_route(&self, route_id: &str) -> bool {
@@ -287,17 +312,43 @@ impl McpRouteScope {
 
     pub(crate) fn exposes_code_mode(&self) -> bool {
         match self {
-            Self::Root => true,
+            Self::Root | Self::MemberRoot { .. } => true,
             Self::ProtectedSubset {
                 expose_code_mode, ..
             } => *expose_code_mode,
         }
     }
 
+    /// The upstreams a protected route names. `None` on the root route, for
+    /// every caller: a member's root route is narrower than an
+    /// administrator's, but it is not a route with a product surface of its own.
+    pub(crate) fn protected_upstreams(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::Root | Self::MemberRoot { .. } => None,
+            Self::ProtectedSubset { upstreams, .. } => Some(upstreams),
+        }
+    }
+
+    /// Carry the caller's reach on the root route into a Code Mode or snippet
+    /// run. The gateway applies it to discovery and to every call.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn limit_tool_scope(
+        &self,
+        scope: labby_codemode::ToolScope,
+    ) -> labby_codemode::ToolScope {
+        if matches!(self, Self::MemberRoot { .. }) {
+            scope.omit_admin_namespaces()
+        } else {
+            scope
+        }
+    }
+
     pub(crate) fn allowed_upstreams(&self) -> Option<&BTreeSet<String>> {
         match self {
             Self::Root => None,
-            Self::ProtectedSubset { upstreams, .. } => Some(upstreams),
+            Self::MemberRoot { upstreams, .. } | Self::ProtectedSubset { upstreams, .. } => {
+                Some(upstreams)
+            }
         }
     }
 
@@ -307,7 +358,7 @@ impl McpRouteScope {
     pub(crate) fn bound_team_id(&self) -> Option<&str> {
         match self {
             Self::ProtectedSubset { team_id, .. } => team_id.as_deref(),
-            Self::Root => None,
+            Self::Root | Self::MemberRoot { .. } => None,
         }
     }
 
@@ -316,7 +367,7 @@ impl McpRouteScope {
             Self::ProtectedSubset { team_id, .. } => {
                 team_id.as_ref().map(|team| format!("team:{team}"))
             }
-            Self::Root => None,
+            Self::Root | Self::MemberRoot { .. } => None,
         }
     }
 
@@ -339,17 +390,24 @@ impl McpRouteScope {
     pub(crate) fn task_authorization(
         &self,
     ) -> labby_gateway::upstream::pool::TaskRouteAuthorization {
-        let route_key = match self {
-            Self::Root => self.label(),
+        use labby_gateway::upstream::pool::TaskRouteAuthorization;
+        match self {
+            Self::Root => TaskRouteAuthorization::new(self.label(), None),
+            // The stored binding is the root route's: which upstreams are kept
+            // for administrators can change while a task runs, and only decides
+            // whether this request may reach it.
+            Self::MemberRoot { admin_only, .. } => {
+                TaskRouteAuthorization::new(self.label(), None).withholding(admin_only.clone())
+            }
             Self::ProtectedSubset {
                 authority_partition,
+                upstreams,
                 ..
-            } => format!("{}:{authority_partition}", self.label()),
-        };
-        labby_gateway::upstream::pool::TaskRouteAuthorization::new(
-            route_key,
-            self.allowed_upstreams().cloned(),
-        )
+            } => TaskRouteAuthorization::new(
+                format!("{}:{authority_partition}", self.label()),
+                Some(upstreams.clone()),
+            ),
+        }
     }
 }
 
