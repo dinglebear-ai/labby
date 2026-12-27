@@ -1,7 +1,7 @@
 ---
 title: "Browser Bridge"
 created: "2026-08-29"
-updated: "2026-12-25"
+updated: "2026-12-27"
 ---
 
 # Browser Bridge
@@ -9,6 +9,18 @@ updated: "2026-12-25"
 The `browser` service is Labby's Rust-native bridge to browser WebMCP tools. Labby owns durable browser identities, operator-approved pairing, authenticated live connections, sanitized catalog persistence, explicit per-document enablement, bounded invocation routing, cancellation, and stale-document protection. It does not run a separate Webby, Phoenix, LiveView, or Next.js application.
 
 An unpacked Manifest V3 extension lives in `apps/chrome`. JavaScript remains only at the browser boundary because Chrome executes the WebMCP probe and tool call inside the page's main world. The extension connects to Labby's `/browser/socket` WebSocket and speaks the versioned JSON protocol implemented by `labby-browser`. The server accepts protocol v1 and v2 during the rolling upgrade; the shipped extension remains v1-compatible, including fingerprint-bound pairing and pairing-status polling, while unknown versions fail closed. Loopback endpoints may use HTTP/WS; remote endpoints must use HTTPS/WSS and still pass configured Host validation. Chrome 116 or newer is required; the extension sends an acknowledged versioned heartbeat every 20 seconds so WebSocket activity keeps the Manifest V3 service worker alive during otherwise idle periods and a half-open path is forced through normal reconnect handling when the heartbeat reply times out.
+
+## Connect or turn off the extension
+
+Select **Pair** in the extension to start a connection. An unpaired installation
+stays offline until then. On startup the extension resumes a pending request or
+authenticates an approved browser. A rejected or expired request stops polling
+and closes the unpaired socket. Labby closes unauthenticated sockets after two
+minutes and logs `handshake_timeout`. Heartbeats do not extend that deadline.
+
+To stop all connections, open `chrome://extensions` and turn off **Labby Browser
+Bridge**. Turn it back on to reconnect with the saved identity. **Pause scanning**
+keeps an approved connection open and stops discovery and new page calls.
 
 ## Trust and consent
 
