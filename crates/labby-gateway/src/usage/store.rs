@@ -696,7 +696,7 @@ impl UsageStore {
             // repeated the same grouped scan three times.
             let mut target_stmt = conn
                 .prepare(&format!(
-                    "SELECT upstream_name, tool_name, capability, operation, subject_scoped, COUNT(*) AS calls, SUM(CASE WHEN outcome != 'ok' THEN 1 ELSE 0 END) AS failed, CAST(COUNT(*) AS REAL) AS calls_real, TOTAL(elapsed_ms) AS elapsed_total FROM upstream_calls {where_clause} GROUP BY upstream_name, tool_name, capability, operation, subject_scoped"
+                    "SELECT upstream_name, tool_name, capability, operation, subject_scoped, COUNT(*) AS calls, SUM(CASE WHEN outcome != 'ok' THEN 1 ELSE 0 END) AS failed, AVG(elapsed_ms) AS avg_elapsed_ms FROM upstream_calls {where_clause} GROUP BY upstream_name, tool_name, capability, operation, subject_scoped"
                 ))
                 .map_err(sqlite_error)?;
             let target_rollups = target_stmt
@@ -712,7 +712,6 @@ impl UsageStore {
                             failed: row.get(6)?,
                         },
                         row.get::<_, f64>(7)?,
-                        row.get::<_, f64>(8)?,
                     ))
                 })
                 .map_err(sqlite_error)?
@@ -723,71 +722,38 @@ impl UsageStore {
             // them in fleet/upstream totals, but keep them out of the top,
             // least-used, slowest, and distinct-tool rankings, which are about
             // user-invoked items.
-            let ranked_target_rollups = target_rollups
+            let mut ranked = target_rollups
                 .iter()
-                .filter(|(tool, _, _)| !tool.tool.is_empty())
+                .filter(|(tool, _)| !tool.tool.is_empty())
                 .collect::<Vec<_>>();
-
-            let mut top_tools = ranked_target_rollups
-                .iter()
-                .map(|(tool, _, _)| (*tool).clone())
-                .collect::<Vec<_>>();
-            top_tools.sort_by(|left, right| {
-                right
-                    .calls
-                    .cmp(&left.calls)
-                    .then_with(|| left.upstream.cmp(&right.upstream))
-                    .then_with(|| left.tool.cmp(&right.tool))
-                    .then_with(|| left.capability.cmp(&right.capability))
-                    .then_with(|| left.operation.cmp(&right.operation))
-                    .then_with(|| left.subject_scoped.cmp(&right.subject_scoped))
-            });
-            top_tools.truncate(super::query::TOP_N);
-
-            let mut least_tools = ranked_target_rollups
-                .iter()
-                .map(|(tool, _, _)| (*tool).clone())
-                .collect::<Vec<_>>();
-            least_tools.sort_by(|left, right| {
-                left.calls
-                    .cmp(&right.calls)
-                    .then_with(|| left.upstream.cmp(&right.upstream))
-                    .then_with(|| left.tool.cmp(&right.tool))
-                    .then_with(|| left.capability.cmp(&right.capability))
-                    .then_with(|| left.operation.cmp(&right.operation))
-                    .then_with(|| left.subject_scoped.cmp(&right.subject_scoped))
-            });
-            least_tools.truncate(super::query::TOP_N);
-
-            let mut stable_targets = BTreeSet::new();
-            for (tool, _, _) in &ranked_target_rollups {
-                stable_targets.insert((tool.upstream.clone(), tool.tool.clone()));
-            }
+            let stable_targets = ranked.iter()
+                .map(|(tool, _)| (&tool.upstream, &tool.tool))
+                .collect::<BTreeSet<_>>();
             let distinct_tools = i64::try_from(stable_targets.len()).unwrap_or(i64::MAX);
-            let mut slowest_tools = ranked_target_rollups
-                .iter()
-                .map(|(target, calls, elapsed_total)| {
-                    super::query::UsageLatencyStat {
-                        upstream: target.upstream.clone(),
-                        tool: target.tool.clone(),
-                        capability: target.capability.clone(),
-                        operation: target.operation.clone(),
-                        subject_scoped: target.subject_scoped,
-                        avg_elapsed_ms: elapsed_total / calls,
-                    }
-                })
-                .collect::<Vec<_>>();
-            slowest_tools.sort_by(|left, right| {
-                right
-                    .avg_elapsed_ms
-                    .total_cmp(&left.avg_elapsed_ms)
-                    .then_with(|| left.upstream.cmp(&right.upstream))
+
+            let by_identity = |left: &super::query::UsageToolCount, right: &super::query::UsageToolCount| {
+                left.upstream.cmp(&right.upstream)
                     .then_with(|| left.tool.cmp(&right.tool))
                     .then_with(|| left.capability.cmp(&right.capability))
                     .then_with(|| left.operation.cmp(&right.operation))
                     .then_with(|| left.subject_scoped.cmp(&right.subject_scoped))
-            });
-            slowest_tools.truncate(super::query::TOP_N);
+            };
+            let top_tools = top_n(&mut ranked, |a, b| {
+                b.0.calls.cmp(&a.0.calls).then_with(|| by_identity(&a.0, &b.0))
+            }).iter().map(|(tool, _)| tool.clone()).collect();
+            let least_tools = top_n(&mut ranked, |a, b| {
+                a.0.calls.cmp(&b.0.calls).then_with(|| by_identity(&a.0, &b.0))
+            }).iter().map(|(tool, _)| tool.clone()).collect();
+            let slowest_tools = top_n(&mut ranked, |a, b| {
+                b.1.total_cmp(&a.1).then_with(|| by_identity(&a.0, &b.0))
+            }).iter().map(|(target, avg)| super::query::UsageLatencyStat {
+                upstream: target.upstream.clone(),
+                tool: target.tool.clone(),
+                capability: target.capability.clone(),
+                operation: target.operation.clone(),
+                subject_scoped: target.subject_scoped,
+                avg_elapsed_ms: *avg,
+            }).collect();
 
             // One actor grouping supplies both the exact distinct count and the
             // top-actor ranking.
@@ -1129,6 +1095,17 @@ impl UsageStore {
     }
 }
 
+// Partition the same borrowed rollups for each ranking, sorting only the winners.
+fn top_n<T>(rows: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering) -> &[T] {
+    let winners = if rows.len() > super::query::TOP_N {
+        rows.select_nth_unstable_by(super::query::TOP_N, &compare).0
+    } else {
+        rows
+    };
+    winners.sort_unstable_by(compare);
+    winners
+}
+
 /// Build a `WHERE ...` clause (or empty string) plus its positional bind
 /// values for the optional since/until/upstream filters shared by `metrics`
 /// and `list_calls`, plus an optional `allowed_upstreams` allowlist (used to
@@ -1322,6 +1299,8 @@ fn storage_error(message: String) -> ToolError {
 
 #[cfg(test)]
 mod tests {
+    mod rankings;
+
     use super::UsageStore;
     use crate::usage::types::UpstreamCallRecord;
 
