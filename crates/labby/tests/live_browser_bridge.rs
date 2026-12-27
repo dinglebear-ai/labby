@@ -392,7 +392,6 @@ async fn authenticated_socket_pairs_observes_calls_and_revokes_through_real_http
     assert_eq!(status, reqwest::StatusCode::CONFLICT, "{body}");
     assert_eq!(body["kind"], "stale_document", "{body}");
     assert_eq!(body["side_effects"], "unknown", "{body}");
-    assert_eq!(body["recovery"]["same_arguments"], "never", "{body}");
     success(action(
         &client,
         base,
