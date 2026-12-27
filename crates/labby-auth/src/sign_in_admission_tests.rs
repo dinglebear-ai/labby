@@ -83,7 +83,7 @@ async fn register(state: &AuthState, redirect_uris: &[String]) -> (StatusCode, s
     .await
 }
 
-fn count(state: &AuthState, query: &str) -> i64 {
+pub(super) fn count(state: &AuthState, query: &str) -> i64 {
     rusqlite::Connection::open(&state.config.sqlite_path)
         .unwrap()
         .query_row(query, [], |row| row.get(0))
@@ -102,7 +102,7 @@ async fn limited_to(max_pending_oauth_states: usize) -> AuthState {
     state
 }
 
-const PENDING: &str = "SELECT (SELECT COUNT(*) FROM authorization_requests)
+pub(super) const PENDING: &str = "SELECT (SELECT COUNT(*) FROM authorization_requests)
                             + (SELECT COUNT(*) FROM browser_login_states)";
 
 #[tokio::test]

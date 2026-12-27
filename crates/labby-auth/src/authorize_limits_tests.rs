@@ -10,6 +10,7 @@ use axum::response::Response;
 use tower::ServiceExt as _;
 
 use crate::authorize::tests::test_auth_state_with_registered_client;
+use crate::sign_in_admission_tests::{PENDING, count};
 use crate::state::AuthState;
 
 const CHALLENGE: &str = "code_challenge";
@@ -81,7 +82,7 @@ async fn authorize_refuses_an_oversized_parameter_and_stores_nothing() {
             "{message}"
         );
     }
-    assert_eq!(state.store.count_pending_oauth_states().await.unwrap(), 0);
+    assert_eq!(count(&state, PENDING), 0);
 }
 
 #[tokio::test]
@@ -99,7 +100,7 @@ async fn authorize_accepts_the_longest_state_scope_and_challenge() {
         let location = response.headers()[header::LOCATION].to_str().unwrap();
         assert!(location.contains("accounts.google.com"), "{location}");
     }
-    assert_eq!(state.store.count_pending_oauth_states().await.unwrap(), 3);
+    assert_eq!(count(&state, PENDING), 3);
 }
 
 #[tokio::test]
