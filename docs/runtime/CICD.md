@@ -299,7 +299,7 @@ Rust category, so a documentation-only push to main does not rerun them.
 | MCP focused regressions | covered by the `test` shards that already contain every filter | six shards group tests by Cargo target and features. The focused route-tools suite runs on `unit-2` with the compiled Labby CLI |
 | Feature and extracted-crate slices, MSRV | only when a Cargo manifest, `.cargo/`, `clippy.toml`, the toolchain pin, or the slice script changes (`rust_features`) | every Rust change |
 | macOS installer contracts | only for installer, updater, and recovery inputs (`installer`) | every Rust change |
-| MCP conformance (`auth`, `protocol`) | only for pinned evidence, denominators, conformance harness scripts, and the product modules the extension scenarios grade: `dispatch/agent_events`, `mcp/agent_events`, `mcp/extension_proxy`, `mcp/files_extension`, `mcp/files_relay`, the Server Card routes, and the gateway's `files_transfer`, `pool/events*` and `pool/extensions*` (`mcp_conformance`); other product MCP, auth, and transport tests run in the `test` shards | every Rust change |
+| MCP conformance (`auth`, `openai-auth`, `protocol`) | only for pinned evidence, denominators, conformance harness scripts, and the product modules the extension scenarios grade: `dispatch/agent_events`, `mcp/agent_events`, `mcp/extension_proxy`, `mcp/files_extension`, `mcp/files_relay`, the Server Card routes, and the gateway's `files_transfer`, `pool/events*` and `pool/extensions*` (`mcp_conformance`); other product MCP, auth, and transport tests run in the `test` shards | every Rust change |
 | Lifecycle implementation conformance | only for the conformance harness, validators, and verification model (`lifecycle_conformance`); the `lifecycle_conformance` target runs in the `test` shards | every Rust change |
 | Code Mode runner smoke | only for `crates/labby-codemode/`, `crates/labby-js-heap/` and the CLI Code Mode host (`codemode`); `codemode_qualification` runs in the `test` shards | every Rust change |
 | Cargo and JavaScript advisories | block only on advisories the change introduces; advisories already locked on the base branch warn | every advisory blocks |
@@ -363,11 +363,11 @@ jobs when their changed-path category is enabled:
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
 | Test archives | `rust_test` | Three parallel `cargo nextest archive` jobs select Labby's library, the other workspace libraries, and all binaries and integration targets. Each uses `--locked --all-features` and has a separate runner with 4 GB of best-effort swap headroom |
-| Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Five shards partition Labby's integration tests and one runs the other integration tests and all binary harnesses. All shards gate merges |
+| Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Six shards partition Labby's integration tests and one runs the other integration tests and all binary harnesses. All shards gate merges |
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | Tests (Linux fork PR fallback) | fork PRs with `rust_test` | credentialless all-feature workspace nextest; `changes` runs on every event, and `ci-gate` requires this job when a fork PR routes Rust tests |
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | two parallel native macOS runners cover self-update on one and the installer contracts and gateway recovery on the other. Both must pass |
-| MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | two lanes, `auth` (Labby auth core, MCP authorization, OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
+| MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | three lanes, `auth` (Labby auth core and MCP authorization), `openai-auth` (OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
 | MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
 | Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
 
@@ -401,14 +401,18 @@ dependency graph. Integration shards build it with their selected tests. The
 target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
-The integration build shares its `target/debug/labby` executable with all four
-Labby unit shards because MCP tests launch a real Code Mode runner.
+The integration build shares its all-feature `target/debug/labby` executable
+with the four Labby unit shards, generated docs and the Code Mode smoke test.
+The smoke job also builds and tests the offline snippet harness.
 The root manifest selects the `ring` TLS provider;
 the former `aws-lc-sys` build is not the current rationale for the policy.
 
 The required workspace integration shards run `ci_changed_paths` whenever
 `rust_test` is enabled. On a `docs_check` run without workspace tests,
-the docs job runs that target directly so the workflow contract still gates the PR.
+the docs job runs that target directly, which also builds the CLI.
+In both cases CI passes the resulting executable to
+`just --set docs_cli target/debug/labby docs-check`. Local `just docs-check`
+still builds and runs the CLI with Cargo.
 
 The frontend build is required because the Rust binary embeds the exported
 Labby assets. CI runs an explicit TypeScript check as well as the production
@@ -532,9 +536,7 @@ repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. Only `main` writes Swatinem/rust-cache entries. The workspace
 integration build populates `labby-test-build`, which both library builds,
 gateway-only tests, lifecycle conformance, MCP jobs and doctests restore
-read-only. Clippy, Rustdoc, and the generated
-docs CLI build use separate keys. The Code Mode smoke test reads the docs
-cache because it builds the same CLI.
+read-only. Clippy and Rustdoc use separate keys.
 
 Release builds use no such cache. `release.yml` jobs call the
 `setup-rust-kache` and `build-gateway-admin` actions with

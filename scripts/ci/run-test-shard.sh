@@ -19,6 +19,10 @@ set -euo pipefail
 shard="${1:-}"
 suite="${2:-all-features}"
 labby_integration_shards=5
+# Six hash partitions put the two reconnect, expiry and restart cases on separate runners.
+if [ "$suite" = archive ]; then
+  labby_integration_shards=6
+fi
 unit_shards=4
 
 harness_dedup='not test(live_labby::) | binary(=live_process_harness)'

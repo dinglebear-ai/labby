@@ -1395,8 +1395,9 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         .and_then(|section| section.split("\n  npm-launcher:").next())
         .expect("Code Mode runner smoke job");
     assert!(
-        codemode_smoke.contains("cargo run -p labby --bin labby --all-features --locked --"),
-        "Code Mode smoke must select the public binary when test fixtures add more binaries"
+        codemode_smoke.contains("name: labby-test-cli")
+            && codemode_smoke.contains("target/debug/labby --json code run"),
+        "Code Mode smoke must execute the public CLI from the integration build"
     );
 
     let feature_slices = workflow
@@ -1821,6 +1822,7 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             "labby-int-3",
             "labby-int-4",
             "labby-int-5",
+            "labby-int-6",
             "crates"
         ],
         "the workspace suite must stay split into target-selecting shards"
@@ -1954,8 +1956,8 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         .expect("mcp-conformance declares lanes");
     assert_eq!(
         conformance_lanes.len(),
-        2,
-        "conformance suites share one setup per lane: `auth` and `protocol`"
+        3,
+        "auth, openai-auth and protocol must run in parallel"
     );
     let conformance_job = text
         .split("  mcp-conformance:\n")

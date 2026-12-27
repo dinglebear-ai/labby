@@ -88,18 +88,15 @@ class CiPlatformPolicyTests(unittest.TestCase):
         jobs = yaml.safe_load(self.workflow)["jobs"]
         setup = {
             name: next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")["with"]
-            for name in ("test-build", "clippy", "docs-check", "doctests", "rustdoc",
-                         "mcp-regressions", "mcp-conformance", "codemode-runner-smoke", "gateway-slice-tests")
+            for name in ("test-build", "clippy", "doctests", "rustdoc",
+                         "mcp-regressions", "mcp-conformance", "gateway-slice-tests")
         }
         for reader in ("doctests", "mcp-regressions", "mcp-conformance", "gateway-slice-tests"):
             self.assertEqual(setup[reader], {"cache-key": "labby-test-build", "save-cache": "false"})
         self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.archive == 'integration' }}")
         self.assertEqual(setup["test-build"]["cache-key"], "labby-test-build")
-        self.assertEqual(setup["codemode-runner-smoke"],
-                         {"cache-key": setup["docs-check"]["cache-key"], "save-cache": "false"})
-        keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"],
-                setup["docs-check"]["cache-key"]}
-        self.assertEqual(len(keys), 4)
+        keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
+        self.assertEqual(len(keys), 3)
 
     def test_gateway_only_units_build_the_cli_with_test_features(self) -> None:
         steps = yaml.safe_load(self.workflow)["jobs"]["gateway-slice-tests"]["steps"]
@@ -338,6 +335,7 @@ def evaluate_condition(expression: str | None, context: dict) -> bool:
     if expression is None:
         return True
     source = expression.strip().removeprefix("${{").removesuffix("}}").strip()
+    source = source.replace("!cancelled()", "false" if context.get("cancelled") else "true")
     token = re.compile(r"'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*|&&|\|\||==|!=|[()]")
     converted = []
     cursor = 0
@@ -417,11 +415,27 @@ class ProductRoutingTests(unittest.TestCase):
     def test_docs_runs_the_ci_contract_only_without_workspace_tests(self) -> None:
         docs = self.jobs["docs-check"]
         contract = next(step for step in docs["steps"] if "--test ci_changed_paths" in step.get("run", ""))
+        download = next(s for s in docs["steps"] if s.get("with", {}).get("name") == "labby-test-cli")
+        self.assertIn("test-build", docs["needs"])
+        self.assertIn("!cancelled()", docs["if"])
+        self.assertIn("just --set docs_cli target/debug/labby docs-check", docs["steps"][-1]["run"])
         for path in ("docs/services/ACCESS.md", "crates/labby/src/lib.rs"):
             context = self.context("pull_request", False, [path])
             self.assertTrue(evaluate_condition(docs["if"], context))
+            self.assertFalse(evaluate_condition(docs["if"], dict(context, cancelled=True)))
             workspace = evaluate_condition(self.jobs["test"]["if"], context)
             self.assertEqual(evaluate_condition(contract["if"], context), not workspace)
+            self.assertEqual(evaluate_condition(download["if"], context), workspace)
+            self.assertNotEqual(self.run_aggregate(context, **{"docs-check": "skipped"}).returncode, 0)
+
+    def test_code_mode_smoke_requires_the_test_cli(self) -> None:
+        smoke = self.jobs["codemode-runner-smoke"]
+        self.assertIn("test-build", smoke["needs"])
+        for path in ("crates/labby-codemode/src/lib.rs", ".github/workflows/ci.yml"):
+            context = self.context("pull_request", False, [path])
+            self.assertTrue(evaluate_condition(smoke["if"], context))
+            self.assertTrue(evaluate_condition(self.jobs["test-build"]["if"], context))
+            self.assertNotEqual(self.run_aggregate(context, **{"codemode-runner-smoke": "skipped"}).returncode, 0)
 
     def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:
         from scripts.ci.changed_paths import classify
