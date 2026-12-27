@@ -25,7 +25,7 @@ harness_dedup='not test(live_labby::) | binary(=live_process_harness)'
 
 usage() {
   echo "usage: $0 <unit-1..${unit_shards}|labby-int-1..${labby_integration_shards}|crates|migrations> [all-features|gateway-only|archive]" >&2
-  echo "       $0 crates-unit-1..${unit_shards} archive" >&2
+  echo "       $0 <crates-unit-1..${unit_shards}|route-tools> archive" >&2
   echo "       $0 doctests" >&2
   exit 64
 }
@@ -73,6 +73,9 @@ if [ "$suite" = archive ]; then
       ;;
     migrations)
       run_archive -E 'package(labby) & kind(lib) & test(access::migrations::)'
+      ;;
+    route-tools)
+      run_archive -E 'package(labby) & kind(lib) & test(mcp::handlers_tools::tests)'
       ;;
     *)
       usage

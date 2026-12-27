@@ -1215,7 +1215,6 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
 
     for filter in [
         "mcp::handlers_resources::",
-        "mcp::handlers_tools::tests",
         "destructive_builtin_uses_single_use_bound_mrtr_elicitation",
         "cli::serve::tests::http_mcp_",
         "stateless_subscription_receives_catalog_notifications",
@@ -1583,6 +1582,7 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         "cargo test --doc --workspace --all-features --locked",
         "--extract-to . --extract-overwrite",
         "unit-*|crates-unit-*)",
+        "package(labby) & kind(lib) & test(mcp::handlers_tools::tests)",
         "kind(bin) | (not package(labby) & kind(test))",
         "--partition \"hash:${index}/${labby_integration_shards}\"",
     ] {

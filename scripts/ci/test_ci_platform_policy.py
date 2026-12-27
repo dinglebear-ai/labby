@@ -87,15 +87,30 @@ class CiPlatformPolicyTests(unittest.TestCase):
         jobs = yaml.safe_load(self.workflow)["jobs"]
         setup = {
             name: next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")["with"]
-            for name in ("test-build", "clippy", "doctests", "rustdoc", "mcp-regressions", "mcp-conformance")
+            for name in ("test-build", "clippy", "docs-check", "doctests", "rustdoc", "mcp-regressions", "mcp-conformance")
         }
         for reader in ("doctests", "mcp-regressions", "mcp-conformance"):
             self.assertEqual(setup[reader], {"cache-key": "labby-test-build", "save-cache": "false"})
-        self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.archive != 'labby' }}")
-        self.assertEqual(setup["test-build"]["cache-key"],
-                         "${{ matrix.archive == 'libraries' && 'labby-test-libraries' || 'labby-test-build' }}")
-        keys = {"labby-test-build", "labby-test-libraries", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
+        self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.archive == 'integration' }}")
+        self.assertEqual(setup["test-build"]["cache-key"], "labby-test-build")
+        keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"], setup["docs-check"]["cache-key"]}
         self.assertEqual(len(keys), 4)
+
+    def test_labby_library_shards_receive_the_code_mode_runner(self) -> None:
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        upload = next(s for s in jobs["test-build"]["steps"] if s.get("with", {}).get("name") == "labby-test-cli")
+        self.assertEqual(upload["if"], "matrix.archive == 'integration'")
+        self.assertEqual(upload["with"]["path"], "target/debug/labby")
+        steps = jobs["test"]["steps"]
+        download = next(s for s in steps if s.get("with", {}).get("name") == "labby-test-cli")
+        self.assertEqual(download["with"]["path"], "target/debug")
+        chmod = next(s for s in steps if s.get("run") == "chmod 755 target/debug/labby")
+        for step in (download, chmod):
+            self.assertEqual(step["if"], "startsWith(matrix.shard, 'unit-')")
+        tools = next(s for s in steps if s.get("run") == "scripts/ci/run-test-shard.sh route-tools archive")
+        self.assertEqual(tools["if"], "matrix.shard == 'unit-2' && needs.changes.outputs.extended == 'true'")
+        self.assertLess(steps.index(download), steps.index(chmod))
+        self.assertLess(steps.index(chmod), steps.index(tools))
 
     def test_lifecycle_analysis_keeps_shell_checks_without_powershell(self) -> None:
         steps = yaml.safe_load(self.workflow)["jobs"]["lifecycle-static-analysis"]["steps"]

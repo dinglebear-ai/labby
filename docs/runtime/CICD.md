@@ -68,8 +68,9 @@ API, and `labby-gateway` route it only through `extended`: the
 `lifecycle_conformance` target itself already runs in the pull-request `test`
 shards, so the lane adds only its separate build, evidence capture, and
 incident replay.
-It builds the real product, lifecycle test target, and isolated verifier under
-a separate 20-minute cap, then runs the controlled HTTP/WebSocket/owned-audit
+Cargo builds the real product alongside the lifecycle integration test.
+The job checks that the CLI is executable and builds the isolated verifier
+under the same 20-minute build cap, then runs the controlled HTTP/WebSocket/owned-audit
 conformance suite under a five-minute process timeout with five-second kill
 grace (35-minute total job cap, including setup, incident replay, validation,
 and upload margin). Nine required case artifacts cover the terminal outcomes, cancellation
@@ -263,7 +264,7 @@ Rust category, so a documentation-only push to main does not rerun them.
 | Suite | Pull request | Main push, nightly, dispatch |
 |-------|--------------|-----------------------------|
 | Gateway-only runtime shards | `gateway-slice-check` compiles every gateway-only target | full nine-shard suite |
-| MCP focused regressions | covered by the `test` shards that already contain every filter | six named shards select library tests with `--lib` and the three Skills integration targets with `--test` |
+| MCP focused regressions | covered by the `test` shards that already contain every filter | six shards group tests by Cargo target and features. The focused route-tools suite runs on `unit-2` with the compiled Labby CLI |
 | Feature and extracted-crate slices, MSRV | only when a Cargo manifest, `.cargo/`, `clippy.toml`, the toolchain pin, or the slice script changes (`rust_features`) | every Rust change |
 | macOS installer contracts | only for installer, updater, and recovery inputs (`installer`) | every Rust change |
 | MCP conformance (`auth`, `protocol`) | only for pinned evidence, denominators, conformance harness scripts, and the product modules the extension scenarios grade: `dispatch/agent_events`, `mcp/agent_events`, `mcp/extension_proxy`, `mcp/files_extension`, `mcp/files_relay`, the Server Card routes, and the gateway's `files_transfer`, `pool/events*` and `pool/extensions*` (`mcp_conformance`); other product MCP, auth, and transport tests run in the `test` shards | every Rust change |
@@ -358,6 +359,8 @@ Clippy, test-archive, and focused MCP regression jobs keep job-wide
 target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
+The integration build shares its `target/debug/labby` executable with all four
+Labby unit shards because MCP tests launch a real Code Mode runner.
 The root manifest selects the `ring` TLS provider;
 the former `aws-lc-sys` build is not the current rationale for the policy.
 
@@ -479,10 +482,9 @@ GitHub Actions cache mode. Do not configure `KACHE_S3_ACCESS_KEY` or
 edit branch-controlled workflow files and therefore cannot safely coexist with
 repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. Only `main` writes Swatinem/rust-cache entries. The workspace
-integration build populates `labby-test-build`, which the Labby library,
-MCP jobs and doctests restore read-only. The other libraries use `labby-test-libraries`
-because excluding Labby changes dependency features. Clippy and Rustdoc
-retain their own keys. A future shared writer must use a separately
+integration build populates `labby-test-build`, which both library builds,
+MCP jobs and doctests restore read-only. Clippy, Rustdoc, and the generated
+docs CLI build use separate keys. A future shared writer must use a separately
 protected environment whose deployment-branch policy permits only `main`, plus
 server-enforced least-privilege credentials; a client-side prefix is not an
 authorization boundary.

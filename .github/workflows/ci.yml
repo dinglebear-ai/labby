@@ -1008,6 +1008,9 @@ jobs:
           path: apps/web/out
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
+        with:
+          # docs-check links the full CLI. The compile-only cache lacks its dependencies.
+          cache-key: labby-docs
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: just
@@ -1177,12 +1180,12 @@ jobs:
         needs.changes.outputs.extended == 'true' &&
         needs.changes.outputs.rust_test == 'true'
       }}
-    # Select library harnesses before filtering. An unscoped cargo test
-    # links every integration binary even for a single unit-test filter.
+    # Group by Cargo target and feature set so each harness compiles once.
+    # The route-tools filter needs the real CLI and runs on unit-2 below.
     strategy:
       fail-fast: false
       matrix:
-        shard: [route-resources, route-tools, upstream-ui, relay-controls, lifecycle, skills]
+        shard: [labby, upstream-ui, relay-controls, runtime-skills, gateway-skills, skills-e2e]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -1199,38 +1202,35 @@ jobs:
         with:
           cache-key: labby-test-build
           save-cache: "false"
-      - name: MCP route-scope resources and list pagination
-        if: matrix.shard == 'route-resources'
+      - name: MCP resources, elicitation, lifecycle, subscriptions and Skills
+        if: matrix.shard == 'labby'
         run: |
           cargo test -p labby --all-features --locked --lib mcp::handlers_resources::
-      - name: MCP route-scope tools and list pagination
-        if: matrix.shard == 'route-tools'
-        run: |
-          cargo test -p labby --all-features --locked --lib mcp::handlers_tools::tests
+          cargo test -p labby --all-features --locked --lib destructive_builtin_uses_single_use_bound_mrtr_elicitation
+          cargo test -p labby --all-features --locked --lib cli::serve::tests::http_mcp_
+          cargo test -p labby --all-features --locked --lib stateless_subscription_receives_catalog_notifications
+          cargo test -p labby --all-features --locked --lib mcp::skills
       - name: Upstream ui resource route scope
         if: matrix.shard == 'upstream-ui'
         run: |
           cargo test -p labby-gateway --lib --features testkit --locked read_upstream_ui_resource
           cargo test -p labby-gateway --lib --features testkit --locked healthy_tool_names_allowed_matches_route_and_exposure_filters
-      - name: Elicitation and relay controls
+      - name: Gateway relay controls
         if: matrix.shard == 'relay-controls'
         run: |
-          cargo test -p labby --all-features --locked --lib destructive_builtin_uses_single_use_bound_mrtr_elicitation
           cargo test -p labby-gateway --lib --locked upstream_input_required_is_preserved_for_downstream
           cargo test -p labby-gateway --lib --locked adapter_forwards_legacy_session_ids_in_both_directions
-      - name: Lifecycle, SEP-2243 headers, caching, and subscriptions
-        if: matrix.shard == 'lifecycle'
-        run: |
-          cargo test -p labby --all-features --locked --lib cli::serve::tests::http_mcp_
-          cargo test -p labby --all-features --locked --lib stateless_subscription_receives_catalog_notifications
-      - name: Accepted SEP-2640 server, client, and intermediary behavior
-        if: matrix.shard == 'skills'
+      - name: Skills runtime contracts
+        if: matrix.shard == 'runtime-skills'
         run: |
           cargo test -p labby-runtime --all-features --locked --test skills_contract_conformance
           cargo test -p labby-runtime --all-features --locked --test sep_2640_uri_conformance
-          cargo test -p labby-gateway --all-features --locked --lib skills
-          cargo test -p labby --all-features --locked --lib mcp::skills
-          cargo test -p labby --all-features --locked --test skills_mcp_e2e skills_
+      - name: Gateway Skills
+        if: matrix.shard == 'gateway-skills'
+        run: cargo test -p labby-gateway --all-features --locked --lib skills
+      - name: Accepted SEP-2640 server, client, and intermediary behavior
+        if: matrix.shard == 'skills-e2e'
+        run: cargo test -p labby --all-features --locked --test skills_mcp_e2e skills_
 
   mcp-conformance:
     name: MCP 2026-07-28 conformance (${{ matrix.lane }})
@@ -1424,9 +1424,8 @@ jobs:
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:
-          # The extracted crates resolve a different dependency feature set.
-          cache-key: ${{ matrix.archive == 'libraries' && 'labby-test-libraries' || 'labby-test-build' }}
-          save-cache: ${{ matrix.archive != 'labby' }}
+          cache-key: labby-test-build
+          save-cache: ${{ matrix.archive == 'integration' }}
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
@@ -1438,6 +1437,16 @@ jobs:
             --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
           ls -lh "$RUNNER_TEMP/nextest-archive.tar.zst"
           df -h /
+      # The library-only archive excludes the executable launched by Code Mode tests.
+      - name: Share the integration build's CLI with Labby unit tests
+        if: matrix.archive == 'integration'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: labby-test-cli
+          path: target/debug/labby
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload test archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -1488,6 +1497,19 @@ jobs:
         with:
           name: nextest-archive-${{ startsWith(matrix.shard, 'unit-') && 'labby' || startsWith(matrix.shard, 'crates-unit-') && 'libraries' || 'integration' }}
           path: ${{ runner.temp }}/nextest-archive
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: startsWith(matrix.shard, 'unit-')
+        with:
+          name: labby-test-cli
+          path: target/debug
+      - name: Restore executable permissions after artifact download
+        if: startsWith(matrix.shard, 'unit-')
+        run: chmod 755 target/debug/labby
+      - name: MCP route-scope tools and list pagination
+        if: matrix.shard == 'unit-2' && needs.changes.outputs.extended == 'true'
+        env:
+          NEXTEST_ARCHIVE: ${{ runner.temp }}/nextest-archive/nextest-archive.tar.zst
+        run: scripts/ci/run-test-shard.sh route-tools archive
       - name: Qualify production-shaped access migration, rollback, and approval gate
         # The whole migrations module: v4/v5 rehearsals, every legacy version
         # refusing without evidence, and the end-to-end approval gate.

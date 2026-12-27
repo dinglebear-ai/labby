@@ -85,7 +85,10 @@ class ConformanceWorkflowTests(unittest.TestCase):
         build = next(step for step in steps if step.get("name", "").startswith("Build product"))
         self.assertEqual(build["timeout-minutes"], "20")
         self.assertEqual(self.job()["timeout-minutes"], "35")
-        self.assertIn("cargo build -p labby --all-features --bin labby --locked", build["run"])
+        self.assertIn("test -x target/debug/labby", build["run"])
+        self.assertNotIn("cargo build -p labby ", build["run"])
+        setup = next(s for s in steps if s.get("uses") == "./.github/actions/setup-rust-kache")
+        self.assertEqual(setup["with"], {"cache-key": "labby-test-build", "save-cache": "false"})
         self.assertIn(
             "cargo test -p labby --all-features --test lifecycle_conformance --no-run --locked",
             build["run"],
