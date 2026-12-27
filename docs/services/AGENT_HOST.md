@@ -1974,10 +1974,10 @@ tests fail if the download fails. Two tests run them on the host rather than
 on the SDK:
 
 - `host::ahp_fixtures` puts each reducer fixture's
-  initial state on a channel, applies its actions through the host's commit
-  path, and checks that the host accepts each one (an unknown action type is
-  refused, which leaves the state alone), adds no action of its own, and ends
-  in the expected state.
+  initial state on a channel and checks the final state after applying its
+  actions. File watches send changes directly to subscribers. Their fixtures
+  check the notification payload and the unchanged watch snapshot. The other
+  fixtures use the host's commit path. Unknown actions leave state unchanged.
 - `initialize_follows_the_shared_version_negotiation_cases` sends each
   version-negotiation case as `initialize` and checks the chosen version, the
   unsupported-version error or the invalid-params error.
@@ -1987,8 +1987,7 @@ checks refused versions, the number of sessions and refused root settings with
 its types and reducers.
 
 The round-trip cases test the SDK's encoders, which the host uses unchanged,
-so the `ahp-types` crate's own tests cover them. Fixtures of file watches, whose
-changes do not go through the commit path, are known gaps, listed in `UNSERVED`.
+so the `ahp-types` crate's own tests cover them.
 
 The official client also runs against a whole Labby: see
 [Agent host conformance](../dev/TESTING.md#agent-host-conformance).

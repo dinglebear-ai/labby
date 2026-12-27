@@ -4567,7 +4567,7 @@ impl Core {
                 let entry = self.annotated_mut(channel).ok_or("no session")?;
                 entry.extras.annotations = from_fixture(state["annotations"].clone())?;
             }
-            Kind::Watch => return Err("watches have no fixtures".to_owned()),
+            Kind::Watch => return Err("seed watches with add_watch".to_owned()),
             Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
             Kind::Changeset => self.seed_changeset_for_test(channel, from_fixture(state)?),
             Kind::Canvas => self.seed_canvas_for_test(channel, owner, from_fixture(state)?),
