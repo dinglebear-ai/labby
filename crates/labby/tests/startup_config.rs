@@ -408,7 +408,7 @@ struct HeldServe {
     pipe: Option<std::fs::File>,
     log: std::path::PathBuf,
     deadline: std::time::Instant,
-    _homes: [tempfile::TempDir; 2],
+    homes: [tempfile::TempDir; 2],
 }
 
 #[cfg(unix)]
@@ -451,7 +451,7 @@ impl HeldServe {
             pipe: None,
             log,
             deadline: Instant::now() + Duration::from_secs(60),
-            _homes: [labby_home, user_home],
+            homes: [labby_home, user_home],
         };
         // Opening the write end succeeds only once the daemon is reading `.env`.
         serve.pipe = Some(loop {
@@ -467,10 +467,6 @@ impl HeldServe {
                 Err(error) => panic!("labby never read .env: {error}\n{}", serve.log()),
             }
         });
-        // Later reads of `.env` find an ordinary file.
-        let plain = env_file.with_extension("plain");
-        std::fs::write(&plain, "# empty\n").expect("write .env");
-        std::fs::rename(&plain, &env_file).expect("replace .env");
         serve
     }
 
@@ -483,6 +479,12 @@ impl HeldServe {
     fn release(&mut self, env: &[u8]) {
         use std::io::Write as _;
 
+        // Startup inspects the file before loading it. Both reads must see
+        // the same bytes, even when the first one only checks the log path.
+        let env_file = self.homes[0].path().join(".env");
+        let plain = env_file.with_extension("plain");
+        std::fs::write(&plain, env).expect("write .env");
+        std::fs::rename(&plain, &env_file).expect("replace .env");
         // The daemon may already be gone; its exit status is checked later.
         self.pipe.take().expect("held start").write_all(env).ok();
     }
@@ -558,7 +560,17 @@ fn a_start_that_fails_after_a_reload_signal_reports_its_own_error() {
     let mut serve = HeldServe::start();
     serve.send(nix::sys::signal::Signal::SIGUSR1);
     serve.release(b"not an assignment\n");
-    let status = serve.child.wait().expect("wait for labby");
+    let status = loop {
+        if let Some(status) = serve.child.try_wait().expect("check labby") {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < serve.deadline,
+            "{}",
+            serve.log()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     let log = serve.log();
     assert_eq!(status.code(), Some(2), "{status}: {log}");
     assert!(log.contains("failed to load"), "{log}");
