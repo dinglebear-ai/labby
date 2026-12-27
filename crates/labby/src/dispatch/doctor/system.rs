@@ -4,7 +4,6 @@
 
 use super::types::{Finding, Severity, service_env_checks};
 use futures::StreamExt as _;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -608,17 +607,28 @@ fn command_check(service: &str, label: &str, cmd: &str, cancellation: &AtomicBoo
 /// surface can surface degraded capabilities without running the full Doctor
 /// probe suite or hiding the actionable reason in server logs.
 pub fn run_capability_checks() -> Vec<Finding> {
-    let mut by_check = BTreeMap::<String, Finding>::new();
-    for finding in config_startup_findings() {
-        by_check.insert(finding.check.clone(), finding);
-    }
-    // Runtime evidence is authoritative when the same capability was also
-    // predictable from static configuration. Replacing by stable check id
-    // avoids showing the operator two warnings for the same broken feature.
-    for finding in subsystem_findings(&crate::runtime_health::SubsystemHealth::process()) {
-        by_check.insert(finding.check.clone(), finding);
-    }
-    by_check.into_values().collect()
+    merge_capability_findings(
+        config_startup_findings(),
+        subsystem_findings(&crate::runtime_health::SubsystemHealth::process()),
+    )
+}
+
+/// Join what the configuration predicts with what this process recorded, sorted
+/// by check id.
+///
+/// Runtime evidence is authoritative when the same capability was also
+/// predictable from static configuration: it replaces every prediction with its
+/// check id, so the operator does not read two warnings for one broken feature.
+/// Several predictions can share an id, for example one for each ignored
+/// setting, and all of them stay.
+fn merge_capability_findings(predicted: Vec<Finding>, recorded: Vec<Finding>) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = predicted
+        .into_iter()
+        .filter(|finding| !recorded.iter().any(|record| record.check == finding.check))
+        .collect();
+    findings.extend(recorded);
+    findings.sort_by(|left, right| left.check.cmp(&right.check));
+    findings
 }
 
 /// Installation root the doctor inspects: the same root serve resolves,
@@ -866,6 +876,10 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "system/capability_findings_tests.rs"]
+mod capability_findings_tests;
 
 #[cfg(test)]
 mod subsystem_finding_tests {
