@@ -1,7 +1,7 @@
 ---
 title: "Unraid Plugin"
 created: "2026-07-30"
-updated: "2026-07-30"
+updated: "2026-12-25"
 ---
 
 # Unraid Plugin
@@ -83,6 +83,10 @@ small companion file under `source/`, each pinned by its own `<MD5>` entity.
   survives reboots — the same convention every Unraid Docker app's appdata
   mount already uses). `rc.labby` exports `HOME`/`XDG_*` to point there
   instead of root's RAM-only `/root`.
+  Labby creates `.labby` owner-only. If it already exists it must belong to the
+  user that runs Labby (root under `rc.labby`) and must not be writable by group
+  or others, or `labby serve` refuses it. `/boot` holds only the plugin's own
+  settings: Labby refuses it as a state root.
 
 ## Settings page conventions
 
