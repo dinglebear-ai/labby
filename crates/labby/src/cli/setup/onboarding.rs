@@ -955,7 +955,7 @@ fn validate_https_url(raw: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn refused_host(reason: &str) -> crate::dispatch::error::ToolError {
+fn refused_host(reason: &str) -> ToolError {
     invalid(format!("--host is not usable: {reason}"))
 }
 
@@ -963,7 +963,9 @@ fn refused_host(reason: &str) -> crate::dispatch::error::ToolError {
 fn validate_host(raw: &str) -> std::result::Result<String, &'static str> {
     let host = raw.trim();
     if !crate::dispatch::setup::is_bind_host(host) {
-        return Err("listen address is not an IP address or a host name; leave out a port or URL scheme");
+        return Err(
+            "listen address is not an IP address or a host name; leave out a port or URL scheme",
+        );
     }
     Ok(host.to_string())
 }
@@ -1419,7 +1421,11 @@ impl SavedServer {
         let saved = self.env.get("LABBY_MCP_HTTP_HOST");
         saved
             .or(self.config.mcp.host.as_ref())
-            .map(|host| validate_host(host).map_err(anyhow::Error::msg).context("the saved server address cannot be used"))
+            .map(|host| {
+                validate_host(host)
+                    .map_err(anyhow::Error::msg)
+                    .context("the saved server address cannot be used")
+            })
             .transpose()
     }
 

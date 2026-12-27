@@ -162,8 +162,9 @@ fn an_output_write_failure_is_the_normal_error_envelope() {
         let text = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {text}");
         if args.contains(&"--json") {
-            let value: serde_json::Value =
-                serde_json::from_str(&text).unwrap_or_else(|_| panic!("{args:?}: {text}"));
+            let value: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("{args:?}: {text}: {e}"))
+                .unwrap();
             assert_eq!(value["ok"], false, "{args:?}");
             assert_eq!(value["error"]["kind"], "internal_error", "{args:?}");
             assert_eq!(value["error"]["side_effects"], "unknown", "{args:?}");

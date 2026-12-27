@@ -28,8 +28,9 @@ fn refused(output: &Output, case: &str) -> String {
     // The error contract promises a nonzero status, not a certain one.
     assert!(!output.status.success(), "{case}: {}", output.status);
     assert_eq!(output.stdout, Vec::<u8>::new(), "{case}");
-    let value: serde_json::Value =
-        serde_json::from_str(&stderr).unwrap_or_else(|_| panic!("{case}: {stderr}"));
+    let value: serde_json::Value = serde_json::from_str(&stderr)
+        .map_err(|e| format!("{case}: {stderr}: {e}"))
+        .unwrap();
     let error = &value["error"];
     assert_eq!(error["kind"], "invalid_param", "{case}: {value}");
     assert_eq!(error["origin"], "validation", "{case}: {value}");

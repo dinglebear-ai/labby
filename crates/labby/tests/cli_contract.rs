@@ -1286,7 +1286,7 @@ fn env_file_log_directory_comes_from_the_selected_installation() {
             command.env("LABBY_HOME", root);
         }
         assert_eq!(command.output().unwrap().status.code(), Some(1));
-        assert!(!rolling_log_text(&home.path().join(used)).is_empty());
+        assert_ne!(rolling_log_text(&home.path().join(used)), "");
         assert!(!home.path().join(unused).exists());
         std::fs::remove_dir_all(home.path().join(used)).unwrap();
     }
@@ -1324,10 +1324,11 @@ fn unusable_env_file_fails_with_an_error_instead_of_waiting() {
         .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while child.try_wait().unwrap().is_none() {
-            if std::time::Instant::now() > deadline {
+            let overdue = std::time::Instant::now() > deadline;
+            if overdue {
                 child.kill().unwrap();
                 child.wait().unwrap();
-                panic!("labby did not finish with this .env: {case}");
+                assert!(!overdue, "labby did not finish with this .env: {case}");
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -1792,7 +1793,8 @@ fn host_install_reports_the_installed_path_in_the_selected_format() {
     for program in [source, installed.as_path()] {
         let stdout = install(program, true);
         let report: serde_json::Value = serde_json::from_str(&stdout)
-            .unwrap_or_else(|error| panic!("stdout is not one JSON document: {error}: {stdout}"));
+            .map_err(|error| format!("stdout is not one JSON document: {error}: {stdout}"))
+            .unwrap();
         assert_eq!(
             report,
             serde_json::json!({ "path": installed.to_str().unwrap() })

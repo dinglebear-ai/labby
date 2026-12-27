@@ -84,7 +84,7 @@ impl PendingAdmission {
     /// limit the caller with the most pending sign-ins loses its oldest one,
     /// unless nobody has more than the one who asks: then the answer is no. So
     /// nobody can use up the limit for the others.
-    fn begin<'a>(&self, conn: &'a mut Connection) -> Result<rusqlite::Transaction<'a>, AuthError> {
+    fn begin<'a>(&self, conn: &'a mut Connection) -> Result<Transaction<'a>, AuthError> {
         const PENDING: &str = "WITH pending(source, state, requested_from, created_at) AS (
                SELECT 'authorization_requests', state, requested_from, created_at
                  FROM authorization_requests WHERE expires_at > ?1
@@ -93,7 +93,7 @@ impl PendingAdmission {
                  FROM browser_login_states WHERE expires_at > ?1)";
         let now = now_unix();
         let transaction = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
         let (pending, own): (i64, i64) = transaction
             .query_row(
@@ -248,7 +248,7 @@ impl SqliteStore {
             let redirect_uris = serde_json::to_string(&client.redirect_uris)
                 .map_err(|error| AuthError::Storage(format!("serialize redirect_uris: {error}")))?;
             let transaction = conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sqlite_error)?;
             transaction
                 .execute(

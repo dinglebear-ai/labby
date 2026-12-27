@@ -8509,8 +8509,8 @@ async fn code_mode_stash_exception_does_not_admit_in_process_peers() {
 
 mod codemode_arguments;
 mod codemode_notices;
-mod member_access;
 mod codemode_shared_runs;
+mod member_access;
 mod snippet_authority;
 mod unknown_actions;
 

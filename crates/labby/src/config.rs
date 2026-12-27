@@ -5318,7 +5318,7 @@ future = "keep"
         .expect("generated environment reference");
         for provider in auth_config::InboundProviderKind::ALL {
             let prefix = format!("LABBY_{}_", provider.as_str().to_ascii_uppercase());
-            let documented: std::collections::BTreeSet<&str> = reference
+            let documented: BTreeSet<&str> = reference
                 .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
                 .filter(|word| word.starts_with(&prefix))
                 .collect();

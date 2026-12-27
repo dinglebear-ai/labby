@@ -444,11 +444,9 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
     if current < 21 {
         // v21: tell clients that somebody signed in with from registrations
         // that were never used, which are bounded.
-        let transaction = rusqlite::Transaction::new_unchecked(
-            conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )
-        .map_err(sqlite_error)?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sqlite_error)?;
         add_column_if_missing(&transaction, "registered_clients", "used_at", "INTEGER")?;
         transaction
             .execute_batch(
@@ -466,11 +464,9 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
     if current < 22 {
         // v22: a pending sign-in names the network it came from, so callers
         // can share the limit on them fairly.
-        let transaction = rusqlite::Transaction::new_unchecked(
-            conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )
-        .map_err(sqlite_error)?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sqlite_error)?;
         for table in ["authorization_requests", "browser_login_states"] {
             add_column_if_missing(&transaction, table, "requested_from", "TEXT")?;
         }

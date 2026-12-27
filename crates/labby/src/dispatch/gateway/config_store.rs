@@ -157,10 +157,7 @@ impl GatewayConfigStore for LabConfigStore {
         // stale in-memory snapshot.
         let host_lock = crate::config::host_write::HostConfigLock::acquire(&self.config_path)
             .map_err(host_config::host_error)?;
-        let mut guard = self
-            .config
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.config.write().unwrap_or_else(PoisonError::into_inner);
         let before = host_lock.read_raw().map_err(host_config::host_error)?;
         let mut snapshot = host_config::parse(&before)?;
         snapshot.apply_gateway_config(cfg);

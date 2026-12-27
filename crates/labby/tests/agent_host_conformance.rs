@@ -305,6 +305,9 @@ async fn labby_is_a_conforming_agent_host() {
     assert!(cleanup.is_clean(), "cleanup failed: {:?}", cleanup.failures);
 }
 
+use futures::StreamExt as _;
+use tokio_tungstenite::tungstenite::Message;
+
 /// What a socket says next, pings aside, which come all the time.
 async fn said<S>(
     socket: &mut tokio_tungstenite::WebSocketStream<S>,
@@ -325,8 +328,8 @@ where
 /// Labby this one joined.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_signs_out_loses_its_connections() {
-    use futures::{SinkExt as _, StreamExt as _, future::join_all};
-    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
+    use futures::{SinkExt as _, future::join_all};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
     let files = tempfile::tempdir().expect("a folder for the test");
     let other_token = format!("other-{}", uuid::Uuid::new_v4());

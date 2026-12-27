@@ -50,7 +50,7 @@ type SharedCodeModeResult = Result<CodeModeExecutionResponse, Box<CodeModeExecut
 #[derive(Clone)]
 enum InflightCodeModeOutcome {
     /// The run ended by itself; its result, success or error, is everyone's.
-    Finished(SharedCodeModeResult),
+    Finished(Box<SharedCodeModeResult>),
     /// The leader's own request went away first. That says nothing about the
     /// followers' requests, so one of them runs the code next.
     Abandoned,
@@ -83,7 +83,7 @@ enum CodeModeTurn {
     /// Executes, publishing to followers when it leads.
     Execute(Option<CodeModeInflightLeader>),
     /// Takes the result of the leader with this execution id.
-    Joined(String, SharedCodeModeResult),
+    Joined(String, Box<SharedCodeModeResult>),
 }
 
 /// Decide whether this run may share one execution with identical concurrent
@@ -191,7 +191,7 @@ struct CodeModeInflightLeader {
 
 impl CodeModeInflightLeader {
     fn complete(mut self, result: &SharedCodeModeResult) {
-        self.publish(InflightCodeModeOutcome::Finished(result.clone()));
+        self.publish(InflightCodeModeOutcome::Finished(Box::new(result.clone())));
         self.completed = true;
     }
 
@@ -868,7 +868,7 @@ impl LabMcpServer {
             let outcome = tokio::select! {
                 biased;
                 () = context.ct.cancelled() => {
-                    InflightCodeModeOutcome::Finished(Err(Box::new(cancellation_error())))
+                    InflightCodeModeOutcome::Finished(Box::new(Err(Box::new(cancellation_error()))))
                 }
                 outcome = await_code_mode_execution(&entry) => outcome,
             };
@@ -879,7 +879,7 @@ impl LabMcpServer {
         // A joined run is persisted by the leader that executed it.
         let executes = matches!(&turn, CodeModeTurn::Execute(_));
         let (execution_id, broker_result) = match turn {
-            CodeModeTurn::Joined(leader_execution_id, result) => (leader_execution_id, result),
+            CodeModeTurn::Joined(leader_execution_id, result) => (leader_execution_id, *result),
             CodeModeTurn::Execute(leader) => {
                 // Keep runner state out of the enclosing MCP dispatch future.
                 // The runner's catalog lookups share the same Tokio worker.

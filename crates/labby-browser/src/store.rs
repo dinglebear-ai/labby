@@ -1810,6 +1810,8 @@ mod tests {
             catalog_revision: 1,
             catalog_fingerprint: "a".repeat(64),
             tools: vec![crate::protocol::ToolDescriptor {
+                title: String::new(),
+                origin: String::new(),
                 name: "\u{4f60}".repeat(128),
                 description: "\u{4f60}".repeat(1_000),
                 input_schema: deep.clone(),

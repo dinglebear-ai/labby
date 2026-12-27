@@ -2579,6 +2579,8 @@ mod tests {
             catalog_revision: 1,
             catalog_fingerprint: "fingerprint".into(),
             tools: vec![crate::protocol::ToolDescriptor {
+                title: String::new(),
+                origin: String::new(),
                 name: "search".into(),
                 description: String::new(),
                 input_schema: serde_json::json!({"type":"object"}),

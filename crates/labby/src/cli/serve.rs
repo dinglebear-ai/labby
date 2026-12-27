@@ -2392,7 +2392,7 @@ async fn serve_tcp_listener(
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (gate, listener) = stop_gate::gate(listener);
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-    let server = axum::serve(listener, bounded_service(router))
+        let server = axum::serve(listener, bounded_service(router))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
                 gate.close(FIRST_REQUEST_GRACE).await;
@@ -3452,7 +3452,7 @@ fn run_stdio(
         finish_code_mode_runs(gateway_manager.shutdown_code_mode_runner_pool(), async {
             #[cfg(unix)]
             if !signalled {
-                let _ = signal.await;
+                drop(signal.await);
             }
             #[cfg(not(unix))]
             std::future::pending::<()>().await;

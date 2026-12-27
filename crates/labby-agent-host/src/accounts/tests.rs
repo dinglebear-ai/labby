@@ -163,11 +163,14 @@ async fn a_reference_in_place_of_a_token_is_refused_without_repeating_it() {
         "https://example.com/Pool",
     ] {
         let refused = accounts.add_claude(&jake, "work", token(reference)).await;
-        let Err(AgentHostError::InvalidRequest(why)) = refused else {
-            panic!("{reference:?}: {refused:?}");
-        };
-        assert!(why.contains("op://vault/item/field"), "{why}");
-        assert!(!why.contains("Pool"), "{why}");
+        assert!(
+            matches!(
+                &refused,
+                Err(AgentHostError::InvalidRequest(why))
+                    if why.contains("op://vault/item/field") && !why.contains("Pool")
+            ),
+            "{reference:?}: {refused:?}"
+        );
     }
     assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
     // Any other single word stays the agent program's to judge.
