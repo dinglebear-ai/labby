@@ -129,7 +129,7 @@ test('failed authoritative edit fetch keeps the lossy summary out of the form', 
     await view.click('More actions')
     await view.click('Edit server')
     await view.wait(() => assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /Configuration temporarily unavailable/))
-    assert.equal(document.querySelector('#name'), null)
+    assert.ok(document.querySelector('#name') === null)
   } finally { await view.cleanup() }
 })
 
@@ -142,7 +142,7 @@ test('creating a server supersedes an outstanding edit hydration', async () => {
     await view.click('More actions')
     await view.click('Edit server')
     await view.wait(() => assert.match(document.body.textContent ?? '', /Loading configuration for restricted/))
-    assert.equal(document.querySelector('#name'), null)
+    assert.ok(document.querySelector('#name') === null)
     await view.click('Add server')
     await view.wait(() => assert.ok(document.querySelector('#name')))
     const { act } = await import('react')

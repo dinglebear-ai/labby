@@ -234,8 +234,8 @@ test('outside the console shell the palette leaves out the shell-owned commands'
   try {
     await type(input(), '>')
     await waitFor(() => assert.ok(row('command:theme')))
-    assert.equal(row('command:logs'), null)
-    assert.equal(row('command:shortcuts'), null)
+    assert.ok(row('command:logs') === null)
+    assert.ok(row('command:shortcuts') === null)
   } finally {
     await view.unmount()
   }
@@ -305,7 +305,7 @@ test('a non-destructive action runs from its form without a confirmation', async
       document.querySelector('[data-palette-action-form]')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
     })
     await waitFor(() => assert.equal(writes.length, 1))
-    assert.equal(document.querySelector('[role="alertdialog"]'), null)
+    assert.ok(document.querySelector('[role="alertdialog"]') === null)
     assert.deepEqual(writes[0].body, { action: 'gateway.reload', params: {} })
   } finally {
     await view.unmount()

@@ -45,7 +45,7 @@ test('Logs page has the prototype head, level chips, follow toggle and mono rows
     await click(row)
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.match(stream.querySelector('[data-log-detail="1"]')?.textContent ?? '', /<script>not executable<\/script>/)
-    assert.equal(stream.querySelector('script'), null)
+    assert.ok(stream.querySelector('script') === null)
     const copy = row.querySelector('button[aria-label="Copy log line"]'); assert.ok(copy)
     await click(copy)
     assert.match(copiedText, /2026-09-09T12:00:00Z ERROR gateway Request timed out/)

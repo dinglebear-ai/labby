@@ -33,7 +33,7 @@ test('history pages persisted receipts and displays call failures plus authorize
     assert.deepEqual(requests[0].params, { name: 'pulse', limit: 20 })
     await click('run-1')
     await waitFor(() => assert.match(view.container.textContent ?? '', /host::status · failed \(timeout\) · 8 ms/))
-    assert.equal(view.container.querySelector('a'), null, 'receipt paths must never become filesystem links')
+    assert.ok(view.container.querySelector('a') === null, 'receipt paths must never become filesystem links')
     await click('Download artifact')
     await waitFor(() => assert.match(view.container.textContent ?? '', /Artifact is no longer retained/))
     assert.deepEqual(requests.find((request) => request.action === 'snippets.artifact')?.params, { execution_id: 'run-1', path: 'runs/run-1/output.json' })
@@ -48,7 +48,7 @@ test('history pages persisted receipts and displays call failures plus authorize
       await click('Download artifact')
       await waitFor(() => assert.equal(downloaded, 'blob:authorized-artifact'))
       assert.equal(revoked, 'blob:authorized-artifact')
-      assert.equal(view.container.querySelector('iframe'), null)
+      assert.ok(view.container.querySelector('iframe') === null)
     } finally { URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke; window.HTMLAnchorElement.prototype.click = originalClick }
     await click('Next history page')
     await waitFor(() => assert.ok(requests.some((request) => request.params.cursor === 'next')))

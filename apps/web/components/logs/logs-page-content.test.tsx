@@ -48,7 +48,7 @@ test('log stream retains pause and filter controls with accessible literal row d
     const sourcePicker = view.container.querySelector('[role="combobox"][aria-label="Log source"]')
     assert.ok(sourcePicker)
     assert.equal(sourcePicker.getAttribute('data-visible-label'), '1')
-    assert.equal(view.container.querySelector('select[aria-label="Log source"]'), null)
+    assert.ok(view.container.querySelector('select[aria-label="Log source"]') === null)
     const stream = view.container.querySelector('[role="log"]'); assert.ok(stream)
     assert.equal(stream.getAttribute('aria-live'), 'polite')
     const header = stream.querySelector<HTMLElement>('[data-log-header="1"]'); assert.ok(header)
@@ -58,7 +58,7 @@ test('log stream retains pause and filter controls with accessible literal row d
     await act(async () => { row.dispatchEvent((new window.MouseEvent('click', { bubbles: true }) as unknown as Event)) })
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.match(stream.querySelector('[data-log-detail="1"]')?.textContent ?? '', /<script>not executable<\/script>/)
-    assert.equal(stream.querySelector('script'), null)
+    assert.ok(stream.querySelector('script') === null)
     const copy = row.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]'); assert.ok(copy)
     await act(async () => { copy.dispatchEvent((new window.MouseEvent('click', { bubbles: true }) as unknown as Event)); await Promise.resolve() })
     assert.match(copiedText, /2026-09-09T12:00:00Z ERROR gateway Request timed out/)
@@ -99,8 +99,8 @@ test('embedded logs scope exact upstream fields inside the bounded query sample'
   }
   const view = await renderClient(<LogsPageContent embedded upstream="git" />)
   try {
-    assert.equal(view.container.querySelector('h1'), null)
-    assert.equal(view.container.querySelector('header'), null)
+    assert.ok(view.container.querySelector('h1') === null)
+    assert.ok(view.container.querySelector('header') === null)
     assert.equal(params.query, 'git')
     assert.equal(params.upstream, undefined)
     assert.equal(params.limit, 250)

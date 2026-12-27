@@ -104,7 +104,7 @@ test('the dock Logs button opens the drawer, and the chevron closes it', async (
   installFetch()
   const { view, shell, drawer, dockLogs } = await mountDrawer()
   try {
-    assert.equal(drawer(), null)
+    assert.ok(drawer() === null)
     await click(dockLogs)
     assert.ok(drawer())
     assert.equal(drawer()!.getAttribute('aria-label'), 'Logs')
@@ -118,7 +118,7 @@ test('the dock Logs button opens the drawer, and the chevron closes it', async (
     assert.match(drawer()!.querySelector('[aria-label="Log server"]')?.textContent ?? '', /All servers/)
 
     await click(drawer()!.querySelector('[aria-label="Close logs"]')!)
-    assert.equal(drawer(), null)
+    assert.ok(drawer() === null)
     assert.equal(shell().logsOpen, false)
     assert.equal(dockLogs.getAttribute('aria-pressed'), 'false')
   } finally {
@@ -188,7 +188,7 @@ test('the Code Mode tab lists real snippet runs or says there are none', async (
   try {
     await click(dockLogs)
     await click([...drawer()!.querySelectorAll('[role="tab"]')][1])
-    assert.equal(drawer()!.querySelector('[aria-label="Log server"]'), null)
+    assert.ok(drawer()!.querySelector('[aria-label="Log server"]') === null)
     assert.equal(drawer()!.querySelector('a[href="/code-mode"]')?.textContent, 'Open Code Mode')
     await waitFor(() => assert.ok(drawer()!.querySelector('[data-drawer-run]')))
     assert.match(drawer()!.querySelector('[data-drawer-run]')!.textContent ?? '', /OKweekly-pr-digest3 tool calls · mcp1\.1 s/)
@@ -202,7 +202,7 @@ test('the Code Mode tab lists real snippet runs or says there are none', async (
     await click(empty.dockLogs)
     await click([...empty.drawer()!.querySelectorAll('[role="tab"]')][1])
     await waitFor(() => assert.match(empty.drawer()!.textContent ?? '', /No Code Mode snippet runs yet/))
-    assert.equal(empty.drawer()!.querySelector('[data-drawer-run]'), null)
+    assert.ok(empty.drawer()!.querySelector('[data-drawer-run]') === null)
   } finally {
     await empty.view.unmount()
   }
@@ -257,14 +257,14 @@ test('Ctrl+` toggles the drawer and Escape closes it through the shell shortcut 
     await act(async () => { globalThis.window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
   }
   try {
-    assert.equal(drawer(), null)
+    assert.ok(drawer() === null)
     await press({ key: '`', ctrlKey: true })
     assert.ok(drawer())
     await press({ key: 'Escape' })
-    assert.equal(drawer(), null)
+    assert.ok(drawer() === null)
     await press({ key: '`', ctrlKey: true })
     await press({ key: '`', ctrlKey: true })
-    assert.equal(drawer(), null)
+    assert.ok(drawer() === null)
   } finally {
     await view.unmount()
   }

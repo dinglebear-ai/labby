@@ -93,7 +93,7 @@ test('exposure draft survives changed remote catalog and cancel adopts current s
     assert.doesNotMatch(view.container.textContent ?? '', /changed while you were editing/i)
     await click(document.querySelector('[aria-label="Manage tools"]'))
     assert.ok(document.querySelector('[aria-label="Select gamma"]'))
-    assert.equal(document.querySelector('[aria-label="Select alpha"]'), null)
+    assert.ok(document.querySelector('[aria-label="Select alpha"]') === null)
     assert.ok(detailRequests >= 3, 'refresh and changing gateway fetch current snapshots')
 
   } finally {
