@@ -392,7 +392,10 @@ jobs:
           python3 scripts/tests/test_npm_release_version.py
       - name: Run macOS updater tests
         if: matrix.suite == 'updater'
-        run: cargo test -p labby --all-features --lib --locked self_update::tests
+        # Limit parallel code generation for the large library test harness.
+        env:
+          CARGO_BUILD_JOBS: "2"
+        run: /usr/bin/time -l cargo test -p labby --all-features --lib --locked self_update::tests
       - name: Run macOS recovery lifecycle tests
         if: matrix.suite == 'recovery'
         run: cargo test -p labby --all-features --locked --test gateway_auto_reconnect
@@ -742,10 +745,10 @@ jobs:
       - run: cargo +1.99.1 check --workspace --all-features --all-targets --locked
 
   codemode-runner-smoke:
-    name: Code Mode runner smoke
+    name: Code Mode offline snippet harness
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [changes, test-build]
+    needs: changes
     if: >-
       ${{
         needs.changes.outputs.codemode == 'true' ||
@@ -755,19 +758,8 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: labby-test-cli
-          path: target/debug
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
-      - name: Execute sandbox through the CLI-hosted runner
-        run: |
-          set -euo pipefail
-          chmod 755 target/debug/labby
-          target/debug/labby --json code run \
-            --code 'async () => ({ ok: true, sum: 1 + 1 })' \
-            | grep -q '"sum":2'
       - name: Verify offline snippet harness exit codes and deadlines
         run: |
           cargo build --locked -p labby-codemode --example snippet_harness
@@ -1451,6 +1443,15 @@ jobs:
             --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
           ls -lh "$RUNNER_TEMP/nextest-archive.tar.zst"
           df -h /
+      - name: Execute sandbox through the CLI-hosted runner
+        if: >-
+          matrix.archive == 'integration' &&
+          (needs.changes.outputs.codemode == 'true' || needs.changes.outputs.extended == 'true')
+        run: |
+          set -euo pipefail
+          target/debug/labby --json code run \
+            --code 'async () => ({ ok: true, sum: 1 + 1 })' \
+            | grep -q '"sum":2'
       # The library-only archive excludes the executable launched by Code Mode tests.
       - name: Share the integration build's CLI with downstream checks
         if: matrix.archive == 'integration'
@@ -1486,7 +1487,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [unit-1, unit-2, unit-3, unit-4, crates-unit-1, crates-unit-2, crates-unit-3, crates-unit-4, labby-int-1, labby-int-2, labby-int-3, labby-int-4, labby-int-5, labby-int-6, crates]
+        shard: [unit-1, unit-2, unit-3, unit-4, crates-unit-1, crates-unit-2, crates-unit-3, crates-unit-4, labby-int-1, labby-int-2, labby-int-3, labby-int-4, labby-int-5, labby-int-6, labby-int-7, labby-int-8, labby-int-9, crates]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -1498,12 +1499,12 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "22"
+      # Prebuilt test binaries need Cargo and the runtime libraries on Ubuntu,
+      # but no compiler headers, linker packages or build cache.
       - name: Install Rust
-        # Tests still call `cargo` (xtask proxy verification) and link the
-        # native libraries this action installs; nothing is compiled here.
-        uses: ./.github/actions/setup-rust-kache
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          enable-cache: "false"
+          toolchain: "1.99.1"
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest

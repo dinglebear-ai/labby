@@ -430,11 +430,16 @@ class ProductRoutingTests(unittest.TestCase):
 
     def test_code_mode_smoke_requires_the_test_cli(self) -> None:
         smoke = self.jobs["codemode-runner-smoke"]
-        self.assertIn("test-build", smoke["needs"])
+        self.assertEqual(smoke["needs"], "changes")
+        build = self.jobs["test-build"]
+        sandbox = next(s for s in build["steps"] if "target/debug/labby --json code run" in s.get("run", ""))
         for path in ("crates/labby-codemode/src/lib.rs", ".github/workflows/ci.yml"):
             context = self.context("pull_request", False, [path])
             self.assertTrue(evaluate_condition(smoke["if"], context))
-            self.assertTrue(evaluate_condition(self.jobs["test-build"]["if"], context))
+            self.assertTrue(evaluate_condition(build["if"], context))
+            for archive in ("labby", "libraries", "integration"):
+                context["matrix.archive"] = archive
+                self.assertEqual(evaluate_condition(sandbox["if"], context), archive == "integration")
             self.assertNotEqual(self.run_aggregate(context, **{"codemode-runner-smoke": "skipped"}).returncode, 0)
 
     def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:

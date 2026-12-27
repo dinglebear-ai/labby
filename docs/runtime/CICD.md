@@ -363,7 +363,7 @@ jobs when their changed-path category is enabled:
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
 | Test archives | `rust_test` | Three parallel `cargo nextest archive` jobs select Labby's library, the other workspace libraries, and all binaries and integration targets. Each uses `--locked --all-features` and has a separate runner with 4 GB of best-effort swap headroom |
-| Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Six shards partition Labby's integration tests and one runs the other integration tests and all binary harnesses. All shards gate merges |
+| Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Nine nextest slices partition Labby's integration tests and one runs the other integration tests and all binary harnesses. All shards gate merges |
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | Tests (Linux fork PR fallback) | fork PRs with `rust_test` | credentialless all-feature workspace nextest; `changes` runs on every event, and `ci-gate` requires this job when a fork PR routes Rust tests |
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | two parallel native macOS runners cover self-update on one and the installer contracts and gateway recovery on the other. Both must pass |
@@ -401,9 +401,13 @@ dependency graph. Integration shards build it with their selected tests. The
 target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
-The integration build shares its all-feature `target/debug/labby` executable
-with the four Labby unit shards, generated docs and the Code Mode smoke test.
-The smoke job also builds and tests the offline snippet harness.
+The macOS updater step limits Cargo to two jobs and reports peak memory
+with `/usr/bin/time -l`.
+The integration build runs the Code Mode smoke test when routed and shares
+its all-feature `target/debug/labby` executable with the four Labby unit
+shards and generated docs. The offline snippet harness runs in parallel.
+Precompiled shards install the pinned Rust toolchain directly. Native build
+packages are needed only on the archive builders.
 The root manifest selects the `ring` TLS provider;
 the former `aws-lc-sys` build is not the current rationale for the policy.
 

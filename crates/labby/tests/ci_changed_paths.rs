@@ -1390,10 +1390,10 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     assert!(browser_job.contains("needs.changes.outputs.web == 'true'"));
 
     let codemode_smoke = workflow
-        .split("  codemode-runner-smoke:")
+        .split("  test-build:")
         .nth(1)
-        .and_then(|section| section.split("\n  npm-launcher:").next())
-        .expect("Code Mode runner smoke job");
+        .and_then(|section| section.split("\n  test:").next())
+        .expect("test archive build job");
     assert!(
         codemode_smoke.contains("name: labby-test-cli")
             && codemode_smoke.contains("target/debug/labby --json code run"),
@@ -1823,6 +1823,9 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             "labby-int-4",
             "labby-int-5",
             "labby-int-6",
+            "labby-int-7",
+            "labby-int-8",
+            "labby-int-9",
             "crates"
         ],
         "the workspace suite must stay split into target-selecting shards"
@@ -1867,7 +1870,7 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         "unit-*|crates-unit-*)",
         "package(labby) & kind(lib) & test(mcp::handlers_tools::tests)",
         "kind(bin) | (not package(labby) & kind(test))",
-        "--partition \"hash:${index}/${labby_integration_shards}\"",
+        "--partition \"slice:${index}/${labby_integration_shards}\"",
     ] {
         assert!(
             shard_runner.contains(required),
