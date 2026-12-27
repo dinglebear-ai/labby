@@ -66,7 +66,9 @@ project and membership state.
 Labby reads an `op://vault/item/field` reference with the 1Password CLI
 (`op read`) in one place: a Claude account's `token` in
 [`agent_host.accounts.add`](../services/AGENT_HOST.md). Other variables take
-the text as is.
+the text as is. Space around the reference is ignored. `op://` must be in small
+letters and without quotes; anything else that reads as a reference is refused
+as `invalid_param`, not stored as the token.
 
 - `LABBY_OP_PROGRAM` names the `op` binary to run. Default: `op` on the `PATH`.
 - `op` must be signed in for the OS user that runs Labby. For a service, set
@@ -354,6 +356,13 @@ for example, a persisted upstream may point at
 
 Use [../generated/env-reference.md](../generated/env-reference.md) for the current
 required/optional environment-variable matrix, secret flags, and examples.
+
+### Agent process name
+
+Labby sets `LABBY_AGENT_RUN` for each agent it starts, to find what the agent
+left running once it stops; see
+[Agent host](../services/AGENT_HOST.md#availability). It is not a setting: do not
+set it, and unset it for a program that is to outlast its agent.
 
 ### Access-store migration approval
 

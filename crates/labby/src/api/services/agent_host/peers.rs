@@ -10,27 +10,85 @@
 
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{Sink, SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 use tokio_tungstenite::{WebSocketStream, tungstenite};
+
+use super::SILENT;
+use crate::dispatch::agent_host::pulse::{self, Pulse};
 
 pub(super) use labby_gateway::upstream::agent_host_peer::open_peer;
 
 /// The most a side is waited for to take its close.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
+/// The most a side is waited for to take a message, however small.
+const WRITE_LIMIT: Duration = Duration::from_mins(1);
+/// The slowest a side can take what it is sent, in bytes a second.
+const SLOWEST: usize = 32 << 10;
+/// The most time a side gets for what it was sent before, which 16 MiB take.
+const MOST_AHEAD: Duration = Duration::from_secs((16 << 20) / SLOWEST as u64);
+
+/// How far a side can be with what it was sent, if it reads as slowly as it may.
+///
+/// A write is done once the next buffer has the message. The system, a proxy or
+/// a relay can still be passing on an earlier, larger one, and takes no more
+/// meanwhile.
+#[derive(Default)]
+pub(super) struct Pace {
+    done: Option<Instant>,
+}
+
+impl Pace {
+    /// Whether a message of this many bytes was written before its side was
+    /// waited for too long. One that does not read would otherwise hold it for
+    /// ever.
+    pub(super) async fn sent<E>(
+        &mut self,
+        bytes: usize,
+        write: impl Future<Output = Result<(), E>>,
+    ) -> bool {
+        let now = Instant::now();
+        let ahead = self
+            .done
+            .map_or(Duration::ZERO, |done| done.saturating_duration_since(now));
+        let micros = (bytes as u64).saturating_mul(1_000_000) / SLOWEST as u64;
+        let takes = ahead.min(MOST_AHEAD) + Duration::from_micros(micros);
+        self.done = Some(now + takes);
+        let limit = WRITE_LIMIT + takes;
+        if let Ok(written) = tokio::time::timeout(limit, write).await {
+            return written.is_ok();
+        }
+        tracing::warn!(
+            surface = "api",
+            service = crate::dispatch::agent_host::SERVICE,
+            bytes,
+            seconds = limit.as_secs(),
+            "closing an agent host connection that does not take a message"
+        );
+        false
+    }
+}
+
 /// Copy text frames both ways until either side closes, or what the peer was
 /// opened with has ENDED, which gives the code and reason; a close on one side closes the other. The peer's own
 /// close is passed on; any other tells the client whether to open it again.
+/// Each side is also asked whether it is there, since neither can see the other;
+/// one that says nothing for too long has ended it.
 /// Returns which of them ended it.
 pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     client: WebSocket,
     peer: WebSocketStream<S>,
     ended: impl Future<Output = (u16, &'static str)>,
 ) -> &'static str {
-    let (mut client_sink, mut client_source) = client.split();
-    let (mut peer_sink, mut peer_source) = peer.split();
+    let (client_sink, mut client_source) = client.split();
+    let (peer_sink, mut peer_source) = peer.split();
+    let (client_sink, peer_sink) = (Mutex::new(client_sink), Mutex::new(peer_sink));
+    let (client_pulse, peer_pulse) = (Pulse::default(), Pulse::default());
     let lost = || {
         let why = "the connection to the other machine ended: open it again";
         ("peer", close(close_code::RESTART, why))
@@ -42,14 +100,22 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     };
     // Each gives who ended it, and the close the client gets.
     let up = async {
+        let mut pace = Pace::default();
         loop {
-            match client_source.next().await {
+            let Some(said) = client_pulse.hear(client_source.next()).await else {
+                return ("client", close(SILENT.0, SILENT.1));
+            };
+            match said {
                 Some(Ok(Message::Text(text))) => {
+                    peer_pulse.sends(&text);
+                    let bytes = text.len();
                     let text = tungstenite::Message::Text(text.as_str().into());
-                    if peer_sink.send(text).await.is_err() {
+                    let write = async { peer_sink.lock().await.send(text).await };
+                    if !pace.sent(bytes, write).await {
                         return lost();
                     }
                 }
+                Some(Ok(Message::Pong(carried))) => client_pulse.pong(&carried),
                 Some(Ok(Message::Close(_))) | None => return ("client", None),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => {
@@ -61,14 +127,22 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
         }
     };
     let down = async {
+        let mut pace = Pace::default();
         loop {
-            match peer_source.next().await {
+            let Some(said) = peer_pulse.hear(peer_source.next()).await else {
+                return lost();
+            };
+            match said {
                 Some(Ok(tungstenite::Message::Text(text))) => {
+                    client_pulse.sends(&text);
+                    let bytes = text.len();
                     let text = Message::Text(text.as_str().into());
-                    if client_sink.send(text).await.is_err() {
+                    let write = async { client_sink.lock().await.send(text).await };
+                    if !pace.sent(bytes, write).await {
                         return ("client", None);
                     }
                 }
+                Some(Ok(tungstenite::Message::Pong(carried))) => peer_pulse.pong(&carried),
                 Some(Ok(tungstenite::Message::Close(said))) => {
                     let said = said.and_then(|said| close(said.code.into(), said.reason.as_str()));
                     return ("peer", said);
@@ -79,11 +153,21 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
     };
+    // On their own, so that each side hears of Labby while the other is slow.
+    let asking = async {
+        tokio::join!(
+            ask(&client_sink, &client_pulse, Message::Ping),
+            ask(&peer_sink, &peer_pulse, tungstenite::Message::Ping),
+        );
+        std::future::pending().await
+    };
     let (ended_by, said) = tokio::select! {
         end = up => end,
         end = down => end,
+        end = asking => end,
         (code, reason) = ended => ("revoked", close(code, reason)),
     };
+    let (mut client_sink, mut peer_sink) = (client_sink.into_inner(), peer_sink.into_inner());
     let closing = async {
         if said.is_some() {
             drop(client_sink.send(Message::Close(said)).await);
@@ -93,6 +177,19 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     };
     drop(tokio::time::timeout(CLOSE_LIMIT, closing).await);
     ended_by
+}
+
+/// Ask the side behind `sink` whether it is there until it takes no more, which
+/// whoever reads from it hears as well.
+async fn ask<M>(sink: &Mutex<impl Sink<M> + Unpin>, pulse: &Pulse, ping: fn(Bytes) -> M) {
+    let mut pings = pulse::pings();
+    loop {
+        pings.tick().await;
+        let mut sink = sink.lock().await;
+        if sink.send(ping(pulse.ping().into())).await.is_err() {
+            return;
+        }
+    }
 }
 
 fn close(code: u16, reason: &str) -> Option<CloseFrame> {
@@ -224,5 +321,70 @@ mod tests {
             Some(Ok(tungstenite::Message::Close(_)))
         ));
         assert_eq!(relayed.end().await, (None, "client"));
+    }
+
+    /// A side that never reads, and a large message to one that does.
+    #[tokio::test]
+    async fn a_side_that_does_not_read_is_not_waited_for_forever() {
+        let mut relayed = Relayed::new().await;
+        let peer = &mut relayed.peer;
+        let much = async {
+            loop {
+                if peer.send(text(&"x".repeat(1000))).await.is_err() {
+                    break;
+                }
+            }
+        };
+        // Until the sockets between them are full.
+        tokio::time::timeout(Duration::from_secs(3), much)
+            .await
+            .unwrap_err();
+        assert!(relayed.ended_by.try_recv().is_err());
+        tokio::time::pause();
+        tokio::time::sleep(WRITE_LIMIT + MOST_AHEAD + CLOSE_LIMIT + Duration::from_secs(1)).await;
+        assert_eq!(relayed.ended_by.try_recv(), Ok("client"));
+
+        let mut relayed = Relayed::new().await;
+        for _ in 0..200 {
+            relayed.client.send(text(&"x".repeat(1000))).await.unwrap();
+        }
+        tokio::time::sleep(WRITE_LIMIT + MOST_AHEAD + CLOSE_LIMIT + Duration::from_secs(1)).await;
+        assert_eq!(relayed.ended_by.recv().await, Some("peer"));
+    }
+
+    /// Whether a message is waited for that takes this long to be written.
+    async fn waits(pace: &mut Pace, bytes: usize, takes: Duration) -> bool {
+        let slow = async {
+            tokio::time::sleep(takes).await;
+            Ok::<_, ()>(())
+        };
+        pace.sent(bytes, slow).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_message_has_longer_to_arrive() {
+        let two = WRITE_LIMIT * 2;
+        assert!(waits(&mut Pace::default(), 4 << 20, two).await);
+        assert!(!waits(&mut Pace::default(), 1000, two).await);
+        assert!(!Pace::default().sent(1000, async { Err(()) }).await);
+    }
+
+    /// The next buffer takes a large message at once, and nothing more until
+    /// it has passed that on.
+    #[tokio::test(start_paused = true)]
+    async fn a_small_message_can_wait_behind_a_large_one() {
+        let two = WRITE_LIMIT * 2;
+        let mut pace = Pace::default();
+        assert!(waits(&mut pace, 4 << 20, Duration::ZERO).await);
+        assert!(waits(&mut pace, 1000, two).await);
+        // By now the large one is long through.
+        tokio::time::sleep(two).await;
+        assert!(!waits(&mut pace, 1000, two).await);
+
+        // However much a side took before, it is not waited for much longer.
+        let mut pace = Pace::default();
+        assert!(waits(&mut pace, 1 << 30, Duration::ZERO).await);
+        let longest = WRITE_LIMIT + MOST_AHEAD;
+        assert!(!waits(&mut pace, 0, longest + Duration::from_secs(1)).await);
     }
 }

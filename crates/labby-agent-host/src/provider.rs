@@ -55,6 +55,7 @@
 //! named by the constants below, redacted, so no provider notice is lost.
 
 mod client_tools;
+mod detached;
 mod process;
 pub(crate) use process::inherited_env;
 mod redact;
@@ -65,7 +66,7 @@ mod writers;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -76,6 +77,7 @@ use agent_client_protocol::v1::schema::{
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, watch};
+use tokio::task::JoinHandle;
 
 pub use process::{
     HISTORY_LOADED_METHOD, HISTORY_STARTED_METHOD, LaunchSpec, OUTPUT_METHOD,
@@ -173,6 +175,7 @@ impl Drop for RouteGuard<'_> {
     }
 }
 
+use crate::accounts::Accounts;
 use crate::{
     AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, ProviderEvent,
     ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId, StartSession,
@@ -260,7 +263,8 @@ pub struct ProviderConfig {
     /// How long an adapter may take to close a session, whose agent it may have
     /// to stop first.
     pub close_timeout: Duration,
-    /// How long a stopping adapter gets before its process group is killed.
+    /// How long a stopping adapter gets before its process group is killed, and
+    /// what it started outside that group after it.
     pub shutdown_grace: Duration,
     /// Offer the draft ACP v2 to agents that speak it. The others are
     /// started again with version 1.
@@ -463,6 +467,13 @@ pub struct AcpProviderRuntime {
     failing: Mutex<HashMap<ProcessKey, Failing>>,
     /// The tools clients lend each session.
     client_tools: Arc<ClientTools>,
+    /// Told when an agent in a Codex home has stopped.
+    accounts: Option<Accounts>,
+    /// For each such agent, what waits for it to stop and then tells them.
+    stopping: Mutex<Vec<JoinHandle<()>>>,
+    /// Every process that was started, until it is over with all it started:
+    /// one that is stopping may be in neither map.
+    spawned: Mutex<Vec<Weak<AdapterProcess>>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
 }
@@ -493,6 +504,9 @@ impl AcpProviderRuntime {
             v1_only: Mutex::default(),
             failing: Mutex::default(),
             client_tools: Arc::default(),
+            accounts: None,
+            stopping: Mutex::default(),
+            spawned: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -500,6 +514,14 @@ impl AcpProviderRuntime {
     /// Offer ACP v2 to the agents that start from now on, or stop doing so.
     pub fn offer_acp_v2(&self, offer: bool) {
         self.acp_v2.store(offer, Ordering::Relaxed);
+    }
+
+    /// Have `accounts` clear what an agent leaves of an account that was
+    /// removed while it ran.
+    #[must_use]
+    pub fn with_accounts(mut self, accounts: Accounts) -> Self {
+        self.accounts = Some(accounts);
+        self
     }
 
     /// Whether each provider's adapter command can be found.
@@ -571,6 +593,15 @@ impl AcpProviderRuntime {
                 running.push(entry.process);
             }
         }
+        // And one that is stopping or starting right now ends with Labby.
+        for process in lock(&self.spawned)
+            .drain(..)
+            .filter_map(|one| one.upgrade())
+        {
+            if !process.is_over() && !running.iter().any(|one| Arc::ptr_eq(one, &process)) {
+                running.push(process);
+            }
+        }
         // Each stop runs in its own task, so cancelling this call still stops
         // every adapter it drained.
         let grace = self.config.shutdown_grace;
@@ -582,6 +613,18 @@ impl AcpProviderRuntime {
             if let Err(error) = stop.await {
                 tracing::debug!(%error, "adapter shutdown task failed");
             }
+        }
+        // Labby's next start does what is not done in time.
+        let stopping = std::mem::take(&mut *lock(&self.stopping));
+        let cleared = async {
+            for stopped in stopping {
+                if let Err(error) = stopped.await {
+                    tracing::debug!(%error, "clearing up after an adapter failed");
+                }
+            }
+        };
+        if tokio::time::timeout(grace, cleared).await.is_err() {
+            tracing::debug!("clearing up after the adapters takes too long");
         }
     }
 
@@ -771,14 +814,42 @@ impl AcpProviderRuntime {
         }
         let grace = self.config.shutdown_grace;
         let events = self.events.clone();
-        let process = AdapterProcess::spawn(
+        let home = match (&self.accounts, &key.account) {
+            (Some(accounts), Some(account)) if key.provider == ProviderKind::Codex => {
+                Some(accounts.use_home(account))
+            }
+            _ => None,
+        };
+        let process = match AdapterProcess::spawn(
             key.provider,
             &spec,
             &key.env,
             grace,
             events,
             Arc::clone(&self.client_tools),
-        )?;
+        ) {
+            Ok(process) => process,
+            Err(error) => {
+                if let Some(home) = home {
+                    home.end().await;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(home) = home {
+            let exited = process.exited();
+            let mut stopping = lock(&self.stopping);
+            stopping.retain(|one| !one.is_finished());
+            stopping.push(tokio::spawn(async move {
+                exited.await;
+                home.end().await;
+            }));
+        }
+        {
+            let mut spawned = lock(&self.spawned);
+            spawned.retain(|one| one.upgrade().is_some_and(|one| !one.is_over()));
+            spawned.push(Arc::downgrade(&process));
+        }
         // Stops the adapter if this future is dropped before initialize answers.
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),
@@ -2198,6 +2269,8 @@ mod client_action_tests;
 mod conformance_tests;
 #[cfg(all(test, unix))]
 mod limit_tests;
+#[cfg(all(test, unix))]
+mod removed_account_tests;
 #[cfg(test)]
 mod rewind_tests;
 #[cfg(all(test, unix))]

@@ -3280,6 +3280,7 @@ async fn archiving_follows_the_session_to_its_stopped_agent_and_survives_a_resta
     );
 }
 
+mod account_pick;
 mod annotations;
 mod archive;
 mod authenticate;
@@ -3287,6 +3288,7 @@ mod automations;
 #[cfg(unix)]
 mod changesets;
 mod chats;
+mod clock;
 mod going_back;
 mod lending;
 mod logging;
@@ -3449,6 +3451,7 @@ async fn an_agent_that_starts_again_reports_with_its_new_start() {
         "its reports still count as the first agent's"
     );
 }
+mod waiting;
 mod windows;
 
 #[tokio::test]

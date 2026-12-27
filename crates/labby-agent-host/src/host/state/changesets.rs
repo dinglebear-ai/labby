@@ -189,7 +189,7 @@ impl Core {
                 "action": {"type": "changeset/cleared"},
                 "serverSeq": self.seq,
             });
-            let message = notification("action", envelope);
+            let message = Arc::new(notification("action", envelope));
             for conn in changeset.subs {
                 // The resource is gone, but the window still owes the client
                 // its terminal clear. Retire only its resource subscription now;
@@ -203,7 +203,7 @@ impl Core {
                     .windows
                     .finish(&uri, &message, self.limits.replay_bytes)
                 {
-                    Pushed::Ordinary => self.send(conn, message.clone()),
+                    Pushed::Ordinary => self.tell(conn, Arc::clone(&message)),
                     Pushed::Waits => {}
                     Pushed::Overflow => self.fell_behind(conn),
                 }

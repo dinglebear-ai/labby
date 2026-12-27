@@ -26,8 +26,9 @@ Doctor is diagnostic. It reports structured findings and recovery guidance rathe
 
 Local subprocess probes use one process-wide five-probe admission budget across
 all concurrent audits, plus per-probe and aggregate deadlines. Dropping an HTTP
-SSE audit stream cancels its producer and active subprocess tree; disconnected
-clients do not leave detached diagnostic work running.
+SSE audit stream cancels its producer and cleans up the active probe subprocesses
+it manages. This is not a guarantee that independently detached programs stop
+when the client disconnects.
 
 `system.checks` includes `config:backup-retention`. A warning means the bounded
 post-commit retention pass could not converge (more than 10 copies or more than

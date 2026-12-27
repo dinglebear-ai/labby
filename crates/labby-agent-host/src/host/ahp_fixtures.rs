@@ -206,7 +206,7 @@ fn run_watch(fixture: &Value) -> Result<(), String> {
                 let Ok(Out::Text(text)) = rx.try_recv() else {
                     return Err("missing watch notification".into());
                 };
-                let sent: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                let sent: Value = serde_json::from_str(&text.take()).map_err(|e| e.to_string())?;
                 if sent["params"]["channel"] != uri || sent["params"]["action"] != *raw {
                     return Err(format!("wrong watch notification: {sent}"));
                 }

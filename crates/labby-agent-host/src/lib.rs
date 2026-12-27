@@ -72,11 +72,27 @@ pub(crate) async fn remove_tree(path: &std::path::Path) -> std::io::Result<()> {
             _ => Ok(()),
         };
     }
-    let removed = tokio::process::Command::new("rm")
-        .args(["-rf", "--"])
-        .arg(path)
-        .output()
-        .await?;
+    removed(&tokio::process::Command::from(rm(path)).output().await?)
+}
+
+/// [`remove_tree`] for a thread that may wait.
+pub(crate) fn remove_tree_now(path: &std::path::Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        return match std::fs::remove_dir_all(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    }
+    removed(&rm(path).output()?)
+}
+
+fn rm(path: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("rm");
+    command.args(["-rf", "--"]).arg(path);
+    command
+}
+
+fn removed(removed: &std::process::Output) -> std::io::Result<()> {
     if removed.status.success() {
         return Ok(());
     }

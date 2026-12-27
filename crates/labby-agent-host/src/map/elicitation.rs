@@ -162,22 +162,32 @@ fn plan_link(params: &Value, request_id: &str) -> Option<FormPlan> {
 }
 
 /// Turns an `elicitation/create` form into an AHP input request, or `None`
-/// when AHP has no way to ask it.
+/// when AHP has no way to ask it. A form without properties asks for a plain
+/// yes or no, so it is its message alone.
 pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
     if text(params, "mode").is_some_and(|mode| mode != "form") {
         return None;
     }
     let schema = field(params, "requestedSchema");
-    let props = field(schema, "properties").as_object()?;
+    let none = Map::new();
+    let props = match field(schema, "properties") {
+        Value::Null => &none,
+        props => props.as_object()?,
+    };
+    let message = non_empty(params, "message");
+    if props.is_empty() {
+        let message = message.filter(|message| !message.trim().is_empty())?;
+        return Some(FormPlan {
+            request: json!({"id": request_id, "message": message}),
+            fields: Vec::new(),
+        });
+    }
     let required: BTreeSet<&str> = field(schema, "required")
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    if props.is_empty() {
-        return None;
-    }
     let mut folded = BTreeSet::new();
     for (key, prop) in props {
         let custom = format!("{key}{CUSTOM_SUFFIX}");
@@ -190,7 +200,6 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
             folded.insert(custom);
         }
     }
-    let message = non_empty(params, "message");
     let standalone: Vec<&String> = props.keys().filter(|key| !folded.contains(*key)).collect();
     let mut questions = Vec::new();
     let mut fields = Vec::new();
