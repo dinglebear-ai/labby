@@ -3127,11 +3127,16 @@ fn prompt_usage(
         // saying which model it was.
         if let Some(model) = model {
             info.entry("model").or_insert_with(|| json!(model));
-            let counts = meta.get_mut("tokenUsage").and_then(Value::as_array_mut);
-            for count in counts.into_iter().flatten() {
-                if count["model"].is_null() {
-                    count["model"] = json!(model);
-                }
+            // A sole unnamed row is Codex's late model attribution. In a
+            // mixed report, an unnamed row can contain the excess of several
+            // models (or known and unknown counts), not this one final name.
+            if let Some([count]) = meta
+                .get_mut("tokenUsage")
+                .and_then(Value::as_array_mut)
+                .map(Vec::as_mut_slice)
+                && count["model"].is_null()
+            {
+                count["model"] = json!(model);
             }
         }
     } else {

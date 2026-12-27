@@ -2019,8 +2019,8 @@ pub(crate) const TOKEN_COUNTS: [(&str, &str); 3] = [
     ("cachedReadTokens", "cacheReadTokens"),
 ];
 
-/// Most models a turn's token counts are kept apart for. More go with the
-/// last one.
+/// Most model rows a turn's token counts are kept apart for. Excess model
+/// counts share one unattributed row.
 const MAX_MODELS: usize = 16;
 
 /// Most messages, and most ended turns, that are remembered.
@@ -2071,12 +2071,24 @@ pub(super) fn add_by_model(
         .unwrap_or_default();
     let known = models
         .iter()
-        .position(|entry| text(entry, "model") == model)
-        .or_else(|| (models.len() >= MAX_MODELS).then(|| models.len() - 1));
-    let at = known.unwrap_or_else(|| {
+        .position(|entry| text(entry, "model") == model);
+    let at = if let Some(at) = known {
+        at
+    } else if models.len() >= MAX_MODELS {
+        // Once the bound is reached, an unfamiliar name is no longer known
+        // separately. Keep the counts without giving them another model's name.
+        let at = models
+            .iter()
+            .position(|entry| text(entry, "model").is_none())
+            .unwrap_or(models.len() - 1);
+        if let Some(entry) = models[at].as_object_mut() {
+            entry.insert("model".to_owned(), Value::Null);
+        }
+        at
+    } else {
         models.push(json!({"model": model, "usage": {}}));
         models.len() - 1
-    });
+    };
     if let Some(sums) = models
         .get_mut(at)
         .and_then(|entry| entry.get_mut("usage"))
@@ -2533,3 +2545,7 @@ fn entry_line(entry: &Value, markdown: bool) -> String {
         (true, _) => format!("- {line}"),
     }
 }
+
+#[cfg(test)]
+#[path = "turns_token_usage_tests.rs"]
+mod token_usage_tests;
