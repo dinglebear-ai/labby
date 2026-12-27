@@ -329,6 +329,35 @@ pub fn action_schema(actions: &[ActionSpec], action_name: &str) -> Result<Value,
     Ok(crate::catalog::ActionEntry::from(spec).dispatch_value("action"))
 }
 
+/// Refuse an action that `service` does not have.
+///
+/// For services that decide a caller's authority from the action's name: they
+/// ask this first, so that a mistyped action is reported as one and not as
+/// something the caller may not do. `help` and `schema` belong to every service.
+pub(crate) fn require_known_action(
+    service: &str,
+    actions: &[ActionSpec],
+    action: &str,
+) -> Result<(), ToolError> {
+    let bare = action
+        .strip_prefix(service)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or(action);
+    if matches!(bare, "help" | "schema") || actions.iter().any(|spec| spec.name == action) {
+        return Ok(());
+    }
+    Err(ToolError::UnknownAction {
+        message: format!("unknown action `{action}` for service `{service}`"),
+        valid: actions
+            .iter()
+            .map(|spec| spec.name)
+            .chain(["help", "schema"])
+            .map(str::to_owned)
+            .collect(),
+        hint: None,
+    })
+}
+
 /// Handle the `help` and `schema` built-in actions that every service dispatcher
 /// must respond to **before** resolving any service-specific client or manager.
 ///

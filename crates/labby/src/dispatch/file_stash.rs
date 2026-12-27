@@ -5,7 +5,7 @@
 mod documents;
 pub(crate) use documents::{MAX_DOCUMENT_BYTES, normalize_folder};
 
-use crate::dispatch::helpers::{action_schema, help_payload, require_str};
+use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 use crate::{
     access::AccessRuntime,
     dispatch::error::ToolError,
@@ -858,11 +858,11 @@ pub(crate) async fn authorize_owner(
     owner_id: Option<&str>,
     action: &str,
 ) -> Result<crate::access::FileStashOwnerAuthorization, ToolError> {
+    let Some(capability) = required_capability(action) else {
+        require_known_action("stash", ACTIONS, action)?;
+        return Err(invalid("action"));
+    };
     let owner = selected_owner(runtime, &identity, kind, owner_id).await?;
-    let capability = required_capability(action).ok_or_else(|| ToolError::Sdk {
-        sdk_kind: "invalid_param".to_owned(),
-        message: "File Stash operation failed".to_owned(),
-    })?;
     runtime
         .authorize_file_stash_owner(identity, ceiling, owner, action, capability, unix_millis()?)
         .await
@@ -1122,14 +1122,14 @@ pub(crate) async fn dispatch(action: &str, params: Value) -> Result<Value, ToolE
     match action {
         "help" => Ok(help_payload("stash", ACTIONS)),
         "schema" => action_schema(ACTIONS, require_str(&params, "action")?),
-        _ => Err(ToolError::Forbidden {
+        _ => require_known_action("stash", ACTIONS, action).and(Err(ToolError::Forbidden {
             message: "File Stash requires a resolved caller identity".to_owned(),
             required_scopes: vec![
                 "lab:read".to_owned(),
                 "lab".to_owned(),
                 "lab:admin".to_owned(),
             ],
-        }),
+        })),
     }
 }
 

@@ -569,9 +569,9 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         structured_errors.insert("server_logs".into());
         let api_services = action_scenarios::services_for(Surface::Api);
         let mut success_capable_services = api_services.clone();
-        // The Artifact library needs a Project-bound caller, so this run proves
-        // its fail-closed path only.
-        success_capable_services.remove("artifacts");
+        // The Artifact library needs a Project-bound caller, so its live success
+        // here is `help` and `schema`; every other action proves its fail-closed
+        // path.
         // On Linux, Stash resolves the bootstrap owner's personal scope through
         // the same owner-scope authorization every other caller-bound service
         // uses, so its read path produces a live success here; the

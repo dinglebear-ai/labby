@@ -8,7 +8,7 @@ use labby_primitives::plugin::{Category, PluginMeta};
 use serde_json::Value;
 
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::{action_schema, help_payload, require_str};
+use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 
 pub(crate) use super::skill_library::catalog::ACTIONS;
 
@@ -28,7 +28,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
     match action {
         "help" => return Ok(help_payload(META.name, ACTIONS)),
         "schema" => return action_schema(ACTIONS, require_str(&params, "action")?),
-        _ => {}
+        _ => require_known_action(META.name, ACTIONS, action)?,
     }
     Err(ToolError::Forbidden {
         message: "Artifact management requires an authenticated project-bound API or MCP request"
