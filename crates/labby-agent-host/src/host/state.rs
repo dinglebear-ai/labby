@@ -1259,6 +1259,7 @@ impl Core {
             return;
         };
         if !entry.subs.remove(uri) {
+            entry.windows.cancel_finish(uri);
             return;
         }
         entry.windows.close(uri);

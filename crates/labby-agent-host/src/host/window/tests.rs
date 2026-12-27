@@ -452,3 +452,109 @@ fn what_was_discarded_no_longer_counts_as_waiting() {
     open_all(&windows);
     assert_eq!(windows.next(), None);
 }
+
+#[test]
+fn finish_keeps_the_promised_snapshot_and_obeys_credit_until_clear() {
+    let channel = "ahp-changeset:/fixture";
+    let snapshot = r#"{"method":"channel/snapshot","params":{"state":{}}}"#;
+    let stale = "an unsent change";
+    let clear = r#"{"method":"action","params":{"action":{"type":"changeset/cleared"}}}"#;
+    let windows = Windows::default();
+    assert_eq!(windows.finish(channel, clear, 4096), Pushed::Ordinary);
+    windows.open(channel, window(1, 1024), Some(snapshot.into()), vec![]);
+    assert_eq!(windows.push(channel, stale, None, 4096), Pushed::Waits);
+    assert_eq!(windows.finish(channel, clear, 4096), Pushed::Waits);
+    assert_eq!(windows.push(channel, stale, None, 4096), Pushed::Waits);
+    assert_eq!(windows.waiting(), snapshot.len() + clear.len());
+    assert_eq!(
+        windows.next(),
+        None,
+        "the subscribe result has not gone out"
+    );
+    open_all(&windows);
+    assert_eq!(windows.next().as_deref(), Some(snapshot));
+    assert_eq!(windows.waiting(), clear.len());
+    assert_eq!(windows.next(), None, "no credit, no clear");
+    assert!(windows.credit(channel, size(snapshot)));
+    assert_eq!(windows.next().as_deref(), Some(clear));
+    assert_eq!(windows.next(), None);
+    assert_eq!(windows.waiting(), 0);
+    assert!(!windows.lock().subs.contains_key(channel));
+}
+
+#[test]
+fn finish_completes_only_the_frame_already_in_flight_before_clear() {
+    let channel = "ahp-changeset:/fixture";
+    let first = json!({"text": "a".repeat(1500)}).to_string();
+    let stale = "a wholly unsent change";
+    let clear = r#"{"method":"action","params":{"action":{"type":"changeset/cleared"}}}"#;
+    let windows = Windows::default();
+    windows.open(channel, window(1, 1024), None, vec![]);
+    open_all(&windows);
+    assert_eq!(windows.push(channel, &first, None, 4096), Pushed::Waits);
+    assert_eq!(windows.push(channel, stale, None, 4096), Pushed::Waits);
+    let frame = windows.next().unwrap();
+    let (mut joined, done) = data_of(&frame);
+    assert!(!done);
+    let mut sent = size(&frame);
+    assert_eq!(windows.finish(channel, clear, 4096), Pushed::Waits);
+    assert_eq!(windows.next(), None, "credit has not arrived");
+    for _ in 0..8 {
+        assert!(windows.credit(channel, sent));
+        let frame = windows.next().expect("a bounded next frame");
+        assert!(size(&frame) <= 1024);
+        let (piece, final_frame) = data_of(&frame);
+        joined.push_str(&piece);
+        sent += size(&frame);
+        if final_frame {
+            break;
+        }
+    }
+    assert_eq!(joined, first);
+    assert_eq!(
+        windows.next(),
+        None,
+        "the clear must wait for its own credit"
+    );
+    assert!(windows.credit(channel, sent));
+    assert_eq!(windows.next().as_deref(), Some(clear));
+    assert_eq!(windows.next(), None);
+    assert_eq!(windows.waiting(), 0);
+    assert!(!windows.lock().subs.contains_key(channel));
+}
+
+#[test]
+fn explicit_unsubscribe_or_connection_close_drops_a_waiting_clear() {
+    let channel = "ahp-changeset:/fixture";
+    let clear = "terminal clear";
+    for disconnect in [false, true] {
+        let windows = Windows::default();
+        windows.open(channel, window(1, 1024), Some("snapshot".into()), vec![]);
+        open_all(&windows);
+        assert_eq!(windows.next().as_deref(), Some("snapshot"));
+        assert_eq!(windows.finish(channel, clear, 100), Pushed::Waits);
+        assert_eq!(windows.next(), None);
+        if disconnect {
+            windows.clear();
+        } else {
+            windows.cancel_finish(channel);
+        }
+        assert_eq!(windows.waiting(), 0);
+        assert!(windows.credit(channel, size("snapshot")));
+        assert_eq!(windows.next(), None);
+        assert!(!windows.lock().subs.contains_key(channel));
+    }
+}
+
+#[test]
+fn finishing_snapshots_count_against_the_existing_waiting_limit() {
+    let channel = "ahp-changeset:/fixture";
+    let windows = Windows::default();
+    windows.open(channel, window(1, 1024), Some("snapshot".into()), vec![]);
+    assert_eq!(windows.waiting(), 0);
+    // A tiny artificial connection budget demonstrates accounting without any load.
+    assert_eq!(windows.finish(channel, "clear", 12), Pushed::Overflow);
+    assert_eq!(windows.waiting(), 13);
+    windows.clear();
+    assert_eq!(windows.waiting(), 0);
+}

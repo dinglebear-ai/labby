@@ -133,6 +133,8 @@ struct Outgoing {
     sent: u64,
     consumed: u64,
     queue: VecDeque<Item>,
+    /// A closed resource has only its promised snapshots/in-flight frame and final notice left.
+    finishing: bool,
 }
 
 /// Whether `envelope` only adds text to a part of a chat's answer.
@@ -293,6 +295,7 @@ impl Windows {
                 sent: 0,
                 consumed: 0,
                 queue: VecDeque::new(),
+                finishing: false,
             });
         sub.queue.push_back(Item::Gate(id));
         let message = |text, snapshot| {
@@ -342,6 +345,9 @@ impl Windows {
         let Some(sub) = subs.get_mut(channel) else {
             return Pushed::Ordinary;
         };
+        if sub.finishing {
+            return Pushed::Waits;
+        }
         let delta = envelope.filter(|envelope| adds_text(envelope));
         if let Some(next) = delta
             && let Some(Item::Message(Message {
@@ -421,6 +427,50 @@ impl Windows {
         }
     }
 
+    /// Finish an ordinarily closed resource under its existing window. Promised
+    /// snapshots and any message whose framing already began must stay in order;
+    /// later, wholly unsent actions are no longer useful. Forget the window once
+    /// the final notice has been sent. Explicit unsubscribe still drops it now.
+    pub(super) fn finish(&self, channel: &str, notice: &str, most: usize) -> Pushed {
+        let mut state = self.lock();
+        let State { subs, waiting, .. } = &mut *state;
+        let Some(sub) = subs.get_mut(channel) else {
+            return Pushed::Ordinary;
+        };
+        if sub.finishing {
+            return Pushed::Waits;
+        }
+        let before = sub.waiting();
+        sub.queue.retain(|item| match item {
+            Item::Gate(_) => true,
+            Item::Message(message) => message.snapshot || message.framed != 0,
+        });
+        // Normal snapshots are accounted separately. A closed resource can
+        // no longer be read again, so count its entire retained queue against
+        // the existing connection limit until the final notice is sent.
+        sub.finishing = true;
+        *waiting = waiting.saturating_sub(before) + sub.waiting() + notice.len();
+        sub.queue.push_back(Item::Message(Message {
+            body: Body::Text(notice.to_owned()),
+            framed: 0,
+            snapshot: false,
+        }));
+        if *waiting > most {
+            return Pushed::Overflow;
+        }
+        drop(state);
+        self.changed.notify_one();
+        Pushed::Waits
+    }
+
+    /// An explicit unsubscribe can still cancel a final notice waiting for credit.
+    pub(super) fn cancel_finish(&self, channel: &str) {
+        let mut state = self.lock();
+        if state.subs.get(channel).is_some_and(|sub| sub.finishing) {
+            state.close(channel);
+        }
+    }
+
     /// End a windowed subscription.
     pub(super) fn close(&self, channel: &str) {
         self.lock().close(channel);
@@ -461,11 +511,15 @@ impl Windows {
             };
             let snapshots = sub.snapshots_first();
             if let Some((text, taken)) = sub.next(channel) {
-                if !snapshots {
+                if !snapshots || sub.finishing {
                     *waiting = waiting.saturating_sub(taken);
                 }
                 if sub.is_drained() {
                     self.drained.notify_waiters();
+                    if sub.finishing {
+                        let channel = channel.clone();
+                        state.close(&channel);
+                    }
                 }
                 return Some(text);
             }
@@ -496,12 +550,14 @@ impl Outgoing {
         self.queue
             .iter()
             .map(|item| match item {
-                Item::Message(message) if !message.snapshot => match &message.body {
-                    Body::Text(text) => text.len() - message.framed,
-                    Body::Delta(envelope) => {
-                        super::state::notification("action", envelope.clone()).len()
+                Item::Message(message) if !message.snapshot || self.finishing => {
+                    match &message.body {
+                        Body::Text(text) => text.len() - message.framed,
+                        Body::Delta(envelope) => {
+                            super::state::notification("action", envelope.clone()).len()
+                        }
                     }
-                },
+                }
                 _ => 0,
             })
             .sum()

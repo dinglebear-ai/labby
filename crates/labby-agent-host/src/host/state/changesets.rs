@@ -20,6 +20,7 @@ use super::watches::Grant;
 use super::{ConnId, Core, RpcError, action, not_found, notification, rpc_error};
 use crate::OwnerId;
 use crate::host::dispatchable::{Kind, changeset_uri, kind_of, new_changeset_uri, uri_path};
+use crate::host::window::Pushed;
 
 /// With more files different than this, the whole list is sent again.
 const MAX_SINGLE: usize = 32;
@@ -190,9 +191,21 @@ impl Core {
             });
             let message = notification("action", envelope);
             for conn in changeset.subs {
-                self.send_on(conn, &uri, message.clone(), None);
-                if let Some(conn) = self.conns.get_mut(&conn) {
-                    conn.forget(&uri);
+                // The resource is gone, but the window still owes the client
+                // its terminal clear. Retire only its resource subscription now;
+                // the ordinary-close notice drains under existing credit.
+                let Some(entry) = self.conns.get_mut(&conn) else {
+                    continue;
+                };
+                entry.subs.remove(&uri);
+                entry.incoming.remove(&uri);
+                match entry
+                    .windows
+                    .finish(&uri, &message, self.limits.replay_bytes)
+                {
+                    Pushed::Ordinary => self.send(conn, message.clone()),
+                    Pushed::Waits => {}
+                    Pushed::Overflow => self.fell_behind(conn),
                 }
             }
             // Its task then sees that it is gone.
@@ -476,3 +489,7 @@ impl Core {
         self.changesets.get(uri).map(|c| super::to_value(&c.state))
     }
 }
+
+#[cfg(test)]
+#[path = "changesets_closing_tests.rs"]
+mod closing_tests;
