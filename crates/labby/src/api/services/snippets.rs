@@ -267,8 +267,32 @@ mod tests {
         }
         assert!(!home.path().join("snippets").exists());
         let request = json!({"action": "snippets.create", "params": create});
-        let response = post_snippets(app_with_auth(runs), request).await;
+        let app = app_with_auth(runs);
+        let response = post_snippets(app.clone(), request.clone()).await;
         assert_eq!(response.status(), StatusCode::OK);
+        let stored = home.path().join("snippets/fixture.md");
+        let original = std::fs::read(&stored).unwrap();
+        let response = post_snippets(app, request).await;
+        assert!(response.status().is_client_error());
+        assert_eq!(std::fs::read(&stored).unwrap(), original);
+
+        let replacement = "async () => ({ replaced: true })";
+        for params in [
+            json!({"name": "fixture", "body": replacement, "force": true}),
+            json!({"name": "homelab-readonly-pulse", "body": replacement, "shadow_builtin": true}),
+        ] {
+            let response = post_snippets(
+                app_with_auth(admin_auth_context()),
+                json!({"action": "snippets.create", "params": params}),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        assert!(
+            std::fs::read_to_string(stored)
+                .unwrap()
+                .contains(replacement)
+        );
     }
 
     #[tokio::test]

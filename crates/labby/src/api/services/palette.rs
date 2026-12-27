@@ -2051,6 +2051,19 @@ mod tests {
                 create(json!({})),
                 (StatusCode::OK, true),
             ),
+            (
+                "lab:admin",
+                "snippets.create",
+                create(json!({"force": true})),
+                (StatusCode::OK, true),
+            ),
+            ("lab", "snippets.list", json!({}), (StatusCode::OK, true)),
+            (
+                "lab:admin",
+                "snippets.list",
+                json!({}),
+                (StatusCode::OK, true),
+            ),
         ] {
             let auth = AuthContext {
                 sub: "user".to_string(),
@@ -2100,6 +2113,14 @@ mod tests {
                 "{scope} {action}: {}",
                 String::from_utf8_lossy(&answer)
             );
+            if action == "snippets.list" {
+                let body: Value = serde_json::from_slice(&answer).unwrap();
+                let items = body["result"]["snippets"].as_array().unwrap();
+                assert_eq!(
+                    items.iter().any(|item| item["name"] == "from-palette"),
+                    scope == "lab:admin"
+                );
+            }
         }
     }
 
