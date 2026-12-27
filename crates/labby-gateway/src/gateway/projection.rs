@@ -39,6 +39,8 @@ pub(super) fn config_view(
         expose_prompts: upstream.expose_prompts.clone(),
         proxy_skills: upstream.proxy_skills,
         proxy_apps: upstream.proxy_apps,
+        share_with_members: upstream.share_with_members,
+        admin_only: upstream.is_admin_only(),
         expose_skills: upstream.expose_skills.clone(),
         code_mode_hint: upstream
             .code_mode_hint
@@ -1022,6 +1024,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,

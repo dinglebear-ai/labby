@@ -516,7 +516,13 @@ impl GatewayManager {
         // gateway still serves the builtin catalog: the refresh's hard-error
         // path fires only when the healthy tool set is empty, and the builtin
         // `gateway` tool is most needed exactly when every upstream is broken.
-        if allowed_upstreams.is_none() {
+        // A caller who only goes without the administrators' upstreams has an
+        // allowlist that names the peers.
+        if allowed_upstreams.is_none_or(|allowed| {
+            allowed.iter().any(|name| {
+                name.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
+            })
+        }) {
             let cfg = self.config.read().await.clone();
             if cfg.code_mode.enabled {
                 let pool = self.ensure_lazy_upstream_pool(owner).await;

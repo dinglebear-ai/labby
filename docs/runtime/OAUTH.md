@@ -549,6 +549,10 @@ the `401` challenge, `lab:read`. Somebody allowed with the `admin` role holds
 durable `platform.manage` from their first sign-in to the web UI on, not from
 their first MCP client.
 
+On the main MCP address a client without `lab:admin`, an administrator's own
+included, goes without the servers that are
+[kept for administrators](../services/UPSTREAM.md#who-may-use-an-upstream).
+
 The rule is checked again when a code is redeemed and at every refresh. When
 the person is no longer an administrator, or the token is older than this rule,
 the refresh is refused and the client has to sign in again. With Google that

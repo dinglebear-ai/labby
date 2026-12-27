@@ -149,6 +149,12 @@ Access actions use the canonical agent error envelope
    removal fails with `service_unavailable` and the entry stays, so a retry
    revokes everything together.
 
+A teammate with the **Member** role does not get every server that the
+administrator set up. A server that runs with the installation's own access, like
+a local command or a saved token, is for administrators until the administrator
+shares it or adds it to a protected route or Loadout for the teammate's Team.
+See [Who may use an upstream](./UPSTREAM.md#who-may-use-an-upstream).
+
 Until the owner has finished setup, accounts that are not listed in
 `LABBY_AUTH_ADMIN_EMAIL` see "No access yet" with a note that names that setting
 but not the addresses in it. To let another account finish setup, change the

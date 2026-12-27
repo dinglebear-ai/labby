@@ -148,6 +148,7 @@ fn sample_config() -> GatewayConfig {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -177,6 +178,7 @@ fn sample_config() -> GatewayConfig {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -467,6 +469,7 @@ url = "https://old.example.com/mcp"
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -543,6 +546,7 @@ fn insert_upstream_adds_new_gateway_entry() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -819,6 +823,51 @@ fn update_upstream_applies_proxy_skills_patch() {
         .expect("a upstream");
 
     assert!(a.proxy_skills);
+}
+
+#[test]
+fn update_upstream_shares_and_stops_sharing_an_upstream() {
+    let mut cfg = sample_config();
+    let shared_after = |cfg: &mut GatewayConfig, patch: &str| {
+        update_upstream(cfg, "a", serde_json::from_str(patch).unwrap())?;
+        let upstream = cfg.upstream.iter().find(|u| u.name == "a").unwrap();
+        Ok::<_, ToolError>(upstream.share_with_members)
+    };
+    assert!(shared_after(&mut cfg, r#"{"share_with_members": true}"#).unwrap());
+    assert!(
+        shared_after(&mut cfg, r#"{"proxy_resources": false}"#).unwrap(),
+        "a patch that does not name it leaves it alone"
+    );
+    assert!(!shared_after(&mut cfg, r#"{"share_with_members": false}"#).unwrap());
+}
+
+#[test]
+fn sharing_an_upstream_with_a_sign_in_per_person_is_refused() {
+    let mut cfg = sample_config();
+    let personal: labby_runtime::gateway_config::UpstreamConfig =
+        serde_json::from_value(serde_json::json!({
+            "name": "personal",
+            "url": "https://service.example.test/mcp",
+            "oauth": {
+                "mode": "authorization_code_pkce",
+                "registration": { "strategy": "preregistered", "client_id": "client" },
+            },
+        }))
+        .unwrap();
+    cfg.upstream.push(personal);
+    let error = update_upstream(
+        &mut cfg,
+        "personal",
+        GatewayUpdatePatch {
+            share_with_members: Some(true),
+            ..GatewayUpdatePatch::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, ToolError::InvalidParam { param, .. } if param == "share_with_members"),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -1224,6 +1273,7 @@ fn insert_upstream_clears_matching_import_tombstone() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1279,6 +1329,7 @@ fn insert_upstream_clears_import_tombstone_by_source_identity_after_rename() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1325,6 +1376,7 @@ fn insert_upstream_keeps_same_name_tombstone_from_different_source() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1529,6 +1581,7 @@ fn insert_upstream_rejects_duplicate_names() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1569,6 +1622,7 @@ fn write_gateway_config_rejects_both_url_and_command() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1610,6 +1664,7 @@ fn write_gateway_config_rejects_missing_transport_selector() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1652,6 +1707,7 @@ fn write_gateway_config_reports_socket_path_for_invalid_unix_transport() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1698,6 +1754,7 @@ fn write_gateway_config_reports_headers_for_invalid_authorization_header() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1741,6 +1798,7 @@ fn insert_upstream_rejects_non_http_scheme() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1780,6 +1838,7 @@ fn insert_upstream_rejects_bind_all_address() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1819,6 +1878,7 @@ fn insert_upstream_rejects_raw_bearer_token_values_in_bearer_token_env() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1859,6 +1919,7 @@ fn insert_upstream_rejects_name_over_128_chars() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1898,6 +1959,7 @@ fn insert_upstream_rejects_invalid_chars_in_name() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1938,6 +2000,7 @@ fn insert_upstream_rejects_bidi_override_in_name() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1986,6 +2049,7 @@ fn insert_upstream_accepts_valid_names() {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -2116,6 +2180,7 @@ fn stdio_upstream(command: &str, args: &[&str], env_pairs: &[(&str, &str)]) -> U
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,

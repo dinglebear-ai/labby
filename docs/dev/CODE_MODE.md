@@ -1158,8 +1158,14 @@ by nothing else. Full Code Mode execution is itself scope-gated — a caller nee
 additional per-call confirmation or pause step on top of that. Concretely:
 
 - **MCP:** an execute-capable caller (`lab` or `lab:admin`) may call any
-  destructive upstream tool from Code Mode with no separate confirmation. A
-  caller without execute permission is refused with `forbidden` before dispatch.
+  destructive tool of an upstream they may use from Code Mode with no separate
+  confirmation. A caller without execute permission is refused with `forbidden`
+  before dispatch.
+- **Which upstreams:** without `lab:admin`, a run on the root route leaves out
+  upstreams that run with the installation's own access and are not shared
+  (`share_with_members`). Search, describe, calls, resources, and prompts all
+  treat them as unknown. See
+  [Who may use an upstream](../services/UPSTREAM.md#who-may-use-an-upstream).
 - **Read-only MCP:** `codemode_read` never admits a tool unless its descriptor is
   explicitly read-only. Discovery filters the catalog, and invocation checks the
   live descriptor again immediately before dispatch. `writeArtifact`, local
@@ -1184,7 +1190,8 @@ enforced capability restriction, not a pause/confirm gate.
 
 ## Scope
 
-- `lab` or `lab:admin` can use `codemode`.
+- `lab` or `lab:admin` can use `codemode`. `lab:admin` also decides whether the
+  run reaches upstreams kept for administrators, as above.
 - `lab` or `lab:admin` can use `codemode_ui` when the app surface is enabled.
 - `lab:read`, `lab`, or `lab:admin` can use `codemode_read` while
   `code_mode.read_tool_enabled` is true (the default).

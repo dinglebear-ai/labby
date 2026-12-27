@@ -378,6 +378,18 @@ thread_local! {
 }
 
 impl PeerContract {
+    /// Read again which upstreams are kept for administrators. A subscription
+    /// outlives the request that opened it, and an upstream can be added,
+    /// shared or no longer shared while it stays open.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn refresh_member_scope(&mut self) {
+        if matches!(self.route_scope, McpRouteScope::MemberRoot { .. })
+            && let Some(manager) = &self.gateway_manager
+        {
+            self.route_scope = McpRouteScope::member_root(manager).await;
+        }
+    }
+
     /// Sharing one build during a fanout requires the same live data sources
     /// and the same complete request-derived visibility inputs.
     pub(super) fn same_inputs(&self, other: &Self) -> bool {
@@ -467,7 +479,7 @@ impl PeerContract {
         {
             self.audience.code_mode_execute_allowed
                 && self.route_scope.exposes_tools()
-                && self.route_scope.allowed_upstreams().is_none()
+                && self.route_scope.is_root()
                 && matches!(self.audience.project_listing, ProjectPeerListing::Legacy)
                 && match self.gateway_manager.as_deref() {
                     Some(manager) => manager.code_mode_native_namespace_available().await,
@@ -536,7 +548,7 @@ impl PeerContract {
     /// operation happened to warm the same upstream.
     #[cfg(feature = "gateway")]
     async fn ensure_protected_subset_tools(&self) {
-        let Some(allowed_upstreams) = self.route_scope.allowed_upstreams() else {
+        let Some(allowed_upstreams) = self.route_scope.protected_upstreams() else {
             return;
         };
         let Some(manager) = &self.gateway_manager else {
@@ -1201,6 +1213,7 @@ mod tests {
             proxy_prompts: false,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_tools: None,
             expose_resources: None,
             expose_prompts: None,

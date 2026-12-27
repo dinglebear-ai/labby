@@ -378,6 +378,10 @@ pub(crate) struct GatewayUpdatePatch {
     /// MCP App widget trust for this upstream. Absent leaves it alone.
     #[serde(default)]
     pub proxy_apps: Option<bool>,
+    /// Whether people who are not administrators may use this upstream with
+    /// the installation's access. Absent leaves it alone.
+    #[serde(default)]
+    pub share_with_members: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_nullable")]
     pub expose_tools: Option<Option<Vec<String>>>,
     #[serde(default, deserialize_with = "deserialize_nullable")]

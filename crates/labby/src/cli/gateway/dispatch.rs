@@ -196,6 +196,7 @@ fn update_patch_from_args(args: GatewayUpdateArgs) -> Value {
     insert_if_some(&mut patch, "proxy_resources", args.proxy_resources);
     insert_if_some(&mut patch, "proxy_skills", args.proxy_skills);
     insert_if_some(&mut patch, "proxy_apps", args.proxy_apps);
+    insert_if_some(&mut patch, "share_with_members", args.share_with_members);
     if args.clear_expose_skills {
         patch.insert("expose_skills".to_string(), Value::Null);
     } else if !args.expose_skills.is_empty() {
@@ -440,6 +441,7 @@ pub(super) async fn dispatch_command(
                             "proxy_resources": args.proxy_resources,
                             "proxy_skills": args.proxy_skills,
                             "proxy_apps": args.proxy_apps,
+                            "share_with_members": args.share_with_members,
                             "expose_skills": if args.expose_skills.is_empty() { None } else { Some(args.expose_skills) },
                         }
                     });

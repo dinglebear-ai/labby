@@ -435,11 +435,18 @@ pub(super) async fn handle(
             let auth = auth_for_dispatch.clone();
             let gateway_authority = gateway_authority_for_dispatch.clone();
             async move {
+                let reserved = crate::mcp::context::upstreams_not_shareable_by(
+                    &manager,
+                    auth.as_ref().map(|value| &value.0),
+                    None,
+                )
+                .await;
                 let params = crate::access::prepare_gateway_action_params(
                     gateway_authority.as_ref(),
                     &action,
                     team_id.as_deref(),
                     params,
+                    &reserved,
                 )
                 .await?;
                 if let Some(authority) = gateway_authority.as_ref() {
@@ -1736,6 +1743,7 @@ mod tests {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,

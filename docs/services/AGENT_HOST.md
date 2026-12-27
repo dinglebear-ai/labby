@@ -1468,7 +1468,8 @@ signs for the session's owner:
   credential, which only `lab:admin` reaches. An agent looks up its owner's
   own connection instead, so without one that upstream's tools are missing or
   ask for sign-in. Upstreams with bearer, stdio, client-credentials or Team
-  credentials are not affected.
+  credentials are not affected: the agent of an administrator also uses those
+  that are [kept for administrators](./UPSTREAM.md#who-may-use-an-upstream).
 - **Live only while the adapter runs.** Its client id is `labby-agent-host`,
   and Labby's auth layer accepts such a token only while its session's adapter
   runs, and for at most 7 days. Disposing, an idle stop, an adapter exit or a

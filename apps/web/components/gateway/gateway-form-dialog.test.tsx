@@ -681,6 +681,56 @@ test('saving a custom server saves the MCP App trust toggle', async () => {
   }
 })
 
+test('saving a custom server shares it only when the toggle is on', async () => {
+  const window = installGatewayDialogDom()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input, init) => {
+    const path = String(input)
+    if (path === '/v1/gateway' && init?.method === 'POST') {
+      return gatewayActionResponse(init, {})
+    }
+    if (path === '/v1/gateway/oauth/probe') {
+      return jsonResponse({
+        upstream: 'deepwiki',
+        url: 'https://mcp.deepwiki.com/mcp',
+        oauth_discovered: false,
+      })
+    }
+    throw new Error(`unexpected fetch ${path}`)
+  }) as typeof fetch
+
+  try {
+    const onSaveInputs: unknown[] = []
+    const view = await renderOpenGatewayDialog(null, async (input) => {
+      onSaveInputs.push(input)
+    })
+
+    const nameInput = document.querySelector('#name') as HTMLInputElement | null
+    const urlInput = document.querySelector('#url') as HTMLInputElement | null
+    const shareSwitch = document.querySelector('#share-with-members') as HTMLElement | null
+    assert.ok(nameInput)
+    assert.ok(urlInput)
+    assert.ok(shareSwitch)
+
+    await setInputValue(window, nameInput, 'deepwiki')
+    await setInputValue(window, urlInput, 'https://mcp.deepwiki.com/mcp')
+    await act(async () => {
+      shareSwitch.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    await clickSave()
+
+    await waitFor(() => {
+      assert.equal(onSaveInputs.length, 1)
+      assert.equal((onSaveInputs[0] as CreateGatewayInput).config.share_with_members, true)
+    })
+
+    await view.unmount()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('saving a custom server preserves Agent Skills trust and exposure patterns', async () => {
   const window = installGatewayDialogDom()
   const originalFetch = globalThis.fetch

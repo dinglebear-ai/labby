@@ -117,6 +117,7 @@ pub(crate) async fn prepare_gateway_action_params(
     action: &str,
     team_id: Option<&str>,
     params: Value,
+    reserved_upstreams: &std::collections::BTreeSet<String>,
 ) -> Result<Value, ToolError> {
     if let Some(team) = team_id
         && crate::dispatch::gateway::team_scoped_gateway_action(action)
@@ -127,6 +128,7 @@ pub(crate) async fn prepare_gateway_action_params(
             team,
             action,
             &params,
+            reserved_upstreams,
         )
         .await?;
     }

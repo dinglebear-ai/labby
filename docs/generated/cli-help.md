@@ -3501,6 +3501,14 @@ Options:
           [default: false]
           [possible values: true, false]
 
+      --share-with-members <SHARE_WITH_MEMBERS>
+          Let people who are not administrators use this upstream.
+
+          Defaults to false. A local command, a Unix socket or a saved credential acts with this installation's own access for everybody who calls it, so only administrators can use such an upstream until it is shared.
+
+          [default: false]
+          [possible values: true, false]
+
       --expose-skill <EXPOSE_SKILLS>
           Initial skill-name exposure allowlist. Repeat for multiple patterns
 
@@ -3595,6 +3603,11 @@ Options:
 
       --proxy-apps <PROXY_APPS>
           Trust or stop trusting this upstream's MCP App widgets
+
+          [possible values: true, false]
+
+      --share-with-members <SHARE_WITH_MEMBERS>
+          Let people who are not administrators use this upstream, or stop that
 
           [possible values: true, false]
 
