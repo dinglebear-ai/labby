@@ -226,6 +226,12 @@ impl Dispatcher {
         self.lock().is_renaming(uri)
     }
 
+    /// The turn whose message is kept until the session's agent has it.
+    #[cfg(test)]
+    pub(crate) fn unsent_turn(&self, uri: &str) -> Option<String> {
+        self.lock().unsent_turn(uri)
+    }
+
     #[cfg(test)]
     pub(crate) fn continue_run_for_test(&self, uri: &str, text: &str) {
         self.lock().continue_run_for_test(uri, text);

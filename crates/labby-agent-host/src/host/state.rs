@@ -511,6 +511,8 @@ pub(super) struct Core {
     pub(super) unnamed: Vec<Unnamed>,
     /// Labby is stopping, which ends every agent.
     ending: bool,
+    /// The host puts a chat's own turns back, so nothing came or went.
+    reloading: bool,
     /// Adapters being stopped; they keep their running slot until stopped.
     stopping: usize,
     /// The name of the MCP server the host gives each agent, if it does.
@@ -594,6 +596,7 @@ impl Core {
             no_client_tools: HashSet::new(),
             unnamed: Vec::new(),
             ending: false,
+            reloading: false,
             stopping: 0,
             own_server: None,
             disposals: 0,
@@ -3428,7 +3431,7 @@ impl Core {
                 {
                     self.keep_chosen_folders(channel);
                 }
-                if matches!(action, StateAction::ChatTurnsLoaded(_)) {
+                if matches!(action, StateAction::ChatTurnsLoaded(_)) && !self.reloading {
                     self.history_shown(channel);
                 }
                 self.keep_reply(channel, action);
@@ -4238,10 +4241,26 @@ impl Core {
         let Some(entry) = self.chats.get(chat) else {
             return;
         };
-        for action in edit(&entry.state) {
+        let status = entry.state.status;
+        let actions = edit(&entry.state);
+        // One that cuts for good loads nothing.
+        let reloads = |action: &StateAction| matches!(action, StateAction::ChatTurnsLoaded(_));
+        let reloading = actions.iter().any(reloads);
+        self.reloading = reloading;
+        for action in actions {
             if let Err(error) = self.dispatch_server(chat, action) {
                 tracing::warn!(surface = "agent_host", chat, error, "chat edit skipped");
             }
+        }
+        self.reloading = false;
+        // Loading the turns again does not tell how the last one ended.
+        if reloading
+            && let Some(entry) = self.chats.get_mut(chat)
+            && entry.state.active_turn.is_none()
+            && status & ACTIVITY_MASK == STATUS_ERROR
+        {
+            entry.state.status = (entry.state.status & !ACTIVITY_MASK) | STATUS_ERROR;
+            self.sync_chat(chat);
         }
     }
 

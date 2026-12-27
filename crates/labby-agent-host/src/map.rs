@@ -30,6 +30,7 @@ mod client_tools;
 pub(crate) mod config;
 mod cursors;
 mod elicitation;
+mod late;
 pub(crate) mod offers;
 mod paths;
 mod prompt;
@@ -954,6 +955,7 @@ impl AcpMapper {
         };
         self.publish(dispatcher, session, actions);
         if settled {
+            self.show_late(dispatcher, session);
             // The cancelled prompt settled, so a turn waiting on it starts.
             self.start_deferred(provider, dispatcher, session).await;
             return;
@@ -3952,6 +3954,7 @@ impl AcpMapper {
                     if method == AGENT_STATE_METHOD {
                         self.agent_state(dispatcher, session, &params);
                         self.sync_background(dispatcher, session);
+                        self.show_late(dispatcher, session);
                         return;
                     }
                     let settled =
@@ -3986,6 +3989,12 @@ impl AcpMapper {
                     .await;
             }
             ProviderEvent::Exited { reason, .. } => {
+                self.with(session, |live| {
+                    for (_, lane) in live.lanes() {
+                        lane.mapper().unsilence();
+                    }
+                });
+                self.show_late(dispatcher, session);
                 // The host ends the running turn; a resumed adapter starts over.
                 self.stop(dispatcher, session);
                 pass_through(dispatcher, session, json!({"exited": reason}));
@@ -3994,6 +4003,7 @@ impl AcpMapper {
         // The turn that called one may have ended.
         self.settle_client_tools(context).await;
         self.sync_background(dispatcher, session);
+        self.show_late(dispatcher, session);
     }
 }
 
