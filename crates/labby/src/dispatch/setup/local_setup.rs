@@ -93,8 +93,16 @@ fn run_for_paths_with(
     let mut checks = Vec::with_capacity(4);
     let mut changed = false;
 
-    checks.push(check_lab_home(mode, &lab_home, &mut changed)?);
-    checks.push(check_env_file(mode, &env, &mut changed)?);
+    let home = check_lab_home(mode, &lab_home, &mut changed)?;
+    // Creating a file creates the directories above it, so repair writes nothing
+    // below a root that failed.
+    let env_mode = if !home.ok && home.severity == SetupSeverity::Blocking {
+        Mode::Check
+    } else {
+        mode
+    };
+    checks.push(home);
+    checks.push(check_env_file(env_mode, &env, &mut changed)?);
     checks.push(check_access_store(&access_store));
     if let Some(candidates) = config_candidates {
         checks.push(check_config(candidates));
@@ -346,17 +354,23 @@ mod tests {
     fn a_root_that_serve_refuses_is_reported_and_never_created() {
         let home = PathBuf::from("/dev/labby-setup-check");
         for mode in [Mode::Check, Mode::Repair] {
-            let mut changed = false;
-            let check = check_lab_home(mode, &home, &mut changed).expect("lab_home check");
+            let report = run_for_paths(
+                mode,
+                home.clone(),
+                home.join(".env"),
+                home.join("access.db"),
+            )
+            .expect("report");
+            let check = &report.checks[0];
             assert!(!check.ok);
             assert_eq!(check.severity, SetupSeverity::Blocking);
-            let message = check.message.expect("reason");
+            let message = check.message.as_deref().expect("reason");
             assert!(
                 message.contains("/dev/labby-setup-check/artifacts")
                     && message.contains("system directory `/dev`"),
                 "{message}"
             );
-            assert!(!changed);
+            assert!(!report.changed);
             assert!(!home.exists());
         }
     }

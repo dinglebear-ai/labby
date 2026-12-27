@@ -206,14 +206,17 @@ fn a_refused_home_is_named_with_its_reason_by_serve_and_setup_check() {
         .output()
         .expect("run setup check");
 
+    assert!(!serve.status.success(), "{}", output_text(&serve));
     for output in [&serve, &check] {
         let text = output_text(output);
-        assert!(!output.status.success(), "{text}");
         assert!(text.contains(store.to_str().unwrap()), "{text}");
         assert!(
             text.contains("inside the system directory `/dev`"),
             "{text}"
         );
     }
+    // `setup check` states its verdict in the report itself.
+    let report = output_text(&check);
+    assert!(report.contains("blocking_failure"), "{report}");
     assert!(!store.exists());
 }
