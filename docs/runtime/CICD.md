@@ -295,7 +295,7 @@ Rust category, so a documentation-only push to main does not rerun them.
 
 | Suite | Pull request | Main push, nightly, dispatch |
 |-------|--------------|-----------------------------|
-| Gateway-only runtime shards | `gateway-slice-check` compiles every gateway-only target | full nine-shard suite |
+| Gateway-only runtime shards | `gateway-slice-check` compiles every gateway-only target | full thirteen-shard suite |
 | MCP focused regressions | covered by the `test` shards that already contain every filter | six shards group tests by Cargo target and features. The focused route-tools suite runs on `unit-2` with the compiled Labby CLI |
 | Feature and extracted-crate slices, MSRV | only when a Cargo manifest, `.cargo/`, `clippy.toml`, the toolchain pin, or the slice script changes (`rust_features`) | every Rust change |
 | macOS installer contracts | only for installer, updater, and recovery inputs (`installer`) | every Rust change |
@@ -351,7 +351,7 @@ jobs when their changed-path category is enabled:
 | MSRV | `rust_features`, or `extended` with `rust_compile` | `cargo +1.99.1 check --workspace --all-features --all-targets --locked`; the pin is the MSRV, so on ordinary pull requests Clippy's all-target passes compile the same code with the same compiler |
 | Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; skills retains focused runtime tests |
 | Gateway-only compile | `rust_compile` | required by `ci-gate`; `cargo check -p labby --no-default-features --features gateway,proxy-testkit --all-targets --locked` after a product-only warm-up |
-| Gateway-only runtime suite | `extended` with `rust_compile` | required by `ci-gate` when routed; four unit partitions and five integration-target shards cover the `gateway,proxy-testkit` suite in parallel; shared embedded harness tests run once in their dedicated target |
+| Gateway-only runtime suite | `extended` with `rust_compile` | required by `ci-gate` when routed; four unit partitions and nine binary and integration slices consume the two `gateway,proxy-testkit` archives; shared embedded harness tests run once in their dedicated target |
 | Extracted crate slices | `rust_features`, or `extended` with `rust_compile` | crate-specific `cargo check` commands for extracted runtime crates |
 | Generated docs freshness | `docs_check` (documentation paths, `rust_api`, `.github/workflows/`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
 | Rustdoc | `rust_api` | strict `just rustdoc` build; doctests run in the `doctests` job |
@@ -363,10 +363,10 @@ jobs when their changed-path category is enabled:
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
 | Test archives | `rust_test` | Three parallel `cargo nextest archive` jobs select Labby's library, the other workspace libraries, and all binaries and integration targets. Each uses `--locked --all-features` and has a separate runner with 4 GB of best-effort swap headroom |
-| Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Nine nextest slices partition Labby's integration tests and one runs the other integration tests and all binary harnesses. All shards gate merges |
+| Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Nine nextest slices partition Labby's binary and integration tests. A separate shard runs the remaining workspace binary and integration tests. All shards gate merges |
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | Tests (Linux fork PR fallback) | fork PRs with `rust_test` | credentialless all-feature workspace nextest; `changes` runs on every event, and `ci-gate` requires this job when a fork PR routes Rust tests |
-| macOS updater lifecycle | `installer`, or `extended` with `rust_test` | two parallel native macOS runners cover self-update on one and the installer contracts and gateway recovery on the other. Both must pass |
+| macOS updater lifecycle | `installer`, or `extended` with `rust_test` | three parallel native macOS runners cover self-update, installer contracts and gateway recovery. All three must pass |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | three lanes, `auth` (Labby auth core and MCP authorization), `openai-auth` (OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
 | MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
 | Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
@@ -394,15 +394,14 @@ skill lookup and direct resource reads without hiding the gateway's own skill.
 
 Clippy runs with `-D warnings` — zero warnings are permitted. Feature-slice,
 Clippy, test-archive, and focused MCP regression jobs keep job-wide
-`CARGO_BUILD_JOBS` unset. Gateway-only shard execution steps explicitly use
-`2` for unit shards and `4` for integration shards. Unit shards build the CLI
-with `cargo test --test gateway_auto_reconnect --no-run` so it shares the test
-dependency graph. Integration shards build it with their selected tests. The
+`CARGO_BUILD_JOBS` unset. On extended Rust builds the archive matrix also
+builds Labby's library and its binary and integration targets separately
+with `--no-default-features --features gateway,proxy-testkit`. The unit
+shards use the CLI from the matching integration build. The
 target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
-The macOS updater step limits Cargo to two jobs and reports peak memory
-with `/usr/bin/time -l`.
+The macOS updater step reports peak memory with `/usr/bin/time -l`.
 The integration build runs the Code Mode smoke test when routed and shares
 its all-feature `target/debug/labby` executable with the four Labby unit
 shards and generated docs. The offline snippet harness runs in parallel.
@@ -539,7 +538,7 @@ edit branch-controlled workflow files and therefore cannot safely coexist with
 repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. Only `main` writes Swatinem/rust-cache entries. The workspace
 integration build populates `labby-test-build`, which both library builds,
-gateway-only tests, lifecycle conformance, MCP jobs and doctests restore
+gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
 read-only. Clippy and Rustdoc use separate keys.
 
 Release builds use no such cache. `release.yml` jobs call the

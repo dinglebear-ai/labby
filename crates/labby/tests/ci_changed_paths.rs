@@ -1395,7 +1395,7 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         .and_then(|section| section.split("\n  test:").next())
         .expect("test archive build job");
     assert!(
-        codemode_smoke.contains("name: labby-test-cli")
+        codemode_smoke.contains("name: ${{ matrix.suite }}-test-cli")
             && codemode_smoke.contains("target/debug/labby --json code run"),
         "Code Mode smoke must execute the public CLI from the integration build"
     );
@@ -1524,19 +1524,35 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     // Building the Labby library harness beside the gateway harness or
     // the normal Labby binary exceeded the hosted runner's memory.
     let parsed = ci_workflow_yaml(&workflow);
+    let builds = &parsed["jobs"]["test-build"]["strategy"]["matrix"];
     assert_eq!(
-        parsed["jobs"]["test-build"]["strategy"]["matrix"]["include"],
+        builds["archive"],
+        serde_json::json!(["labby", "libraries", "integration"])
+    );
+    assert_eq!(
+        builds["exclude"],
+        serde_json::json!([{"suite": "gateway", "archive": "libraries"}])
+    );
+    assert_eq!(
+        builds["include"],
         serde_json::json!([
-            {"archive": "labby", "targets": "-p labby --lib"},
-            {"archive": "libraries", "targets": "--workspace --exclude labby --lib"},
-            {"archive": "integration", "targets": "--workspace --bins --test '*'"},
+            {"archive": "labby", "targets": "--lib"},
+            {"archive": "libraries", "targets": "--exclude labby --lib"},
+            {"archive": "integration", "targets": "--bins --test '*'"},
         ])
     );
-    assert!(
-        test_build_job
-            .contains("cargo nextest archive ${{ matrix.targets }} --all-features --locked")
-    );
-    assert!(test_build_job.contains("name: nextest-archive-${{ matrix.archive }}"));
+    for required in [
+        "cargo nextest archive --locked",
+        "(matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace'",
+        "matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features'",
+        "${{ matrix.targets }}",
+        "name: nextest-archive-${{ matrix.suite }}-${{ matrix.archive }}",
+    ] {
+        assert!(
+            test_build_job.contains(required),
+            "test-build must keep `{required}`"
+        );
+    }
     assert!(
         !workflow.contains("\n  test-fork:\n"),
         "fork pull requests must run the sharded test job, not a single unsharded job"
@@ -1869,7 +1885,8 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         "--extract-to . --extract-overwrite",
         "unit-*|crates-unit-*)",
         "package(labby) & kind(lib) & test(mcp::handlers_tools::tests)",
-        "kind(bin) | (not package(labby) & kind(test))",
+        "package(labby) & (kind(bin) | kind(test)) &",
+        "not package(labby) & (kind(bin) | kind(test))",
         "--partition \"slice:${index}/${labby_integration_shards}\"",
     ] {
         assert!(
@@ -1915,23 +1932,17 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             .iter()
             .map(|shard| shard.as_str().expect("gateway shard name"))
             .collect::<Vec<_>>(),
-        [
-            "unit-1",
-            "unit-2",
-            "unit-3",
-            "unit-4",
-            "labby-int-1",
-            "labby-int-2",
-            "labby-int-3",
-            "labby-int-4",
-            "labby-int-5",
-        ],
-        "the gateway-only suite must select bounded Cargo targets"
+        test_shards
+            .iter()
+            .copied()
+            .filter(|shard| !shard.starts_with("crates"))
+            .collect::<Vec<_>>(),
+        "both suites must cover the same Labby archive partitions"
     );
     assert!(
-        gateway_slices
-            .contains("scripts/ci/run-test-shard.sh \"${{ matrix.shard }}\" gateway-only")
-            && gateway_slices.contains("needs.changes.outputs.extended == 'true'"),
+        gateway_slices.contains("scripts/ci/run-test-shard.sh \"$SHARD\" archive")
+            && gateway_slices.contains("needs.changes.outputs.extended == 'true'")
+            && gateway_slices.contains("needs.changes.outputs.rust_compile == 'true'"),
         "the full gateway-only suite must run in required shards on extended runs"
     );
     let gateway_check = text

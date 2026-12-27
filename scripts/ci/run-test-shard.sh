@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one shard of the workspace or gateway-only test suite.
 #
-# `archive` (CI's all-features suite) executes a prebuilt nextest archive from
+# `archive` (CI's precompiled suites) executes a prebuilt nextest archive from
 # NEXTEST_ARCHIVE and compiles nothing, so every shard can partition the
 # tests in its archive. It extracts into the checkout so compile-time paths such as
 # CARGO_BIN_EXE_* and CARGO_MANIFEST_DIR stay valid.
@@ -69,11 +69,11 @@ if [ "$suite" = archive ]; then
       ;;
     labby-int-*)
       index="$(shard_index "${shard#labby-int-}" "$labby_integration_shards")"
-      run_archive -E "package(labby) & kind(test) & (${harness_dedup})" \
+      run_archive -E "package(labby) & (kind(bin) | kind(test)) & (${harness_dedup})" \
         --partition "slice:${index}/${labby_integration_shards}"
       ;;
     crates)
-      run_archive -E 'kind(bin) | (not package(labby) & kind(test))'
+      run_archive -E 'not package(labby) & (kind(bin) | kind(test))'
       ;;
     migrations)
       run_archive -E 'package(labby) & kind(lib) & test(access::migrations::)'

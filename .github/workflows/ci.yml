@@ -351,7 +351,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [updater, recovery]
+        suite: [updater, recovery, installer]
     runs-on: macos-15
     # Leave room for a cold build when the toolchain or lockfile changes.
     timeout-minutes: 45
@@ -369,11 +369,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust and kache
+        if: matrix.suite != 'installer'
         uses: ./.github/actions/setup-rust-kache
       - name: Cache Cargo artifacts (the fleet kache remote is Linux-only)
         # Without a cache this job rebuilt Labby's all-features test harness
         # from scratch on every run (13+ minutes), making it the longest job
         # on the merge gate.
+        if: matrix.suite != 'installer'
         uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
         with:
           shared-key: macos-installer
@@ -382,19 +384,14 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      # The updater lib-test harness is the long build. Run the shell
-      # contracts alongside the smaller recovery target on the other runner.
       - name: Run installer contracts on macOS
-        if: matrix.suite == 'recovery'
+        if: matrix.suite == 'installer'
         run: |
           scripts/tests/installers.sh
           scripts/tests/release-attestation-bundles.sh
           python3 scripts/tests/test_npm_release_version.py
       - name: Run macOS updater tests
         if: matrix.suite == 'updater'
-        # Limit parallel code generation for the large library test harness.
-        env:
-          CARGO_BUILD_JOBS: "2"
         run: /usr/bin/time -l cargo test -p labby --all-features --lib --locked self_update::tests
       - name: Run macOS recovery lifecycle tests
         if: matrix.suite == 'recovery'
@@ -870,7 +867,7 @@ jobs:
     name: Gateway-only tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [changes, frontend-assets]
+    needs: [changes, frontend-assets, test-build]
     # These shards repeat the whole Labby unit and integration suite under the
     # gateway-only feature set. Pull requests compile that slice in
     # `gateway-slice-check`; main pushes and the nightly run execute it.
@@ -882,7 +879,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [unit-1, unit-2, unit-3, unit-4, labby-int-1, labby-int-2, labby-int-3, labby-int-4, labby-int-5]
+        shard: [unit-1, unit-2, unit-3, unit-4, labby-int-1, labby-int-2, labby-int-3, labby-int-4, labby-int-5, labby-int-6, labby-int-7, labby-int-8, labby-int-9]
     env:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     steps:
@@ -896,26 +893,30 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "22"
-      - name: Install Rust and kache
-        uses: ./.github/actions/setup-rust-kache
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          cache-key: labby-test-build
-          save-cache: "false"
+          toolchain: "1.99.1"
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
-      - name: Build the gateway-only CLI for unit tests
-        # MCP tests start the real CLI. An integration target builds it with
-        # the same dev-dependency features as nextest. Integration shards
-        # already get the executable from their own --test selections.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nextest-archive-gateway-${{ startsWith(matrix.shard, 'unit-') && 'labby' || 'integration' }}
+          path: ${{ runner.temp }}/nextest-archive
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: startsWith(matrix.shard, 'unit-')
-        run: |
-          cargo test -p labby --no-default-features --features gateway,proxy-testkit --test gateway_auto_reconnect --no-run --locked
-          test -x target/debug/labby
-      - name: Run gateway-only target shard
+        with:
+          name: gateway-test-cli
+          path: target/debug
+      - name: Restore executable permissions after artifact download
+        if: startsWith(matrix.shard, 'unit-')
+        run: chmod 755 target/debug/labby
+      - name: Run gateway-only tests
         env:
-          CARGO_BUILD_JOBS: ${{ startsWith(matrix.shard, 'unit-') && '2' || '4' }}
-        run: scripts/ci/run-test-shard.sh "${{ matrix.shard }}" gateway-only
+          NEXTEST_ARCHIVE: ${{ runner.temp }}/nextest-archive/nextest-archive.tar.zst
+          SHARD: ${{ matrix.shard }}
+        run: scripts/ci/run-test-shard.sh "$SHARD" archive
       - name: Upload nextest report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1372,19 +1373,26 @@ jobs:
           if-no-files-found: warn
 
   test-build:
-    name: Build test archive (${{ matrix.archive }})
+    name: Build test archive (${{ matrix.suite }}, ${{ matrix.archive }})
     # Isolate the two largest library harnesses and the normal Labby binary
     # on separate runners. Each archive compiles only its own Cargo targets.
     strategy:
       fail-fast: false
       matrix:
+        suite: >-
+          ${{ fromJSON(needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true'
+              && '["labby","gateway"]' || '["labby"]') }}
+        archive: [labby, libraries, integration]
+        exclude:
+          - suite: gateway
+            archive: libraries
         include:
           - archive: labby
-            targets: -p labby --lib
+            targets: --lib
           - archive: libraries
-            targets: --workspace --exclude labby --lib
+            targets: --exclude labby --lib
           - archive: integration
-            targets: --workspace --bins --test '*'
+            targets: --bins --test '*'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -1431,7 +1439,7 @@ jobs:
         uses: ./.github/actions/setup-rust-kache
         with:
           cache-key: labby-test-build
-          save-cache: ${{ matrix.archive == 'integration' }}
+          save-cache: ${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
@@ -1439,13 +1447,16 @@ jobs:
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          cargo nextest archive ${{ matrix.targets }} --all-features --locked \
+          cargo nextest archive --locked \
+            ${{ (matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace' }} \
+            ${{ matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features' }} \
+            ${{ matrix.targets }} \
             --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
           ls -lh "$RUNNER_TEMP/nextest-archive.tar.zst"
           df -h /
       - name: Execute sandbox through the CLI-hosted runner
         if: >-
-          matrix.archive == 'integration' &&
+          matrix.suite == 'labby' && matrix.archive == 'integration' &&
           (needs.changes.outputs.codemode == 'true' || needs.changes.outputs.extended == 'true')
         run: |
           set -euo pipefail
@@ -1457,7 +1468,7 @@ jobs:
         if: matrix.archive == 'integration'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: labby-test-cli
+          name: ${{ matrix.suite }}-test-cli
           path: target/debug/labby
           compression-level: 1
           if-no-files-found: error
@@ -1465,7 +1476,7 @@ jobs:
       - name: Upload test archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: nextest-archive-${{ matrix.archive }}
+          name: nextest-archive-${{ matrix.suite }}-${{ matrix.archive }}
           path: ${{ runner.temp }}/nextest-archive.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -1510,7 +1521,7 @@ jobs:
           install_args: cargo:cargo-nextest
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: nextest-archive-${{ startsWith(matrix.shard, 'unit-') && 'labby' || startsWith(matrix.shard, 'crates-unit-') && 'libraries' || 'integration' }}
+          name: nextest-archive-labby-${{ startsWith(matrix.shard, 'unit-') && 'labby' || startsWith(matrix.shard, 'crates-unit-') && 'libraries' || 'integration' }}
           path: ${{ runner.temp }}/nextest-archive
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: startsWith(matrix.shard, 'unit-')
@@ -1767,5 +1778,9 @@ jobs:
           require_success_or_skipped mcp-regressions "${{ needs.mcp-regressions.result }}"
           require_success_or_skipped mcp-conformance "${{ needs.mcp-conformance.result }}"
           require_success_or_skipped release-contract "${{ needs.release-contract.result }}"
-          require_success_or_skipped gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
+          if [[ "$EXTENDED_ROUTED" == true && "$RUST_COMPILE_ROUTED" == true ]]; then
+            require_success gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
+          else
+            require_success_or_skipped gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
+          fi
           require_success_or_skipped gateway-slice-check "${{ needs.gateway-slice-check.result }}"
