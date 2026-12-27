@@ -730,8 +730,6 @@ pub async fn dispatch_unbound(action: &str, params: Value) -> Result<Value, Tool
 
 #[cfg(test)]
 mod tests {
-    mod regressions;
-
     use super::*;
 
     #[test]
@@ -895,6 +893,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "access_team_tests.rs"]
+mod regressions;
 
 #[cfg(test)]
 #[path = "access_identifier_tests.rs"]
