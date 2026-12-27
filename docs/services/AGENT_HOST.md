@@ -1513,7 +1513,8 @@ only to a reply that is surely the same: when the agent has dropped one of
 several equal messages, it is dropped too, and the log says so. A message
 sent meanwhile goes out after it, to an agent started again with those settings.
 Until its earlier messages show, a restored session has `_meta.historyUnread` `true`,
-which tells its empty chat from a new one.
+which tells its empty chat from a new one. Phoenix then says so in place of the text
+of a new chat.
 If there is nothing to show, the reason reaches `_meta.acp`
 (`{"method": "session/load", "error"}`), and when the agent did not start, the
 next subscribe tries again. Subscribing to the session alone starts nothing.
