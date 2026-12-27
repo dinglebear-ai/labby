@@ -1108,9 +1108,9 @@ fn explicit_config_paths(config_path: &str) -> Result<BTreeSet<String>, ToolErro
     };
     let document = raw
         .parse::<toml_edit::DocumentMut>()
-        .map_err(|error| ToolError::Sdk {
+        .map_err(|_| ToolError::Sdk {
             sdk_kind: "config_parse_error".into(),
-            message: format!("failed to parse settings config {config_path}: {error}"),
+            message: crate::config::parse_failure_context(std::path::Path::new(config_path), &raw),
         })?;
     let mut paths = BTreeSet::new();
     collect_toml_paths(document.as_item(), "", &mut paths);
@@ -1768,8 +1768,8 @@ fn env_file_value_by_name(path: &std::path::Path, name: &str) -> Result<Option<S
             return Err(ToolError::Sdk {
                 sdk_kind: "config_read_error".into(),
                 message: format!(
-                    "failed to read settings environment {}: {error}",
-                    path.display()
+                    "failed to read settings environment {}",
+                    labby_runtime::dotenv::describe_file_error(path, &error)
                 ),
             });
         }
@@ -1779,8 +1779,8 @@ fn env_file_value_by_name(path: &std::path::Path, name: &str) -> Result<Option<S
         .map_err(|error| ToolError::Sdk {
             sdk_kind: "config_parse_error".into(),
             message: format!(
-                "failed to parse settings environment {}: {error}",
-                path.display()
+                "failed to parse settings environment {}",
+                labby_runtime::dotenv::describe_file_error(path, &error)
             ),
         })?;
     Ok(entries

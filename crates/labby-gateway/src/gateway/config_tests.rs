@@ -230,6 +230,27 @@ fn sample_import_source() -> labby_runtime::gateway_config::ImportSource {
 }
 
 #[test]
+fn load_gateway_config_errors_name_the_place_and_never_the_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    for (raw, place) in [
+        (
+            "[[upstream]]\nname = \"a\"\nheaders = { X-Api-Key = \"unique-secret }\n",
+            "line 3",
+        ),
+        (
+            "upstream_request_timeout_ms = \"unique-secret\"\n",
+            "`upstream_request_timeout_ms`",
+        ),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        let error = load_gateway_config(&path).unwrap_err().to_string();
+        assert!(!error.contains("unique-secret"), "{error}");
+        assert!(error.contains(place), "{error}");
+    }
+}
+
+#[test]
 fn load_gateway_config_reads_existing_upstreams() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");

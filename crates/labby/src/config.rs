@@ -2379,13 +2379,15 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
             Ok(_) => {
                 let lock = host_write::HostConfigLock::acquire(path)?;
                 let raw = lock.read_raw()?;
-                validate_top_level_extension_boundary(&raw).with_context(|| {
-                    syntax_failure_context(format!("failed to parse {}", path.display()), &raw)
-                })?;
+                // Before anything else reads the text, so no later error can
+                // carry the parser's own message, which quotes the file.
+                ensure_toml_syntax(path, &raw)?;
+                validate_top_level_extension_boundary(&raw)
+                    .with_context(|| format!("failed to parse {}", path.display()))?;
                 reject_leftover_virtual_server_limits(&raw)
                     .with_context(|| format!("invalid config {}", path.display()))?;
                 let mut cfg = toml::from_str::<LabConfig>(&raw)
-                    .with_context(|| parse_failure_context(path, &raw))?;
+                    .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
                 cfg.normalize_protected_mcp_routes()
                     .with_context(|| format!("invalid config {}", path.display()))?;
                 // Validate all upstream configs eagerly at startup so that
@@ -2400,22 +2402,20 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
     Ok(LabConfig::default())
 }
 
+/// Refuse text that is not TOML, naming the line but never its contents.
+fn ensure_toml_syntax(path: &Path, raw: &str) -> Result<()> {
+    raw.parse::<toml::Table>()
+        .map(drop)
+        .map_err(|_| anyhow::anyhow!(parse_failure_context(path, raw)))
+}
+
 /// `failed to parse <path>`, plus the key and line it failed on when known.
-fn parse_failure_context(path: &Path, raw: &str) -> String {
+/// Never the rejected text: `config.toml` can hold secrets, and this reaches
+/// terminals, logs, and API answers. Callers drop the parser's own error.
+pub(crate) fn parse_failure_context(path: &Path, raw: &str) -> String {
     match labby_runtime::gateway_config::describe_config_parse_error::<LabConfig>(raw) {
         Some(detail) => format!("failed to parse {}: {detail}", path.display()),
         None => format!("failed to parse {}", path.display()),
-    }
-}
-
-/// Keep the existing boundary-error wording, adding only a syntax location
-/// supplied by the redacted configuration diagnostic.
-fn syntax_failure_context(message: String, raw: &str) -> String {
-    match labby_runtime::gateway_config::describe_config_parse_error::<toml::Value>(raw)
-        .filter(|detail| detail.starts_with("TOML syntax error"))
-    {
-        Some(detail) => format!("{message}: {detail}"),
-        None => message,
     }
 }
 
@@ -2478,20 +2478,18 @@ pub(crate) fn load_last_good_config(path: &Path) -> Result<LabConfig> {
 
 /// Parse and validate an offline snapshot without acquiring a writer or applying environment state.
 pub(crate) fn parse_snapshot(raw: &str) -> Result<LabConfig> {
-    validate_top_level_extension_boundary(raw).map_err(|_| {
-        anyhow::anyhow!(syntax_failure_context(
-            "Invalid top-level TOML structure in config.toml".into(),
-            raw,
-        ))
-    })?;
-    reject_leftover_virtual_server_limits(raw)?;
     // The detail names the key, line and column but never the value, which may
     // be a secret.
-    let mut config: LabConfig = toml::from_str(raw).map_err(|_| {
+    let describe = || {
         let detail = labby_runtime::gateway_config::describe_config_parse_error::<LabConfig>(raw)
             .unwrap_or_else(|| "invalid configuration type or syntax".to_string());
         anyhow::anyhow!("Invalid config.toml: {detail}")
-    })?;
+    };
+    raw.parse::<toml::Table>().map_err(|_| describe())?;
+    validate_top_level_extension_boundary(raw)
+        .map_err(|_| anyhow::anyhow!("Invalid top-level TOML structure in config.toml"))?;
+    reject_leftover_virtual_server_limits(raw)?;
+    let mut config: LabConfig = toml::from_str(raw).map_err(|_| describe())?;
     config.normalize_protected_mcp_routes()?;
     config.validate()?;
     Ok(config)
@@ -2732,10 +2730,10 @@ pub fn patch_config_scalars_checked(
     let raw = host_lock.read_raw()?;
     let mut document = raw
         .parse::<toml_edit::DocumentMut>()
-        .with_context(|| format!("failed to parse {}", path.display()))?;
+        .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
     if !expected.is_empty() {
         let mut current_cfg = toml::from_str::<LabConfig>(&raw)
-            .with_context(|| format!("failed to parse {}", path.display()))?;
+            .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
         current_cfg
             .normalize_protected_mcp_routes()
             .with_context(|| format!("invalid config {}", path.display()))?;
@@ -2760,7 +2758,7 @@ pub fn patch_config_scalars_checked(
     }
     let patched = document.to_string();
     let mut cfg = toml::from_str::<LabConfig>(&patched)
-        .with_context(|| format!("failed to parse patched {}", path.display()))?;
+        .map_err(|_| anyhow::anyhow!("patched: {}", parse_failure_context(path, &patched)))?;
     cfg.normalize_protected_mcp_routes()
         .with_context(|| format!("invalid patched config {}", path.display()))?;
     cfg.validate()
@@ -3161,8 +3159,12 @@ pub fn load_dotenv() -> Result<()> {
     // earlier candidate. An explicit LABBY_HOME excludes the CWD fallback.
     for env_path in dotenv_paths {
         if env_path.exists() {
-            dotenvy::from_path(&env_path)
-                .with_context(|| format!("failed to load {}", env_path.display()))?;
+            dotenvy::from_path(&env_path).map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to load {}",
+                    labby_runtime::dotenv::describe_file_error(&env_path, &error)
+                )
+            })?;
         }
     }
 
@@ -3426,28 +3428,6 @@ fn scan_instances_from(
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
-    #[test]
-    fn syntax_failure_context_names_line_for_check_and_reload() {
-        let raw = "# made-up document\n[broken\n";
-        let check = format!(
-            "failed to parse {}",
-            Path::new("fixture/config.toml").display()
-        );
-        let reload = "Invalid top-level TOML structure in config.toml".to_owned();
-        for message in [check, reload] {
-            let detail = syntax_failure_context(message.clone(), raw);
-            assert!(
-                detail.starts_with(&format!("{message}: TOML syntax error at line 2")),
-                "{detail}"
-            );
-            assert!(!detail.contains("broken"));
-            assert_eq!(
-                syntax_failure_context(message.clone(), "# made-up document\n"),
-                message
-            );
-        }
-    }
-
     use super::*;
 
     #[test]
@@ -3551,6 +3531,43 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         assert!(load_toml(std::slice::from_ref(&path)).is_err());
         let fallback = load_last_good_config(&path).unwrap();
         assert_eq!(fallback.upstream_request_timeout_ms, Some(120_000));
+    }
+
+    #[test]
+    fn load_errors_never_repeat_file_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (raw, location) in [
+            (
+                "[[upstream]]\nname = \"a\"\nheaders = { X-Api-Key = \"unique-secret }\n",
+                "line 3",
+            ),
+            ("[mcp]\nport = \"unique-secret\"\n", "`mcp.port`"),
+            ("mcpp = 1\nother = \"unique-secret\n", "line 2"),
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let load = load_toml(std::slice::from_ref(&path)).unwrap_err();
+            let patch = patch_config_scalars_checked(
+                &path,
+                &[ConfigScalarPatch::new(
+                    "log.filter",
+                    ConfigScalarValue::String("info".into()),
+                )],
+                &[ExpectedConfigScalar::new(
+                    "log.filter",
+                    serde_json::Value::Null,
+                )],
+            )
+            .unwrap_err();
+            let reload = parse_snapshot(raw).unwrap_err();
+            for error in [load, patch, reload] {
+                // Every rendering, including the debug form with its causes.
+                let rendered = format!("{error:#} {error:?}");
+                assert!(!rendered.contains("unique-secret"), "{rendered}");
+                assert!(rendered.contains(location), "{rendered}");
+                assert!(rendered.contains("config.toml"), "{rendered}");
+            }
+        }
     }
 
     #[test]
