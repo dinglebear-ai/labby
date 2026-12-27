@@ -179,6 +179,11 @@ export function PhoenixAvailability() {
     }
   }, [identity])
 
+  // A stale read may still belong to a pending send after the panel closes.
+  const letGo = useCallback((id: string) => {
+    if (openRef.current ? id !== sessionIdRef.current : !pendingSend(id)) void agentHost.release(id)
+  }, [agentHost])
+
   // Shows a session, and whether a turn runs there, whoever started it.
   const follow = useCallback((id: string, current: PhoenixSession, draw: 'all' | 'waiting' | 'nothing' = 'all') => {
     const pending = pendingSend(id)
@@ -202,7 +207,7 @@ export function PhoenixAvailability() {
       if (resumed) {
         // Closing the panel stopped watching the open chat, so it is read again.
         void agentHost.read(resumed).then((thread) => {
-          if (controller.signal.aborted || resumed !== sessionIdRef.current) return void agentHost.release(resumed)
+          if (controller.signal.aborted || resumed !== sessionIdRef.current) return letGo(resumed)
           follow(resumed, thread)
         }, (reason: unknown) => {
           if (!controller.signal.aborted && resumed === sessionIdRef.current) setError(reason instanceof Error ? reason.message : 'Phoenix could not read this chat again')
@@ -222,7 +227,7 @@ export function PhoenixAvailability() {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Phoenix status is unavailable')
     })
     return () => controller.abort()
-  }, [agentHost, follow, identity, open, session.status])
+  }, [agentHost, follow, identity, letGo, open, session.status])
 
   useEffect(() => {
     setThreadsRead(undefined)
@@ -246,26 +251,26 @@ export function PhoenixAvailability() {
   useEffect(() => { if (!editingTitle) titleBeforeEditRef.current = undefined }, [editingTitle])
   // A read or start that a newer navigation superseded still subscribed on the host; let it go.
   const abandon = (id: string) => { if (id !== sessionIdRef.current) void agentHost.release(id) }
-  // So does a call that outlasts its chat, unless a closed panel still follows a turn of its own there.
-  const letGo = (id: string) => { if (openRef.current ? id !== sessionIdRef.current : !pendingSend(id)) void agentHost.release(id) }
 
   // Stop watching a host session once Phoenix leaves it, so its adapter can idle out.
   useEffect(() => {
     if (!open || !sessionId) return
     const watched = sessionId
     return () => {
+      // A dropped connection needs its watch to recover the pending turn.
+      if (pendingSend(watched) && !agentHost.watched(watched)) return
       void agentHost.release(watched).then(async () => {
         // Catch a completion during close, then let the subscription finish our send.
         if (openRef.current || !pendingSend(watched)) return
         try {
-          await agentHost.read(watched, true)
-          if (!openRef.current && !pendingSend(watched)) void agentHost.release(watched)
+          await agentHost.read(watched)
+          letGo(watched)
         } catch {
           // The turn request owns terminal errors.
         }
       })
     }
-  }, [agentHost, open, sessionId])
+  }, [agentHost, letGo, open, sessionId])
 
   // What waits, in the order the cards show.
   const cards = [
@@ -322,7 +327,7 @@ export function PhoenixAvailability() {
       waiting = true
       try {
         await agentHost.read(sessionId, true)
-        if (!openRef.current || sessionId !== sessionIdRef.current) void agentHost.release(sessionId)
+        if (!openRef.current || sessionId !== sessionIdRef.current) letGo(sessionId)
         else if (live) redraw()
       } catch (reason) {
         // A reason that is shown already says more.
@@ -334,7 +339,7 @@ export function PhoenixAvailability() {
     const stop = agentHost.onChange(() => { timer ??= window.setTimeout(() => void catchUp(), REDRAW_MS) })
     redraw()
     return () => { live = false; stop(); window.clearTimeout(timer) }
-  }, [agentHost, follow, open, sending, sessionId])
+  }, [agentHost, follow, letGo, open, sending, sessionId])
 
   // The open chat takes the name the host has for it, whoever gave it. Only a
   // name that is new counts, so one given here stays until the host has it.
@@ -367,7 +372,7 @@ export function PhoenixAvailability() {
         const current = await agentHost.read(sessionId, true)
         const left = sessionId !== sessionIdRef.current
         if (controller.signal.aborted || left) {
-          if (left || (!openRef.current && !pendingSend(sessionId))) void agentHost.release(sessionId)
+          letGo(sessionId)
         } else {
           follow(sessionId, current)
         }
@@ -379,7 +384,7 @@ export function PhoenixAvailability() {
     }
     const timer = window.setInterval(() => { void refresh() }, 400)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [agentHost, follow, open, sending, sessionId])
+  }, [agentHost, follow, letGo, open, sending, sessionId])
 
   const sendTurn = async (draft: string, forceNewThread = false) => {
     const text = draft.trim()
