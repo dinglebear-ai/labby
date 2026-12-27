@@ -17,9 +17,14 @@ const INSTALL_CONTROL_VARIABLES: &[&str] = &[
     "LABBY_INSTALL_LOCAL_SHA256",
 ];
 /// GitHub CLI overrides that would let the service environment select the
-/// host, credential store, or enterprise token the installer verifies release
-/// provenance against. Releases are attested on github.com only.
-const GITHUB_HOST_OVERRIDES: &[&str] = &["GH_HOST", "GH_ENTERPRISE_TOKEN", "GH_CONFIG_DIR"];
+/// host, credential store, enterprise token, or program the installer verifies
+/// release provenance with. Releases are attested on github.com only.
+const GITHUB_HOST_OVERRIDES: &[&str] = &[
+    "GH_HOST",
+    "GH_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR",
+    "GH_VERIFIER",
+];
 
 #[derive(Deserialize)]
 struct Asset {

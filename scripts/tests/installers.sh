@@ -71,11 +71,13 @@ file_mode() {
 }
 
 make_release() {
-    local fixtures=$1 tag=$2 body=$3
+    # $4 replaces the generated program, which reports its tag as a version.
+    local fixtures=$1 tag=$2 body=$3 program=${4:-}
     local release_dir="$fixtures/releases/$tag"
     local archive_root="$test_root/archive-$tag"
     mkdir -p "$release_dir" "$archive_root"
-    printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$(printf %q "$body")" >"$archive_root/labby"
+    [ -n "$program" ] || printf -v program '#!/bin/sh\n[ "${1:-}" != --version ] || { echo "labby %s"; exit 0; }\nprintf "%%s\\n" %q\n' "${tag#v}" "$body"
+    printf '%s' "$program" >"$archive_root/labby"
     chmod 755 "$archive_root/labby"
     tar -czf "$release_dir/lab-x86_64-unknown-linux-gnu.tar.gz" -C "$archive_root" labby
     shasum -a 256 "$release_dir/lab-x86_64-unknown-linux-gnu.tar.gz" |
@@ -210,6 +212,16 @@ test_installers_share_a_process_level_transaction_lock() {
     first=$!
     for _ in $(seq 1 200); do [ -e "$case_root/hold.ready" ] && break; sleep 0.02; done
     [ -e "$case_root/hold.ready" ] || fail "first installer never acquired the transaction lock"
+    # The lock names its owner and when that process started.
+    python3 - "$home/bin/.labby-install/transaction-lock" <<'PYTHON'
+import pathlib, sys
+lock = pathlib.Path(sys.argv[1])
+owner, _, started = (lock / "started").read_text().strip().partition(" ")
+assert owner == (lock / "pid").read_text().strip() and started, "the lock does not say when its owner started"
+stat = pathlib.Path("/proc", owner, "stat")
+if stat.exists():
+    assert started == stat.read_text().rpartition(")")[2].split()[19], f"wrong start time {started}"
+PYTHON
     if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
         >"$case_root/second.out" 2>"$case_root/second.err"; then
         fail "concurrent installer entered the shared transaction"
@@ -856,7 +868,7 @@ test_expected_installation_guard() {
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
     cp "$home/bin/.labby-install/receipt" "$case_root/receipt.before"
     for condition in version channel empty partial; do
-        local expected_version=release-v1 expected_channel=stable
+        local expected_version="labby 1.0.0" expected_channel=stable
         case "$condition" in version) expected_version=stale ;; channel) expected_channel=dev ;; empty) expected_version= ;; partial) expected_channel= ;; esac
         if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0-dev.1 LABBY_INSTALL_CHANNEL=dev \
             LABBY_INSTALL_EXPECTED_VERSION="$expected_version" LABBY_INSTALL_EXPECTED_CHANNEL="$expected_channel" >"$case_root/out" 2>"$case_root/err"; then fail "accepted stale/invalid expected state: $condition"; fi
@@ -866,7 +878,7 @@ test_expected_installation_guard() {
     done
     rm "$home/bin/.labby-update-channel"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0-dev.1 LABBY_INSTALL_CHANNEL=dev \
-        LABBY_INSTALL_EXPECTED_VERSION=release-v1 LABBY_INSTALL_EXPECTED_CHANNEL=stable >"$case_root/out" 2>"$case_root/err"
+        LABBY_INSTALL_EXPECTED_VERSION="labby 1.0.0" LABBY_INSTALL_EXPECTED_CHANNEL=stable >"$case_root/out" 2>"$case_root/err"
     [ "$("$home/bin/labby")" = release-dev ] || fail "matching guard blocked installation"
     [ "$(cat "$home/bin/.labby-update-channel")" = dev ] || fail "matching guard failed to publish new marker"
 }
@@ -1783,6 +1795,83 @@ EOF
     cmp "$case_root/receipt.before" "$metadata/receipt" || fail "later recovery did not restore the receipt"
 }
 
+test_binary_that_cannot_run_is_never_activated() {
+    local case_root fixtures fake_bin home metadata digest status=0
+    prepare_upgraded_home unrunnable
+    make_release "$fixtures" v3.0.0 '' $'#!/nonexistent/loader\n'
+    make_release "$fixtures" v4.0.0 '' $'#!/bin/sh\necho "labby 3.9.9"\n'
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "installing a binary that cannot start exited $status"
+    assert_contains "$case_root/err" "does not run on this system"
+    assert_contains "$case_root/err" "glibc 2.39"
+    assert_upgraded_home_unchanged "a binary that cannot start"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v4.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "a binary reporting another version was installed"
+    fi
+    assert_contains "$case_root/err" "reports 'labby 3.9.9'"
+    assert_upgraded_home_unchanged "a binary reporting another version"
+
+    printf '#!/nonexistent/loader\n' >"$case_root/local"
+    digest=$(shasum -a 256 "$case_root/local" | awk '{print $1}')
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/local" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>"$case_root/err"; then
+        fail "a local binary that cannot start was installed"
+    fi
+    assert_upgraded_home_unchanged "a local binary that cannot start"
+}
+
+test_rollback_to_a_binary_that_cannot_run_is_refused() {
+    local case_root fixtures fake_bin home metadata prior digest status=0
+    prepare_upgraded_home unrunnable-rollback
+    prior=$(sed -n 's/^artifact_sha256=//p' "$metadata/previous-receipt")
+    printf '#!/nonexistent/loader\n' >"$metadata/artifacts/$prior/labby"
+    digest=$(shasum -a 256 "$metadata/artifacts/$prior/labby" | awk '{print $1}')
+    sed "s/^sha256=.*/sha256=$digest/" "$metadata/previous-receipt" >"$case_root/previous.before"
+    cp "$case_root/previous.before" "$metadata/previous-receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "a rollback to a binary that cannot start exited $status"
+    assert_contains "$case_root/err" "labby v1.0.0 does not run on this system"
+    assert_upgraded_home_unchanged "a rollback to a binary that cannot start"
+}
+
+test_source_fallback_replaces_a_release_binary_that_cannot_run() {
+    local case_root fixtures fake_bin home metadata status=0
+    prepare_upgraded_home unrunnable-fallback
+    make_release "$fixtures" v3.0.0 '' $'#!/nonexistent/loader\n'
+    make_release "$fixtures" v4.0.0 '' $'#!/bin/sh\necho "labby 3.9.9"\n'
+    cat >"$fake_bin/cargo" <<'EOF'
+#!/bin/sh
+while [ "$1" != --root ]; do shift; done
+mkdir -p "$2/bin"; printf '%s' "$LABBY_TEST_PROGRAM" >"$2/bin/labby"
+EOF
+    chmod 755 "$fake_bin/cargo"
+    # Only a binary that cannot run may be replaced, not one of another version.
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v4.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' >"$case_root/out" 2>"$case_root/err"; then
+        fail "a source build replaced a release binary reporting another version"
+    fi
+    assert_upgraded_home_unchanged "a release binary reporting another version"
+    # The result of the source build is checked too.
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/nonexistent/loader\n' >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" = 3 ] || fail "a source build that cannot start exited $status"
+    assert_upgraded_home_unchanged "a source build that cannot start"
+    make_failing_tools "$fake_bin"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' LABBY_TEST_FAIL_STATE=binary-activated \
+        >"$case_root/out" 2>"$case_root/err"; then
+        fail "a source build that could not be activated was reported as success"
+    fi
+    assert_contains "$case_root/err" "install.sh: could not activate the source build"
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "a source build that could not be activated replaced the binary"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 LABBY_ALLOW_SOURCE_FALLBACK=1 \
+        LABBY_TEST_PROGRAM=$'#!/bin/sh\necho built\n' >"$case_root/out" 2>"$case_root/err" ||
+        fail "the source fallback did not follow a release binary that cannot start"
+    [ "$("$home/bin/labby")" = built ] || fail "the source build was not installed"
+    assert_contains "$metadata/receipt" "source=source"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "the binary that cannot start was retained"
+}
+
 test_temporary_directory_path_may_contain_spaces() {
     local case_root fixtures fake_bin home metadata
     prepare_upgraded_home temp-spaces
@@ -1792,6 +1881,87 @@ test_temporary_directory_path_may_contain_spaces() {
         TMPDIR="$case_root/My Files/tmp" >"$case_root/out" 2>&1
     [ -f "$case_root/My/document" ] || fail "cleanup removed a directory the installer does not own"
     [ -z "$(ls -A "$case_root/My Files/tmp")" ] || fail "cleanup left temporary files behind"
+}
+
+expect_rollback_refused() {
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "rollback without an older version was reported as a restore"
+    fi
+    assert_contains "$case_root/err" "$1"
+}
+
+expect_no_missing_file_errors() {
+    ! grep "No such file" "$case_root/out" >&2 || fail "$1 read a file that does not exist"
+}
+
+expect_rollback_to_v1() {
+    cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "$1 replaced the rollback receipt"
+    [ "$(find "$metadata/artifacts" -type f | wc -l | tr -d ' ')" = 2 ] || fail "$1 removed the rollback artifact"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rollback after $1 did not restore the prior version"
+    assert_contains "$metadata/receipt" "resolved_version=v1.0.0"
+}
+
+test_reinstalling_the_active_version_keeps_the_rollback_version() {
+    local case_root fixtures fake_bin home metadata digest
+    prepare_upgraded_home reinstall
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1
+    cmp "$case_root/previous.before" "$metadata/previous-receipt" || fail "reinstall replaced the rollback receipt"
+    # The same bytes from another source are the same version as well.
+    cp "$home/bin/labby" "$case_root/local"
+    digest=$(shasum -a 256 "$case_root/local" | awk '{print $1}')
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 \
+        LABBY_INSTALL_LOCAL_BINARY="$case_root/local" LABBY_INSTALL_LOCAL_SHA256="$digest" >"$case_root/out" 2>&1
+    expect_rollback_to_v1 "a reinstall"
+}
+
+test_receipt_without_a_stored_artifact_keeps_the_rollback_version() {
+    local case_root fixtures fake_bin home metadata version
+    for version in v2.0.0 v3.0.0; do
+        prepare_upgraded_home "empty-receipt-$version"
+        make_release "$fixtures" v3.0.0 release-v3
+        : >"$metadata/receipt"
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION="$version" >"$case_root/out" 2>&1
+        expect_rollback_to_v1 "installing $version over an empty receipt"
+    done
+    prepare_upgraded_home missing-artifact
+    make_release "$fixtures" v3.0.0 release-v3
+    rm -rf "$metadata/artifacts/$(sed -n 's/^artifact_sha256=//p' "$metadata/receipt")"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v3.0.0 >"$case_root/out" 2>&1
+    expect_rollback_to_v1 "an upgrade from a version without its artifact"
+}
+
+test_rollback_never_reports_the_active_version_as_restored() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home rollback-target
+    # Older installers could retain the active version as its own rollback.
+    cp "$metadata/receipt" "$metadata/previous-receipt"
+    expect_rollback_refused "the only version kept for rollback, v2.0.0, is already installed"
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "a refused rollback changed the installed binary"
+    cmp "$case_root/receipt.before" "$metadata/receipt" || fail "a refused rollback changed the receipt"
+    # A changed or missing binary is repaired from the stored artifact.
+    printf '#!/bin/sh\necho changed\n' >"$home/bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "rollback did not repair a changed binary"
+    rm "$home/bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    [ "$("$home/bin/labby")" = release-v2 ] || fail "rollback did not repair a missing binary"
+    expect_no_missing_file_errors "rollback without a binary"
+    # So is a receipt that does not describe the installed binary.
+    cp "$case_root/previous.before" "$metadata/receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    assert_contains "$metadata/receipt" "resolved_version=v2.0.0"
+    rm "$metadata/receipt"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 >"$case_root/out" 2>&1
+    assert_contains "$metadata/receipt" "resolved_version=v2.0.0"
+    expect_no_missing_file_errors "rollback without a receipt"
+
+    # Installing one version twice leaves nothing to go back to.
+    rm -rf "$home/bin"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1
+    expect_no_missing_file_errors "a first install"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1
+    expect_rollback_refused "no previous verified installation is available"
 }
 
 interrupt_installer() {
@@ -1816,6 +1986,145 @@ assert process.wait(timeout=20) == -number, f"{name}: installer ended with {proc
 PYTHON
 }
 
+test_abandoned_transaction_lock_is_reclaimed() {
+    local case_root fixtures fake_bin home metadata lock round admitted pids
+    prepare_upgraded_home abandoned-lock
+    lock="$metadata/transaction-lock"
+    mkdir "$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a new lock without an owner"
+    fi
+    assert_contains "$case_root/err" "remove $lock and retry"
+    touch -t 202001010000 "$lock"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim an old lock without an owner"
+    [ ! -e "$lock" ] || fail "reclaimed lock was not released"
+    # Anything but a number names no owner.
+    mkdir "$lock"; printf '%s\n' -1 >"$lock/pid"; touch -t 202001010000 "$lock"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim an old lock without a readable owner"
+    # An installer that was killed during a takeover left its guard behind.
+    mkdir "$lock" "$lock.takeover"; touch -t 202001010000 "$lock" "$lock.takeover"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim an old lock and an old takeover guard"
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; touch -t 202001010000 "$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a lock with a live owner"
+    fi
+    assert_contains "$case_root/err" "running (pid $$)"
+    assert_contains "$case_root/err" "remove $lock and retry"
+    [ "$(cat "$lock/pid")" = "$$" ] || fail "refused installer changed another owner's lock"
+    printf '%s\n' 99999999 >"$lock/pid"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim the lock of a dead owner"
+    # kill may not signal this process, but it is alive.
+    mkdir "$lock"; printf '1\n' >"$lock/pid"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a lock with a live owner of another user"
+    fi
+    assert_contains "$case_root/err" "running (pid 1)"
+    rm -rf "$lock"
+    # Installers that find the same abandoned lock admit one at a time.
+    mkdir "$lock"; touch -t 202001010000 "$lock"
+    for round in 1 2 3 4; do
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 \
+            LABBY_TEST_SYNC_HOLD="$case_root/hold" >"$case_root/out.$round" 2>"$case_root/err.$round" &
+        pids[round]=$!
+    done
+    for _ in $(seq 1 200); do
+        [ "$(grep -l 'another Labby installation' "$case_root"/err.? | wc -l | tr -d ' ')" = 3 ] && break
+        sleep 0.05
+    done
+    : >"$case_root/hold.release"
+    admitted=0
+    for round in 1 2 3 4; do if wait "${pids[round]}"; then admitted=$((admitted + 1)); fi; done
+    [ "$admitted" = 1 ] || fail "$admitted installers entered the transaction of one abandoned lock"
+    [ -z "$(find "$metadata" -name 'transaction-lock*')" ] || fail "lock takeover left files behind"
+    printf 'not a directory' >"$lock"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer ran without a transaction lock"
+    fi
+    assert_contains "$case_root/err" "cannot create the installer lock"
+}
+
+test_lock_takeover_never_removes_a_new_lock() {
+    local case_root fixtures fake_bin home metadata lock moment
+    prepare_upgraded_home lock-takeover
+    lock="$metadata/transaction-lock"
+    # Another installer gets the lock right after the guard was taken, or right
+    # after the abandoned lock was moved away.
+    cat >"$fake_bin/mkdir" <<'EOF'
+#!/bin/sh
+/bin/mkdir "$@" || exit
+case "$LABBY_TEST_MOMENT:$1" in guarded:*.takeover) lock=${1%.takeover}; echo 1 >"$lock/pid" ;; esac
+EOF
+    cat >"$fake_bin/rm" <<'EOF'
+#!/bin/sh
+/bin/rm "$@"
+case "$LABBY_TEST_MOMENT:$2" in moved:*.stale.*) lock=${2%.stale.*}; /bin/mkdir "$lock"; echo 1 >"$lock/pid" ;; esac
+EOF
+    chmod 755 "$fake_bin/mkdir" "$fake_bin/rm"
+    for moment in guarded moved; do
+        mkdir "$lock"; printf '%s\n' 99999999 >"$lock/pid"
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 LABBY_TEST_MOMENT="$moment" \
+            >"$case_root/out" 2>"$case_root/err"; then
+            fail "installer took a lock that another installer got first ($moment)"
+        fi
+        assert_contains "$case_root/err" "another Labby installation is starting"
+        [ "$(cat "$lock/pid")" = 1 ] || fail "lock takeover removed another installer's lock ($moment)"
+        [ ! -e "$lock.takeover" ] || fail "refused takeover kept its guard ($moment)"
+        rm -rf "$lock"
+    done
+}
+
+test_lock_with_a_reused_pid_is_reclaimed() {
+    local case_root fixtures fake_bin home metadata lock started
+    prepare_upgraded_home reused-pid
+    lock="$metadata/transaction-lock"
+    # The owner started at another time than the live process with its pid.
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s 1\n' "$$" >"$lock/started"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim the lock of a reused pid"
+    # Without a usable start time a live pid stays the owner.
+    for started in "$$ " '1 1'; do
+        mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s\n' "$started" >"$lock/started"
+        if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+            fail "installer reclaimed a live owner's lock with the start time '$started'"
+        fi
+        assert_contains "$case_root/err" "running (pid $$)"
+        rm -rf "$lock"
+    done
+    # In a container an installer often gets the pid of the one before it.
+    printf '#!/bin/sh\nmkdir "%s"; echo $$ >"%s/pid"\nexec /bin/sh "%s"\n' \
+        "$lock" "$lock" "$repo_root/scripts/install.sh" >"$case_root/same-pid"
+    fixture_installer="$case_root/same-pid" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>&1 ||
+        fail "installer did not reclaim a lock with its own pid"
+    [ ! -e "$lock" ] || fail "reclaimed lock was not released"
+    # Not while another installer is taking that lock over.
+    mkdir "$lock.takeover"
+    if fixture_installer="$case_root/same-pid" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "two installers took over the same lock"
+    fi
+    assert_contains "$case_root/err" "another Labby installation is starting"
+    [ -e "$lock/pid" ] || fail "refused installer removed a lock that it did not hold"
+    rm -rf "$lock" "$lock.takeover"
+    # macOS has no /proc. There ps tells when a process started.
+    sed 's|/proc/|/no-proc/|g' "$repo_root/scripts/install.sh" >"$case_root/no-proc"
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s 1\n' "$$" >"$lock/started"
+    fixture_installer="$case_root/no-proc" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>&1 ||
+        fail "installer without /proc did not reclaim the lock of a reused pid"
+    printf '#!/bin/sh\nexit 1\n' >"$fake_bin/ps"; chmod 755 "$fake_bin/ps"
+    mkdir "$lock"; printf '%s\n' "$$" >"$lock/pid"; printf '%s 1\n' "$$" >"$lock/started"
+    if fixture_installer="$case_root/no-proc" \
+        run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_RECOVER_ONLY=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "installer reclaimed a live owner's lock without knowing its start time"
+    fi
+    assert_contains "$case_root/err" "running (pid $$)"
+}
+
 prepare_interrupted_home() {
     prepare_upgraded_home "$1"
     mv "$fake_bin/curl" "$fake_bin/curl-fixture"
@@ -1830,16 +2139,51 @@ case "$*" in
     *"$TMPDIR"/*) echo started >>"$LABBY_TEST_STEPS/cleanup"; sleep 0.2 ;;
     *transaction-lock)
         if [ -e "$LABBY_TEST_STEPS/next-installer" ]; then
+            /bin/rm "$LABBY_TEST_STEPS/next-installer"
             /bin/rm "$@"
             mkdir "$2" "${2%/*}/activation-journal"
             echo 1 >"$2/pid"
+            : >"$LABBY_TEST_STEPS/release"; sleep 0.2
+            exit
         fi
+        # An interrupted removal may already have deleted the owner.
+        /bin/rm "$2/pid"
         : >"$LABBY_TEST_STEPS/release"; sleep 0.2 ;;
 esac
 exec /bin/rm "$@"
 EOF
     chmod 755 "$fake_bin/curl" "$fake_bin/rm"
     mkdir "$case_root/tmp" "$case_root/steps"
+}
+
+test_inherited_verifier_is_ignored() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home inherited-verifier
+    cp "$fake_bin/gh" "$case_root/accept-everything"
+    printf '#!/bin/sh\ncase "$*" in --version) echo "gh version 2.102.0" ;; "attestation verify --help"|"auth status"*) ;; *) exit 1 ;; esac\n' >"$fake_bin/gh"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
+        GH_VERIFIER="$case_root/accept-everything" >"$case_root/out" 2>"$case_root/err"; then
+        fail "an inherited variable selected the provenance verifier"
+    fi
+    assert_contains "$case_root/err" "provenance verification FAILED"
+    assert_upgraded_home_unchanged "a rejected provenance check"
+}
+
+test_install_names_the_labby_that_wins_on_path() {
+    local case_root fixtures fake_bin home metadata
+    prepare_upgraded_home path-note
+    assert_contains "$case_root/out" "$home/bin is not on your PATH"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    if grep -Fq NOTE: "$case_root/out"; then fail "installer warned although its binary wins on PATH"; fi
+    printf '#!/bin/sh\necho "labby 0.0.1"\n' >"$fake_bin/labby"; chmod 755 "$fake_bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    assert_contains "$case_root/out" "running labby starts $fake_bin/labby, not $home/bin/labby"
+    ln -sf "$home/bin/labby" "$fake_bin/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_ROLLBACK=1 \
+        PATH="$fake_bin:$home/bin:/usr/bin:/bin" >"$case_root/out" 2>&1
+    if grep -Fq NOTE: "$case_root/out"; then fail "installer warned about a link to its own binary"; fi
 }
 
 test_interrupted_download_leaves_no_files() {
@@ -1852,6 +2196,30 @@ test_interrupted_download_leaves_no_files() {
         [ "$(cat "$case_root/steps/cleanup")" = started ] || fail "a second $signal interrupted the cleanup"
         [ -z "$(ls -A "$case_root/tmp")" ] || fail "$signal left downloaded files behind"
         assert_upgraded_home_unchanged "$signal"
+    done
+}
+
+test_interrupted_lock_creation_leaves_no_lock() {
+    local case_root fixtures fake_bin home metadata signal step
+    prepare_interrupted_home interrupted-creation
+    cat >"$fake_bin/mkdir" <<'EOF'
+#!/bin/sh
+/bin/mkdir "$@" || exit
+case "$1" in *transaction-lock*) : >"$LABBY_TEST_STEPS/${1##*/}"; sleep 0.2 ;; esac
+EOF
+    chmod 755 "$fake_bin/mkdir"
+    for signal in HUP INT PIPE TERM; do
+        for step in transaction-lock transaction-lock.takeover; do
+            rm -f "$case_root/steps"/*
+            # Only an abandoned lock needs a takeover.
+            if [ "$step" != transaction-lock ]; then
+                mkdir "$metadata/transaction-lock"; touch -t 202001010000 "$metadata/transaction-lock"
+            fi
+            interrupt_installer "$signal" "$step"
+            [ -z "$(find "$metadata" -name 'transaction-lock*')" ] || fail "$signal during $step left a lock behind"
+            [ ! -e "$case_root/steps/download" ] || fail "$signal during $step did not stop the installation"
+            assert_upgraded_home_unchanged "$signal during $step"
+        done
     done
 }
 
@@ -1892,8 +2260,20 @@ test_exit_after_setup_keeps_another_installers_staging
 test_directory_named_labby_is_refused
 test_failed_write_stops_before_activation
 test_failed_recovery_copy_keeps_a_complete_binary
+test_binary_that_cannot_run_is_never_activated
+test_rollback_to_a_binary_that_cannot_run_is_refused
+test_source_fallback_replaces_a_release_binary_that_cannot_run
 test_temporary_directory_path_may_contain_spaces
+test_reinstalling_the_active_version_keeps_the_rollback_version
+test_receipt_without_a_stored_artifact_keeps_the_rollback_version
+test_rollback_never_reports_the_active_version_as_restored
+test_abandoned_transaction_lock_is_reclaimed
+test_lock_takeover_never_removes_a_new_lock
+test_lock_with_a_reused_pid_is_reclaimed
 test_interrupted_download_leaves_no_files
+test_interrupted_lock_creation_leaves_no_lock
+test_inherited_verifier_is_ignored
+test_install_names_the_labby_that_wins_on_path
 test_interrupted_lock_release_leaves_no_lock
 
 test_installers_share_a_process_level_transaction_lock
