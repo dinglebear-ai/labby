@@ -5,7 +5,7 @@ use super::*;
 
 const AHEAD: &str = "2090-01-01T00:00:00Z";
 const BEHIND: &str = "1990-01-01T00:00:00Z";
-const BOTH: [&str; 2] = ["ahp-session:/ahead", "ahp-session:/behind"];
+const BOTH: [&str; 2] = ["ahp-session:/modes-ahead", "ahp-session:/modes-behind"];
 
 fn turn_at(id: &str, at: &str, text: &str) -> Value {
     let mut start = turn(id);
