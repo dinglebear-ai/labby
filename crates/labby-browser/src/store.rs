@@ -1060,7 +1060,9 @@ fn validate_observation(observation: &CatalogObservation) -> Result<()> {
         || observation.tools.iter().any(|tool| {
             tool.name.is_empty()
                 || tool.name.len() > 256
+                || tool.title.len() > 1_024
                 || tool.description.len() > 8_192
+                || tool.origin.len() > 1_024
                 || json_depth(&tool.input_schema) > MAX_JSON_DEPTH
                 || json_depth(&tool.annotations) > MAX_JSON_DEPTH
         })
@@ -1391,6 +1393,10 @@ pub(crate) fn private_test_directory() -> tempfile::TempDir {
 }
 
 #[cfg(test)]
+#[path = "store/tool_identity_tests.rs"]
+mod tool_identity_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1699,9 +1705,11 @@ mod tests {
             tools: (0..65)
                 .map(|index| crate::protocol::ToolDescriptor {
                     name: format!("tool-{index}"),
+                    title: String::new(),
                     description: String::new(),
                     input_schema: serde_json::json!({"type":"object"}),
                     annotations: serde_json::Value::Null,
+                    origin: String::new(),
                 })
                 .collect(),
         };
@@ -1740,9 +1748,11 @@ mod tests {
                     catalog_fingerprint: "hash".into(),
                     tools: vec![crate::protocol::ToolDescriptor {
                         name: "search".into(),
+                        title: String::new(),
                         description: String::new(),
                         input_schema: serde_json::json!({"type":"object"}),
                         annotations: serde_json::Value::Null,
+                        origin: String::new(),
                     }],
                 },
             )
@@ -1782,9 +1792,11 @@ mod tests {
             catalog_fingerprint: "one".into(),
             tools: vec![crate::protocol::ToolDescriptor {
                 name: "search".into(),
+                title: String::new(),
                 description: String::new(),
                 input_schema: serde_json::json!({"type":"object"}),
                 annotations: serde_json::Value::Null,
+                origin: String::new(),
             }],
         };
         store.observe(&browser.id, &observation).unwrap();
@@ -2144,9 +2156,11 @@ mod tests {
                         catalog_fingerprint: format!("hash-{tab_id}"),
                         tools: vec![crate::protocol::ToolDescriptor {
                             name: "search".into(),
+                            title: String::new(),
                             description: "large detail".repeat(100),
                             input_schema: serde_json::json!({"type":"object"}),
                             annotations: serde_json::Value::Null,
+                            origin: String::new(),
                         }],
                     },
                 )
