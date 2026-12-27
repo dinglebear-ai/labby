@@ -24,6 +24,31 @@ fn record() -> TaskRouteRecord {
     }
 }
 
+/// What is withheld from a caller is checked for each request and is no part
+/// of the stored route, so ending it brings the task back.
+#[tokio::test]
+async fn a_task_of_a_withheld_upstream_is_refused_while_it_is_withheld() {
+    let store = TaskRouteStore::open_in_memory().await.unwrap();
+    let mut task = record();
+    task.ttl_ms = None;
+    task.authorization = TaskRouteAuthorization::root();
+    store.insert(task.clone()).await.unwrap();
+    let withheld =
+        |name: &str| TaskRouteAuthorization::root().withholding(BTreeSet::from([name.to_owned()]));
+    for (authorization, found) in [
+        (withheld("example"), false),
+        (withheld("another"), true),
+        (TaskRouteAuthorization::root(), true),
+    ] {
+        let route = store
+            .get_for_caller(&task.public_task_id, Some("alice"), &authorization)
+            .await
+            .unwrap()
+            .filter(|route| route.authorized(Some("alice"), &authorization));
+        assert_eq!(route.is_some(), found, "{authorization:?}");
+    }
+}
+
 #[tokio::test]
 async fn future_schema_rejection_does_not_create_or_modify_tables() {
     let dir = tempfile::tempdir().unwrap();

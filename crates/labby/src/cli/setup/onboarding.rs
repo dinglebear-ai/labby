@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{SetupArgs, SetupAuthArg, SetupDeploymentArg, SetupOauthArg, SetupRoleArg};
+use crate::cli::prompt;
+use crate::config::cli::invalid;
 use crate::config::env_merge::{self, EnvEntry, MergeRequest};
+use crate::dispatch::error::ToolError;
+use crate::dispatch::setup::saved_token::{SavedToken, ServerAddress};
 use crate::output::{OutputFormat, print};
 
 #[cfg(target_os = "linux")]
@@ -76,16 +80,17 @@ struct PreserveDefaults {
 pub(super) async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> {
     let interactive = crate::cli::helpers::interactive_allowed() && !args.yes && !format.is_json();
     if interactive && args.role.is_none() && !args.chatgpt {
-        match Select::with_theme(&ColorfulTheme::default())
-            .with_prompt("How would you like to use Labby?")
-            .items([
-                "Connect ChatGPT to local sandboxes",
-                "Connect to an existing Labby gateway",
-                "Install a managed Labby gateway",
-            ])
-            .default(0)
-            .interact()?
-        {
+        match prompt::menu(|| {
+            Select::with_theme(&ColorfulTheme::default())
+                .with_prompt("How would you like to use Labby?")
+                .items([
+                    "Connect ChatGPT to local sandboxes",
+                    "Connect to an existing Labby gateway",
+                    "Install a managed Labby gateway",
+                ])
+                .default(0)
+                .interact()
+        })? {
             0 => args.chatgpt = true,
             1 => args.role = Some(SetupRoleArg::Client),
             _ => {
@@ -101,7 +106,9 @@ pub(super) async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<Exi
         bail!("ChatGPT sandbox setup requires a gateway-enabled Labby build");
     }
     if args.skip_deps {
-        bail!("--skip-deps is only valid with --provision or ChatGPT sandbox setup");
+        bail!(invalid(
+            "--skip-deps is only valid with --provision or --chatgpt"
+        ));
     }
     run_standard(args, interactive, format).await
 }
@@ -151,12 +158,12 @@ pub(super) async fn configure_only(
     interactive: bool,
 ) -> Result<serde_json::Value> {
     if args.role != Some(SetupRoleArg::Server) {
-        bail!("--config-only requires --role server");
+        bail!(invalid("--config-only requires --role server"));
     }
     if !args.clients.is_empty() {
-        bail!(
-            "configuration-only setup does not register external clients; use client setup or an explicit server deployment"
-        );
+        bail!(invalid(
+            "configuration-only setup does not register external clients; leave out --clients, or use --role client or an explicit server --deployment"
+        ));
     }
     let mut plan = collect_plan(args, interactive)?;
     let paths = crate::installation::InstallationPaths::resolve()?;
@@ -166,6 +173,7 @@ pub(super) async fn configure_only(
         refuse_oauth_from_environment()?;
         refuse_another_accounts_root(paths.root())?;
     }
+    ensure_no_other_connection(&paths.root().join(".env"), &plan)?;
     let mut outcome = redacted_plan(&plan);
     outcome["config_only"] = json!(true);
     outcome["env_path"] = json!(paths.root().join(".env"));
@@ -218,7 +226,7 @@ fn refuse_another_accounts_root(root: &Path) -> Result<()> {
 
 /// Typed, so the command line does not call the side effects unknown.
 fn refused_before_writing(message: String) -> anyhow::Error {
-    crate::dispatch::error::ToolError::Sdk {
+    ToolError::Sdk {
         sdk_kind: "validation_failed".into(),
         message,
     }
@@ -321,16 +329,19 @@ fn collect_plan(args: &SetupArgs, interactive: bool) -> Result<SetupPlan> {
     let theme = ColorfulTheme::default();
     let role = match args.role {
         Some(role) => role,
-        None if interactive => match Select::with_theme(&theme)
-            .with_prompt("How would you like to use Labby?")
-            .items(["Use Labby on this computer", "Connect to an existing Labby"])
-            .default(0)
-            .interact()?
-        {
+        None if interactive => match prompt::menu(|| {
+            Select::with_theme(&theme)
+                .with_prompt("How would you like to use Labby?")
+                .items(["Use Labby on this computer", "Connect to an existing Labby"])
+                .default(0)
+                .interact()
+        })? {
             0 => SetupRoleArg::Server,
             _ => SetupRoleArg::Client,
         },
-        None => bail!("non-interactive setup requires --role server|client"),
+        None => bail!(invalid(
+            "non-interactive setup requires --role server|client"
+        )),
     };
 
     let invoking_user = std::env::var("SUDO_USER")
@@ -422,10 +433,12 @@ fn collect_selected_clients(
     if detected.is_empty() {
         return Ok(Vec::new());
     }
-    let selected = MultiSelect::with_theme(theme)
+    let selected = prompt::menu(|| {
+        MultiSelect::with_theme(theme)
         .with_prompt("Where would you like to use Labby? Select installed clients, or leave empty to use Labby only")
         .items(detected.iter().map(|(label, _, _)| *label).collect::<Vec<_>>())
-        .interact()?;
+        .interact()
+    })?;
     Ok(selected
         .into_iter()
         .map(|index| detected[index].2)
@@ -450,6 +463,29 @@ fn fresh_local_port(preferred: u16, root: &Path) -> Result<u16> {
     }
 }
 
+/// What the listen address and port questions offer: the saved values of the
+/// server that is being set up, or the defaults of a new one.
+fn listener_defaults(config_only: bool, invoking_home: &Path) -> Result<(String, u16)> {
+    let saved = if config_only {
+        read_saved_server(crate::installation::InstallationPaths::resolve()?.root()).map(Some)?
+    } else {
+        // An ordinary user cannot read the state of the native Linux service.
+        #[cfg(target_os = "linux")]
+        let root = {
+            let _ = invoking_home;
+            PathBuf::from("/home/labby/.labby")
+        };
+        #[cfg(not(target_os = "linux"))]
+        let root = installation_root(invoking_home, std::env::var_os("LABBY_HOME"))?;
+        read_saved_server(&root).ok()
+    };
+    Ok(
+        saved.map_or((DEFAULT_HOST.to_string(), DEFAULT_PORT), |saved| {
+            saved.listener()
+        }),
+    )
+}
+
 fn collect_server_plan(
     args: &SetupArgs,
     interactive: bool,
@@ -460,22 +496,29 @@ fn collect_server_plan(
     let advanced = interactive && args.advanced;
     let deployment = args.deployment.unwrap_or(SetupDeploymentArg::Native);
 
+    let (default_host, default_port) = if advanced {
+        listener_defaults(args.config_only, &invoking_home)?
+    } else {
+        (DEFAULT_HOST.to_string(), DEFAULT_PORT)
+    };
     let host = match args.host.as_deref() {
-        Some(value) => validate_host(value)?,
-        None if advanced && !args.config_only => validate_host(
+        Some(value) => validate_host(value).map_err(refused_host)?,
+        None if advanced => validate_host(
             &Input::<String>::with_theme(theme)
                 .with_prompt("Listen address")
-                .default(DEFAULT_HOST.to_string())
+                .default(default_host)
+                .validate_with(|value: &String| validate_host(value).map(drop))
                 .interact_text()?,
-        )?,
-        None => DEFAULT_HOST.to_string(),
+        )
+        .map_err(refused_host)?,
+        None => default_host,
     };
     let port = match args.port {
         Some(port) if port > 0 => port,
-        Some(_) => bail!("port must be between 1 and 65535"),
-        None if advanced && !args.config_only => Input::<u16>::with_theme(theme)
+        Some(_) => bail!(invalid("--port must be between 1 and 65535")),
+        None if advanced => Input::<u16>::with_theme(theme)
             .with_prompt("Port")
-            .default(DEFAULT_PORT)
+            .default(default_port)
             .validate_with(|value: &u16| {
                 if *value == 0 {
                     Err("port must be non-zero")
@@ -484,8 +527,7 @@ fn collect_server_plan(
                 }
             })
             .interact_text()?,
-        None if !advanced
-            && !args.config_only
+        None if !args.config_only
             && matches!(deployment, SetupDeploymentArg::Native)
             && host == DEFAULT_HOST =>
         {
@@ -498,7 +540,7 @@ fn collect_server_plan(
                 .to_path_buf();
             fresh_local_port(DEFAULT_PORT, &root)?
         }
-        None => DEFAULT_PORT,
+        None => default_port,
     };
 
     let server_auth = match args.auth {
@@ -512,12 +554,13 @@ fn collect_server_plan(
         {
             SetupAuthArg::Both
         }
-        None if advanced => match Select::with_theme(theme)
-            .with_prompt("Authentication")
-            .items(["Bearer token", "OAuth only", "OAuth + bearer break-glass"])
-            .default(0)
-            .interact()?
-        {
+        None if advanced => match prompt::menu(|| {
+            Select::with_theme(theme)
+                .with_prompt("Authentication")
+                .items(["Bearer token", "OAuth only", "OAuth + bearer break-glass"])
+                .default(0)
+                .interact()
+        })? {
             1 => SetupAuthArg::OAuth,
             2 => SetupAuthArg::Both,
             _ => SetupAuthArg::Bearer,
@@ -531,7 +574,9 @@ fn collect_server_plan(
                 args.oauth,
                 Some(SetupOauthArg::Google | SetupOauthArg::Authelia)
             ) {
-                bail!("--auth bearer cannot be combined with --oauth google|authelia");
+                bail!(invalid(
+                    "--auth bearer cannot be combined with --oauth google|authelia"
+                ));
             }
             SetupOauthArg::None
         }
@@ -539,23 +584,35 @@ fn collect_server_plan(
             Some(SetupOauthArg::Google) => SetupOauthArg::Google,
             Some(SetupOauthArg::Authelia) => SetupOauthArg::Authelia,
             Some(SetupOauthArg::None) => {
-                bail!("--auth oauth|both requires --oauth google|authelia")
+                bail!(invalid(
+                    "--auth oauth|both requires --oauth google|authelia"
+                ))
             }
-            None if interactive => match Select::with_theme(theme)
-                .with_prompt("OAuth provider")
-                .items(["Google", "Authelia"])
-                .default(0)
-                .interact()?
-            {
+            None if interactive => match prompt::menu(|| {
+                Select::with_theme(theme)
+                    .with_prompt("OAuth provider")
+                    .items(["Google", "Authelia"])
+                    .default(0)
+                    .interact()
+            })? {
                 1 => SetupOauthArg::Authelia,
                 _ => SetupOauthArg::Google,
             },
-            None => bail!("OAuth authentication requires --oauth google|authelia"),
+            None => bail!(invalid(
+                "OAuth authentication requires --oauth google|authelia"
+            )),
         },
     };
 
     let (public_url, oauth) = match provider {
-        SetupOauthArg::None => (args.public_url.clone(), None),
+        SetupOauthArg::None => {
+            let public_url = args
+                .public_url
+                .as_deref()
+                .map(|raw| normalize_public_url(raw, false))
+                .transpose()?;
+            (public_url, None)
+        }
         SetupOauthArg::Google => {
             let public_url = required_public_url(
                 args.public_url.as_deref(),
@@ -613,7 +670,10 @@ fn collect_server_plan(
                 interactive,
                 theme,
             )?;
-            validate_https_url(&issuer_url, "Authelia issuer URL")?;
+            validate_https_url(
+                &issuer_url,
+                "Authelia issuer URL (LABBY_AUTHELIA_ISSUER_URL)",
+            )?;
             let client_id = prompt_required(
                 "Authelia client ID",
                 "LABBY_AUTHELIA_CLIENT_ID",
@@ -680,61 +740,67 @@ fn collect_client_plan(
     invoking_user: Option<String>,
 ) -> Result<SetupPlan> {
     if args.auth.is_some() {
-        bail!(
+        bail!(invalid(
             "--auth configures server authentication topology; client mode selects browser OAuth or bearer with --oauth"
-        )
+        ))
     }
     let raw_url = match args.server_url.as_deref() {
         Some(value) => value.to_string(),
         None if interactive => Input::<String>::with_theme(theme)
             .with_prompt("Labby server URL")
             .interact_text()?,
-        None => bail!("client setup requires --server-url in non-interactive mode"),
+        None => bail!(invalid(
+            "client setup requires --server-url in non-interactive mode"
+        )),
     };
-    let server = crate::oauth::cli_session::server_url(&raw_url)?;
+    let server = crate::oauth::cli_session::setup_server_url(&raw_url)?;
     let server_url = server.as_str().trim_end_matches('/').to_string();
+    let saved_env = installation_root(&invoking_home, std::env::var_os("LABBY_HOME"))?.join(".env");
+    let saved = SavedToken::read(&saved_env)?;
+    // Startup loads the saved `.env` into this process, so a token is the
+    // caller's own only when the variable was set before that. A saved token
+    // is used again only for the server it belongs to.
+    let known_token = caller_environment("LABBY_MCP_HTTP_TOKEN")
+        .or_else(|| saved.token_for(&server_url).map(ToOwned::to_owned));
 
-    let client_auth = if let Some(provider) = args.oauth {
-        if matches!(provider, SetupOauthArg::None) {
-            ClientAuth::Bearer
-        } else {
-            ClientAuth::OAuth
-        }
-    } else if interactive {
-        match Select::with_theme(theme)
-            .with_prompt("Client authentication")
-            .items(["Browser sign-in (OAuth)", "Bearer token"])
-            .default(0)
-            .interact()?
-        {
+    let client_auth = match client_auth_for(&server, args.oauth)? {
+        Some(auth) => auth,
+        None if interactive => match prompt::menu(|| {
+            Select::with_theme(theme)
+                .with_prompt("Client authentication")
+                .items(["Browser sign-in (OAuth)", "Bearer token"])
+                .default(0)
+                .interact()
+        })? {
             1 => ClientAuth::Bearer,
             _ => ClientAuth::OAuth,
-        }
-    } else if std::env::var("LABBY_MCP_HTTP_TOKEN").is_ok_and(|v| !v.trim().is_empty()) {
-        ClientAuth::Bearer
-    } else {
-        ClientAuth::OAuth
+        },
+        None if known_token.is_some() => ClientAuth::Bearer,
+        None => ClientAuth::OAuth,
     };
     validate_client_browser_mode(client_auth, args.no_browser)?;
     let client_bearer_token = if matches!(client_auth, ClientAuth::Bearer) {
-        Some(
-            match std::env::var("LABBY_MCP_HTTP_TOKEN")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-            {
-                Some(value) => value,
-                None if interactive => Password::with_theme(theme)
-                    .with_prompt("Bearer token")
-                    .allow_empty_password(false)
-                    .interact()?,
-                None => bail!(
+        Some(match known_token {
+            Some(value) => value,
+            None if interactive => Password::with_theme(theme)
+                .with_prompt("Bearer token")
+                .allow_empty_password(false)
+                .interact()?,
+            None if saved.token().is_some() => bail!(invalid(format!(
+                "bearer client setup requires LABBY_MCP_HTTP_TOKEN in the environment in non-interactive mode; the token saved in {} belongs to another server and is not sent to this one",
+                saved_env.display()
+            ))),
+            None => {
+                bail!(invalid(
                     "bearer client setup requires LABBY_MCP_HTTP_TOKEN in non-interactive mode"
-                ),
-            },
-        )
+                ))
+            }
+        })
     } else {
         None
     };
+    // Before any sign-in, and again when the connection is saved.
+    saved.ensure_client_token_replaceable(client_bearer_token.as_deref().unwrap_or(""))?;
 
     Ok(SetupPlan {
         preserve: PreserveDefaults::default(),
@@ -755,11 +821,36 @@ fn collect_client_plan(
     })
 }
 
+/// A nonblank variable that the caller's environment supplied, not `.env`.
+fn caller_environment(key: &str) -> Option<String> {
+    crate::config::env_key_set_outside_dotenv(key)
+        .then(|| std::env::var(key).ok())
+        .flatten()
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// The authentication that `--oauth` or the server's address settles. Browser
+/// sign-in needs https, so plain HTTP to this computer leaves the bearer token.
+fn client_auth_for(
+    server: &url::Url,
+    requested: Option<SetupOauthArg>,
+) -> Result<Option<ClientAuth>> {
+    let https = server.scheme() == "https";
+    match requested {
+        Some(SetupOauthArg::None) => Ok(Some(ClientAuth::Bearer)),
+        Some(_) if !https => bail!(
+            "browser sign-in needs an https server address; for a Labby on this computer use --oauth none with LABBY_MCP_HTTP_TOKEN"
+        ),
+        Some(_) => Ok(Some(ClientAuth::OAuth)),
+        None => Ok((!https).then_some(ClientAuth::Bearer)),
+    }
+}
+
 fn validate_client_browser_mode(auth: ClientAuth, no_browser: bool) -> Result<()> {
     if no_browser && matches!(auth, ClientAuth::OAuth) {
-        bail!(
+        bail!(invalid(
             "OAuth client setup requires browser authorization; omit --no-browser or use --oauth none with LABBY_MCP_HTTP_TOKEN for bearer authentication"
-        );
+        ));
     }
     Ok(())
 }
@@ -782,10 +873,22 @@ fn required_public_url(
             .with_prompt("Public browser / OAuth URL")
             .with_initial_text(default)
             .interact_text()?,
-        None => bail!("OAuth setup requires --public-url in non-interactive mode"),
+        None => bail!(invalid(
+            "OAuth setup requires --public-url in non-interactive mode"
+        )),
     };
-    validate_public_url(&value)?;
-    Ok(value.trim_end_matches('/').to_string())
+    normalize_public_url(&value, true)
+}
+
+fn normalize_public_url(raw: &str, oauth: bool) -> Result<String> {
+    let url = raw.trim();
+    validate_public_url(url, oauth).map_err(|error| {
+        invalid(format!(
+            "--public-url is not usable: {}",
+            error.user_message()
+        ))
+    })?;
+    Ok(url.trim_end_matches('/').to_string())
 }
 
 fn google_callback_url(public_url: &str) -> String {
@@ -799,26 +902,45 @@ fn print_google_oauth_setup_guidance(public_url: &str) {
     );
 }
 
-fn validate_public_url(raw: &str) -> Result<()> {
-    let url = url::Url::parse(raw).context("public URL is not a valid URL")?;
+/// Check the server's public URL. `oauth` adds the browser sign-in rule that
+/// only a loopback origin may use plain HTTP.
+fn validate_public_url(raw: &str, oauth: bool) -> Result<(), ToolError> {
+    let invalid = |message: String| ToolError::InvalidParam {
+        message,
+        param: "public_url".into(),
+    };
+    let url = url::Url::parse(raw).map_err(|error| {
+        invalid(format!(
+            "public URL is not a valid URL ({error}); use a full URL such as https://labby.example.com"
+        ))
+    })?;
     let loopback = matches!(url.host(), Some(url::Host::Ipv4(v)) if v.is_loopback())
         || matches!(url.host(), Some(url::Host::Ipv6(v)) if v.is_loopback())
         || matches!(url.host(), Some(url::Host::Domain(v)) if v.eq_ignore_ascii_case("localhost"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        bail!("public OAuth URL must use HTTPS except for loopback development origins");
+    if url.host().is_none() || !matches!(url.scheme(), "https" | "http") {
+        return Err(invalid("public URL must use https:// or http://".into()));
+    }
+    if oauth && url.scheme() != "https" && !loopback {
+        return Err(invalid(
+            "public OAuth URL must use HTTPS except for loopback development origins".into(),
+        ));
     }
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
+        || raw.contains(|c: char| c.is_whitespace() || c.is_control())
     {
-        bail!("public OAuth URL must not contain credentials, query, or fragment");
+        return Err(invalid(
+            "public URL must not contain credentials, whitespace, a query, or a fragment".into(),
+        ));
     }
     Ok(())
 }
 
 fn validate_https_url(raw: &str, label: &str) -> Result<()> {
-    let url = url::Url::parse(raw).with_context(|| format!("{label} is not a valid URL"))?;
+    let url = url::Url::parse(raw)
+        .map_err(|error| invalid(format!("{label} is not a valid URL: {error}")))?;
     if url.scheme() != "https"
         || url.host().is_none()
         || !url.username().is_empty()
@@ -826,19 +948,24 @@ fn validate_https_url(raw: &str, label: &str) -> Result<()> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        bail!("{label} must be an HTTPS URL without credentials, query, or fragment");
+        bail!(invalid(format!(
+            "{label} must be an HTTPS URL without credentials, query, or fragment"
+        )));
     }
     Ok(())
 }
 
-fn validate_host(raw: &str) -> Result<String> {
+fn refused_host(reason: &str) -> ToolError {
+    invalid(format!("--host is not usable: {reason}"))
+}
+
+/// Why `raw` cannot be the listen address. The caller names where the value came from.
+fn validate_host(raw: &str) -> std::result::Result<String, &'static str> {
     let host = raw.trim();
-    if host.is_empty()
-        || host.contains('/')
-        || host.contains("http://")
-        || host.contains("https://")
-    {
-        bail!("listen address must be a host or IP, not a URL");
+    if !crate::dispatch::setup::is_bind_host(host) {
+        return Err(
+            "listen address is not an IP address or a host name; leave out a port or URL scheme",
+        );
     }
     Ok(host.to_string())
 }
@@ -853,7 +980,7 @@ fn prompt_required(
         return Ok(value);
     }
     if !interactive {
-        bail!("{label} is required; set {env_key}");
+        bail!(invalid(format!("{label} is required; set {env_key}")));
     }
     Ok(Input::<String>::with_theme(theme)
         .with_prompt(label)
@@ -879,7 +1006,7 @@ fn prompt_secret(
         return Ok(value);
     }
     if !interactive {
-        bail!("{label} is required; set {env_key}");
+        bail!(invalid(format!("{label} is required; set {env_key}")));
     }
     Ok(Password::with_theme(theme)
         .with_prompt(label)
@@ -896,9 +1023,9 @@ fn requires_root(plan: &SetupPlan) -> bool {
 fn reject_unsupported_privileged_root(plan: &SetupPlan) -> Result<()> {
     if requires_root(plan) && std::env::var_os("LABBY_HOME").is_some_and(|value| !value.is_empty())
     {
-        bail!(
+        bail!(invalid(
             "native Linux service setup uses /home/labby/.labby for server state and cannot safely write an invoking-user custom LABBY_HOME while elevated; use the default invoking-user state root or configure the client separately as that user"
-        );
+        ));
     }
     Ok(())
 }
@@ -906,7 +1033,7 @@ fn reject_unsupported_privileged_root(plan: &SetupPlan) -> Result<()> {
 fn elevate_and_apply(plan: &SetupPlan) -> Result<ExitCode> {
     let plan_dir = plan.invoking_home.join(".labby");
     std::fs::create_dir_all(&plan_dir)?;
-    let mut plan_file = tempfile::NamedTempFile::new_in(&plan_dir)?;
+    let mut plan_file = labby_runtime::private_temp::new_in(&plan_dir)?;
     serde_json::to_writer(&mut plan_file, plan)?;
     plan_file.write_all(
         b"
@@ -1161,11 +1288,13 @@ async fn apply_client(plan: &SetupPlan) -> Result<serde_json::Value> {
         .as_deref()
         .context("client setup requires a server URL")?;
     let env_path = invoking_installation_root(plan)?.join(".env");
-    configure_client_env(&env_path, server_url, plan.client_bearer_token.as_deref())?;
+    // Save the connection only after its sign-in succeeds, so a failed attempt
+    // leaves the previous connection usable.
     if matches!(plan.client_auth, Some(ClientAuth::OAuth)) {
         let server = crate::oauth::cli_session::server_url(server_url)?;
         crate::oauth::cli_session::login(&server, None).await?;
     }
+    configure_client_env(&env_path, server_url, plan.client_bearer_token.as_deref())?;
     Ok(json!({
         "ok": true,
         "role": "client",
@@ -1176,12 +1305,17 @@ async fn apply_client(plan: &SetupPlan) -> Result<serde_json::Value> {
 
 fn configure_client_env(path: &Path, server_url: &str, bearer: Option<&str>) -> Result<()> {
     // Credentials are bound to the selected server and auth mode. An old token
-    // must never override OAuth or be forwarded to a newly selected origin.
-    merge_env(
+    // must never override OAuth or be forwarded to a newly selected origin, and
+    // a connection must never replace the credential of a server in this file.
+    let bearer = bearer.unwrap_or("");
+    let checked_mtime = env_merge::snapshot_mtime(path);
+    SavedToken::read(path)?.ensure_client_token_replaceable(bearer)?;
+    merge_env_since(
         path,
+        checked_mtime,
         vec![
             EnvEntry::new("LABBY_SERVER_URL", server_url).force(),
-            EnvEntry::new("LABBY_MCP_HTTP_TOKEN", bearer.unwrap_or("")).force(),
+            EnvEntry::new("LABBY_MCP_HTTP_TOKEN", bearer).force(),
         ],
     )
 }
@@ -1246,9 +1380,13 @@ fn resolved_server_auth(plan: &SetupPlan) -> SetupAuthArg {
     })
 }
 
-/// Resolve omitted choices from the service's actual state before installing,
-/// connecting the local client, or offering a browser handoff.
-fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result<()> {
+/// The settings that a server root holds, before the process environment.
+struct SavedServer {
+    env: std::collections::BTreeMap<String, String>,
+    config: crate::config::LabConfig,
+}
+
+fn read_saved_server(root: &Path) -> Result<SavedServer> {
     let raw = crate::config::host_write::read_config_snapshot(&root.join(".env"))
         .map_err(|_| anyhow::anyhow!("cannot safely read existing server environment"))?;
     let mut env = std::collections::BTreeMap::new();
@@ -1264,6 +1402,53 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
                 "existing server configuration is invalid or unreadable; repair it before setup"
             )
         })?;
+    Ok(SavedServer { env, config })
+}
+
+impl SavedServer {
+    /// The saved listener. The default replaces a missing value, and one that
+    /// setup would refuse.
+    fn listener(&self) -> (String, u16) {
+        let host = self.host().ok().flatten();
+        let port = self.port().ok().flatten();
+        (
+            host.unwrap_or_else(|| DEFAULT_HOST.to_string()),
+            port.unwrap_or(DEFAULT_PORT),
+        )
+    }
+
+    fn host(&self) -> Result<Option<String>> {
+        let saved = self.env.get("LABBY_MCP_HTTP_HOST");
+        saved
+            .or(self.config.mcp.host.as_ref())
+            .map(|host| {
+                validate_host(host)
+                    .map_err(anyhow::Error::msg)
+                    .context("the saved server address cannot be used")
+            })
+            .transpose()
+    }
+
+    fn port(&self) -> Result<Option<u16>> {
+        let saved = self.env.get("LABBY_MCP_HTTP_PORT").cloned();
+        saved
+            .or(self.config.mcp.port.map(|port| port.to_string()))
+            .map(|port| {
+                port.parse::<u16>()
+                    .ok()
+                    .filter(|port| *port > 0)
+                    .context("existing server port must be between 1 and 65535")
+            })
+            .transpose()
+    }
+}
+
+/// Resolve omitted choices from the service's actual state before installing,
+/// connecting the local client, or offering a browser handoff.
+fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result<()> {
+    let saved = read_saved_server(root)?;
+    let (saved_host, saved_port) = (saved.host(), saved.port());
+    let SavedServer { env, config } = saved;
     let value = |key: &str, fallback: Option<String>| env.get(key).cloned().or(fallback);
     if (plan.preserve.host || plan.preserve.port)
         && value("LABBY_MCP_TRANSPORT", config.mcp.transport.clone())
@@ -1274,31 +1459,21 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
         );
     }
 
-    if plan.preserve.host {
-        if let Some(host) = value("LABBY_MCP_HTTP_HOST", config.mcp.host.clone()) {
-            plan.host = validate_host(&host)?;
-        }
+    if plan.preserve.host
+        && let Some(host) = saved_host?
+    {
+        plan.host = host;
     }
-    if plan.preserve.port {
-        if let Some(port) = value(
-            "LABBY_MCP_HTTP_PORT",
-            config.mcp.port.map(|port| port.to_string()),
-        ) {
-            plan.port = port
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port > 0)
-                .context("existing server port must be between 1 and 65535")?;
-        }
+    if plan.preserve.port
+        && let Some(port) = saved_port?
+    {
+        plan.port = port;
     }
     let auth = config.auth.unwrap_or_default();
-    if plan.preserve.public_url {
-        if let Some(url) =
-            value("LABBY_PUBLIC_URL", auth.public_url.clone()).filter(|url| !url.is_empty())
-        {
-            validate_public_url(&url)?;
-            plan.public_url = Some(url);
-        }
+    let saved_public_url = value("LABBY_PUBLIC_URL", auth.public_url.clone())
+        .filter(|url| plan.preserve.public_url && !url.trim().is_empty());
+    if saved_public_url.is_some() {
+        plan.public_url.clone_from(&saved_public_url);
     }
     if plan.preserve.auth {
         match value("LABBY_AUTH_MODE", auth.mode.clone()).as_deref() {
@@ -1362,7 +1537,93 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
             Some(_) => bail!("existing authentication mode is unsupported; repair it before setup"),
         }
     }
+    // The rule depends on the authentication mode resolved above.
+    if let Some(url) = plan.public_url.as_deref() {
+        let checked = validate_public_url(url, plan.oauth.is_some());
+        if saved_public_url.is_some() {
+            checked.with_context(|| {
+                if env.contains_key("LABBY_PUBLIC_URL") {
+                    format!(
+                        "LABBY_PUBLIC_URL in {} is invalid; correct it there or pass --public-url",
+                        root.join(".env").display()
+                    )
+                } else {
+                    format!(
+                        "auth.public_url in {} is invalid; correct it there or pass --public-url",
+                        root.join("config.toml").display()
+                    )
+                }
+            })?;
+        } else {
+            checked?;
+        }
+    }
     Ok(())
+}
+
+fn server_address(plan: &SetupPlan) -> ServerAddress {
+    ServerAddress {
+        host: Some(plan.host.clone()),
+        port: Some(plan.port),
+        public_url: plan.public_url.clone(),
+    }
+}
+
+fn accepts_static_token(plan: &SetupPlan) -> bool {
+    matches!(
+        resolved_server_auth(plan),
+        SetupAuthArg::Bearer | SetupAuthArg::Both
+    )
+}
+
+/// Configuration-only setup leaves `LABBY_SERVER_URL` alone, so it must not
+/// give this server's token to a file that connects to another server.
+fn ensure_no_other_connection(path: &Path, plan: &SetupPlan) -> Result<()> {
+    let saved = SavedToken::read(path)?;
+    if let Some(url) = saved.other_server(&server_address(plan), accepts_static_token(plan)) {
+        return Err(ToolError::Sdk {
+            sdk_kind: "conflict".into(),
+            message: saved.other_server_message(url),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Blank entries for every setting of the sign-in providers that `oauth` does
+/// not select. A blank value also overrides one in `config.toml`. A variable
+/// that `config.toml` names is kept: another feature reads it, such as an
+/// upstream whose `client_secret_env` is the Google client secret.
+fn unused_provider_entries(root: &Path, oauth: Option<&OAuthConfig>) -> Result<Vec<EnvEntry>> {
+    use labby_auth::config::InboundProviderKind;
+
+    let selected = oauth.map(|oauth| match oauth {
+        OAuthConfig::Google { .. } => InboundProviderKind::Google,
+        OAuthConfig::Authelia { .. } => InboundProviderKind::Authelia,
+    });
+    let config = crate::config::host_write::read_config_snapshot(&root.join("config.toml"))
+        .map_err(|_| anyhow::anyhow!("cannot safely read existing server configuration"))?
+        .parse::<toml::Table>()
+        .map_err(|_| {
+            anyhow::anyhow!("existing server configuration is invalid; repair it before setup")
+        })?;
+    Ok(InboundProviderKind::ALL
+        .into_iter()
+        .filter(|provider| Some(*provider) != selected)
+        .flat_map(crate::config::provider_settings)
+        .filter(|key| !config.values().any(|value| names_variable(value, key)))
+        .map(|key| EnvEntry::new(*key, "").force())
+        .collect())
+}
+
+/// Whether a configuration value is, or holds, the name of the variable `key`.
+fn names_variable(value: &toml::Value, key: &str) -> bool {
+    match value {
+        toml::Value::String(name) => name == key,
+        toml::Value::Array(values) => values.iter().any(|value| names_variable(value, key)),
+        toml::Value::Table(table) => table.values().any(|value| names_variable(value, key)),
+        _ => false,
+    }
 }
 
 fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>> {
@@ -1391,10 +1652,17 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
         }
     }
 
-    let token = matches!(auth, SetupAuthArg::Bearer | SetupAuthArg::Both).then(|| {
-        read_env(path, "LABBY_MCP_HTTP_TOKEN")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(crate::dispatch::setup::generate_mcp_token)
+    let saved = SavedToken::read(path)?;
+    // A managed installation takes over a file that connects to another
+    // server: it gets a token of its own, and the address moves with it.
+    let takes_over = saved
+        .other_server(&server_address(plan), accepts_static_token(plan))
+        .is_some();
+    let token = accepts_static_token(plan).then(|| {
+        saved.token().filter(|_| !takes_over).map_or_else(
+            crate::dispatch::setup::generate_mcp_token,
+            ToOwned::to_owned,
+        )
     });
     let mut entries = vec![
         EnvEntry::new("LABBY_MCP_HTTP_TOKEN", token.as_deref().unwrap_or("")).force(),
@@ -1402,6 +1670,9 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
         EnvEntry::new("LABBY_MCP_HTTP_HOST", plan.host.clone()).force(),
         EnvEntry::new("LABBY_MCP_HTTP_PORT", plan.port.to_string()).force(),
     ];
+    if takes_over {
+        entries.push(EnvEntry::new("LABBY_SERVER_URL", advertised_url(plan)).force());
+    }
     if let Some(public_url) = plan.public_url.as_deref() {
         entries.push(EnvEntry::new("LABBY_PUBLIC_URL", public_url).force());
     }
@@ -1410,11 +1681,6 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
             EnvEntry::new("LABBY_AUTH_MODE", "bearer").force(),
             EnvEntry::new("LABBY_AUTH_PROVIDER", "").force(),
             EnvEntry::new("LABBY_AUTH_ADMIN_EMAIL", "").force(),
-            EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", "").force(),
-            EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", "").force(),
         ]),
         Some(OAuthConfig::Google {
             client_id,
@@ -1427,9 +1693,6 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
                 EnvEntry::new("LABBY_AUTH_ADMIN_EMAIL", admin_email).force(),
                 EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", client_id).force(),
                 EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", client_secret).force(),
-                EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", "").force(),
-                EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", "").force(),
-                EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", "").force(),
             ]);
         }
         Some(OAuthConfig::Authelia {
@@ -1445,11 +1708,10 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
                 EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", issuer_url).force(),
                 EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", client_id).force(),
                 EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", client_secret).force(),
-                EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", "").force(),
-                EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", "").force(),
             ]);
         }
     }
+    entries.extend(unused_provider_entries(paths.root(), plan.oauth.as_ref())?);
     merge_env(path, entries)?;
     crate::dispatch::setup::ensure_oauth_encryption_key_at(path)
         .map_err(|e| anyhow::anyhow!("provision OAuth encryption key: {}", e.user_message()))?;
@@ -1487,17 +1749,17 @@ fn configure_local_client(plan: &SetupPlan, token: Option<&str>) -> Result<()> {
 /// Resolve the invoking account's state separately from the Linux service
 /// account. An explicit LABBY_HOME must govern every invoking-user write.
 fn invoking_installation_root(plan: &SetupPlan) -> Result<PathBuf> {
-    invoking_installation_root_with(plan, std::env::var_os("LABBY_HOME"))
+    installation_root(&plan.invoking_home, std::env::var_os("LABBY_HOME"))
 }
 
-fn invoking_installation_root_with(
-    plan: &SetupPlan,
+fn installation_root(
+    invoking_home: &Path,
     selected_root: Option<std::ffi::OsString>,
 ) -> Result<PathBuf> {
     let root = selected_root
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| plan.invoking_home.join(".labby"));
+        .unwrap_or_else(|| invoking_home.join(".labby"));
     Ok(crate::installation::InstallationPaths::from_root(root)
         .context("resolve invoking user's Labby installation root")?
         .root()
@@ -1505,12 +1767,21 @@ fn invoking_installation_root_with(
 }
 
 fn merge_env(path: &Path, entries: Vec<EnvEntry>) -> Result<()> {
+    merge_env_since(path, env_merge::snapshot_mtime(path), entries)
+}
+
+/// Merge only while `path` is unchanged since `expected_mtime` was taken.
+fn merge_env_since(
+    path: &Path,
+    expected_mtime: Option<std::time::SystemTime>,
+    entries: Vec<EnvEntry>,
+) -> Result<()> {
     env_merge::merge(
         path,
         MergeRequest {
             entries,
             force: false,
-            expected_mtime: env_merge::snapshot_mtime(path),
+            expected_mtime,
         },
     )
     .map_err(|e| anyhow::anyhow!("update {}: {e}", path.display()))?;
@@ -1609,7 +1880,14 @@ fn print_banner() {
 }
 
 #[cfg(test)]
+#[path = "onboarding_address_tests.rs"]
+mod address_tests;
+
+#[cfg(test)]
+#[path = "onboarding"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     fn server_plan(home: PathBuf) -> SetupPlan {
@@ -2049,6 +2327,54 @@ mod tests {
         }
     }
 
+    /// Every setting of each sign-in provider, as an operator can have it in `.env`.
+    const PROVIDER_ENV: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "google",
+            &[
+                ("LABBY_GOOGLE_CLIENT_ID", "google-client-id"),
+                ("LABBY_GOOGLE_CLIENT_SECRET", "google-client-secret"),
+                (
+                    "LABBY_GOOGLE_CALLBACK_URL",
+                    "https://app.example.com/auth/google/callback",
+                ),
+                ("LABBY_GOOGLE_CALLBACK_PATH", "/auth/google/callback"),
+                ("LABBY_GOOGLE_SCOPES", "openid,email"),
+            ],
+        ),
+        (
+            "authelia",
+            &[
+                ("LABBY_AUTHELIA_ISSUER_URL", "https://auth.example.com"),
+                ("LABBY_AUTHELIA_CLIENT_ID", "authelia-client-id"),
+                ("LABBY_AUTHELIA_CLIENT_SECRET", "authelia-client-secret"),
+                (
+                    "LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN",
+                    "https://auth.example.com",
+                ),
+                ("LABBY_AUTHELIA_CA_CERT_PATH", "/etc/labby/authelia-ca.pem"),
+            ],
+        ),
+        (
+            "linear",
+            &[
+                ("LABBY_LINEAR_CLIENT_ID", "linear-client-id"),
+                (
+                    "LABBY_LINEAR_WORKSPACE_ID",
+                    "2a5332a8-b7a7-465e-aaae-fc59f8e65566",
+                ),
+                ("LABBY_LINEAR_MCP_UPSTREAM", "linear"),
+            ],
+        ),
+        (
+            "oidc",
+            &[
+                ("LABBY_OIDC_ISSUER_URL", "https://login.example.com"),
+                ("LABBY_OIDC_CLIENT_ID", "oidc-client-id"),
+            ],
+        ),
+    ];
+
     #[test]
     fn legacy_oauth_plan_resolves_to_both_for_compatibility() {
         let directory = tempfile::tempdir().unwrap();
@@ -2291,15 +2617,19 @@ mod tests {
         assert_eq!(advertised_url(&plan), "http://127.0.0.1:9123");
         let root = crate::access::test_support::secure_tempdir();
         let expected_root = root.path().canonicalize().unwrap();
-        let selected =
-            invoking_installation_root_with(&plan, Some(expected_root.as_os_str().to_owned()))
-                .unwrap();
-        assert_eq!(selected, expected_root);
-        assert!(invoking_installation_root_with(
-            &plan,
-            Some(std::ffi::OsString::from("relative-root")),
+        let selected = installation_root(
+            &plan.invoking_home,
+            Some(expected_root.as_os_str().to_owned()),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(selected, expected_root);
+        assert!(
+            installation_root(
+                &plan.invoking_home,
+                Some(std::ffi::OsString::from("relative-root")),
+            )
+            .is_err()
+        );
 
         for host in ["::1", "[::1]", "localhost", "127.0.0.1"] {
             let specific = SetupPlan {
@@ -2335,8 +2665,9 @@ mod tests {
 
     #[test]
     fn public_oauth_url_allows_loopback_http_but_not_remote_http() {
-        assert!(validate_public_url("http://127.0.0.1:8765").is_ok());
-        assert!(validate_public_url("https://labby.example.com").is_ok());
-        assert!(validate_public_url("http://192.168.1.50:8765").is_err());
+        assert!(validate_public_url("http://127.0.0.1:8765", true).is_ok());
+        assert!(validate_public_url("https://labby.example.com", true).is_ok());
+        assert!(validate_public_url("http://192.168.1.50:8765", true).is_err());
+        assert!(validate_public_url("http://192.168.1.50:8765", false).is_ok());
     }
 }

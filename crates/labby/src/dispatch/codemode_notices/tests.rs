@@ -976,7 +976,9 @@ fn typed_message_reference_requires_internal_publish() {
 async fn notice_production_contended_handle_retries_through_a_held_write_lock() {
     let dir = test_root();
     let store = NoticeStore::open_at(dir.path()).unwrap();
-    let inbox = store.register(who("alice")).await.unwrap();
+    let inbox = retry_contended(|| store.register(who("alice")))
+        .await
+        .unwrap();
     let path = dir.path().join("agent-notifications/inbox.sqlite3");
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();

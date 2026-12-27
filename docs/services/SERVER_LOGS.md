@@ -14,9 +14,30 @@ The generated [action catalog](../generated/action-catalog.md) is authoritative 
 
 `server_logs` is always available through CLI, MCP, and HTTP API. The query action requires `lab:admin`.
 
+## Log Directory
+
+Labby writes daily files to the first of these that is set, and `labby logs`
+reads the same directory:
+
+1. `LABBY_LOG_DIR` in the process environment
+2. `LABBY_LOG_DIR` in the installation's `.env`
+3. `[log].dir` in `config.toml`
+4. `$LABBY_HOME/logs` when `LABBY_HOME` names an existing installation, so that
+   separate installations keep separate logs, as the packaged Linux service does;
+   else `~/.local/share/labby/logs`
+
+Use an absolute path. A relative one starts at each process's own working
+directory, and `~` is not expanded. A blank `LABBY_LOG_DIR` counts as not set.
+
+Restart the daemon after changing it. A value set only in the service manager's
+environment is not visible to `labby logs` in your shell; keep it in `.env` when
+both should use it.
+
 ## Querying Logs
 
 `server_logs.query` supports bounded filtering by fields including log level, tracing target, service, action, error kind, free-text query, file, result limit, and maximum scan bytes.
+
+For HTTP GET query filters, `levels` is a single comma-separated parameter. The singular `level` and plural `levels` filters cannot be combined. POST and the other action surfaces use the existing array for `levels`. Repeating the GET parameter is not supported.
 
 Callers should treat the returned structure as the stable product response and should not parse raw journal output themselves.
 
@@ -45,6 +66,8 @@ The Logs page and the Logs tab have a button that pauses this.
 ## CLI Journal Tail
 
 `labby logs` performs a bounded query of local rolling process logs and exits.
+Each event lists its redacted structured fields as `key=value`, except those with
+a line of their own. `--json` has the same events and fields.
 `labby logs journal` explicitly selects the service journal: it reads the local
 `labby` systemd unit. Use `--follow` for a
 streaming journal tail; journal output does not support `--json`.

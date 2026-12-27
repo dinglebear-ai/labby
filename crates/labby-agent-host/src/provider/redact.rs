@@ -1,12 +1,23 @@
 //! Redaction for adapter stderr and error text before it reaches clients.
 //!
 //! Ported in spirit from the retired runtime's `redact_provider_stderr_line`
-//! and `sanitize_provider_error`, without their regex dependency: secrets in
-//! `key=value` form, bearer tokens, JWT- and API-key-shaped words, IPv4
-//! endpoints and home-directory paths are masked word by word. Chat content
-//! is never redacted; only process diagnostics are.
+//! and `sanitize_provider_error`. `scan` first masks the secrets it finds
+//! anywhere in the text: values of secret keys and options, `name` and `value`
+//! pairs, sign-ins and tokens in URLs, and words with the form of a known
+//! token. Then bearer tokens, IPv4 endpoints, home-directory paths and what
+//! follows a key-like word are masked word by word. Chat content is never
+//! redacted; only process diagnostics are.
+
+mod scan;
 
 use serde_json::Value;
+
+/// What stands in place of a secret.
+const MASK: &str = "[redacted]";
+
+/// Longest text that is looked at for one line, in bytes: the limit of a
+/// stderr line, and far more than is shown.
+const MAX_LINE_BYTES: usize = 64 << 10;
 
 /// Longest stderr line passed on, in characters.
 pub(super) const MAX_LINE_CHARS: usize = 2_048;
@@ -93,22 +104,29 @@ fn hide_in(value: &mut Value, secrets: &[String], tool_data: bool) {
 
 /// Redact one stderr line and cap its length. The flag says whether it was cut.
 pub(super) fn redact_line(line: &str, secrets: &[String]) -> (String, bool) {
+    let mut cut = false;
     // A JSON diagnostic line is redacted field by field, by its key names.
     let redacted = match serde_json::from_str::<Value>(line) {
         Ok(mut value @ (Value::Object(_) | Value::Array(_))) => {
             redact_value(&mut value, secrets);
             value.to_string()
         }
-        _ => redact_text(&without(line, secrets)),
+        _ => {
+            let text = without(line, secrets);
+            let end = text.floor_char_boundary(MAX_LINE_BYTES);
+            cut = end < text.len();
+            redact_text(&text[..end])
+        }
     };
     if redacted.chars().count() <= MAX_LINE_CHARS {
-        return (redacted, false);
+        return (redacted, cut);
     }
     (redacted.chars().take(MAX_LINE_CHARS).collect(), true)
 }
 
 /// Redact free text, keeping its whitespace layout.
 pub(super) fn redact_text(text: &str) -> String {
+    let text = scan::mask(text);
     let mut out = String::with_capacity(text.len());
     let mut after_bearer = false;
     let mut word = String::new();
@@ -128,20 +146,36 @@ pub(super) fn redact_text(text: &str) -> String {
 pub(super) fn redact_value(value: &mut Value, secrets: &[String]) {
     match value {
         Value::String(text) => *text = redact_text(&without(text, secrets)),
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| redact_value(item, secrets)),
+        Value::Array(items) => {
+            // An argument list: an option's value is the next argument.
+            let mut after_option = false;
+            for item in items {
+                let option = item.as_str().is_some_and(scan::is_secret_option);
+                if after_option
+                    && let Value::String(text) = item
+                    && !text.starts_with("--")
+                {
+                    *text = MASK.to_owned();
+                } else {
+                    redact_value(item, secrets);
+                }
+                after_option = option;
+            }
+        }
         Value::Object(object) => {
             // ACP's form of a header or variable: `{"name": …, "value": …}`.
             let secret = object.get("name").and_then(Value::as_str);
             if secret.is_some_and(is_secret_key)
                 && let Some(value) = object.get_mut("value")
             {
-                *value = Value::String("[redacted]".to_owned());
+                *value = Value::String(MASK.to_owned());
             }
             for (key, field) in object.iter_mut() {
-                if is_secret_key(key) && matches!(field, Value::String(_) | Value::Number(_)) {
-                    *field = Value::String("[redacted]".to_owned());
+                let list = matches!(field, Value::Array(_)) && scan::names_secret(key);
+                if list
+                    || is_secret_key(key) && matches!(field, Value::String(_) | Value::Number(_))
+                {
+                    *field = Value::String(MASK.to_owned());
                 } else {
                     redact_value(field, secrets);
                 }
@@ -156,7 +190,7 @@ fn flush_word(out: &mut String, word: &mut String, after_bearer: &mut bool) {
         return;
     }
     if std::mem::take(after_bearer) {
-        out.push_str("[redacted]");
+        out.push_str(if is_masked(word) { word } else { MASK });
         // `Authorization: Bearer <token>`: the token follows the scheme.
         *after_bearer = is_scheme(word);
     } else {
@@ -184,15 +218,36 @@ fn names_secret_without_value(word: &str) -> bool {
     is_secret_key(key.trim_matches(|c: char| matches!(c, '"' | '\'')))
 }
 
+/// Quotes and brackets around a word.
+fn is_wrapping(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '`' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+    )
+}
+
+/// The word is the mask and nothing else.
+fn is_masked(word: &str) -> bool {
+    word.contains(MASK) && word.trim_matches(is_wrapping) == MASK.trim_matches(is_wrapping)
+}
+
 fn redact_word(word: &str) -> String {
-    let trimmed =
-        word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']'));
+    let end = word.trim_end_matches(is_wrapping).len();
+    let trimmed = word[..end].trim_start_matches(is_wrapping);
+    // Of `trimmed`, the last `tail` bytes give way to `mask`.
+    let masked = |tail: &str, mask: &str| {
+        let start = end - tail.len();
+        if is_masked(&word[start..]) {
+            return word.to_owned();
+        }
+        format!("{}{mask}{}", &word[..start], &word[end..])
+    };
     if let Some((key, value)) = trimmed.split_once(['=', ':'])
         && !value.is_empty()
         && !value.starts_with('/')
         && is_secret_key(key)
     {
-        return word.replacen(value, "[redacted]", 1);
+        return masked(value, MASK);
     }
     let bare = trimmed.split_once('=').map_or(trimmed, |(_, value)| value);
     if SECRET_PREFIXES
@@ -200,10 +255,10 @@ fn redact_word(word: &str) -> String {
         .any(|prefix| bare.starts_with(prefix))
         && bare.len() > 8
     {
-        return word.replacen(bare, "[redacted]", 1);
+        return masked(bare, MASK);
     }
     if is_ipv4_endpoint(bare) {
-        return word.replacen(bare, "[redacted-ip]", 1);
+        return masked(bare, "[redacted-ip]");
     }
     for root in ["/home/", "/Users/", "/root/", "/root"] {
         if let Some(start) = word.find(root) {
@@ -241,7 +296,10 @@ fn is_ipv4_endpoint(word: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "redact"]
 mod tests {
+    mod regressions;
+
     use serde_json::json;
 
     use super::*;

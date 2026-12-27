@@ -14,10 +14,17 @@ pub enum HostWriteError {
     Busy,
     #[error("unsafe configuration path")]
     UnsafePath,
+    /// Holds the name of the link.
+    #[error(
+        "{0} is a symbolic link, which Labby does not follow; put the file itself in its place"
+    )]
+    SymbolicLink(String),
     #[error("host configuration exceeds size limit")]
     TooLarge,
     #[error("invalid host configuration document")]
     InvalidDocument,
+    #[error("{0}")]
+    Emptied(String),
     #[error("host configuration I/O failed")]
     Io,
     #[error("host configuration durability is uncertain")]
@@ -103,7 +110,8 @@ impl HostConfigLock {
         }
         check_regular_or_missing(&self.path)?;
         let parent = self.path.parent().ok_or(HostWriteError::UnsafePath)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| HostWriteError::Io)?;
+        let mut temp =
+            labby_runtime::private_temp::new_in(parent).map_err(|_| HostWriteError::Io)?;
         super::secret_files::restrict_secret_file_permissions(temp.path())
             .map_err(|_| HostWriteError::Io)?;
         hand_to_directory_owner(temp.as_file(), parent)?;
@@ -128,6 +136,8 @@ impl HostConfigLock {
 
 /// Bounded metadata-only read with the same no-follow policy as locked writes.
 /// Missing configuration is empty; reading never creates a lock or directory.
+/// A blank file beside a last good copy with content is a failed save, so it is
+/// refused rather than read as empty and written back without its settings.
 pub fn read_config_snapshot(path: &Path) -> Result<String, HostWriteError> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -135,7 +145,10 @@ pub fn read_config_snapshot(path: &Path) -> Result<String, HostWriteError> {
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(_) => return Err(HostWriteError::Io),
+        Err(_) => {
+            check_regular_or_missing(path)?;
+            return Err(HostWriteError::Io);
+        }
     };
     let metadata = file.metadata().map_err(|_| HostWriteError::Io)?;
     if !metadata.is_file() {
@@ -151,7 +164,10 @@ pub fn read_config_snapshot(path: &Path) -> Result<String, HostWriteError> {
     if raw.len() as u64 > MAX_CONFIG_BYTES {
         return Err(HostWriteError::TooLarge);
     }
-    Ok(raw)
+    match labby_runtime::gateway_config::emptied_config_problem(path, &raw) {
+        Some(problem) => Err(HostWriteError::Emptied(problem)),
+        None => Ok(raw),
+    }
 }
 
 /// Root writing into another account's configuration directory, for example
@@ -189,6 +205,12 @@ pub(crate) fn ownership_handoff(directory: (u32, u32), file: (u32, u32)) -> Opti
 fn check_regular_or_missing(path: &Path) -> Result<(), HostWriteError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => Ok(()),
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HostWriteError::SymbolicLink(
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        )),
         Ok(_) => Err(HostWriteError::UnsafePath),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(HostWriteError::Io),

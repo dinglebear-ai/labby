@@ -874,7 +874,7 @@ fn to_u64(value: i64) -> rusqlite::Result<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     struct DeniedLiveAuthority;
@@ -985,6 +985,26 @@ mod tests {
         issued_runtime_with_scopes(r#"["lab:read"]"#).await
     }
 
+    /// The same for tests elsewhere: a credential with SCOPES, checked.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn checked_credential(
+        scopes: &str,
+    ) -> (
+        tempfile::TempDir,
+        AccessRuntime,
+        Arc<AccessCredentialAdapter>,
+        BoundAccessGrant,
+    ) {
+        let (directory, runtime) = issued_runtime_with_scopes(scopes).await;
+        let adapter = Arc::new(AccessCredentialAdapter::new(
+            runtime.clone(),
+            Arc::new(MatchingLiveAuthority),
+        ));
+        let source = adapter.verify(&wire_credential(0xA5)).await.unwrap();
+        let bound = adapter.resolve(&source).await.unwrap();
+        (directory, runtime, adapter, bound)
+    }
+
     async fn issued_runtime_with_scopes(scopes: &str) -> (tempfile::TempDir, AccessRuntime) {
         use super::super::credential_store::{ActivateProofInput, ConsumeBootstrapInput};
         let directory = tempfile::tempdir().unwrap();
@@ -1062,13 +1082,7 @@ mod tests {
         };
         use labby_auth::{Authenticator, VerifiedIdentity, auth_context::AuthContext};
 
-        let (_directory, runtime) = issued_runtime_with_scopes(r#"["lab"]"#).await;
-        let adapter = Arc::new(AccessCredentialAdapter::new(
-            runtime.clone(),
-            Arc::new(MatchingLiveAuthority),
-        ));
-        let source = adapter.verify(&wire_credential(0xA5)).await.unwrap();
-        let bound = adapter.resolve(&source).await.unwrap();
+        let (_directory, runtime, adapter, bound) = checked_credential(r#"["lab"]"#).await;
         let message_runtime =
             HttpMessageRuntime::new(MessageKey::from_test_bytes([8; 32]), "1".repeat(64));
         let (mut parts, ()) = axum::http::Request::builder()

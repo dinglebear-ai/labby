@@ -247,6 +247,83 @@ test('an approval whose options only approve can be denied too, whatever their i
   assert.deepEqual(chat.dispatched.at(-1)?.action, { type: 'chat/toolCallConfirmed', turnId: 't1', toolCallId: 't1-c', approved: false, reason: 'denied' })
 })
 
+/** Another client's tool has run, and that client wants its result looked at first. */
+const ran = (result: Action = {}): Action => ({ type: 'chat/toolCallComplete', turnId: 't1', toolCallId: 't1-c', requiresResultConfirmation: true, result: { success: true, pastTenseMessage: 'Read the open file', content: [{ type: 'text', text: 'port: 1\nport: 2' }], ...result } })
+
+test('a tool result that waits for approval shows whole and is answered as a result', async (t) => {
+  const chat = await openChat(t)
+  const [start, ask] = command('t1', 'Read the file')
+  const running = [start, { ...ask, toolInput: '{"path":"a.yml"}', confirmed: 'not-needed' }]
+  chat.tell(chat.begin('t1', 'Look'), ...running, ran({ structuredContent: { lines: 2 } }))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Read the open file'])
+  assert.deepEqual(answersOf(), ['Approve', 'Deny'])
+  const card = document.querySelector('[aria-label="Approval request"]')!
+  const fields = Object.fromEntries([...card.querySelectorAll('pre')].map((pre) => [pre.previousElementSibling?.textContent, pre.textContent]))
+  assert.deepEqual(fields, { 'result.success': 'true', 'result.content.0.type': 'text', 'result.content.0.text': 'port: 1\nport: 2', 'result.structuredContent.lines': '2', path: 'a.yml' })
+  assert.match(card.textContent ?? '', /already ran/)
+  await chat.press('Approve')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched.at(-1), { channel: CHAT, clientSeq: 1, action: { type: 'chat/toolCallResultConfirmed', turnId: 't1', toolCallId: 't1-c', approved: true } })
+  chat.refuse('tool call result not pending confirmation')
+  await chat.settle()
+  assert.match(chat.alert() ?? '', /not pending confirmation/)
+  assert.deepEqual(chat.approvals(), ['Read the open file'], 'it still waits')
+  await chat.press('Deny')
+  await chat.settle(20)
+  const { action } = chat.dispatched.at(-1)!
+  assert.deepEqual(action, { type: 'chat/toolCallResultConfirmed', turnId: 't1', toolCallId: 't1-c', approved: false })
+  chat.tell(action)
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), [])
+  assert.equal(chat.alert(), undefined)
+})
+
+test('a call that was approved asks again with its result, also when that comes at once', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Look'), ...command('t1', 'Read the file'))
+  await chat.settle()
+  await chat.press('Allow')
+  await chat.settle(20)
+  chat.tell(chat.dispatched.at(-1)!.action, ran({ success: false, pastTenseMessage: { markdown: 'Could not read it' }, content: undefined, error: { message: 'no such file' } }))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Could not read it'])
+  const said = document.querySelector('[aria-label="Approval request"]')?.textContent ?? ''
+  assert.match(said, /result\.successfalse.*result\.error\.messageno such file/)
+  await chat.press('Approve')
+  await chat.settle(20)
+  assert.equal(chat.dispatched.at(-1)!.action.type, 'chat/toolCallResultConfirmed')
+  // The answer to the call is done, so this refusal is the result's.
+  chat.refuse('try again')
+  await chat.settle()
+  assert.match(chat.alert() ?? '', /try again/)
+  assert.deepEqual(chat.approvals(), ['Could not read it'])
+})
+
+test('a result stops waiting when its turn is stopped', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Look'), ...command('t1', 'Read the file'), ran())
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Read the open file'])
+  chat.tell({ type: 'chat/turnCancelled', turnId: 't1', duration: 1 })
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), [])
+})
+
+test('a result comes into view although the approval of its call was read before', async (t) => {
+  const chat = await openChat(t)
+  const had = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'scrollIntoView')
+  const seen: Array<string | null | undefined> = []
+  Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement) { seen.push(this.querySelector('.phoenix-approval-action')?.textContent) } })
+  t.after(() => { if (had) Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', had); else Reflect.deleteProperty(window.HTMLElement.prototype, 'scrollIntoView') })
+  chat.tell(chat.begin('t1', 'Look'), ...command('t1', 'Read the file'))
+  await chat.settle()
+  // Another client approves the call, and it is done before the panel draws again.
+  chat.tell({ type: 'chat/toolCallConfirmed', turnId: 't1', toolCallId: 't1-c', approved: true, confirmed: 'user-action' }, ran())
+  await chat.settle()
+  assert.deepEqual(seen, ['Read the file', 'Read the open file'])
+})
+
 test('a question another client raises shows, and goes when that client answers it', async (t) => {
   const chat = await openChat(t)
   const questions = [{ id: 'c', message: 'Which color?', kind: 'text' }]
@@ -367,6 +444,25 @@ test('a connection that drops during a turn of another client is opened again, w
 
 /** The turn this page sent last, as a snapshot of the host has it while it waits for an approval. */
 const running = (action: Action): Action => ({ activeTurn: { id: action.turnId, startedAt, message: action.message, responseParts: [{ kind: 'toolCall', toolCall: { toolCallId: 'c1', toolName: 'execute', displayName: 'Terminal', status: 'pending-confirmation', invocationMessage: 'rm -rf build', confirmationTitle: 'rm -rf build', options: [{ id: 'yes', label: 'Allow', kind: 'approve' }] } }] } })
+test('a message whose turn the agent fails stays in the chat and is not given back', async (t) => {
+  const chat = await openChat(t)
+  await chat.write('Mine')
+  await chat.submit()
+  await chat.settle(20)
+  const mine = chat.dispatched.at(-1)!.action
+  chat.tell(mine)
+  await chat.write('and more')
+  chat.tell({ type: 'chat/error', turnId: mine.turnId, duration: 1, part: { kind: 'error', error: { errorType: 'agent', message: 'the agent ran out of credit' } } })
+  await chat.when(() => !chat.working())
+  assert.deepEqual(chat.messages(), ['First', 'First is done', 'Mine'])
+  assert.equal(chat.composer().value, 'and more', 'only what was typed since is in the composer')
+  assert.match(chat.alert() ?? '', /the agent ran out of credit/)
+  // Drawing the chat again changes none of it.
+  chat.tellSession({ type: 'session/titleChanged', title: 'Shared chat' })
+  await chat.settle()
+  assert.deepEqual([chat.messages().length, chat.composer().value], [3, 'and more'])
+})
+
 const starts = (dispatched: Array<{ action: Action }>) => dispatched.filter(({ action }) => action.type === 'chat/turnStarted').length
 
 async function sendMine(chat: Awaited<ReturnType<typeof openChat>>) {
@@ -793,6 +889,25 @@ test('an approval of a subagent without options is answered with a plain yes in 
   assert.deepEqual(chat.dispatched.map(({ channel, action }) => [channel, action]), [[WORKER, { type: 'chat/toolCallConfirmed', turnId: 'wt', toolCallId: 'w1', approved: true, confirmed: 'user-action' }]])
 })
 
+test('a tool result of a subagent is answered in its chat, also when the session goes straight to it', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession(added(), needsApproval('Read the file'))
+  await chat.settle()
+  await chat.press('Allow')
+  await chat.settle(20)
+  const { request } = needsApproval('Read the file') as { request: Action }
+  chat.tellSession({ type: 'session/inputNeededSet', request: { ...request, toolCall: { toolCallId: 'w1', toolName: 'look', displayName: 'Look', status: 'pending-result-confirmation', success: true, pastTenseMessage: 'Read it', content: [{ type: 'text', text: 'port: 1' }] } } })
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), ['Read it'])
+  assert.deepEqual(chat.askers(), ['Asked by the subagent cleanup'])
+  await chat.press('Approve')
+  await chat.settle(20)
+  assert.deepEqual([chat.dispatched.at(-1)!.channel, chat.dispatched.at(-1)!.action], [WORKER, { type: 'chat/toolCallResultConfirmed', turnId: 'wt', toolCallId: 'w1', approved: true }])
+  chat.tellSession(settled('tool:w1'))
+  await chat.settle()
+  assert.deepEqual(chat.approvals(), [])
+})
+
 test('a question of a subagent is answered in the open chat, and stays with the reason when the host refuses the answer', async (t) => {
   const chat = await openChat(t)
   chat.tell(chat.begin('t1', 'Clean up'))
@@ -853,14 +968,14 @@ test('what subagents wait for is there when a chat is opened, also without a nam
   const list = [needsApproval('a'), needsApproval('b', { chat: 'ahp-chat:/w2' }), needsApproval('c', { chat: 'ahp-chat:/gone' }), needsApproval('d', { chat: two })]
   Object.assign(chat.known, {
     chats: [added('clean\u202eup').summary, added('Subagent', 'ahp-chat:/w2').summary, { ...added('Side work', two).summary as Action, interactivity: 'full' }],
-    inputNeeded: [...list.map((entry) => entry.request), { ...needsApproval('e', { call: 'done' }).request as Action, toolCall: { toolCallId: 'done', status: 'pending-result-confirmation' } }, { kind: 'chatInput', id: 'link', chat: WORKER, request: { id: 'l1', message: 'Sign in', url: 'https://example.com/in' } }, { kind: 'later', id: 'x', chat: WORKER }],
+    inputNeeded: [...list.map((entry) => entry.request), { ...needsApproval('e', { call: 'done' }).request as Action, toolCall: { toolCallId: 'done', toolName: 'look', status: 'pending-result-confirmation', success: true, pastTenseMessage: 'e' } }, { kind: 'chatInput', id: 'link', chat: WORKER, request: { id: 'l1', message: 'Sign in', url: 'https://example.com/in' } }, { kind: 'later', id: 'x', chat: WORKER }],
   })
   await chat.toggle()
   await chat.settle(50)
   await chat.toggle()
   await chat.settle()
-  assert.deepEqual(chat.approvals(), ['a', 'b', 'c', 'd'])
-  assert.deepEqual(chat.askers(), ['Asked by the subagent clean[U+202E]up', 'Asked by a subagent', 'Asked by another chat of this session', 'Asked in the chat Side work', 'Asked by the subagent clean[U+202E]up'])
+  assert.deepEqual(chat.approvals(), ['a', 'b', 'c', 'd', 'e'])
+  assert.deepEqual(chat.askers(), ['Asked by the subagent clean[U+202E]up', 'Asked by a subagent', 'Asked by another chat of this session', 'Asked in the chat Side work', 'Asked by the subagent clean[U+202E]up', 'Asked by the subagent clean[U+202E]up'])
   assert.match(document.querySelector('[aria-label="Approval request"]')?.textContent ?? '', /Hidden characters are shown/)
   await chat.press('I opened it')
   await chat.settle(20)
@@ -989,4 +1104,211 @@ test('a session whose first chat is closed says so when it is opened', async (t)
   await chat.toggle()
   await chat.settle()
   assert.match(chat.alert() ?? '', /closed somewhere else/)
+})
+
+test('a chat restored after a restart says that it has earlier messages until they show', async (t) => {
+  const chat = await openChat(t, { retries: [20, 20, 20] })
+  const log = () => document.querySelector('[data-phoenix-panel] [role=log]')?.textContent ?? ''
+  chat.known._meta = { historyUnread: true }
+  chat.turns.length = 0
+  chat.drop()
+  await chat.when(() => /has earlier messages that are not shown/.test(log()))
+  assert.doesNotMatch(log(), /Ask a question, or start with a suggestion/, 'it does not read as a new chat')
+  chat.tellSession({ type: 'session/metaChanged', _meta: { historyUnread: true, acp: { method: 'session/load', error: { code: -32000, message: 'no such session' } } } })
+  await chat.settle()
+  assert.match(log(), /The earlier messages of this chat could not be read: no such session/)
+  chat.tellSession({ type: 'session/metaChanged', _meta: {} })
+  await chat.settle()
+  assert.doesNotMatch(log(), /earlier messages/)
+})
+
+const heading = () => document.querySelector<HTMLElement>('.phoenix-title')?.textContent
+const titleInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Conversation title"]')
+const draftTitle = async (text?: string) => {
+  await act(async () => document.querySelector<HTMLElement>('.phoenix-title')!.click())
+  if (text === undefined) return
+  await act(async () => {
+    const input = titleInput()!
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: text }) as unknown as Event)
+  })
+}
+const titleKey = (key: string) => act(async () => { titleInput()!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }) as unknown as Event) })
+const nameChat = async (text: string) => { await draftTitle(text); await titleKey('Enter') }
+const threads = () => [...document.querySelectorAll('[aria-label="Phoenix threads"] button[aria-label^="Close "]')].map((entry) => entry.getAttribute('aria-label')!.slice('Close '.length))
+const newChat = async (chat: Awaited<ReturnType<typeof openChat>>) => {
+  await chat.press('Switch Phoenix thread')
+  await chat.press('+New')
+}
+
+for (const when of ['before its first message', 'while it starts'] as const) {
+  test(`a name given to a new chat ${when} is saved ahead of the message`, async (t) => {
+    const chat = await openChat(t)
+    await newChat(chat)
+    if (when === 'before its first message') await nameChat('  Release plan ')
+    await chat.write('Plan it')
+    await chat.submit()
+    await chat.settle(50)
+    if (when === 'while it starts') await nameChat('Release plan')
+    chat.finishCreate()
+    await chat.settle()
+    const [named, sent] = chat.dispatched
+    assert.deepEqual(named.action, { type: 'session/titleChanged', title: 'Release plan' })
+    assert.equal(sent.action.type, 'chat/turnStarted')
+    assert.equal(sent.channel, named.channel.replace('session', 'chat'))
+    assert.equal(chat.dispatched.length, 2)
+    assert.equal(heading(), 'Release plan')
+    await chat.press('Switch Phoenix thread')
+    assert.ok(threads().includes('Release plan'), threads().join())
+  })
+}
+
+test('a new chat without a name of its own is not given one, nor the name of the chat it leaves', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Edit message')
+  await chat.submit()
+  await chat.settle(50)
+  chat.finishCreate()
+  await chat.settle()
+  assert.deepEqual(chat.dispatched.map(({ action }) => action.type), ['chat/turnStarted'])
+  assert.equal(heading(), 'Phoenix')
+})
+
+test('a name another client gives the open chat shows in its title and in the threads', async (t) => {
+  const chat = await openChat(t)
+  assert.equal(heading(), 'Shared chat')
+  chat.tellSession({ type: 'session/titleChanged', title: 'Theirs' })
+  await chat.settle()
+  assert.equal(heading(), 'Theirs')
+  await chat.press('Switch Phoenix thread')
+  assert.deepEqual(threads(), ['Theirs', 'Second chat'])
+})
+
+test('a name given here stays while the host has yet to take it, whatever else the host tells', async (t) => {
+  const chat = await openChat(t)
+  chat.tellSession({ type: 'session/titleChanged', title: 'Before' })
+  await chat.settle()
+  await nameChat('Mine')
+  chat.tell(chat.begin('t1', 'Theirs'))
+  await chat.settle()
+  assert.equal(heading(), 'Mine')
+  assert.deepEqual(chat.dispatched.map(({ action }) => action), [{ type: 'session/titleChanged', title: 'Mine' }])
+})
+
+test('a name that comes while the title is edited leaves the draft, and is what Escape goes back to', async (t) => {
+  const chat = await openChat(t)
+  await draftTitle('My draft')
+  chat.tellSession({ type: 'session/titleChanged', title: 'Theirs' })
+  await chat.settle()
+  assert.equal(titleInput()?.value, 'My draft')
+  await titleKey('Escape')
+  assert.equal(heading(), 'Theirs')
+  assert.deepEqual(chat.dispatched, [])
+})
+
+test('a title that is opened for editing and left as it is does not undo a name that came meanwhile', async (t) => {
+  const chat = await openChat(t)
+  await draftTitle()
+  chat.tellSession({ type: 'session/titleChanged', title: 'Theirs' })
+  await chat.settle()
+  assert.equal(titleInput()?.value, 'Theirs')
+  await titleKey('Enter')
+  await chat.settle(20)
+  assert.equal(heading(), 'Theirs')
+  assert.deepEqual(chat.dispatched, [])
+})
+
+test('a name given while the connection was down shows once it is open again', async (t) => {
+  const chat = await openChat(t)
+  chat.tell(chat.begin('t1', 'Theirs'))
+  await chat.settle()
+  chat.known.title = 'Named meanwhile'
+  chat.drop()
+  await chat.when(() => heading() !== 'Shared chat')
+  assert.equal(heading(), 'Named meanwhile')
+})
+
+test('a title half typed for the chat that is left does not name the new one', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Edit message')
+  await chat.submit()
+  await chat.settle(50)
+  await draftTitle('For the old chat')
+  chat.finishCreate()
+  await chat.settle()
+  assert.equal(titleInput()?.value, undefined)
+  assert.equal(heading(), 'Phoenix')
+  assert.deepEqual(chat.dispatched.map(({ action }) => action.type), ['chat/turnStarted'])
+})
+
+test('a title still being typed when the new chat starts is saved once it is done', async (t) => {
+  const chat = await openChat(t)
+  await newChat(chat)
+  await chat.write('Plan it')
+  await chat.submit()
+  await chat.settle(50)
+  await draftTitle('Release plan')
+  chat.finishCreate()
+  await chat.settle()
+  assert.deepEqual(chat.dispatched.map(({ action }) => action.type), ['chat/turnStarted'])
+  await titleKey('Enter')
+  await chat.settle(20)
+  assert.deepEqual(chat.dispatched[1].action, { type: 'session/titleChanged', title: 'Release plan' })
+})
+
+test('a title half typed for a chat that is left for another names neither', async (t) => {
+  const chat = await openChat(t)
+  await chat.press('Switch Phoenix thread')
+  chat.hold()
+  await chat.press('Second chat')
+  await draftTitle('For the old chat')
+  chat.answer()
+  await chat.settle()
+  assert.equal(titleInput()?.value, undefined)
+  assert.equal(heading(), 'Second chat')
+  assert.deepEqual(chat.dispatched, [])
+})
+
+test('a new chat whose name cannot be saved sends its message, and does not show that name', async (t) => {
+  const chat = await openChat(t)
+  await newChat(chat)
+  await nameChat('Release plan')
+  await chat.write('Plan it')
+  await chat.submit()
+  await chat.settle(50)
+  t.mock.method(chat.phoenix, 'rename', async () => { throw new Error('no names today') })
+  chat.finishCreate()
+  await chat.settle()
+  assert.deepEqual(chat.dispatched.map(({ action }) => action.type), ['chat/turnStarted'])
+  assert.equal(chat.alert(), 'no names today')
+  assert.equal(heading(), 'Phoenix')
+  await chat.press('Switch Phoenix thread')
+  assert.ok(threads().includes('Plan it'), threads().join())
+})
+
+test('a chat that another client closed takes no new name, and says so', async (t) => {
+  const chat = await openChat(t)
+  chat.notify('root/sessionRemoved', { channel: 'ahp-root://', session: SESSION })
+  await chat.settle()
+  await nameChat('Too late')
+  await chat.settle(20)
+  assert.match(chat.alert() ?? '', /closed somewhere else/)
+  assert.equal(heading(), 'Shared chat')
+  assert.deepEqual(chat.dispatched, [])
+})
+
+test('a chat whose panel closes while a new name waits for the connection is let go once it is sent', async (t) => {
+  const chat = await openChat(t)
+  await draftTitle('Mine')
+  chat.hold()
+  chat.drop()
+  await chat.settle(5)
+  await titleKey('Enter')
+  await chat.toggle()
+  await chat.when(() => chat.opened() === 2)
+  chat.answer()
+  await chat.when(() => chat.dispatched.length === 1)
+  assert.deepEqual(chat.dispatched[0].action, { type: 'session/titleChanged', title: 'Mine' })
+  const last = (method: string) => chat.log.lastIndexOf(`${method} ${SESSION}`)
+  assert.ok(last('unsubscribe') > last('subscribe'), chat.log.join())
 })

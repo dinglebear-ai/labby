@@ -232,9 +232,12 @@ fn proxy_skips_raw_aliases_for_namespaces_sharing_a_sanitized_key() {
     let refs = tools.iter().collect::<Vec<_>>();
     let proxy = super::generate_js_proxy_from_catalog(&refs).unwrap();
 
-    assert!(!proxy.contains("codemode[\"foo-bar\"] ="), "{proxy}");
     assert!(
-        proxy.contains("codemode[\"solo-ns\"] = codemode[\"solo_ns\"]"),
+        !proxy.contains("__codemodeRawAlias(codemode, \"foo-bar\""),
+        "{proxy}"
+    );
+    assert!(
+        proxy.contains("__codemodeRawAlias(codemode, \"solo-ns\", \"solo_ns\");"),
         "{proxy}"
     );
 }

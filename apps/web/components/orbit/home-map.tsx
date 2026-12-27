@@ -5,6 +5,7 @@ import useSWR from 'swr'
 import type { MapKind } from '@/components/console/nav-model'
 import { gatewayAction } from '@/lib/api/gateway-client'
 import { useGatewayNotifications } from '@/lib/notification-acknowledgements'
+import { retryFailedRead } from '@/lib/hooks/retry-failed-read'
 
 import { ActivityMap } from './activity-map'
 import { FleetMap } from './fleet-map'
@@ -20,7 +21,7 @@ function GatewayMode() {
   const data = useGatewayMapData()
   const { isDismissed } = useGatewayNotifications()
   // Imports found in local client configs and waiting for approval (the Import queue).
-  const pending = useSWR('orbit-home-pending-imports', () => gatewayAction<Array<{ name: string }>>('gateway.import_pending.list', {}), { refreshInterval: 60_000, revalidateOnFocus: false, shouldRetryOnError: false })
+  const pending = useSWR('orbit-home-pending-imports', () => gatewayAction<Array<{ name: string }>>('gateway.import_pending.list', {}), { refreshInterval: 60_000, revalidateOnFocus: false, ...retryFailedRead })
   const imports = pending.data ?? []
   const serverNotes: MapNote[] = gatewaysNeedingAttention(data.gateways, isDismissed).map(({ gateway, operational }) => ({
     id: gateway.id,

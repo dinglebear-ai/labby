@@ -1108,9 +1108,9 @@ fn explicit_config_paths(config_path: &str) -> Result<BTreeSet<String>, ToolErro
     };
     let document = raw
         .parse::<toml_edit::DocumentMut>()
-        .map_err(|error| ToolError::Sdk {
+        .map_err(|_| ToolError::Sdk {
             sdk_kind: "config_parse_error".into(),
-            message: format!("failed to parse settings config {config_path}: {error}"),
+            message: crate::config::parse_failure_context(std::path::Path::new(config_path), &raw),
         })?;
     let mut paths = BTreeSet::new();
     collect_toml_paths(document.as_item(), "", &mut paths);
@@ -1454,11 +1454,19 @@ fn validate_number_field(field: &SettingsFieldSpec, value: i64) -> Result<(), To
     Ok(())
 }
 
+/// Whether `value` can be a listen address: an IP address or a DNS host name,
+/// without a port or URL scheme.
+pub(crate) fn is_bind_host(value: &str) -> bool {
+    value.parse::<std::net::IpAddr>().is_ok()
+        // As a URL host, a bare number such as `8765` is an IPv4 address too.
+        || matches!(
+            url::Host::parse(value),
+            Ok(url::Host::Domain(_) | url::Host::Ipv6(_))
+        )
+}
+
 fn validate_string_field(field: &SettingsFieldSpec, value: &str) -> Result<(), ToolError> {
-    if matches!(field.key, "LABBY_MCP_HTTP_HOST" | "mcp.host")
-        && value.parse::<std::net::IpAddr>().is_err()
-        && url::Host::parse(value).is_err()
-    {
+    if matches!(field.key, "LABBY_MCP_HTTP_HOST" | "mcp.host") && !is_bind_host(value) {
         return Err(invalid_field(
             field,
             "must be an IP address or DNS host name without a port or URL scheme",
@@ -1768,8 +1776,8 @@ fn env_file_value_by_name(path: &std::path::Path, name: &str) -> Result<Option<S
             return Err(ToolError::Sdk {
                 sdk_kind: "config_read_error".into(),
                 message: format!(
-                    "failed to read settings environment {}: {error}",
-                    path.display()
+                    "failed to read settings environment {}",
+                    labby_runtime::dotenv::describe_file_error(path, &error)
                 ),
             });
         }
@@ -1779,8 +1787,8 @@ fn env_file_value_by_name(path: &std::path::Path, name: &str) -> Result<Option<S
         .map_err(|error| ToolError::Sdk {
             sdk_kind: "config_parse_error".into(),
             message: format!(
-                "failed to parse settings environment {}: {error}",
-                path.display()
+                "failed to parse settings environment {}",
+                labby_runtime::dotenv::describe_file_error(path, &error)
             ),
         })?;
     Ok(entries

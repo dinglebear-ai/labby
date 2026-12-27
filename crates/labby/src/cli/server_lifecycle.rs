@@ -37,7 +37,7 @@ pub struct ToggleArgs {
     /// Clean up old processes when disabling. Not valid when enabling.
     #[arg(long)]
     pub cleanup: bool,
-    /// Use broader process cleanup matching; requires --cleanup.
+    /// Also stop processes that a leftover runtime started outside its own process group; requires --cleanup.
     #[arg(long, requires = "cleanup")]
     pub aggressive: bool,
 }
@@ -52,7 +52,7 @@ pub struct RestartArgs {
     /// Return an accepted result without waiting for restart completion.
     #[arg(long)]
     pub no_wait: bool,
-    /// Use broader host-wide matching when cleaning up the old runtime.
+    /// Also stop processes that a leftover runtime started outside its own process group.
     #[arg(long)]
     pub aggressive: bool,
 }

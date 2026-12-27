@@ -298,7 +298,7 @@ impl LabMcpServer {
         let visibility_mode = visibility.mode_label();
         #[cfg(feature = "gateway")]
         if !hide_raw_tools {
-            peer_contract.ensure_protected_subset_tools().await;
+            peer_contract.ensure_raw_tools_ready().await;
         }
         #[cfg(feature = "gateway")]
         let auth = auth_context_from_extensions(&context.extensions);
@@ -533,7 +533,8 @@ impl LabMcpServer {
             gateway_tool_count += 1;
         }
 
-        // Merge upstream tools from the already-healthy catalog only. The
+        // Merge upstream tools from the published catalog only; the raw-tools
+        // path warmed it above, within a bounded budget. The
         // hidden-raw-tools path must never cold-connect upstreams: a single
         // slow or unhealthy server can otherwise stall the host's tool refresh
         // and make Labby's synthetic Code Mode tool appear to disappear. Code

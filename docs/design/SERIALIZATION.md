@@ -1,7 +1,7 @@
 ---
 title: "Serialization"
 created: "2026-07-30"
-updated: "2026-08-05"
+updated: "2026-12-25"
 ---
 
 # Serialization
@@ -176,7 +176,8 @@ Rules:
 For service-router MCP tools and HTTP action dispatch:
 
 - `action` is the stable operation selector
-- `params` is the action-specific object
+- `params` is the action-specific object; absent and `null` mean no params, and
+  any other type is refused with `invalid_param`
 
 Atomic MCP projections instead expose the selected action's parameter schema
 directly. Both forms derive from shared action metadata and reach the same

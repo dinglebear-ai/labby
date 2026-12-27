@@ -1,5 +1,6 @@
 from pathlib import Path
 import ast
+import json
 import os
 import re
 import subprocess
@@ -200,6 +201,138 @@ class MergePathFailureReportTests(unittest.TestCase):
         self.assertIn("merge-path-failure:${run.workflow_id}", script)
 
 
+class AlertIssueOwnerTests(unittest.TestCase):
+    """Automated alerts update and close only issues github-actions[bot] opened.
+
+    Each selector is executed as shipped, against a stubbed GitHub API. The
+    REST API reports issues opened with GITHUB_TOKEN as `github-actions[bot]`.
+    """
+
+    MERGE_PATH_MARKER = "<!-- merge-path-failure:7 -->"
+    SELECTORS = {
+        "merge-path-failures.yml": {"title": "Main-branch failure: CI", "body": MERGE_PATH_MARKER},
+        "release-publish-reminder.yml": {"title": "Draft release is waiting to be published"},
+        "mcp-upstream-drift.yml": {"title": "MCP upstream drift requires Labby updates"},
+        "manage-release-incident.sh": {"title": "Release publication is incomplete"},
+    }
+    RUN_SCRIPT = """
+const fixture = JSON.parse(process.argv[1]);
+const writes = [];
+const write = (kind) => async (args) => {
+  writes.push([kind, args.issue_number ?? null]);
+  return { data: { number: 99 } };
+};
+const issues = {
+  listForRepo: async () => ({ data: fixture.issues }),
+  create: write('create'), update: write('update'), createComment: write('comment'),
+};
+const repos = { listReleases: async () => ({ data: fixture.releases }) };
+const actions = { listJobsForWorkflowRun: async () => ({ data: [] }) };
+const github = {
+  rest: { issues, repos, actions },
+  paginate: async (call, args) => (await call(args)).data,
+};
+const context = {
+  repo: { owner: 'acme', repo: 'labby' }, serverUrl: 'https://github.test', workflow: 'w', runId: 1,
+  payload: { workflow_run: {
+    id: 1, workflow_id: 7, name: 'CI', event: 'push', run_number: 1,
+    html_url: 'https://github.test/run', head_sha: '0123456789abcdef', conclusion: fixture.conclusion,
+  } },
+};
+const core = { info() {}, notice() {} };
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github, context, core, require)
+  .then(() => console.log(JSON.stringify(writes)))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+    def writes(self, selector: str, issues: list[dict], *, failing: bool) -> list[list]:
+        """Run one selector and return its issue writes as [kind, issue number]."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            env = dict(os.environ)
+            if selector.endswith(".sh"):
+                (work / "reconciliation.json").write_text("{}", encoding="utf-8")
+                gh = work / "gh"
+                gh.write_text(
+                    '#!/bin/sh\nif [ "$2" = --paginate ]; then printf "%s" "$ISSUES"; '
+                    'else echo "$3 $4" >>"$CALLS"; fi\n',
+                    encoding="utf-8",
+                )
+                gh.chmod(0o755)
+                calls = work / "calls"
+                calls.touch()
+                env |= {
+                    "PATH": f"{work}:{env['PATH']}", "ISSUES": json.dumps(issues), "CALLS": str(calls),
+                    "GITHUB_REPOSITORY": "acme/labby", "GITHUB_SERVER_URL": "https://github.test",
+                    "GITHUB_RUN_ID": "1",
+                }
+                command = ["bash", str(ROOT / "scripts/ci" / selector), "false" if failing else "true"]
+            else:
+                (work / "target").mkdir()
+                (work / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
+                workflow = yaml.safe_load((WORKFLOW_DIR / selector).read_text(encoding="utf-8"))
+                script = next(
+                    step["with"]["script"] for job in workflow["jobs"].values() for step in job["steps"]
+                    if "listForRepo" in step.get("with", {}).get("script", "")
+                )
+                draft = {"id": 1, "draft": True, "tag_name": "v1", "created_at": "2026-01-01T00:00:00Z", "assets": []}
+                fixture = {
+                    "script": script, "issues": issues, "releases": [draft] if failing else [],
+                    "conclusion": "failure" if failing else "success",
+                }
+                command = ["node", "-e", self.RUN_SCRIPT, json.dumps(fixture)]
+            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(0, result.returncode, result.stderr)
+            if not selector.endswith(".sh"):
+                return json.loads(result.stdout)
+            writes = []
+            for line in calls.read_text(encoding="utf-8").splitlines():
+                method, path = line.split()
+                number = re.search(r"/issues/(\d+)", path)
+                kind = "comment" if path.endswith("/comments") else "update" if method == "PATCH" else "create"
+                writes.append([kind, int(number[1]) if number else None])
+            return writes
+
+    def issues_by_others(self, selector: str) -> list[dict]:
+        alert = {"body": None} | self.SELECTORS[selector]
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        return [
+            alert | {"number": 1, "user": {"login": "someone", "type": "User"}},
+            alert | {"number": 2, "user": {"login": "github-actions", "type": "User"}},
+            alert | {"number": 3, "user": {"login": "another-app[bot]", "type": "Bot"}},
+            alert | {"number": 4, "user": None},
+            alert | {"number": 5, "user": bot, "pull_request": {}},
+            {"number": 6, "title": "Unrelated", "body": None, "user": bot},
+        ]
+
+    def test_issue_opened_by_anyone_else_is_never_the_alert(self) -> None:
+        for selector in self.SELECTORS:
+            with self.subTest(selector=selector):
+                others = self.issues_by_others(selector)
+                self.assertEqual([["create", None]], self.writes(selector, others, failing=True))
+                if selector != "mcp-upstream-drift.yml":  # it never closes its issue
+                    self.assertEqual([], self.writes(selector, others, failing=False))
+
+    def test_alert_opened_by_the_workflow_token_is_reused_and_closed(self) -> None:
+        for selector, alert in self.SELECTORS.items():
+            with self.subTest(selector=selector):
+                own = alert | {"number": 17, "user": {"login": "github-actions[bot]", "type": "Bot"}}
+                issues = [*self.issues_by_others(selector), own]
+                kind = "comment" if selector == "merge-path-failures.yml" else "update"
+                self.assertEqual([[kind, 17]], self.writes(selector, issues, failing=True))
+                if selector != "mcp-upstream-drift.yml":
+                    self.assertEqual(
+                        [["comment", 17], ["update", 17]], self.writes(selector, issues, failing=False)
+                    )
+
+    def test_every_open_issue_selector_is_covered(self) -> None:
+        sources = [*WORKFLOW_DIR.glob("*.y*ml"), *(ROOT / "scripts").rglob("*.sh")]
+        listing = re.compile(r"issues\.listForRepo|/issues\?|gh issue list|search\.issues")
+        found = {path.name for path in sources if listing.search(path.read_text(encoding="utf-8"))}
+        self.assertEqual(set(self.SELECTORS), found)
+
+
 def evaluate_condition(expression: str | None, context: dict) -> bool:
     """Evaluate the comparison/boolean subset used by the routed product jobs."""
     if expression is None:
@@ -290,6 +423,34 @@ class ProductRoutingTests(unittest.TestCase):
             workspace = evaluate_condition(self.jobs["test"]["if"], context)
             self.assertEqual(evaluate_condition(contract["if"], context), not workspace)
 
+    def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:
+        from scripts.ci.changed_paths import classify
+
+        # check-package.js compares these repository files with the package, copies included.
+        shipped = ["README.md", "LICENSE", "LICENSE-MIT", "LICENSE.txt", "licence.md", "server.json", "packages/labby-mcp/README.md"]
+        for event in ("pull_request", "push"):
+            for path in shipped:
+                with self.subTest(event=event, path=path):
+                    self.assertTrue(classify(event, [path])["npm"])
+        # Same names elsewhere are not copied, and prose keeps its light routing.
+        for path in ("docs/README.md", "plugins/labby/LICENSE", "LICENSES/MIT.txt", "README.md.bak", "CHANGELOG.md"):
+            with self.subTest(path=path):
+                self.assertFalse(classify("pull_request", [path])["npm"])
+        for path in ("README.md", "LICENSE"):
+            for key in ("rust_compile", "web", "release", "workflow"):
+                self.assertFalse(classify("pull_request", [path])[key], f"{path} {key}")
+        steps = self.jobs["npm-launcher"]["steps"]
+        self.assertTrue(any("npm run check --prefix packages/labby-mcp" in step.get("run", "") for step in steps))
+        for path in ("README.md", "LICENSE"):
+            context = self.context("pull_request", False, [path])
+            self.assertTrue(evaluate_condition(self.jobs["npm-launcher"]["if"], context), path)
+            for outcome in ("failure", "cancelled"):
+                gate = self.run_aggregate(context, **{"npm-launcher": outcome})
+                self.assertNotEqual(0, gate.returncode, f"{path} {outcome}")
+                self.assertIn(f"npm-launcher concluded {outcome}", gate.stderr)
+            passed = self.run_aggregate(context)
+            self.assertEqual(0, passed.returncode, passed.stdout + passed.stderr)
+
     def test_identity_reader_changes_collect_the_real_python_suite(self) -> None:
         command = "python3 crates/labby/tests/fixtures/snippets/worktree-identity.test.py"
         steps = self.jobs["docs-check"]["steps"]
@@ -309,6 +470,62 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["crates/labby/tests/fixtures/snippets/worktree-identity.py"])
         failed = self.run_aggregate(context, **{"docs-check": "failure"})
         self.assertNotEqual(0, failed.returncode, failed.stdout + failed.stderr)
+
+
+class DriftIssueTests(unittest.TestCase):
+    """The drift report updates its open issue wherever the listing holds it."""
+
+    RUN_SCRIPT = """
+const fixture = JSON.parse(process.argv[1]);
+const writes = [];
+const issues = {
+  listForRepo: async ({ per_page = 30, page = 1 }) => ({
+    data: fixture.issues.slice((page - 1) * per_page, page * per_page),
+  }),
+  create: async () => writes.push('create'),
+  update: async ({ issue_number }) => writes.push(`update ${issue_number}`),
+};
+const github = {
+  rest: { issues },
+  paginate: async (list, args) => {
+    const all = [];
+    for (let page = 1; ; page += 1) {
+      const { data } = await list({ ...args, page });
+      all.push(...data);
+      if (data.length < args.per_page) return all;
+    }
+  },
+};
+const context = { repo: { owner: 'acme', repo: 'labby' } };
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+new AsyncFunction('github', 'context', 'require', fixture.script)(github, context, require)
+  .then(() => console.log(JSON.stringify(writes)))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+    def writes(self, issues: list[dict]) -> list[str]:
+        workflow = yaml.safe_load((WORKFLOW_DIR / "mcp-upstream-drift.yml").read_text(encoding="utf-8"))
+        step = next(s for s in workflow["jobs"]["inspect"]["steps"] if s.get("name") == "Open or update drift issue")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "target").mkdir()
+            (Path(tmp) / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
+            fixture = json.dumps({"script": step["with"]["script"], "issues": issues})
+            result = subprocess.run(
+                ["node", "-e", self.RUN_SCRIPT, fixture], cwd=tmp, capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(0, result.returncode, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_the_open_issue_is_found_behind_newer_issues(self) -> None:
+        others = [{"number": number, "title": f"Issue {number}"} for number in range(1, 251)]
+        drift = {
+            "number": 999, "title": "MCP upstream drift requires Labby updates",
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+        }
+        self.assertEqual(["create"], self.writes(others))
+        for position in (0, 99, 100, 250):
+            with self.subTest(position=position):
+                self.assertEqual(["update 999"], self.writes(others[:position] + [drift] + others[position:]))
 
 
 class ChangedPathResolutionTests(unittest.TestCase):
@@ -391,6 +608,23 @@ class ChangedPathResolutionTests(unittest.TestCase):
         paths, routed = self.route("push")
         self.assertIn("crates/labby-gateway/src/lib.rs", paths)
         self.assertEqual("true", routed["rust_test"])
+
+    def test_removing_or_renaming_a_packaged_root_file_routes_npm(self) -> None:
+        for name in ("README.md", "LICENSE"):
+            self.write(name)
+        self.base = self.commit()
+        for event in ("pull_request", "push"):
+            for name in ("README.md", "LICENSE"):
+                for target in (None, "attic/moved.txt"):
+                    with self.subTest(event=event, name=name, target=target):
+                        self.git("reset", "-q", "--hard", self.base)
+                        if target:
+                            self.move(name, target)
+                        else:
+                            self.git("rm", "-q", name)
+                        paths, routed = self.route(event)
+                        self.assertEqual(sorted(filter(None, [name, target])), sorted(paths))
+                        self.assertEqual("true", routed["npm"])
 
     def test_file_names_reach_the_classifier_unescaped(self) -> None:
         names = {

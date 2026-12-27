@@ -18,7 +18,7 @@ SOURCE_BASE = (
     f"{SOURCE_REVISION}/docs/specification/2026-07-28/basic/authorization/"
 )
 PAGES = ["index.md", "authorization-server-discovery.md", "client-registration.md", "security-considerations.md"]
-FETCH_ATTEMPTS = 3
+FETCH_ATTEMPTS = 6
 
 
 def fetch_source(url: str) -> str:
@@ -28,7 +28,7 @@ def fetch_source(url: str) -> str:
         except (urllib.error.URLError, ConnectionError, TimeoutError):
             if attempt == FETCH_ATTEMPTS:
                 raise
-            time.sleep(attempt)
+            time.sleep(2 ** (attempt - 1))
     raise AssertionError("unreachable")
 
 

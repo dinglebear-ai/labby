@@ -1,7 +1,7 @@
 ---
 title: "Unraid Plugin"
 created: "2026-07-30"
-updated: "2026-07-30"
+updated: "2026-12-25"
 ---
 
 # Unraid Plugin
@@ -83,6 +83,10 @@ small companion file under `source/`, each pinned by its own `<MD5>` entity.
   survives reboots — the same convention every Unraid Docker app's appdata
   mount already uses). `rc.labby` exports `HOME`/`XDG_*` to point there
   instead of root's RAM-only `/root`.
+  Labby creates `.labby` owner-only. If it already exists it must belong to the
+  user that runs Labby (root under `rc.labby`) and must not be writable by group
+  or others, or `labby serve` refuses it. `/boot` holds only the plugin's own
+  settings: Labby refuses it as a state root.
 
 ## Settings page conventions
 
@@ -202,11 +206,10 @@ scripts/ci/unraid-plugin-checksums.sh --fix                             # repair
 scripts/ci/unraid-plugin-checksums.sh --tag vX.Y.Z --tarball PATH       # also check labbyVersion + release tarball MD5
 ```
 
-- `ci.yml`'s `unraid-plugin-check` job runs the no-args form when the
-  `unraid` changed-path category is enabled, so editing `unraid/source/` without running `--fix`
-  afterward fails CI immediately (this is exactly the failure mode that
-  motivated the script — see git history for the `Labby.page` checksum
-  drift caught and fixed during initial scaffolding).
+- `ci.yml`'s `unraid-plugin-check` job is routed when the `unraid` changed-path
+  category is enabled. If `unraid/labby.plg` is absent, the job reports that the retired plugin checks
+  are skipped; this is the current checkout. When the plugin file is present,
+  the no-args checksum check runs and fails on companion-file drift.
 - The `--tag`/`--tarball` form is a **manual tool, not wired into any CI
   job**. An earlier version of this PR ran it automatically from
   `release.yml` against `${{ github.ref_name }}` (the tag currently being

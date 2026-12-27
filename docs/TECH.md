@@ -48,6 +48,9 @@ Cross-process lock files use `labby_auth::util::open_restricted_lock_file`
 plus `File::lock`; don't hand-roll `flock`. A SQLite store's first-open schema
 setup and WAL switch run under its `<db>.lock` file, because SQLite ignores
 `busy_timeout` for the WAL switch (see `task_route_schema.rs`).
+A transaction that reads before it writes begins `IMMEDIATE`: SQLite also
+ignores `busy_timeout` when a deferred transaction turns from reader to writer
+(`labby-auth` uses `write_transaction` in `sqlite.rs`).
 
 ## Product Surfaces
 

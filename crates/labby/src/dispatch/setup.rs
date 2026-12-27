@@ -27,6 +27,7 @@ mod params;
 pub(crate) mod provision;
 pub(crate) mod proxy;
 pub(crate) use crate::installation::readiness;
+pub(crate) mod saved_token;
 mod secret_mask;
 use crate::installation::secure_file;
 mod settings;
@@ -46,6 +47,7 @@ pub use catalog::{ACTIONS, LOCAL_ONLY_ACTIONS};
 #[cfg(feature = "gateway")]
 pub(crate) use dispatch::refresh_built_in_upstream_registry;
 pub use dispatch::{dispatch, dispatch_for_caller};
+pub(crate) use settings::is_bind_host;
 pub use token::generate_mcp_token;
 pub use types::{
     AccessBootstrapManifest, AccessBootstrapPrepare, AccessBootstrapPrepareOutcome, CommitOutcome,

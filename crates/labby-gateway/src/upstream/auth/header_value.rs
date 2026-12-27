@@ -52,17 +52,17 @@ fn configured_header_value_from_sources(
 }
 
 fn header_value_from_dotenv(env_name: &str, path: &Path) -> Option<String> {
-    dotenvy::from_path_iter(path)
-        .ok()?
-        .filter_map(Result::ok)
-        .find_map(|(key, value)| {
-            labby_runtime::helpers::environment_names_equal_with_case(&key, env_name, cfg!(windows))
-                .then_some(value)
-        })
+    labby_runtime::dotenv::valid_assignments(path).find_map(|(key, value)| {
+        labby_runtime::helpers::environment_names_equal_with_case(&key, env_name, cfg!(windows))
+            .then_some(value)
+    })
 }
 
 #[cfg(test)]
+#[path = "header_value"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[test]

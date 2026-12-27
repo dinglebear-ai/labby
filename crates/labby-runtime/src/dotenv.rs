@@ -1,11 +1,106 @@
-//! Lossless rewriting of one credential assignment in an installation dotenv file.
+//! Tolerant reading of an installation dotenv file, and lossless rewriting of
+//! one credential assignment in it.
 
 use std::cell::Cell;
 use std::io::{self, Read};
+use std::path::Path;
 use std::rc::Rc;
+
+/// The assignments of the dotenv file at `path` that can be read, in file order.
+///
+/// Lines that do not parse or are not UTF-8 are skipped. Any other read error
+/// ends the iteration: the parser would return the same error on every step
+/// (for a directory at `path`, for example) and never reach the end.
+pub fn valid_assignments(path: &Path) -> impl Iterator<Item = (String, String)> + use<> {
+    dotenvy::from_path_iter(path)
+        .into_iter()
+        .flatten()
+        .take_while(|entry| match entry {
+            Err(dotenvy::Error::Io(error)) => error.kind() == io::ErrorKind::InvalidData,
+            _ => true,
+        })
+        .filter_map(Result::ok)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidDotenv;
+
+/// Describe a dotenv `error` for an operator without repeating file contents.
+///
+/// The parser's own message quotes the text it stopped at, which can be every
+/// assignment after an unclosed quote. This names only the variable and, when
+/// `raw` is the text that failed, its line.
+#[must_use]
+pub fn describe_error(error: &dotenvy::Error, raw: Option<&str>) -> String {
+    let text = match error {
+        dotenvy::Error::LineParse(text, _) => text,
+        dotenvy::Error::Io(error) => return error.to_string(),
+        _ => return "invalid value".to_owned(),
+    };
+    // The reported text is one logical line, so it can start with the blank and
+    // comment lines above the assignment and span the lines after it.
+    let skipped = text
+        .split_inclusive('\n')
+        .take_while(|line| {
+            let line = line.trim_start();
+            line.is_empty() || line.starts_with('#')
+        })
+        .map(str::len)
+        .sum::<usize>();
+    let assignment = &text[skipped..];
+    let line = raw
+        .filter(|_| !assignment.trim().is_empty())
+        .and_then(|raw| Some((raw, line_offset(raw, text)?)))
+        .map(|(raw, start)| raw[..start + skipped].matches('\n').count() + 1);
+    let mut detail = match (assignment_name(assignment), line) {
+        (Some(name), Some(line)) => format!("line {line}, key `{name}`"),
+        (Some(name), None) => format!("key `{name}`"),
+        (None, Some(line)) => format!("line {line}"),
+        (None, None) => "a line".to_owned(),
+    };
+    detail.push_str(" is not a valid assignment; check for a missing quote or `=`");
+    detail
+}
+
+/// Where the whole lines `text` start in `raw`.
+fn line_offset(raw: &str, text: &str) -> Option<usize> {
+    let mut start = 0;
+    raw.split_inclusive('\n').find_map(|line| {
+        let offset = start;
+        start += line.len();
+        let rest = raw[offset..].strip_prefix(text)?;
+        (rest.is_empty() || text.ends_with('\n') || rest.starts_with(['\r', '\n']))
+            .then_some(offset)
+    })
+}
+
+/// [`describe_error`] for a file on disk, prefixed with its path.
+#[must_use]
+pub fn describe_file_error(path: &Path, error: &dotenvy::Error) -> String {
+    let raw = std::fs::read_to_string(path).ok();
+    format!(
+        "{}: {}",
+        path.display(),
+        describe_error(error, raw.as_deref())
+    )
+}
+
+/// The variable `assignment` sets. Only an upper-case environment name before a
+/// `=` counts, so a stray value on a line of its own is never taken for one.
+fn assignment_name(assignment: &str) -> Option<&str> {
+    let (name, _) = assignment.split_once('=')?;
+    let name = name.trim();
+    let name = name
+        .strip_prefix("export")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(name, str::trim);
+    let mut bytes = name.bytes();
+    let starts = bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_uppercase() || byte == b'_');
+    (starts && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'))
+        .then_some(name)
+}
 
 /// Replace/remove complete assignments for one key, preserving unrelated bytes.
 /// `replacement` is a caller-encoded complete assignment without a line ending.
@@ -91,7 +186,10 @@ impl Read for PhysicalLineReader<'_> {
 }
 
 #[cfg(test)]
+#[path = "dotenv"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[test]

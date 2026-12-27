@@ -582,6 +582,13 @@ pub struct GatewayAddArgs {
     /// upstream's UI is a deliberate decision.
     #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
     pub proxy_apps: bool,
+    /// Let people who are not administrators use this upstream.
+    ///
+    /// Defaults to false. A local command, a Unix socket or a saved credential
+    /// acts with this installation's own access for everybody who calls it, so
+    /// only administrators can use such an upstream until it is shared.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
+    pub share_with_members: bool,
     /// Initial skill-name exposure allowlist. Repeat for multiple patterns.
     #[arg(long = "expose-skill")]
     pub expose_skills: Vec<String>,
@@ -641,6 +648,9 @@ pub struct GatewayUpdateArgs {
     /// Trust or stop trusting this upstream's MCP App widgets.
     #[arg(long)]
     pub proxy_apps: Option<bool>,
+    /// Let people who are not administrators use this upstream, or stop that.
+    #[arg(long)]
+    pub share_with_members: Option<bool>,
     /// Replace the skill-name exposure allowlist. Repeat for multiple patterns.
     #[arg(long = "expose-skill", conflicts_with = "clear_expose_skills")]
     pub expose_skills: Vec<String>,
@@ -652,6 +662,12 @@ pub struct GatewayUpdateArgs {
 #[derive(Debug, Args)]
 pub struct GatewayRemoveArgs {
     pub name: String,
+    /// Skip the destructive-action confirmation prompt.
+    #[arg(short = 'y', long, alias = "no-confirm")]
+    pub yes: bool,
+    /// Print what would be done without executing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -877,7 +893,7 @@ pub struct GatewayMcpCleanupArgs {
 pub struct GatewayMcpRestartArgs {
     /// Name of the enabled upstream MCP server to reconnect.
     pub name: String,
-    /// Use broader host-wide process matching when cleaning up the old runtime.
+    /// Also stop processes that a leftover runtime started outside its own process group.
     #[arg(long, default_value_t = false)]
     pub aggressive: bool,
 }

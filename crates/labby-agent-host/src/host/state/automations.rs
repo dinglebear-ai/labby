@@ -462,14 +462,14 @@ impl Core {
         let (origin, from) = origin.unzip();
         let key = ring_key(owner, AUTOMATIONS_URI);
         let envelope = self.stamp(&key, AUTOMATIONS_URI, to_value(action), origin);
-        let message = notification("action", envelope);
+        let message = Arc::new(notification("action", envelope));
         let subscribers = self.automations.subs.iter().copied();
         let mut subscribers: Vec<ConnId> = subscribers
             .filter(|conn| self.conns.get(conn).is_some_and(|c| c.owner == *owner))
             .collect();
         subscribers.extend(from.filter(|from| !subscribers.contains(from)));
         for conn in subscribers {
-            self.send_on(conn, AUTOMATIONS_URI, message.clone(), None);
+            self.send_on(conn, AUTOMATIONS_URI, Arc::clone(&message), None);
         }
         self.seq
     }
@@ -718,7 +718,7 @@ impl Core {
             let cancelled = action(json!({
                 "type": "chat/turnCancelled",
                 "turnId": turn.id,
-                "duration": elapsed_ms(&turn.started_at),
+                "duration": chat.elapsed_ms(),
             }));
             // Its end is noticed like any other.
             self.commit_internal(&uri, cancelled);

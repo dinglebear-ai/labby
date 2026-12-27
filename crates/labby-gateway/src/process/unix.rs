@@ -22,7 +22,8 @@ pub fn send_signal(pid: u32, signal: Option<Signal>) -> nix::Result<()> {
 
 #[cfg(unix)]
 pub fn send_signal_process_group(pgid: u32, signal: Signal) -> nix::Result<()> {
-    if pgid == 0 {
+    // `killpg(1)` is `kill(-1)`: every process this user may signal.
+    if pgid <= 1 {
         return Err(Errno::EINVAL);
     }
 
@@ -119,3 +120,6 @@ pub fn process_has_ancestor(mut pid: u32, ancestor: u32) -> bool {
 pub fn exe_path(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
+
+#[cfg(all(test, unix))]
+mod tests;

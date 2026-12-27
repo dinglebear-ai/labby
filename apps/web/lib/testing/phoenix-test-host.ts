@@ -32,6 +32,7 @@ export const phoenixTestHost: PhoenixHost = {
   answerInput: async () => undefined,
   // Agent settings have tests of their own; this host's agents offer none.
   agentOf: () => undefined,
+  titleOf: () => undefined,
   settings: () => undefined,
   offered: async () => [],
   configure: async () => undefined,

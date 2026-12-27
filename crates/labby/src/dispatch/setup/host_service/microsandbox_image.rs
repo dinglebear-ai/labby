@@ -341,7 +341,7 @@ fn rewrite_systemd_environment(text: &str, key: &str, value: &str) -> Result<Str
         let body = line.strip_suffix('\n').unwrap_or(line);
         if systemd_environment_value(body, key).is_some() {
             found = true;
-            out.push_str(&format!("Environment={key}={value}"));
+            out.push_str(&replace_assigned_value(body, key, value));
             if had_newline {
                 out.push('\n');
             }
@@ -355,6 +355,21 @@ fn rewrite_systemd_environment(text: &str, key: &str, value: &str) -> Result<Str
         )));
     }
     Ok(out)
+}
+
+/// Replaces the value of `key`, the first assignment on `line`. Quotes, further
+/// assignments and a line continuation stay as the operator wrote them.
+fn replace_assigned_value(line: &str, key: &str, value: &str) -> String {
+    let assignment = format!("{key}=");
+    let Some((before, rest)) = line.split_once(&assignment) else {
+        return line.to_string();
+    };
+    let end = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => rest[1..].find(quote).map(|close| close + 2),
+        _ => rest.find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'')),
+    }
+    .unwrap_or(rest.len());
+    format!("{before}{assignment}{value}{}", &rest[end..])
 }
 
 fn env_assignment_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -438,7 +453,10 @@ fn preflight_error(message: String) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "microsandbox_image"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     const DIGEST: &str = "sha256:d8f17b92dc7ff10f9c1fdecab0ad21103d1d24aed823c3a0359e4f50adfab3eb";

@@ -99,6 +99,39 @@ test('an open row inspector displays refreshed values for the same selected iden
   } finally { await view.unmount() }
 })
 
+test('Copy link reports missing and refused clipboard, then confirms a real copy', async () => {
+  const { toast } = await import('sonner')
+  const { view, row, followed } = await mount(true, { linked: true, showInspector: true })
+  const clipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+  const setClipboard = (value: unknown) => Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value })
+  const notices: string[] = []
+  const original = { error: toast.error, success: toast.success }
+  toast.error = (message) => { notices.push(String(message)); return 'toast' }
+  toast.success = (message) => { notices.push(String(message)); return 'toast' }
+  try {
+    await fire(row('a'), 'click')
+    const button = [...view.container.querySelectorAll<HTMLButtonElement>('[data-test-inspector] button')].find((button) => button.textContent?.trim() === 'Copy link')!
+    assert.ok(button)
+    for (const unavailable of [undefined, { writeText: async () => { throw new Error('blocked') } }]) {
+      setClipboard(unavailable)
+      await act(async () => { button.click(); await Promise.resolve() })
+      assert.equal(notices.at(-1), 'Could not copy link. Use the row link to copy its address.')
+    }
+    const copied: string[] = []
+    setClipboard({ writeText: async (text: string) => { copied.push(text) } })
+    await act(async () => { button.click(); await Promise.resolve() })
+    assert.deepEqual(copied, [new URL('#open-a', window.location.href).toString()])
+    assert.equal(notices.at(-1), 'Link copied')
+    assert.deepEqual(followed, [], 'copy does not open a row')
+  } finally {
+    toast.error = original.error
+    toast.success = original.success
+    if (clipboard) Object.defineProperty(window.navigator, 'clipboard', clipboard)
+    else Reflect.deleteProperty(window.navigator, 'clipboard')
+    await view.unmount()
+  }
+})
+
 test('J and K move the selection between rows', async () => {
   const { view, row } = await mount(true)
   await fire(row('a'), 'click')

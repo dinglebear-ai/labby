@@ -449,7 +449,7 @@ impl Core {
         let Some(own) = self.chats.get(chat) else {
             return;
         };
-        let summary = serde_json::from_value(chat_summary(&own.state));
+        let summary = serde_json::from_value(own.summary());
         if let Some(entry) = self.sessions.get_mut(&own.session)
             && let Some(listed) = entry.state.chats.iter_mut().find(|c| c.resource == chat)
             && let Ok(summary) = summary

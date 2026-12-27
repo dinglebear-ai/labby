@@ -13,6 +13,10 @@ export interface GatewayConfig {
   proxy_prompts?: boolean
   proxy_skills?: boolean
   proxy_apps?: boolean
+  /** Lets people who are not administrators use a server that runs with the installation's own access. */
+  share_with_members?: boolean
+  /** Kept for administrators, since it runs with the installation's own access and is not shared. */
+  admin_only?: boolean
   // All four are the same tri-state: absent/null = no filter (expose all),
   // [] = an allowlist matching nothing (expose none), values = allowlist.
   // `expose_tools` lacked `| null`, so `buildGatewayPatch` could not express

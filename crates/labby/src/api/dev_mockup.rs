@@ -5,7 +5,9 @@
 
 use axum::extract::Path;
 use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
+
+use super::app_routes::no_store_html;
 
 static IO_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
@@ -55,10 +57,12 @@ fn response_blocking(directory: &std::path::Path, fragment: Option<&str>) -> Res
                     )
                 })
                 .unwrap_or_default();
-            Html(format!("<p style='font-family:sans-serif;padding:2rem'>No{escaped} mockup found in <code>~/.superpowers/brainstorm/content/</code></p>")).into_response()
+            no_store_html(format!(
+                "<p style='font-family:sans-serif;padding:2rem'>No{escaped} mockup found in <code>~/.superpowers/brainstorm/content/</code></p>"
+            ))
         }
         Some(path) => match std::fs::read_to_string(&path) {
-            Ok(html) => Html(html).into_response(),
+            Ok(html) => no_store_html(html),
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "failed to read dev mockup");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -124,3 +128,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dev_mockup_header_tests.rs"]
+mod header_tests;

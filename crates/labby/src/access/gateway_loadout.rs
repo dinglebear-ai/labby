@@ -360,6 +360,7 @@ fn map_access_error(error: AccessStoreError) -> GatewayLoadoutAssignmentError {
         | AccessStoreError::InvalidTeamInput
         | AccessStoreError::TeamUnavailable
         | AccessStoreError::TeamCredentialBindingUnavailable
+        | AccessStoreError::IdentifierTaken(_)
         | AccessStoreError::ProjectionWatermarkRegressed
         | AccessStoreError::LastActiveTeamOwner
         | AccessStoreError::InvalidArtifactDistributionInput

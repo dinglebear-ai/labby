@@ -1,6 +1,6 @@
 use axum::{
-    Extension, Json,
-    extract::{ConnectInfo, Query, State},
+    Extension,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, HeaderValue, Response, StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use crate::api::error::ApiError;
+use crate::api::extract::{Json, Query};
 use crate::api::oauth::AuthContext;
 use crate::api::state::AppState;
 use crate::dispatch::error::ToolError;
@@ -577,15 +578,31 @@ async fn execute_labby_action(
         action: action_name.to_string(),
         params: request.params,
     };
-    #[cfg(not(feature = "skills"))]
-    let _ = identity;
     let result = match service_name {
-        // These two decide by who is asking, which registry dispatch is not told:
+        // These decide by who is asking, which registry dispatch is not told:
         // it takes a request without a caller as the local owner's.
+        "gateway" => {
+            let Json(result) = super::gateway::handle(
+                State(state.clone()),
+                peer,
+                headers,
+                auth,
+                identity,
+                Json(forwarded),
+            )
+            .await?;
+            result
+        }
         "snippets" => {
-            let Json(result) =
-                super::snippets::handle(State(state.clone()), peer, headers, auth, Json(forwarded))
-                    .await?;
+            let Json(result) = super::snippets::handle(
+                State(state.clone()),
+                peer,
+                headers,
+                auth,
+                None,
+                Json(forwarded),
+            )
+            .await?;
             result
         }
         #[cfg(feature = "skills")]
@@ -660,8 +677,8 @@ fn has_admin_scope(auth: &AuthContext) -> bool {
 
 fn validate_labby_action_params(action: &ActionSpec, params: &Value) -> Result<(), ToolError> {
     let Some(map) = params.as_object() else {
-        return Err(ToolError::Sdk {
-            sdk_kind: "invalid_params".to_string(),
+        return Err(ToolError::InvalidParam {
+            param: "params".to_string(),
             message: "params must be a JSON object".to_string(),
         });
     };
@@ -677,8 +694,8 @@ fn validate_labby_action_params(action: &ActionSpec, params: &Value) -> Result<(
             continue;
         };
         if !param_value_matches(param.ty, value) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "invalid_params".to_string(),
+            return Err(ToolError::InvalidParam {
+                param: param.name.to_string(),
                 message: format!("param `{}` must be {}", param.name, param.ty),
             });
         }
@@ -809,8 +826,15 @@ fn hex_digest(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+#[path = "palette_invalid_input_tests.rs"]
+mod invalid_input_tests;
+
+#[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
+#[path = "palette"]
 mod tests {
+    mod regressions;
+
     use super::{
         LauncherEntryView, append_labby_actions, catalog_fingerprint, entry_id,
         labby_action_contract_hash, labby_action_schema, palette_caller, search_entries,
@@ -981,6 +1005,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1667,7 +1692,7 @@ mod tests {
                 axum::extract::State(AppState::from_registry(test_registry())),
                 axum::http::HeaderMap::new(),
                 Some(axum::Extension(auth)),
-                axum::extract::Query(super::SearchQuery {
+                super::Query(super::SearchQuery {
                     q: id.to_string(),
                     limit: 0,
                 }),
@@ -1751,7 +1776,7 @@ mod tests {
                 axum::extract::State(state.clone()),
                 axum::http::HeaderMap::new(),
                 Some(axum::Extension(auth)),
-                axum::extract::Query(super::SearchQuery {
+                super::Query(super::SearchQuery {
                     q: "mcp:github::ping".to_string(),
                     limit: 1,
                 }),

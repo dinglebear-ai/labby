@@ -10,7 +10,9 @@ use support::LiveLabbyBuilder;
 
 #[tokio::test]
 async fn matched_route_observability_records_template_group_and_handler() {
+    // Successful health probes are recorded at DEBUG.
     let guard = LiveLabbyBuilder::new()
+        .env("LABBY_LOG", "labby=debug,rmcp=warn")
         .start()
         .await
         .expect("start live Labby");

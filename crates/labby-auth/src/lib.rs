@@ -13,6 +13,8 @@ pub mod auth_context;
 pub mod authelia;
 #[cfg(feature = "http-axum")]
 pub mod authorize;
+#[cfg(all(test, feature = "http-axum"))]
+mod authorize_limits_tests;
 pub mod browser_authority;
 #[cfg(test)]
 mod browser_authority_tests;
@@ -53,6 +55,8 @@ pub mod routes;
 pub mod session;
 #[cfg(feature = "http-axum")]
 mod setup_handoff;
+#[cfg(all(test, feature = "http-axum"))]
+mod sign_in_admission_tests;
 pub mod sqlite;
 pub mod state;
 #[cfg(feature = "http-axum")]

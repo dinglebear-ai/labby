@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CircleAlert, Copy, Loader2 } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
@@ -20,6 +20,7 @@ import {
   type JoinedLabby,
 } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
+import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
 
 /** While a code is out, the machine that uses it should show up soon. */
@@ -37,15 +38,23 @@ const JOINED_STATES: Record<JoinedLabby['state'], { tone: OrbitTone; label: stri
   ended: { tone: 'error', label: 'Ended' },
 }
 
+/** What is kept of an open form. Neither its join code nor its leave to open chats is: both are given anew. */
+interface FormDraft { form: 'invite' | 'join'; text: string }
+const DRAFT_KEY = 'settings:agent-machine'
+
 /** The caller's machines that use this Labby's accounts, and the Labby whose accounts this one uses. */
 export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): React.ReactElement {
   const [status, setStatus] = useState<AgentRelayStatus>()
   const [loadError, setLoadError] = useState<string>()
-  const [form, setForm] = useState<'invite' | 'join'>()
-  const [name, setName] = useState('')
+  const [restored] = useState(() => readKeptDraft<FormDraft>(DRAFT_KEY))
+  const [form, setForm] = useState<'invite' | 'join' | undefined>(restored?.form)
+  const [name, setName] = useState(restored?.form === 'invite' ? restored.text : '')
   const [opensChats, setOpensChats] = useState(false)
   const [invite, setInvite] = useState<AgentJoinCode>()
-  const [address, setAddress] = useState('')
+  const [address, setAddress] = useState(restored?.form === 'join' ? restored.text : '')
+  const text = form === 'invite' ? name : address
+  const kept = useMemo(() => form && text.trim() && mayKeepText(text) ? { form, text } : null, [form, text])
+  useKeptDraft(DRAFT_KEY, kept)
   const [hasCode, setHasCode] = useState(false)
   // The code stays in its field, out of React state, and goes with the form.
   const code = useRef<HTMLInputElement>(null)
@@ -123,6 +132,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
       const machine = name.trim()
       if (machine) void run(async () => {
         setInvite(await inviteAgentMachine(machine, opensChats))
+        forgetKeptDraft(DRAFT_KEY, kept)
         setName('')
         show(undefined)
       })
@@ -131,6 +141,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
     const secret = code.current?.value.trim()
     if (secret) void run(async () => {
       await joinLabby(secret, address.trim() || undefined, opensChats)
+      forgetKeptDraft(DRAFT_KEY, kept)
       setAddress('')
       show(undefined)
       onChanged()

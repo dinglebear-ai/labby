@@ -1,6 +1,6 @@
 //! Guided creation fills the existing typed upstream arguments, not a second API.
 
-use crate::{cli::gateway::GatewayAddArgs, config::cli::invalid};
+use crate::{cli::gateway::GatewayAddArgs, cli::prompt, config::cli::invalid};
 use anyhow::Result;
 use dialoguer::{Confirm, Input, Select};
 use std::io::Write as _;
@@ -21,12 +21,13 @@ impl CreationPrompt for TerminalPrompt {
             .interact_text()?)
     }
     fn use_http(&mut self) -> Result<bool> {
-        Ok(Select::new()
-            .with_prompt("Upstream transport")
-            .items(["HTTP MCP server", "Local stdio program"])
-            .default(0)
-            .interact()?
-            == 0)
+        Ok(prompt::menu(|| {
+            Select::new()
+                .with_prompt("Upstream transport")
+                .items(["HTTP MCP server", "Local stdio program"])
+                .default(0)
+                .interact()
+        })? == 0)
     }
     fn confirm(&mut self, invocation: &str) -> Result<bool> {
         let invocation = invocation.replacen("labby ", &format!("labby {}", self.selectors), 1);
@@ -34,10 +35,12 @@ impl CreationPrompt for TerminalPrompt {
             std::io::stderr().lock(),
             "Equivalent command (sensitive values are redacted):\n  {invocation}"
         )?;
-        Ok(Confirm::new()
-            .with_prompt("Add this upstream server?")
-            .default(false)
-            .interact()?)
+        Ok(prompt::menu(|| {
+            Confirm::new()
+                .with_prompt("Add this upstream server?")
+                .default(false)
+                .interact()
+        })?)
     }
 }
 
@@ -99,6 +102,9 @@ fn invocation(args: &GatewayAddArgs) -> String {
         "--proxy-apps".to_owned(),
         args.proxy_apps.to_string(),
     ]);
+    if args.share_with_members {
+        words.extend(["--share-with-members".to_owned(), "true".to_owned()]);
+    }
     if args.dry_run {
         words.push("--dry-run".to_owned());
     }
@@ -208,6 +214,7 @@ mod tests {
             proxy_resources: true,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: vec![],
             dry_run: false,
         }

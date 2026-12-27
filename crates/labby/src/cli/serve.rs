@@ -34,14 +34,19 @@ use crate::dispatch::gateway::manager::{
 };
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::types::CatalogChangeNotifier;
+use crate::http_connections::{
+    BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service,
+};
 use crate::mcp::peers::PeerNotifier;
 use crate::mcp::server::LabMcpServer;
 use crate::output::theme::{CliTheme, ColorPolicy, RenderContext, RenderEnv};
-#[cfg(target_os = "linux")]
-use crate::process::unix::{exe_path, terminate_sigterm};
 use crate::registry::{ToolRegistry, build_default_registry};
 #[cfg(unix)]
 use crate::unix_listener;
+
+mod port_holder;
+#[cfg(unix)]
+mod stop_gate;
 
 #[cfg(unix)]
 type HostedUnixConfig = unix_listener::UnixListenerConfig;
@@ -425,7 +430,9 @@ async fn run_server(
         &config_path,
         crate::config::OWNED_TOP_LEVEL_KEYS,
     );
-    remember_last_good_config(&config_path);
+    for (key, message) in crate::config::retired_service_references(config) {
+        tracing::warn!(surface = "cli", action = "config.load", key, "{message}");
+    }
 
     crate::registry::set_runtime_built_in_upstream_apis_enabled(
         config.services.built_in_upstream_apis_enabled,
@@ -493,16 +500,46 @@ async fn run_server(
     let installation_paths = crate::installation::InstallationPaths::resolve()
         .context("resolve canonical Labby installation root")?;
     let _installation_lifecycle =
-        crate::installation::InstallationLifecycleLock::acquire_daemon(&installation_paths)
-            .context("acquire Labby daemon lifecycle lock")?;
+        crate::installation::InstallationLifecycleLock::acquire_daemon_as(
+            &installation_paths,
+            if stdio_mode { "labby mcp" } else { "labby serve" },
+        )
+        .map_err(|error| {
+            let held = matches!(
+                error,
+                crate::installation::InstallationError::Locked { .. }
+            );
+            let error = anyhow::Error::new(error).context("acquire Labby daemon lifecycle lock");
+            if held {
+                error.context(
+                    "another Labby process uses this installation; stop it first. A `labby mcp` that found no daemon keeps the installation until its MCP client closes; with LABBY_SERVER_URL set, that client only uses the daemon",
+                )
+            } else {
+                error
+            }
+        })?;
+    remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
         .context("reconcile access-bootstrap prepare journal before serving")?;
     // Reconcile first: an existing journal with a missing identity must remain
     // a recovery error, not cause a new identity to be invented before refusal.
     let installation_id = crate::installation::identity::installation_id(&installation_paths)
-        .context("load durable Labby installation identity")?;
+        .with_context(|| {
+            format!(
+                "load durable Labby installation identity from {}",
+                crate::installation::identity::installation_id_path(&installation_paths).display()
+            )
+        })?;
     let capability_health = crate::runtime_health::SubsystemHealth::process();
+    let mut state_directories = vec![installation_paths.root().to_path_buf()];
+    if registry.service("stash").is_some() {
+        state_directories.extend(crate::config::file_stash_root_path(config).ok());
+    }
+    tokio::spawn(crate::storage_health::watch(
+        state_directories,
+        Arc::clone(&capability_health),
+    ));
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
             capability_health.record_degraded(problem.code, problem.message.clone());
@@ -695,6 +732,9 @@ async fn run_server(
     );
     #[cfg(not(feature = "gateway"))]
     reject_protected_routes_without_gateway(config, capability_health.as_ref())?;
+    // Only now has everything that can refuse this config accepted it. Saving it
+    // earlier would let a failed start replace the copy that rescues the next.
+    remember_last_good_config(&config_path);
     if stdio_mode {
         tracing::info!(
             subsystem = "api_server",
@@ -752,21 +792,23 @@ async fn run_server(
         .context("verify upstream OAuth subject-resolution wiring")?;
 
     // First-run self-bootstrap: when no MCP token is configured, OAuth is not
-    // active, AND the bind is loopback, generate a token + minimal ~/.labby/.env
-    // so the local server can start. Guided configuration belongs to `labby setup`.
+    // active, AND the bind is loopback, save a generated token in ~/.labby/.env
+    // so the local server starts authenticated, also when that file already
+    // exists without one. Guided configuration belongs to `labby setup`.
     //
     // Loopback gate (HIGH-1): we deliberately do NOT auto-bootstrap on a
     // non-loopback bind. An explicit `--host 0.0.0.0` with no auth must still
     // hit the lab-319g safety gate below and bail — silently minting a token
     // would turn a misconfiguration into a publicly reachable server.
     //
-    // The generated token is made authoritative in-process immediately
+    // The saved token is authoritative in-process immediately
     // (`bearer_token = Some(token)`), so the running server always
-    // authenticates with the token it just wrote even if the env reload fails.
-    // We THEN reload the file via dotenvy so downstream LABBY_MCP_HTTP_TOKEN
-    // readers also see it. dotenvy owns its
-    // own set_var, keeping this crate unsafe-free (the workspace forbids
-    // unsafe_code) and not overriding already-set vars.
+    // authenticates with the token in that file even if exporting it fails.
+    // We THEN export a generated one via dotenvy so downstream
+    // LABBY_MCP_HTTP_TOKEN readers also see it. dotenvy owns its own set_var,
+    // keeping this crate unsafe-free (the workspace forbids unsafe_code). A
+    // token that cannot be saved stops startup: the server would otherwise run
+    // without authentication.
     if !peer_auth_enabled
         && crate::dispatch::setup::should_bootstrap(
             bearer_token.is_some(),
@@ -774,22 +816,34 @@ async fn run_server(
         )
         && (is_loopback_host(&host) || matches!(transport, Transport::UnixSocket))
     {
-        match crate::dispatch::setup::bootstrap() {
-            Ok(crate::dispatch::setup::BootstrapOutcome::Created { env_path, token }) => {
-                bearer_token = Some(token.clone());
-                if let Err(error) = dotenvy::from_path(&env_path) {
+        let own = crate::dispatch::setup::saved_token::ServerAddress {
+            host: Some(host.clone()),
+            port: matches!(transport, Transport::Http).then_some(port),
+            public_url: auth_config.public_url.as_ref().map(ToString::to_string),
+        };
+        match crate::dispatch::setup::bootstrap(&own).context(
+            "refusing to start without authentication: no bearer token could be saved; \
+                 set LABBY_MCP_HTTP_TOKEN in this server's environment or repair the file",
+        )? {
+            crate::dispatch::setup::BootstrapOutcome::Created { env_path, token } => {
+                if let Err(error) = dotenvy::from_read_override(
+                    format!("LABBY_MCP_HTTP_TOKEN={token}\n").as_bytes(),
+                ) {
+                    // The parser's own message quotes the line, token included.
+                    let error = labby_runtime::dotenv::describe_error(&error, None);
                     capability_health.record_degraded(
                         crate::runtime_health::BOOTSTRAP_ENV_RELOAD_DEGRADED,
-                        format!("generated environment file could not be reloaded: {error}"),
+                        format!("generated bearer token could not be exported: {error}"),
                     );
                     tracing::error!(
                         surface = "cli",
                         service = "serve",
                         error = %error,
-                        "failed to reload generated ~/.labby/.env into process env; \
+                        "failed to export the generated token into the process env; \
                          in-process token is authoritative, downstream env readers may not see it"
                     );
                 }
+                bearer_token = Some(token);
                 tracing::info!(
                     surface = "cli",
                     service = "serve",
@@ -813,15 +867,21 @@ async fn run_server(
                     env_path.display()
                 );
             }
-            Ok(crate::dispatch::setup::BootstrapOutcome::AlreadyPresent { .. }) => {}
-            Err(error) => {
-                capability_health.record_degraded(
-                    crate::runtime_health::BOOTSTRAP_DEGRADED,
-                    format!(
-                        "first-run bootstrap could not prepare the local environment; setup may require manual configuration: {error}"
-                    ),
+            // An empty LABBY_MCP_HTTP_TOKEN in the environment hid this token.
+            crate::dispatch::setup::BootstrapOutcome::AlreadyPresent { env_path, token } => {
+                bearer_token = Some(token);
+                tracing::info!(
+                    surface = "cli",
+                    service = "serve",
+                    env_path = %env_path.display(),
+                    "using the saved LABBY_MCP_HTTP_TOKEN; the environment has none"
                 );
-                tracing::warn!(surface = "cli", service = "serve", error = %error, "first-run bootstrap skipped; capability health will report the degraded setup state");
+            }
+            crate::dispatch::setup::BootstrapOutcome::Declined { reason } => {
+                anyhow::bail!(
+                    "refusing to start without authentication: {reason}. \
+                     Alternatively, set LABBY_MCP_HTTP_TOKEN in this server's environment"
+                );
             }
         }
     }
@@ -865,7 +925,12 @@ async fn run_server(
                     .expect("OAuth mode initializes a resource registry"),
             )
             .await
-            .context("initialize labby-auth OAuth state")?,
+            .with_context(|| {
+                format!(
+                    "initialize labby-auth OAuth state with the auth store {}",
+                    auth_config.sqlite_path.display()
+                )
+            })?,
         )
     } else {
         None
@@ -884,18 +949,39 @@ async fn run_server(
         }
     }
     let project_session_state = if let Some(oauth_state) = oauth_state.as_ref() {
-        labby_auth::project_session::ProjectSessionState::from_store(
-            oauth_state.store.clone(),
-            "__Host-labby-session",
+        Some(
+            labby_auth::project_session::ProjectSessionState::from_store(
+                oauth_state.store.clone(),
+                "__Host-labby-session",
+            )
+            .expect("the fixed project session cookie name has a __Host- prefix"),
         )
-        .expect("the fixed project session cookie name has a __Host- prefix")
     } else {
-        labby_auth::project_session::ProjectSessionState::open(
+        // Without OAuth this store only holds project browser sessions, so the
+        // gateway serves its other clients without it.
+        match labby_auth::project_session::ProjectSessionState::open(
             auth_config.sqlite_path.clone(),
             "__Host-labby-session",
         )
         .await
-        .context("initialize project session store")?
+        {
+            Ok(sessions) => Some(sessions),
+            Err(error) => {
+                let detail = format!(
+                    "project browser sessions are off because the auth store {} cannot be used: {error}",
+                    auth_config.sqlite_path.display()
+                );
+                tracing::error!(
+                    subsystem = "startup",
+                    phase = "project_sessions.unavailable",
+                    kind = error.kind(),
+                    "{detail}"
+                );
+                capability_health
+                    .record_degraded(crate::runtime_health::BROWSER_SESSIONS_UNAVAILABLE, detail);
+                None
+            }
+        }
     };
 
     let web_assets_dir = resolve_web_assets_dir(&config.web);
@@ -909,9 +995,9 @@ async fn run_server(
             tracing::warn!(
                 subsystem = "notifications",
                 error = %error,
-                "stored notification inbox unavailable; showing an empty inbox"
+                "stored notification inbox unavailable; GET /v1/notifications answers service_unavailable"
             );
-            Arc::new(crate::notifications::NotificationCenter::default())
+            Arc::new(crate::notifications::NotificationCenter::unreadable())
         }
     };
 
@@ -931,6 +1017,15 @@ async fn run_server(
                         subsystem = "agent_notifications",
                         kind = error.kind(),
                         "durable agent inbox unavailable; notification operations disabled, no memory fallback"
+                    );
+                    capability_health.record_degraded(
+                        crate::runtime_health::AGENT_NOTIFICATIONS_UNAVAILABLE,
+                        format!(
+                            "agent notifications are off because the durable inbox {} cannot be opened: {}",
+                            crate::dispatch::codemode_notices::inbox_path(installation_paths.root())
+                                .display(),
+                            error.kind()
+                        ),
                     );
                     crate::dispatch::codemode_notices::NoticeStore::disabled()
                 }
@@ -985,7 +1080,9 @@ async fn run_server(
             .with_access_credential_adapter(access_credential_adapter)
             .with_access_bootstrap_proof(access_bootstrap_proof);
     }
-    state = state.with_project_session_state(project_session_state);
+    if let Some(project_session_state) = project_session_state {
+        state = state.with_project_session_state(project_session_state);
+    }
     #[cfg(feature = "skills")]
     if let Some(skill_library_runtime) = skill_library_runtime {
         state = state
@@ -1145,6 +1242,8 @@ async fn run_server(
         "startup plan resolved"
     );
 
+    #[cfg(feature = "gateway")]
+    let upstream_shutdown = Arc::clone(&gateway_manager);
     let result = run_http(
         &host,
         port,
@@ -1162,6 +1261,9 @@ async fn run_server(
     )
     .await;
     file_stash_runtime.shutdown().await;
+    // Last, so that nothing still stopping can reconnect an upstream.
+    #[cfg(feature = "gateway")]
+    upstream_shutdown.shutdown_upstream_pool().await;
     result
 }
 
@@ -1516,6 +1618,18 @@ async fn run_http(
 
     #[cfg(unix)]
     let stopping = notifier.peers.stopping.clone();
+    #[cfg(all(unix, feature = "gateway"))]
+    let stop_deadline = {
+        let stopping = stopping.clone();
+        let deadline = tokio::spawn({
+            let stopping = stopping.clone();
+            async move {
+                stopping.cancelled().await;
+                tokio::time::Instant::now() + SHUTDOWN_CALL_GRACE
+            }
+        });
+        (stopping, deadline)
+    };
     // Bind once before the router captures AppState. Port zero and hostname
     // resolution must use the socket the server will actually serve.
     let (state, tcp_listener) = if matches!(transport, Transport::Http) {
@@ -1662,7 +1776,26 @@ async fn run_http(
     }
     #[cfg(feature = "gateway")]
     if let Some(manager) = code_mode_shutdown {
-        manager.shutdown_code_mode_runner_pool().await;
+        // Scripts share the time that calls get; one without a connection, such
+        // as a background run, is not seen by the listener.
+        #[cfg(unix)]
+        let deadline = {
+            let (stopping, deadline) = stop_deadline;
+            let now = tokio::time::Instant::now();
+            if stopping.is_cancelled() {
+                deadline.await.unwrap_or(now)
+            } else {
+                deadline.abort();
+                now + SHUTDOWN_CALL_GRACE
+            }
+        };
+        #[cfg(not(unix))]
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_CALL_GRACE;
+        finish_code_mode_runs(
+            manager.shutdown_code_mode_runner_pool(),
+            tokio::time::sleep_until(deadline),
+        )
+        .await;
     }
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::relay::shut_down().await;
@@ -1671,6 +1804,37 @@ async fn run_http(
     hosted_result?;
     Ok(ExitCode::SUCCESS)
 }
+
+/// Time a stopping server gives to calls and scripts that still run.
+const SHUTDOWN_CALL_GRACE: Duration = Duration::from_secs(30);
+/// Time to put idle runners away once nothing waits for a script any more.
+#[cfg(feature = "gateway")]
+const CODE_MODE_STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// Wait for RUNS, the drain of the Code Mode runner pool, until STOP and a
+/// moment more. A script that still runs then ends with the process.
+#[cfg(feature = "gateway")]
+async fn finish_code_mode_runs(runs: impl Future<Output = ()>, stop: impl Future<Output = ()>) {
+    tokio::pin!(runs);
+    tokio::select! {
+        () = &mut runs => return,
+        () = stop => {}
+    }
+    if tokio::time::timeout(CODE_MODE_STOP_GRACE, runs)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            surface = "dispatch",
+            service = "code_mode",
+            action = "pool.shutdown",
+            "Code Mode scripts are still running at process exit and are cut"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "gateway"))]
+mod finish_code_mode_runs_tests;
 
 async fn prune_resource_leases(
     registry: labby_auth::resource_registry::ResourceRegistry,
@@ -1728,12 +1892,62 @@ fn notify_systemd_ready(service: &'static str) {
     let _ = service;
 }
 
+/// The SIGUSR1 stream opened by [`hold_reload_signal`].
+#[cfg(unix)]
+static EARLY_RELOAD_SIGNAL: std::sync::Mutex<Option<tokio::signal::unix::Signal>> =
+    std::sync::Mutex::new(None);
+
+/// Catch SIGUSR1 from now on when `args` run `labby serve`. The supervisor
+/// accepts a reload as soon as the process exists, and the signal's default
+/// action ends the process. One that arrives during the start is applied once
+/// the listener is ready.
+///
+/// `main` calls this first: argument parsing alone takes noticeable time in a
+/// debug build. Another command with a `serve` argument merely ignores the
+/// signal. Programs Labby starts are unaffected, since a caught signal gets its
+/// default action back in them.
+pub fn hold_reload_signal(args: impl IntoIterator<Item = std::ffi::OsString>) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        if !args.into_iter().skip(1).any(|arg| arg == "serve") {
+            return;
+        }
+        // Tokio registers a signal only inside a runtime. The registration and
+        // the stream belong to the process, so they outlive this small one,
+        // which starts no thread. Tracing is not set up yet:
+        // `wait_for_reload_signals` registers again when nothing is held here,
+        // and reports the error.
+        let held = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .and_then(|runtime| {
+                let _context = runtime.enter();
+                signal(SignalKind::user_defined1())
+            });
+        *EARLY_RELOAD_SIGNAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = held.ok();
+    }
+    #[cfg(not(unix))]
+    let _ = args;
+}
+
 #[cfg(unix)]
 async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let mut sigusr1 =
-        signal(SignalKind::user_defined1()).context("failed to register SIGUSR1 handler")?;
+    let held = EARLY_RELOAD_SIGNAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let mut sigusr1 = match held {
+        Some(held) => held,
+        None => {
+            signal(SignalKind::user_defined1()).context("failed to register SIGUSR1 handler")?
+        }
+    };
     loop {
         sigusr1.recv().await;
         tracing::info!(
@@ -1755,7 +1969,7 @@ async fn reload_on_signal() {
     reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await;
 }
 
-/// Keep a copy of `config.toml` once it loads cleanly, so a later broken edit
+/// Keep a copy of `config.toml` once serve accepted it, so a later broken edit
 /// can fall back to it at startup.
 fn remember_last_good_config(path: &Path) {
     if let Err(error) = crate::config::remember_last_good_config(path) {
@@ -1764,6 +1978,47 @@ fn remember_last_good_config(path: &Path) {
             action = "config.last_good",
             error = %format!("{error:#}"),
             "config.toml was not saved as config.toml.last-good"
+        );
+    }
+}
+
+/// Remove the temporary files that killed Labby processes left in the
+/// installation root. They can hold copies of `config.toml` and `.env`.
+fn remove_abandoned_temporary_files(root: &Path) {
+    let cleanup = match labby_runtime::private_temp::remove_abandoned(root) {
+        Ok(cleanup) => cleanup,
+        Err(error) => {
+            tracing::warn!(
+                subsystem = "startup",
+                phase = "temporary_files.cleanup",
+                %error,
+                "could not look for leftover temporary files in the Labby home"
+            );
+            return;
+        }
+    };
+    if cleanup.removed > 0 {
+        tracing::info!(
+            subsystem = "startup",
+            phase = "temporary_files.cleanup",
+            removed = cleanup.removed,
+            "removed temporary files left by an interrupted write"
+        );
+    }
+    if cleanup.failed > 0 {
+        tracing::warn!(
+            subsystem = "startup",
+            phase = "temporary_files.cleanup",
+            failed = cleanup.failed,
+            "some leftover temporary files in the Labby home could not be removed"
+        );
+    }
+    if cleanup.unattributed > 0 {
+        tracing::warn!(
+            subsystem = "startup",
+            phase = "temporary_files.cleanup",
+            kept = cleanup.unattributed,
+            "the Labby home holds .tmpXXXXXX files that an earlier Labby version or another program left; they are kept, so check them and delete those you do not need"
         );
     }
 }
@@ -1858,7 +2113,7 @@ async fn wait_for_shutdown_signal(transport: &'static str) -> Result<()> {
         surface = "api",
         service = transport,
         action = "shutdown.signal",
-        "shutdown signal received; stopping hosted listener"
+        "shutdown signal received; stopping server"
     );
     Ok(())
 }
@@ -2010,7 +2265,9 @@ async fn bind_http_listener(host: &str, port: u16) -> Result<tokio::net::TcpList
     );
     let listener = match crate::restart_listener::take(&addr).await {
         Some(listener) => listener,
-        None => bind_or_reclaim(&addr, port).await?,
+        None => tokio::net::TcpListener::bind(&addr)
+            .await
+            .map_err(|error| port_holder::bind_error(error, &addr, port))?,
     };
     // Port zero asks for a new port at each start.
     if port != 0 {
@@ -2048,6 +2305,11 @@ mod listener_host_tests {
         }
     }
 }
+
+/// How long a stop waits for the first request of a connection that was
+/// accepted just before it.
+#[cfg(unix)]
+const FIRST_REQUEST_GRACE: Duration = Duration::from_secs(1);
 
 async fn serve_tcp_listener(
     listener: tokio::net::TcpListener,
@@ -2105,19 +2367,21 @@ async fn serve_tcp_listener(
 
     // Without this each small answer that follows another waits for the
     // client's delayed acknowledgement: 40 ms for every key in a terminal.
-    let listener = axum::serve::ListenerExt::tap_io(listener, |stream| {
+    let listener = axum::serve::ListenerExt::tap_io(LoggedTcpListener(listener), |stream| {
         if let Err(error) = stream.set_nodelay(true) {
             tracing::debug!(%error, "could not set TCP_NODELAY");
         }
     });
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
     #[cfg(unix)]
     {
         use std::future::IntoFuture;
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let server = axum::serve(listener, service)
+        let (gate, listener) = stop_gate::gate(listener);
+        let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
+        let server = axum::serve(listener, bounded_service(router))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
+                gate.close(FIRST_REQUEST_GRACE).await;
             })
             .into_future();
         run_until_shutdown(
@@ -2125,13 +2389,15 @@ async fn serve_tcp_listener(
             stop,
             hosted_shutdown("http", status.auto_update),
             &status.stopping,
-            Duration::from_secs(30),
+            SHUTDOWN_CALL_GRACE,
         )
         .await?;
     }
     #[cfg(not(unix))]
     {
         let _ = status.auto_update;
+        let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
+        let service = bounded_service(router);
         axum::serve(listener, service).await?;
     }
     Ok(())
@@ -2216,12 +2482,14 @@ async fn serve_unix_listener(
         "labby serve ready"
     );
 
-    let service = router.into_make_service_with_connect_info::<unix_listener::UnixConnectInfo>();
     use std::future::IntoFuture;
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, service)
+    let (gate, listener) = stop_gate::gate(listener);
+    let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
+    let server = axum::serve(listener, bounded_service(router))
         .with_graceful_shutdown(async {
             let _ = stopped.await;
+            gate.close(FIRST_REQUEST_GRACE).await;
         })
         .into_future();
     run_until_shutdown(
@@ -2229,7 +2497,7 @@ async fn serve_unix_listener(
         stop,
         hosted_shutdown("unix_socket", status.auto_update),
         &status.stopping,
-        Duration::from_secs(30),
+        SHUTDOWN_CALL_GRACE,
     )
     .await?;
     Ok(())
@@ -2277,7 +2545,8 @@ async fn log_mcp_request(
             })
     }
 
-    let method = req.method().to_string();
+    let method =
+        crate::api::route_observability::loggable_client_value(req.method().as_str()).into_owned();
     // Query and credential values remain opaque. Transport observability keeps
     // non-secret protocol/correlation evidence, fingerprints session ids, and
     // records header names so client behavior is debuggable without logging
@@ -2312,7 +2581,7 @@ async fn log_mcp_request(
     let header_count = headers.len();
     let mut header_names = headers
         .keys()
-        .map(|name| name.as_str().to_string())
+        .map(|name| name.as_str().chars().take(64).collect::<String>())
         .collect::<Vec<_>>();
     header_names.sort_unstable();
     header_names.dedup();
@@ -3120,40 +3389,66 @@ fn run_stdio(
         let channel = server.route_runtime.claude_channel.clone();
         #[cfg(feature = "gateway")]
         let messages = server.route_runtime.local_messages.clone();
-        let running = server.serve(rmcp::transport::stdio_pipes()).await;
-        let server_result: Result<()> = match running {
-            Ok(running) => {
-                tracing::info!(
-                    surface = "mcp",
-                    service = "stdio",
-                    action = "server.ready",
-                    subsystem = "mcp_server",
-                    phase = "ready",
-                    transport = "stdio",
-                    services = service_count,
-                    "stdio mcp server ready"
-                );
-                #[cfg(feature = "gateway")]
-                {
-                    if let Some(messages) = messages {
-                        messages
-                            .wait(running, channel.as_deref())
-                            .await
-                            .map_err(Into::into)
-                    } else if let Some(channel) = channel {
-                        channel.wait(running).await.map_err(Into::into)
-                    } else {
-                        running.waiting().await.map(|_| ()).map_err(Into::into)
+        let serving = async {
+            match server.serve(rmcp::transport::stdio_pipes()).await {
+                Ok(running) => {
+                    tracing::info!(
+                        surface = "mcp",
+                        service = "stdio",
+                        action = "server.ready",
+                        subsystem = "mcp_server",
+                        phase = "ready",
+                        transport = "stdio",
+                        services = service_count,
+                        "stdio mcp server ready"
+                    );
+                    #[cfg(feature = "gateway")]
+                    {
+                        if let Some(messages) = messages {
+                            messages
+                                .wait(running, channel.as_deref())
+                                .await
+                                .map_err(Into::into)
+                        } else if let Some(channel) = channel {
+                            channel.wait(running).await.map_err(Into::into)
+                        } else {
+                            running.waiting().await.map(|_| ()).map_err(Into::into)
+                        }
                     }
+                    #[cfg(not(feature = "gateway"))]
+                    running.waiting().await.map(|_| ()).map_err(Into::into)
                 }
-                #[cfg(not(feature = "gateway"))]
-                running.waiting().await.map(|_| ()).map_err(Into::into)
+                Err(error) => Err(error.into()),
             }
-            Err(error) => Err(error.into()),
         };
+        // Handling the signal also keeps one that a client sends after closing
+        // the input from ending the process before its upstreams are stopped.
+        #[cfg(unix)]
+        let mut signal = std::pin::pin!(wait_for_shutdown_signal("stdio"));
+        #[cfg(unix)]
+        let (server_result, signalled): (Result<()>, bool) = tokio::select! {
+            result = serving => (result, false),
+            result = &mut signal => (result, true),
+        };
+        #[cfg(not(unix))]
+        let server_result: Result<()> = serving.await;
+        // A script may finish after its client closed the input, but no signal
+        // waits for it.
         #[cfg(feature = "gateway")]
-        gateway_manager.shutdown_code_mode_runner_pool().await;
+        finish_code_mode_runs(gateway_manager.shutdown_code_mode_runner_pool(), async {
+            #[cfg(unix)]
+            if !signalled {
+                drop(signal.await);
+            }
+            #[cfg(not(unix))]
+            std::future::pending::<()>().await;
+        })
+        .await;
+        #[cfg(all(unix, not(feature = "gateway")))]
+        let _ = signalled;
         file_stash_shutdown.shutdown().await;
+        #[cfg(feature = "gateway")]
+        gateway_manager.shutdown_upstream_pool().await;
         server_result?;
         tracing::info!(
             surface = "mcp",
@@ -3489,156 +3784,6 @@ fn allowed_origins(
     origins
 }
 
-/// Bind a TCP listener on `addr`. If the port is already in use and the
-/// holding process is `lab` (Linux only), send SIGTERM and retry.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-async fn bind_or_reclaim(addr: &str, port: u16) -> Result<tokio::net::TcpListener> {
-    use std::io::ErrorKind;
-    match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => Ok(l),
-        Err(e) if e.kind() == ErrorKind::AddrInUse => {
-            #[cfg(target_os = "linux")]
-            {
-                if let Some(reclaimed_pid) = reclaim_port_if_lab(addr, port) {
-                    for attempt in 1u8..=5 {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        match tokio::net::TcpListener::bind(addr).await {
-                            Ok(l) => {
-                                tracing::info!(
-                                    subsystem = "api_server",
-                                    phase = "listener.reclaimed",
-                                    addr,
-                                    attempt,
-                                    reclaimed_pid,
-                                    current_pid = std::process::id(),
-                                    "port reclaimed after killing stale lab process; current serve process will continue startup"
-                                );
-                                return Ok(l);
-                            }
-                            Err(e2) if e2.kind() == ErrorKind::AddrInUse => continue,
-                            Err(e2) => {
-                                return Err(anyhow::Error::from(e2)
-                                    .context(format!("failed to bind HTTP listener on `{addr}`")));
-                            }
-                        }
-                    }
-                }
-            }
-            Err(anyhow::Error::from(e).context(format!("failed to bind HTTP listener on `{addr}`")))
-        }
-        Err(e) => {
-            Err(anyhow::Error::from(e).context(format!("failed to bind HTTP listener on `{addr}`")))
-        }
-    }
-}
-
-/// On Linux, find the PID holding `port`, confirm it's a `lab` process, and
-/// send SIGTERM. Returns the reclaimed PID if a signal was sent.
-#[cfg(target_os = "linux")]
-fn reclaim_port_if_lab(addr: &str, port: u16) -> Option<u32> {
-    if addr.contains(':') || !matches!(addr, "127.0.0.1" | "localhost") {
-        tracing::debug!(
-            subsystem = "api_server",
-            phase = "listener.reclaim.lookup",
-            addr,
-            port,
-            "port reclaim is scanning both IPv4 and IPv6 listener tables"
-        );
-    }
-    let Some(pid) = find_pid_for_port(port) else {
-        return None;
-    };
-    let Some(exe) = lab_executable_path(pid) else {
-        return None;
-    };
-    let process_name = exe
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("<unknown>");
-    if !is_lab_executable(&exe) {
-        tracing::warn!(
-            subsystem = "api_server",
-            phase = "listener.port_conflict",
-            port,
-            pid,
-            process = process_name,
-            executable = %exe.display(),
-            "port in use by non-lab process — not killing"
-        );
-        return None;
-    }
-    tracing::warn!(
-        subsystem = "api_server",
-        phase = "listener.reclaim",
-        port,
-        pid,
-        process = process_name,
-        executable = %exe.display(),
-        "port held by stale lab process — sending SIGTERM"
-    );
-    terminate_sigterm(pid).ok().map(|()| pid)
-}
-
-#[cfg(target_os = "linux")]
-fn lab_executable_path(pid: u32) -> Option<PathBuf> {
-    exe_path(pid)
-}
-
-#[cfg(target_os = "linux")]
-fn is_lab_executable(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(|name| name.to_str()),
-        Some("lab" | "lab (deleted)")
-    )
-}
-
-/// Walk `/proc/net/tcp` and `/proc/net/tcp6` to find the inode for a listening
-/// port, then resolve it to a PID by scanning `/proc/*/fd/`.
-#[cfg(target_os = "linux")]
-fn find_pid_for_port(port: u16) -> Option<u32> {
-    let hex_port = format!("{port:04X}");
-    let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
-        .into_iter()
-        .find_map(|path| find_listening_inode(path, &hex_port))?;
-
-    let target = format!("socket:[{inode}]");
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let pid_str = entry.file_name();
-        let Ok(pid) = pid_str.to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        let fd_dir = format!("/proc/{pid}/fd");
-        let Ok(fds) = std::fs::read_dir(&fd_dir) else {
-            continue;
-        };
-        for fd in fds.flatten() {
-            if let Ok(link) = std::fs::read_link(fd.path()) {
-                if link.to_string_lossy() == target {
-                    return Some(pid);
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn find_listening_inode(path: &str, hex_port: &str) -> Option<u64> {
-    let table = std::fs::read_to_string(path).ok()?;
-    table.lines().skip(1).find_map(|line| {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        let local = cols.get(1)?;
-        let state = cols.get(3)?;
-        let inode_col = cols.get(9)?;
-        let port_part = local.split(':').nth(1)?;
-        if state.eq_ignore_ascii_case("0A") && port_part.eq_ignore_ascii_case(hex_port) {
-            inode_col.parse::<u64>().ok()
-        } else {
-            None
-        }
-    })
-}
-
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
@@ -3947,6 +4092,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,

@@ -29,6 +29,7 @@ use super::{GatewayManager, GatewayRuntimeHandle};
 
 mod cleanup;
 mod code_mode;
+mod code_mode_checks;
 mod config_ops;
 mod enrichment;
 mod imports;
@@ -610,6 +611,7 @@ fn fixture_stdio_upstream(name: &str) -> UpstreamConfig {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -642,6 +644,7 @@ fn fixture_http_upstream(name: &str) -> UpstreamConfig {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,

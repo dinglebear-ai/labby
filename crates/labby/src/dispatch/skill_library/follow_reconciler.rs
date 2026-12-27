@@ -350,6 +350,7 @@ mod tests {
         for reason in [
             AccessSetupReason::Missing,
             AccessSetupReason::Uninitialized,
+            AccessSetupReason::MigrationRequired { found: 8 },
             AccessSetupReason::ProofPending,
         ] {
             assert!(

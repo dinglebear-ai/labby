@@ -41,7 +41,8 @@ async function mountChrome() {
     import('@/lib/testing/dom-test-utils.tsx'),
     import('@/components/console/orbit-shell.test-helpers.tsx'),
   ])
-  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true })
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true,
+    authority: { schemaVersion: 1, compatibilityGeneration: 1, principalId: 'fixture', organizationId: 'fixture', activeOwner: { kind: 'personal', id: 'fixture' }, teams: [], projects: [], capabilities: ['platform.manage'], generation: 1 } })
   document.body.replaceChildren()
   const view = await renderClient(
     <ShellRoute pathname="/gateways">

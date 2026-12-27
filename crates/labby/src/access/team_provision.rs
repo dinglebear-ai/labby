@@ -366,6 +366,41 @@ pub(super) fn revoke_sign_in(
     Ok(outcome)
 }
 
+/// End the default-Project membership that came with allowlist admission once
+/// its Principal has no active Team membership left, so suspending or removing
+/// somebody from every Team ends their access. Returns whether it changed.
+///
+/// Only a Principal that was ever in the Initial Team qualifies: a manager of
+/// another Team must not be able to end access that Team never carried, such
+/// as an automatic Viewer membership. Project `owner` authority stays, as in
+/// [`revoke_allowlisted`].
+pub(super) fn end_project_access_without_team(
+    transaction: &rusqlite::Transaction<'_>,
+    organization_id: &str,
+    principal_id: &str,
+    now: i64,
+) -> AccessStoreResult<bool> {
+    transaction
+        .execute(
+            "UPDATE project_memberships SET status='disabled',updated_at=?1
+             WHERE organization_id=?2 AND project_id=?3 AND principal_id=?4
+               AND status='active' AND role!='owner'
+               AND EXISTS(SELECT 1 FROM team_memberships
+                 WHERE organization_id=?2 AND team_id=?5 AND principal_id=?4)
+               AND NOT EXISTS(SELECT 1 FROM team_memberships
+                 WHERE organization_id=?2 AND principal_id=?4 AND status='active')",
+            params![
+                now,
+                organization_id,
+                super::bootstrap::PROJECT_ID,
+                principal_id,
+                INITIAL_TEAM_ID
+            ],
+        )
+        .map(|changed| changed == 1)
+        .map_err(map_sqlite_error)
+}
+
 /// Only product-owned admission paths select an initial role; callers cannot
 /// request administrative roles or replace an existing membership's role.
 #[derive(Clone, Copy)]
@@ -575,7 +610,10 @@ fn provision_in_transaction(
 }
 
 #[cfg(test)]
+#[path = "team_provision"]
 mod tests {
+    mod regressions;
+
     use labby_auth::{Authenticator, VerifiedIdentity};
 
     use super::*;

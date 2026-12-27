@@ -40,6 +40,7 @@ pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
 pub mod peers;
+pub mod pulse;
 pub mod relay;
 pub mod usage;
 
@@ -275,7 +276,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.remove",
-        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list but can no longer go on. The history in a Codex home goes with it; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
+        description: "Remove an account, its sealed token and its Codex home. Its chats stay in the list. Those that are running go on with the login until their agent stops; after that none can go on. The history in a Codex home goes with it, and what a running agent writes there later is deleted when the last one stops; Claude keeps its own, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again",
         destructive: true,
         requires_admin: true,
         params: &[ACCOUNT_ID],
@@ -1250,7 +1251,8 @@ pub async fn installation_host(
             ..defaults
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
-        let runtime = Arc::new(AcpProviderRuntime::new(config, events.clone()));
+        let runtime = AcpProviderRuntime::new(config, events.clone());
+        let runtime = Arc::new(runtime.with_accounts(Accounts::clone(&accounts)));
         let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
             preferences.limits(),
@@ -1330,6 +1332,15 @@ pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::Artifac
         }
     };
     Some((session, Arc::new(saved)))
+}
+
+/// Whether the access token `token` is held by an agent that an administrator
+/// started. Such a token carries no `lab:admin`, yet its agent works with the
+/// servers that the administrator set up.
+pub fn is_administrators_agent(token: &str) -> bool {
+    HOST.get()
+        .and_then(|(_, tokens, ..)| tokens.as_ref())
+        .is_some_and(|tokens| tokens.is_administrators(token))
 }
 
 /// Let clients turn ACP v2 on and off, for the agents that start from then on,
@@ -1529,6 +1540,7 @@ fn tool_error(error: AgentHostError) -> ToolError {
 
 /// The pasted token, or the value of its 1Password reference.
 async fn claude_token(token: &str) -> Result<SecretValue, ToolError> {
+    let token = token.trim();
     if !crate::config::onepassword::is_reference(token) {
         return Ok(SecretValue::new(token));
     }
@@ -1593,7 +1605,10 @@ fn unknown_action(action: &str) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "agent_host"]
 mod tests {
+    mod regressions;
+
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use labby_auth::upstream::encryption::load_key;
 

@@ -119,7 +119,10 @@ test('Phoenix says why it is unavailable: no agent account, or an agent host it 
 })
 
 test('Phoenix without an agent account links to the page that adds one, for as long as that is the reason', async () => {
-  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  const { capabilityForPath } = await import('./nav-model')
+  const capabilities = ['/settings/accounts/', '/agents'].map(capabilityForPath).filter((value): value is NonNullable<typeof value> => value != null)
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf',
+    authority: { schemaVersion: 1, compatibilityGeneration: 1, principalId: 'fixture', organizationId: 'fixture', activeOwner: { kind: 'personal', id: 'fixture' }, teams: [], projects: [], capabilities, generation: 1 } })
   const originalFetch = globalThis.fetch
   const original = { ...phoenixTestHost }
   let agents: object[] = [{ provider: 'claude', displayName: 'Claude', description: '', models: [] }]
@@ -206,7 +209,8 @@ test('Phoenix without an agent account links to the page that adds one, for as l
 
 /** The panel on a host that is available; `finish` lets what was asked arrive. */
 async function openedPhoenix(t: test.TestContext, host: Partial<typeof phoenixTestHost> = {}) {
-  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf',
+    authority: { schemaVersion: 1, compatibilityGeneration: 1, principalId: 'fixture', organizationId: 'fixture', activeOwner: { kind: 'personal', id: 'fixture' }, teams: [], projects: [], capabilities: ['platform.manage'], generation: 1 } })
   const original = { ...phoenixTestHost }
   Object.assign(phoenixTestHost, { status: async () => ({ available: true }), models: async () => ({ models: [] }), list: async () => ({ sessions: [] }), ...host })
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')

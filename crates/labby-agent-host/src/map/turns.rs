@@ -1234,7 +1234,8 @@ impl ChatMapper {
         let described = asked.description.filter(|more| !more.trim().is_empty());
         let mut invocation = call.display_name.clone();
         let shown = [call.display_name.as_str(), described.unwrap_or_default()];
-        let texts = proposed::texts(&call.told, &shown, parsed_input(call).as_ref());
+        let mut texts = proposed::texts(&call.told, &shown, parsed_input(call).as_ref());
+        texts.extend(proposed::left_out(&call.told));
         for more in described
             .into_iter()
             .chain(texts.iter().map(String::as_str))
@@ -2019,8 +2020,8 @@ pub(crate) const TOKEN_COUNTS: [(&str, &str); 3] = [
     ("cachedReadTokens", "cacheReadTokens"),
 ];
 
-/// Most models a turn's token counts are kept apart for. More go with the
-/// last one.
+/// Most model rows a turn's token counts are kept apart for. Excess model
+/// counts share one unattributed row.
 const MAX_MODELS: usize = 16;
 
 /// Most messages, and most ended turns, that are remembered.
@@ -2071,12 +2072,24 @@ pub(super) fn add_by_model(
         .unwrap_or_default();
     let known = models
         .iter()
-        .position(|entry| text(entry, "model") == model)
-        .or_else(|| (models.len() >= MAX_MODELS).then(|| models.len() - 1));
-    let at = known.unwrap_or_else(|| {
+        .position(|entry| text(entry, "model") == model);
+    let at = if let Some(at) = known {
+        at
+    } else if models.len() >= MAX_MODELS {
+        // Once the bound is reached, an unfamiliar name is no longer known
+        // separately. Keep the counts without giving them another model's name.
+        let at = models
+            .iter()
+            .position(|entry| text(entry, "model").is_none())
+            .unwrap_or(models.len() - 1);
+        if let Some(entry) = models[at].as_object_mut() {
+            entry.insert("model".to_owned(), Value::Null);
+        }
+        at
+    } else {
         models.push(json!({"model": model, "usage": {}}));
         models.len() - 1
-    });
+    };
     if let Some(sums) = models
         .get_mut(at)
         .and_then(|entry| entry.get_mut("usage"))
@@ -2251,7 +2264,7 @@ fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> 
     let mut content = call_content(call);
     if content
         .iter()
-        .all(|block| text(block, "type") == Some("subagent"))
+        .all(|block| text(block, "type") == Some("subagent") || proposed::is_note(block))
         && let Some(output) = raw_output.and_then(output_text)
     {
         content.insert(0, json!({"type": "text", "text": output}));
@@ -2421,7 +2434,9 @@ pub(super) fn content_blocks(update: &Value) -> Vec<Value> {
                 blocks.extend(resource_block(inner));
             }
             Some("diff") => {
-                if let Some(path) = text(entry, "path") {
+                if let Some(unreadable) = proposed::unreadable(entry) {
+                    blocks.push(json!({"type": "text", "text": unreadable}));
+                } else if let Some(path) = text(entry, "path") {
                     let before = text(entry, "oldText");
                     let after = text(entry, "newText").unwrap_or_default();
                     blocks.push(plain_edit(path, before, after));
@@ -2456,7 +2471,7 @@ fn output_text(raw_output: &Value) -> Option<String> {
 fn content_text(blocks: &[Value]) -> String {
     blocks
         .iter()
-        .filter(|block| text(block, "type") == Some("text"))
+        .filter(|block| text(block, "type") == Some("text") && !proposed::is_note(block))
         .map(|block| text(block, "text").unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n")
@@ -2473,7 +2488,7 @@ fn call_content(call: &Call) -> Vec<Value> {
             if !call
                 .content
                 .iter()
-                .any(|block| text(block, "type") == Some("text")) =>
+                .any(|block| text(block, "type") == Some("text") && !proposed::is_note(block)) =>
         {
             let mut content = call.content.clone();
             content.push(json!({"type": "text", "text": output}));
@@ -2533,3 +2548,7 @@ fn entry_line(entry: &Value, markdown: bool) -> String {
         (true, _) => format!("- {line}"),
     }
 }
+
+#[cfg(test)]
+#[path = "turns_token_usage_tests.rs"]
+mod token_usage_tests;

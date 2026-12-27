@@ -35,6 +35,7 @@ mod annotation_passthrough_tests;
 #[cfg(test)]
 #[allow(clippy::panic)] // Explicit negative-path assertions in security regressions.
 mod bearer_required_tests;
+mod bounded_connect;
 mod cache_repair;
 mod capability;
 mod capability_call;
@@ -70,6 +71,8 @@ mod incarnation;
 mod legacy_client;
 mod lifecycle;
 mod lifecycle_compat;
+#[cfg(all(test, unix))]
+mod lifecycle_fallback_tests;
 mod list_changed_refresh;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
@@ -200,6 +203,7 @@ pub(crate) use checked_call_input::{
 };
 pub use completion::CompletionCatalogGeneration;
 pub(crate) use connect_stdio::connect_direct_stdio;
+pub(crate) use health::CatalogKnowledge;
 use helpers::DEFAULT_RELAY_TIMEOUT;
 pub(super) use helpers::DEFAULT_REQUEST_TIMEOUT;
 pub use helpers::{
@@ -208,7 +212,7 @@ pub use helpers::{
     upstream_destructive_from_annotations, upstream_discovery_concurrency,
 };
 pub(crate) use helpers::{
-    cached_upstream_tool, install_max_response_bytes_default,
+    cached_upstream_tool, classify_upstream_error, install_max_response_bytes_default,
     install_upstream_discovery_concurrency_default, published_max_response_bytes_default,
     published_upstream_discovery_concurrency_default, upstream_discovery_timeout,
 };
@@ -437,6 +441,8 @@ pub struct UpstreamPool {
     call_concurrency: usize,
     /// Per-upstream lazy connection gates to prevent duplicate cold starts.
     lazy_connect_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    /// Reconciles waiting for a connect gate; a connect in progress gives up.
+    pending_reconciles: bounded_connect::PendingReconciles,
     /// Cached upstream skill catalogs, keyed by `(upstream, subject)`.
     ///
     /// Sharded per authorization context unconditionally — see
@@ -807,6 +813,7 @@ impl UpstreamPool {
             legacy_subscriptions: legacy_subscriptions::LegacySubscriptions::default(),
             call_concurrency: helpers::upstream_call_concurrency(),
             lazy_connect_locks: Arc::new(RwLock::new(HashMap::new())),
+            pending_reconciles: bounded_connect::PendingReconciles::default(),
             skills_cache: Arc::new(RwLock::new(HashMap::new())),
             skills_cache_epochs: Arc::new(RwLock::new(HashMap::new())),
             skills_fetch_locks: Arc::new(skills_cache::SkillsFetchLocks::default()),

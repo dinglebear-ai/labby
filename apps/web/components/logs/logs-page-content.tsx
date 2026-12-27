@@ -301,26 +301,27 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
                 ? 'border-aurora-warn/25 shadow-[inset_2px_0_0_color-mix(in_srgb,var(--aurora-warn)_55%,transparent)]'
                 : 'border-aurora-border-default shadow-[inset_2px_0_0_color-mix(in_srgb,var(--aurora-accent-primary)_45%,transparent)]'
             return <div key={lineKey} data-zebra-row="1" className={cn('group', rowTone)}>
-              <div
-                data-log-line="1"
-                role="button"
-                tabIndex={0}
-                aria-expanded={expanded}
-                onClick={() => setExpandedLine(expanded ? null : lineKey)}
-                onKeyDown={(event) => {
-                  // Keys pressed on the copy button are the button's.
-                  if (event.target !== event.currentTarget) return
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault()
-                    setExpandedLine(expanded ? null : lineKey)
-                  }
-                }}
-                className="grid w-full min-w-[760px] grid-cols-[88px_52px_110px_minmax(300px,1fr)_28px] items-baseline gap-2.5 px-4 py-[2.5px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-aurora-accent-primary"
-              >
-                <span className="text-aurora-text-muted">{entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '--:--:--'}</span>
-                <span className={cn('font-bold', levelTone)}>{(entry.level ?? '—').padEnd(5)}</span>
-                <span className="truncate text-aurora-accent-strong" title={logSource(entry)}>{logSource(entry)}</span>
-                <span className={cn('truncate', entry.level === 'ERROR' ? 'text-aurora-error' : entry.level === 'WARN' ? 'text-aurora-warn' : 'text-aurora-text-primary/85')}>{entry.message ?? entry.action ?? '—'}</span>
+              <div data-log-grid="1" className="grid w-full min-w-[760px] grid-cols-[88px_52px_110px_minmax(300px,1fr)_28px] items-baseline gap-2.5 px-4 py-[2.5px]">
+                <button
+                  data-log-line="1"
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedLine(expanded ? null : lineKey)}
+                  onKeyDown={(event) => {
+                    // Keys pressed on the copy button are the button's.
+                    if (event.target !== event.currentTarget) return
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      setExpandedLine(expanded ? null : lineKey)
+                    }
+                  }}
+                  className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-aurora-accent-primary"
+                >
+                  <span className="text-aurora-text-muted">{entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '--:--:--'}</span>
+                  <span className={cn('font-bold', levelTone)}>{(entry.level ?? '—').padEnd(5)}</span>
+                  <span className="truncate text-aurora-accent-strong" title={logSource(entry)}>{logSource(entry)}</span>
+                  <span className={cn('truncate', entry.level === 'ERROR' ? 'text-aurora-error' : entry.level === 'WARN' ? 'text-aurora-warn' : 'text-aurora-text-primary/85')}>{entry.message ?? entry.action ?? '—'}</span>
+                </button>
                 <button
                   type="button"
                   aria-label={copiedLine === lineKey ? 'Log line copied' : 'Copy log line'}

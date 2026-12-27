@@ -1,6 +1,6 @@
 //! Offline CLI discovery, derived exclusively from the executable Clap tree.
 
-use std::io::Write as _;
+use std::fmt::Write as _;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -8,7 +8,7 @@ use clap::{Args, CommandFactory};
 use serde::Serialize;
 
 use crate::dispatch::error::ToolError;
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line, write_text};
 
 #[derive(Debug, Args, Default)]
 pub struct HelpArgs {
@@ -97,8 +97,7 @@ pub fn run(args: HelpArgs, format: OutputFormat) -> Result<ExitCode> {
     command = command.bin_name(path.clone());
     command.build();
     if !args.all && args.search.is_none() && !format.is_json() {
-        let mut stdout = std::io::stdout().lock();
-        writeln!(stdout, "{}", command.render_long_help())?;
+        write_line(command.render_long_help())?;
         return Ok(ExitCode::SUCCESS);
     }
     let mut commands = Vec::new();
@@ -133,18 +132,14 @@ pub fn run(args: HelpArgs, format: OutputFormat) -> Result<ExitCode> {
             },
             format,
         )?;
+    } else if commands.is_empty() {
+        write_line("No matching commands. Use `labby help --all` to see the complete CLI.")?;
     } else {
-        let mut stdout = std::io::stdout().lock();
-        if commands.is_empty() {
-            writeln!(
-                stdout,
-                "No matching commands. Use `labby help --all` to see the complete CLI."
-            )?;
-        } else {
-            for entry in commands {
-                writeln!(stdout, "{}\n    {}", entry.command, entry.description)?;
-            }
+        let mut listing = String::new();
+        for entry in commands {
+            writeln!(listing, "{}\n    {}", entry.command, entry.description)?;
         }
+        write_text(&listing)?;
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -291,8 +291,7 @@ pub(crate) async fn notify_extension_peers(
     upstream: &str,
     notification: CustomNotification,
 ) {
-    let deliveries = peers
-        .read()
+    let deliveries = crate::mcp::peers::current_peers(peers)
         .await
         .iter()
         .filter(|registered| {

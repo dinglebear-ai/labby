@@ -619,23 +619,41 @@ impl GatewayManager {
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<CodeModeConfig, ToolError> {
-        // Field-level validation (ranges, etc.) runs before acquiring the lock —
-        // it is idempotent and does not read shared state.
-        validate_code_mode(&next)?;
+        self.update_code_mode_config(|config| *config = next, origin, owner)
+            .await
+    }
+
+    /// Apply a partial change to the durable Code Mode settings.
+    ///
+    /// CHANGE edits the settings read under the mutation lease, so overlapping
+    /// partial updates each keep the fields the others set. A caller that has
+    /// only some fields must use this, never a copy it read earlier.
+    pub async fn update_code_mode_config(
+        &self,
+        change: impl FnOnce(&mut CodeModeConfig),
+        origin: Option<&str>,
+        owner: Option<UpstreamRuntimeOwner>,
+    ) -> Result<CodeModeConfig, ToolError> {
         let _mutation_guard = self.acquire_config_mutation().await?;
         let durable_previous = self.load_config_for_mutation().await?;
         let mut cfg = durable_previous.clone();
         let previous = cfg.code_mode.clone();
-        let old_enabled = previous.enabled;
-        let old_mcp_ui_enabled = previous.mcp_ui_enabled;
+        let mut next = previous.clone();
+        change(&mut next);
+        validate_code_mode(&next)?;
+        // The file can be ahead of this process when another writer saved it.
+        // What has to change here is measured against the settings in effect.
+        let active = self.code_mode_config().await;
+        let old_enabled = active.enabled;
+        let old_mcp_ui_enabled = active.mcp_ui_enabled;
 
-        if previous == next {
-            return Ok(previous);
+        if previous == next && active == next {
+            return Ok(next);
         }
 
         let mcp_ui_changed = old_mcp_ui_enabled != next.mcp_ui_enabled;
-        let advertised_surface_changed = previous.advertised_surface_differs(&next);
-        let execution_runtime_changed = previous.execution_differs(&next);
+        let advertised_surface_changed = active.advertised_surface_differs(&next);
+        let execution_runtime_changed = active.execution_differs(&next);
         cfg.code_mode = next.clone();
 
         if execution_runtime_changed {

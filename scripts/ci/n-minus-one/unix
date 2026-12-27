@@ -72,7 +72,7 @@ verify_provenance() {
 }
 
 start_service() {
-    local launch_identity pid identity child_start wrapper_pid wrapper_stat wrapper_tail
+    local launch_identity pid identity child_start wrapper_pid wrapper_stat wrapper_tail deadline
     launch_identity=$(mktemp "$work_root/launch-identity.XXXXXX")
     chmod 600 "$launch_identity"
     (
@@ -98,7 +98,9 @@ start_service() {
         echo "could not record launched service process identity" >&2
         return 1
     }
-    for _ in {1..50}; do
+    # Bound the elapsed time: each attempt takes longer on a busy host.
+    deadline=$((SECONDS + 15))
+    while ((SECONDS < deadline)); do
         if curl -fsS http://127.0.0.1:8765/ready >/dev/null; then
             identity=$(python3 "$repo_root/scripts/ci/verified-process.py" identity \
                 --pid "$pid" --proc-root "$proc_root" --executable "$install_dir/labby") && {

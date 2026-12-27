@@ -160,7 +160,7 @@ pub(crate) use gateway_loadout::{
     ProjectRuntimeMcpCatalogError, project_runtime_loadout_context,
     project_runtime_mcp_catalog_context,
 };
-pub(crate) use health::{AccessHealth, AccessHealthStatus, inspect_health};
+pub(crate) use health::{AccessHealth, AccessHealthStatus, inspect_health, migration_guidance};
 pub(crate) use labby_auth::AllowedUserRole;
 #[allow(unused_imports)]
 pub(crate) use loadout::{AssignProjectLoadoutInput, AssignProjectLoadoutOutcome};

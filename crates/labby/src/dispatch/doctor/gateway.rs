@@ -136,6 +136,98 @@ pub async fn check_gateway_upstreams() -> Report {
     }
 }
 
+/// Look for the running daemon this process's configuration points to, and have
+/// it report its upstreams and what it runs without. A one-shot command has no
+/// pool or runtime of its own.
+#[cfg(feature = "gateway")]
+pub(crate) async fn check_daemon(config: &crate::config::LabConfig) -> Vec<Finding> {
+    let finding = |check: &str, severity, message| Finding {
+        service: "gateway".to_string(),
+        check: check.to_string(),
+        severity,
+        message,
+    };
+    let daemon = match crate::live_gateway::detect(config, "cli").await {
+        Ok(Some(daemon)) => daemon,
+        Ok(None) => {
+            return vec![finding(
+                "daemon",
+                Severity::Warn,
+                "no running gateway answered on the configured address; start `labby serve` or its service, or set LABBY_MCP_HTTP_TOKEN if it runs with another token".to_string(),
+            )];
+        }
+        // The operator named this gateway, so it has to be there.
+        Err(error) => {
+            return vec![finding(
+                "daemon",
+                Severity::Fail,
+                format!(
+                    "the selected gateway cannot be used: {}",
+                    error.user_message()
+                ),
+            )];
+        }
+    };
+    let url = daemon.server_url();
+    let mut findings = vec![finding(
+        "daemon",
+        Severity::Ok,
+        format!("a gateway is running at {url}"),
+    )];
+    if !daemon.has_credential() {
+        // It answers, and only signed-in callers may see its upstreams.
+        findings.push(finding(
+            "pool",
+            Severity::Ok,
+            "upstreams were not checked: this command has no credential for the gateway"
+                .to_string(),
+        ));
+        return findings;
+    }
+    let report = daemon
+        .dispatch_doctor_action("audit.full")
+        .await
+        .map_err(|error| error.user_message().to_string())
+        .and_then(|report| {
+            serde_json::from_value::<Report>(report).map_err(|error| error.to_string())
+        });
+    match report {
+        Ok(report) => findings.extend(daemon_findings(report)),
+        Err(error) => findings.push(finding(
+            "pool",
+            Severity::Warn,
+            format!("the gateway did not report its state: {error}"),
+        )),
+    }
+    findings
+}
+
+/// The part of a daemon's own audit that only it can know.
+#[cfg(feature = "gateway")]
+fn daemon_findings(report: Report) -> Vec<Finding> {
+    report
+        .findings
+        .into_iter()
+        .filter_map(|mut finding| {
+            if finding.service == "gateway" {
+                return Some(finding);
+            }
+            let degraded = finding.check.starts_with("capability:")
+                && !matches!(finding.severity, Severity::Ok);
+            degraded.then(|| {
+                finding.service = "gateway".to_string();
+                finding.check = format!("daemon:{}", finding.check);
+                finding
+            })
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "gateway"))]
+pub(crate) async fn check_daemon(_: &crate::config::LabConfig) -> Vec<Finding> {
+    check_gateway_upstreams().await.findings
+}
+
 /// Derive severity + human message for one upstream from its health state and
 /// last recorded error.
 #[cfg(feature = "gateway")]
@@ -188,7 +280,10 @@ fn upstream_finding(
 
 #[cfg(test)]
 #[cfg(feature = "gateway")]
+#[path = "gateway"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use crate::dispatch::upstream::types::CIRCUIT_BREAKER_THRESHOLD;
 

@@ -27,9 +27,10 @@ use tokio_util::sync::CancellationToken;
 use super::breaker::{Breaker, Open, seconds, wait_after};
 use super::{
     FromMachine, Heard, JoinAnswer, JoinRequest, KEY_MISSING, KEY_REFUSED, LimitAnswer,
-    MAX_MESSAGE_BYTES, OpenHost, OpenUsage, OtherMachine, PATH, PING_EVERY, SILENT_FOR, SyncAnswer,
-    SyncRequest, TICKET_HEADER, ToMachine, UsageCopied, UsageCopy, invalid, pipe,
+    MAX_MESSAGE_BYTES, OpenHost, OpenUsage, OtherMachine, PATH, SyncAnswer, SyncRequest,
+    TICKET_HEADER, ToMachine, UsageCopied, UsageCopy, invalid, pipe,
 };
+use crate::dispatch::agent_host::pulse::{self, Pulse, SILENT_FOR};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 
@@ -1469,15 +1470,19 @@ async fn carry(socket: Socket, connection: Connection) {
         dropped,
     } = connection;
     let (mut sink, mut source) = socket.split();
+    let pulse = Pulse::default();
     let writer = async {
-        let mut ping = tokio::time::interval(PING_EVERY);
+        let mut pings = pulse::pings();
         loop {
             let message = tokio::select! {
                 message = outbound.recv() => match message {
-                    Some(text) => tungstenite::Message::Text(text.into()),
+                    Some(text) => {
+                        pulse.sends(&text);
+                        tungstenite::Message::Text(text.into())
+                    }
                     None => break,
                 },
-                _ = ping.tick() => tungstenite::Message::Ping(Default::default()),
+                _ = pings.tick() => tungstenite::Message::Ping(pulse.ping().into()),
             };
             if sink.send(message).await.is_err() {
                 break;
@@ -1493,13 +1498,14 @@ async fn carry(socket: Socket, connection: Connection) {
         drop(sink.close().await);
     };
     let reader = async {
-        while let Ok(Some(Ok(message))) = tokio::time::timeout(SILENT_FOR, source.next()).await {
+        while let Some(Some(Ok(message))) = pulse.hear(source.next()).await {
             match message {
                 tungstenite::Message::Text(text) => {
                     if inbound.send(text.as_str().to_owned()).await.is_err() {
                         break;
                     }
                 }
+                tungstenite::Message::Pong(carried) => pulse.pong(&carried),
                 tungstenite::Message::Close(said) => {
                     // Before `inbound` closes, where whoever reads it looks.
                     if let Some(said) = said.filter(|said| !said.reason.is_empty()) {

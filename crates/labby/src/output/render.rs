@@ -3,8 +3,6 @@
 //! All CLI handlers should call [`print()`] with their data. It chooses
 //! human-readable or JSON output and keeps the styling logic in one place.
 
-#![allow(clippy::print_stdout)]
-
 use std::fmt::Write as _;
 
 use anyhow::Result;
@@ -19,7 +17,7 @@ use super::theme::{CliTheme, OutputFormat, OutputKind, RenderContext};
 /// `Human` emits a structured terminal view with color and icons when
 /// stdout supports ANSI.
 pub fn print<T: Serialize>(value: &T, format: OutputFormat) -> Result<()> {
-    println!("{}", render(value, format)?);
+    super::stdout::write_line(render(value, format)?)?;
     Ok(())
 }
 
@@ -138,9 +136,12 @@ fn render_record_array(items: &[Value], theme: CliTheme, field_name: Option<&str
         .map(|map| {
             headers
                 .iter()
-                .map(|header| {
-                    map.get(header)
-                        .map_or_else(String::new, |value| render_table_cell(header, value, theme))
+                .map(|header| match map.get(header) {
+                    Some(Value::Object(fields)) if header == "fields" => {
+                        render_event_fields(fields, map, theme)
+                    }
+                    Some(value) => render_table_cell(header, value, theme),
+                    None => String::new(),
                 })
                 .collect::<Vec<_>>()
         })
@@ -433,6 +434,49 @@ fn render_cell_text(value: &Value, theme: CliTheme) -> String {
         Value::Array(items) => preview_scalar_list(items, 3, theme.context()),
         Value::Object(map) => format!("{{{} keys}}", map.len()),
     }
+}
+
+/// JSON text keeps the control characters above ASCII, such as U+009B, as they are.
+fn escape_controls(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            write!(escaped, "\\u{:04x}", u32::from(c)).ok();
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
+}
+
+/// The structured fields of a log event as `key=value`, without the ones that
+/// `row` already shows in a column of their own. Text is quoted when it holds
+/// more than plain characters, so a logged control sequence stays inert.
+fn render_event_fields(
+    fields: &serde_json::Map<String, Value>,
+    row: &serde_json::Map<String, Value>,
+    theme: CliTheme,
+) -> String {
+    let shown = fields
+        .iter()
+        .filter(|(key, value)| row.get(*key) != Some(value))
+        .map(|(key, value)| {
+            let value = match value {
+                Value::String(text)
+                    if !text.is_empty()
+                        && text.chars().all(|c| c.is_ascii_graphic() && c != '"') =>
+                {
+                    text.clone()
+                }
+                other => escape_controls(&other.to_string()),
+            };
+            format!("{}={value}", escape_controls(key))
+        })
+        .collect::<Vec<_>>();
+    if shown.is_empty() {
+        return theme.muted("-");
+    }
+    theme.value(&shown.join(" "))
 }
 
 fn render_table_cell(header: &str, value: &Value, theme: CliTheme) -> String {
@@ -860,6 +904,10 @@ fn indent_str(level: usize) -> String {
 // success          #7dd3c7       115
 // warning          #c6a36b       180
 // error            #c78490       174
+
+#[cfg(test)]
+#[path = "render_event_fields_tests.rs"]
+mod event_fields_tests;
 
 #[cfg(test)]
 mod tests {

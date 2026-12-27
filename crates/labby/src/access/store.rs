@@ -1416,6 +1416,22 @@ pub(super) fn map_sqlite_error(error: rusqlite::Error) -> AccessStoreError {
     }
 }
 
+/// [`map_sqlite_error`] for an insert whose id the caller chose: an id that is
+/// already in use is a conflict and says nothing about the store's health.
+pub(super) fn map_insert_error(what: &'static str, error: rusqlite::Error) -> AccessStoreError {
+    let taken = error.sqlite_error().is_some_and(|failure| {
+        matches!(
+            failure.extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY | rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        )
+    });
+    if taken {
+        AccessStoreError::IdentifierTaken(what)
+    } else {
+        map_sqlite_error(error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

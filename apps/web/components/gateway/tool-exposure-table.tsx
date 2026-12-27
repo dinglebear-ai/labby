@@ -110,6 +110,7 @@ export function ToolExposureTable({
   const filterCounts = useMemo(() => getExposureFilterCounts(tools), [tools])
   const hiddenCount = filterCounts.hidden
   const selectedSet = useMemo(() => new Set(selectedRowToolNames), [selectedRowToolNames])
+  const savedSet = useMemo(() => new Set(currentExposedToolNames), [currentExposedToolNames])
   const visibleToolNames = filteredTools.map((tool) => tool.name)
   const allVisibleSelected =
     visibleToolNames.length > 0 && visibleToolNames.every((name) => selectedSet.has(name))
@@ -145,6 +146,24 @@ export function ToolExposureTable({
       selectedRowToolNames.filter((name) => !visibleToolNames.includes(name)),
     )
   }
+
+  // A row changes the existing exposure draft only. Save remains the single
+  // confirmation for applying edits to the server.
+  const draftControl = (tool: DiscoveredTool) => (
+    <label className="inline-flex shrink-0 items-center gap-2 text-xs text-aurora-text-muted md:w-40">
+      <Switch
+        aria-label={`Draft exposure for ${tool.name}`}
+        checked={tool.exposed}
+        disabled={isSaving}
+        onCheckedChange={(checked) => {
+          if (!manageMode || isSaving) return
+          if (checked) onBulkEnableSelected([tool.name])
+          else onBulkDisableSelected([tool.name])
+        }}
+      />
+      <span>{tool.exposed ? 'Draft on' : 'Draft off'}{savedSet.has(tool.name) !== tool.exposed ? ' · Unsaved' : ''}</span>
+    </label>
+  )
 
   const unsavedChangesIndicator = hasDraftChanges ? (
     <TooltipProvider>
@@ -411,7 +430,7 @@ export function ToolExposureTable({
           filteredTools.map((tool) => (
             <article
               key={tool.name}
-              className={tool.exposed ? 'rounded-lg border p-3' : 'rounded-lg border bg-aurora-control-surface/20 p-3 opacity-80'}
+              className={tool.exposed ? 'rounded-lg border p-3' : 'rounded-lg border bg-aurora-control-surface/20 p-3'}
             >
               <div className="flex items-start gap-3">
                 <TooltipProvider>
@@ -446,6 +465,7 @@ export function ToolExposureTable({
                   {tool.description && (
                     <p className="text-sm text-aurora-text-muted">{tool.description}</p>
                   )}
+                  {manageMode ? draftControl(tool) : null}
                 </div>
               </div>
             </article>
@@ -470,7 +490,7 @@ export function ToolExposureTable({
               </TableRow>
             ) : (
               filteredTools.map((tool) => (
-                <TableRow key={tool.name} className={!tool.exposed ? 'opacity-70' : ''}>
+                <TableRow key={tool.name} className={!tool.exposed ? 'bg-aurora-control-surface/20' : ''}>
                   {manageMode && (
                     <TableCell>
                       <Checkbox
@@ -494,12 +514,14 @@ export function ToolExposureTable({
                           {tool.description || 'No description provided.'}
                         </p>
                       </div>
-                      <Badge
-                        variant={tool.exposed ? 'secondary' : 'outline'}
-                        className="shrink-0 rounded-full px-2 py-0.5 text-[11px]"
-                      >
-                        {tool.exposed ? 'On' : 'Off'}
-                      </Badge>
+                      {manageMode ? draftControl(tool) : (
+                        <Badge
+                          variant={tool.exposed ? 'secondary' : 'outline'}
+                          className="shrink-0 rounded-full px-2 py-0.5 text-[11px]"
+                        >
+                          {tool.exposed ? 'On' : 'Off'}
+                        </Badge>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

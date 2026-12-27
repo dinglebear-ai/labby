@@ -331,7 +331,7 @@ async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value,
     let closed = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
     let mut stdin = codex.0.stdin.take().ok_or_else(closed)?;
     let stdout = codex.0.stdout.take().ok_or_else(closed)?;
-    let mut lines = BufReader::new(stdout.take(MAX_OUTPUT_BYTES)).lines();
+    let mut lines = BufReader::new(stdout.take(MAX_OUTPUT_BYTES)).split(b'\n');
 
     let question = async {
         let client = json!({ "name": "labby", "version": env!("CARGO_PKG_VERSION") });
@@ -348,8 +348,10 @@ async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value,
         }
         stdin.flush().await?;
         loop {
-            let line = lines.next_line().await?.ok_or_else(closed)?;
-            // Notifications come in between, and Codex may print other lines.
+            let line = lines.next_segment().await?.ok_or_else(closed)?;
+            // Notifications come in between, and Codex may print other lines,
+            // in any encoding.
+            let line = String::from_utf8_lossy(&line);
             let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };

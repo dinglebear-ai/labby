@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use crate::oauth::cli_session::is_loopback_url;
 use futures::StreamExt;
 use rmcp::RoleClient;
 use rmcp::service::RunningService;
@@ -227,15 +228,6 @@ fn normalize_base_url(raw: &str) -> Result<Url, url::ParseError> {
     url.set_query(None);
     url.set_fragment(None);
     Ok(url)
-}
-
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    }
 }
 
 fn invalid_target(reason: &str) -> ToolError {
@@ -849,7 +841,7 @@ fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool, source: &
                 "Could not use the Labby at {server}: {}{suppression}.",
                 failure.message
             ),
-            "Check the address, and that Labby runs there and can be reached from this computer. Then run this again.",
+            "Check the address, and that Labby runs there and can be reached from this computer. If it is not running, start it there with `labby serve`. Then run this again.",
         )
     };
     crate::oauth::cli_session::failure::with_next(failure.kind, action, message, next.to_owned())
@@ -937,6 +929,12 @@ impl LiveGateway {
     #[must_use]
     pub fn team_id(&self) -> Option<&str> {
         self.team_id.as_deref()
+    }
+
+    /// Whether requests carry a credential.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn has_credential(&self) -> bool {
+        self.token.is_some()
     }
 
     #[must_use]
@@ -1151,6 +1149,13 @@ impl LiveGateway {
         params: Value,
     ) -> Result<Value, ToolError> {
         self.dispatch_surface_action_with("v1/agent-host", action, params, true)
+            .await
+    }
+
+    /// Dispatch one `doctor` action, so the daemon reports its own state.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn dispatch_doctor_action(&self, action: &str) -> Result<Value, ToolError> {
+        self.dispatch_surface_action("v1/doctor", action, Value::Object(Default::default()))
             .await
     }
 
@@ -1662,6 +1667,18 @@ fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, T
         .structured_content
         .unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::String(text.clone())));
     if result.is_error == Some(true) {
+        // Labby's own envelope holds the error under `error`, beside the tool
+        // and action it belongs to.
+        if let Some(error) = payload
+            .get("error")
+            .filter(|error| error.get("kind").is_some_and(Value::is_string))
+        {
+            return Err(contract_error_from_envelope(
+                error,
+                "bridge_transport_error",
+                "remote Code Mode tool returned an error".to_string(),
+            ));
+        }
         let sdk_kind = payload
             .get("kind")
             .and_then(Value::as_str)
@@ -1749,7 +1766,13 @@ fn contract_error_from_envelope(
 mod snippet_source_compat;
 
 #[cfg(test)]
+mod codemode_error_tests;
+
+#[cfg(test)]
+#[path = "live_gateway"]
 pub(crate) mod tests {
+    mod regressions;
+
     use super::*;
     use serde_json::json;
     use std::sync::Arc;

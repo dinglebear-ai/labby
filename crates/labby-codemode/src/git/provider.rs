@@ -299,10 +299,54 @@ pub(crate) async fn run_git(
     if !output.status.success() {
         return Err(ToolError::Sdk {
             sdk_kind: "git_failed".to_string(),
-            message: format!("git failed: {stderr}"),
+            message: format!(
+                "git failed: {}",
+                git_failure_reason(output.status, &stdout, &stderr)
+            ),
         });
     }
     Ok(stdout)
+}
+
+/// Why git failed, never empty. Git explains most failures on stderr with a
+/// `fatal:` or `error:` line. `git commit` with nothing to commit explains
+/// itself on stdout only, and stderr may then still hold unrelated warnings,
+/// so without such a line the reason is both streams, stdout last.
+///
+/// Both streams arrive redacted. Text taken from stdout also drops lines naming
+/// reserved metadata, because git lists untracked paths there. Text too long for
+/// the stderr limit loses its start: git prints the reason last.
+fn git_failure_reason(status: impl std::fmt::Display, stdout: &str, stderr: &str) -> String {
+    const OMITTED: &str = "[earlier output omitted]\n";
+
+    if stderr
+        .lines()
+        .any(|line| line.starts_with("fatal:") || line.starts_with("error:"))
+    {
+        return stderr.to_string();
+    }
+    let reason = stderr
+        .lines()
+        .chain(stdout.lines().filter(|line| {
+            // Git puts paths with unusual characters in double quotes.
+            !line
+                .split_whitespace()
+                .any(|word| crate::state::path::is_reserved_metadata_path(word.trim_matches('"')))
+        }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return format!("{status}, with no explanation");
+    }
+    if reason.len() <= MAX_GIT_STDERR_BYTES {
+        return reason.to_string();
+    }
+    let start = reason.ceil_char_boundary(reason.len() - (MAX_GIT_STDERR_BYTES - OMITTED.len()));
+    let tail = &reason[start..];
+    // Resume at a whole line when the kept part has one.
+    let tail = tail.split_once('\n').map_or(tail, |(_, rest)| rest);
+    format!("{OMITTED}{tail}")
 }
 
 struct CappedGitOutput {
@@ -514,7 +558,10 @@ fn parse_remote_list(stdout: &str) -> Vec<Value> {
 }
 
 #[cfg(test)]
+#[path = "provider"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use crate::state::quota::StateWorkspaceLimits;
 
@@ -555,7 +602,12 @@ mod tests {
                 json!({"url":"https://github.com/example/project.git","directory":"project"}),
             )
             .await;
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), "git_failed");
+            assert_eq!(
+                error.user_message(),
+                "git failed: exit status: 1, with no explanation"
+            );
             assert!(workspace.root_path().join("fixture-ran").is_file());
             assert!(!workspace.root_path().join("project").exists());
             return;
@@ -698,6 +750,7 @@ wait"#,
             .unwrap();
         assert!(log["stdout"].as_str().unwrap().contains("initial state"));
     }
+
     #[test]
     fn redacts_only_https_userinfo_and_tokens() {
         let redacted = redact_git_output(

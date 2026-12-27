@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { toast } from 'sonner'
 import { ArrowRight, Search, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 
 import { useMayOpenPage } from '@/components/auth/page-access'
@@ -251,7 +252,14 @@ export function OrbitTable<Row>({
           key={key}
           icon={ArrowRight}
           display={values}
-          secondary={rowHref ? { label: 'Copy link', run: () => void navigator.clipboard?.writeText(new URL(rowHref(row), window.location.href).toString()) } : undefined}
+          secondary={rowHref ? { label: 'Copy link', run: async () => {
+            try {
+              await navigator.clipboard.writeText(new URL(rowHref(row), window.location.href).toString())
+              toast.success('Link copied')
+            } catch {
+              toast.error('Could not copy link. Use the row link to copy its address.')
+            }
+          } } : undefined}
           primary={opens(row) ? { label: 'Open', run: () => openRow(row) } : undefined}
           onClose={close}
         />

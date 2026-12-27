@@ -13,6 +13,7 @@ import {
 import { cn } from '../../lib/utils.ts'
 import { redeemSetupBrowserHandoff } from '../../lib/auth/session-store.ts'
 import { BearerTokenRefusedError, exchangeBearerBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
+import { takeSetupHandoff } from '../../lib/auth/setup-link.ts'
 
 type LoginScreenProps = {
   errorMessage?: string
@@ -32,11 +33,9 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   const latestAttempt = useRef(0)
   useEffect(() => {
     function redeemSetupLink() {
-      const fragment = new URLSearchParams(window.location.hash.slice(1))
-      const handoff = fragment.get('setup_handoff')
-      if (!handoff) return
       // Remove the capability before any request, telemetry, render, or navigation.
-      window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
+      const handoff = takeSetupHandoff()
+      if (!handoff) return
       const attempt = ++latestAttempt.current
       setBearerError(undefined)
       setTokenRefused(false)
@@ -62,6 +61,8 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
   const loginAvailable = session.status === 'unauthenticated' && session.loginAvailable === true
   const bearerAvailable = session.status === 'unauthenticated' && session.bearerLoginAvailable === true
   const authUnavailable = session.status === 'auth_error'
+  const methodsUnknown = session.status === 'unauthenticated' && !loginAvailable && !bearerAvailable
+    && (session.loginAvailable === undefined || session.bearerLoginAvailable === undefined)
 
   const introCopy = errorMessage
     ? 'Labby could not verify your current session.'
@@ -118,7 +119,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         {errorMessage ? (
           <div role="alert" className="mt-4 rounded-aurora-2 border border-aurora-warn/30 bg-aurora-warn/10 px-3 py-2.5 text-sm text-aurora-warn">
             <p>{errorMessage}</p>
-            {requestId ? <p className="mt-1.5 text-xs text-aurora-warn/80">Request ID: {requestId}</p> : null}
+            {requestId ? <p className="mt-1.5 text-xs text-aurora-warn">Request ID: {requestId}</p> : null}
           </div>
         ) : null}
 
@@ -165,13 +166,19 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
           </Button>
         ) : null}
 
-        {authUnavailable ? (
+        {methodsUnknown ? (
+          <p role="status" className="mt-5 rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 py-2.5 text-xs leading-relaxed text-aurora-text-muted">
+            Could not determine which sign-in methods are available. Retry to check again.
+          </p>
+        ) : null}
+
+        {authUnavailable || methodsUnknown ? (
           <Button className="mt-5 w-full" size="lg" onClick={() => window.location.reload()} type="button">
-            Sign In Again
+            {methodsUnknown ? 'Retry' : 'Sign In Again'}
           </Button>
         ) : null}
 
-        {!authUnavailable && !bearerAvailable && !loginAvailable ? (
+        {!authUnavailable && !methodsUnknown && !bearerAvailable && !loginAvailable ? (
           <p className="mt-5 rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 py-2.5 text-xs leading-relaxed text-aurora-text-muted">
             This server has no interactive browser sign-in method available. Check the Labby server authentication configuration.
           </p>

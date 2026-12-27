@@ -57,8 +57,7 @@ pub(crate) async fn notify_events_list_changed_peers(
     // Journal first, so a listener acknowledged but not yet registered
     // catches up when it registers.
     peers.record_events_list_change(upstream);
-    let deliveries = peers
-        .read()
+    let deliveries = super::peers::current_peers(peers)
         .await
         .iter()
         .filter(|registered| {

@@ -13,12 +13,10 @@ use crate::mcp::peers::{PeerRegistry, RegisteredPeer};
 /// they differ. Races with the normal fanout may produce a harmless duplicate;
 /// they must never lose the only signal that tells the client to relist.
 pub(crate) async fn catch_up_tool_contract(peers: &PeerRegistry, registration_id: u64) {
-    let Some(registered) = peers
-        .read()
+    let Some(registered) = crate::mcp::peers::current_peers(peers)
         .await
-        .iter()
+        .into_iter()
         .find(|peer| peer.registration_id == registration_id)
-        .cloned()
     else {
         return;
     };
@@ -231,7 +229,7 @@ pub(crate) async fn notify_catalog_peers(
         return;
     }
 
-    let peer_snapshot = peers.read().await.clone();
+    let peer_snapshot = crate::mcp::peers::current_peers(peers).await;
     let peer_count = peer_snapshot.len();
     for registered in &peer_snapshot {
         tracing::debug!(
@@ -507,8 +505,7 @@ pub(crate) async fn catch_up_resource_updates(peers: &PeerRegistry, registered: 
 /// Forward one normalized resource update to subscriptions that accepted the
 /// exact URI and whose protected route exposes the owning upstream.
 pub(crate) async fn notify_resource_update_peers(peers: &PeerRegistry, upstream: &str, uri: &str) {
-    let deliveries = peers
-        .read()
+    let deliveries = crate::mcp::peers::current_peers(peers)
         .await
         .iter()
         .filter(|registered| {

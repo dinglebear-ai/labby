@@ -24,6 +24,7 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `pool.rs` | Pool state, connection wrappers, `InProcessConnector`/`InProcessRegistration` types, builders, module declarations, and re-exports. Also owns shared admission permits, OAuth publication guards, recovery counters, and connection-generation helpers; capability-specific operations live in `pool/` child modules as additional `impl UpstreamPool` blocks. |
 | `types.rs` | `UpstreamEntry`, `UpstreamTool`, `UpstreamHealth` types and the `CIRCUIT_BREAKER_THRESHOLD` / `REPROBE_INTERVAL` constants. |
 | `auth.rs`, `http_client.rs`, `process_guard.rs`, `transport.rs` | Bearer/websocket auth, body-capped HTTP client, process-group guard, and transport modules. `transport/websocket.rs` owns WebSocket I/O; `transport/unix_socket.rs` builds the reqwest client that connects to a Unix socket. |
+| `http_client/response_budget.rs` | Memory admission for HTTP response bodies and SSE streams: the call and connection-upkeep totals, the per-upstream shares, and the headroom that lets one response at a time finish when the rest is taken. Limits are in [Response Size Cap](../services/UPSTREAM.md#response-size-cap). |
 
 ### `pool/` child modules
 
@@ -40,7 +41,7 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `pool/connect_stdio.rs` | `connect_stdio_upstream` (child-process spawn + process-group guard) + `connect_in_process_service_peer`. |
 | `pool/connect_stdio_tests.rs` | Unix-only regressions for the stdio connect path: a child that exits before answering the handshake is spawned exactly once and is never remembered as a legacy-lifecycle command, even when its stderr tail resembles a lifecycle rejection, and a **live** child's stderr never drives that classification either. |
 | `pool/connection.rs` | `UpstreamConnection` `Debug`/`Drop`/`shutdown` + `UpstreamPool::acquire_peer`. |
-| `pool/lifecycle.rs` | `drain_for_swap`. |
+| `pool/lifecycle.rs` | `drain_for_swap` (pool replacement) and `drain_for_exit` (process exit: bounded, then drops the remaining connections, which kills their process groups). |
 | `pool/discover.rs` | `discover_all_inner` + `discover_all*` variants + `routable_upstream_peers`. |
 | `pool/ensure.rs` | Lazy seeding + on-demand tool discovery; `replace_catalog_tools` shared mutator. |
 | `pool/capability.rs` | `discover_capability_counts`. |
@@ -138,7 +139,8 @@ lazy discovery; it requires operator repair, not caller reauthentication.
 For HTTP `server/discover`, auth, quota, and server-failure statuses must not
 be mistaken for evidence of an older MCP lifecycle. The adapter preserves
 eligible JSON-RPC errors, rebinding a mismatched ID only for discovery; ordinary
-RPCs still require exact IDs. See [Error Contract](ERRORS.md#upstream-http-errors-during-lifecycle-discovery).
+RPCs still require exact IDs. A stdio command remembered as `initialize`-only is
+probed with `server/discover` again once it answers `initialize` with `-32601`. See [Error Contract](ERRORS.md#upstream-http-errors-during-lifecycle-discovery).
 Stdio logs now separate spawn, protocol negotiation, and initial tool-catalog
 refresh, carrying PID and generation without logging argv values.
 
@@ -202,10 +204,12 @@ spans; baggage is never an authorization or routing input. See
   spuriously trip the guard. Do not inline that recovery state back into the
   outer relay future.
 - OAuth credential mutation is an execution barrier, not merely a token-cache
-  update. Callback replacement, refresh, clear, and shared-provider revocation
+  update. Callback replacement, clear, a refresh the provider rejects, and shared-provider revocation
   must route through `pool/oauth_invalidation.rs` so initialized subject peers,
   OAuth relay peers, and task-retained peers are closed before success is
-  reported. Never log raw OAuth subjects from this boundary; emit only
+  reported. A successful refresh of the same grant changes no authority: live
+  clients load the token from the credential store for every request, so their
+  peers and running calls stay. Never log raw OAuth subjects from this boundary; emit only
   `upstream`, a bounded `reason`, and per-cache invalidation counts.
 - **Exposure is enforced on discovery *and* on access.** `expose_tools`,
   `expose_resources`, and `expose_prompts` must each gate the listing path and

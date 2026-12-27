@@ -31,6 +31,9 @@ repair server configuration.
 ## Client configuration
 
 Set `server_url` to the Labby endpoint this Claude Code client should trust.
+The suggested value, `http://localhost:8765`, is the address of a fresh local
+setup on the same machine. Replace it when the server runs on another host or
+when `labby setup` picked another port because 8765 was taken.
 The plugin appends `/mcp`. Supply `api_token` only when that endpoint uses
 bearer authentication.
 

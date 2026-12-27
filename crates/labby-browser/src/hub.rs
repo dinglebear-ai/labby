@@ -349,6 +349,10 @@ impl BrowserBridge {
     }
 
     /// Persist an authenticated catalog observation.
+    ///
+    /// An observation outside the protocol bounds returns `InvalidRequest` and
+    /// closes that document's session, because the catalog an operator reviewed
+    /// is no longer the one on the page. Other documents are not affected.
     pub async fn observe(
         &self,
         browser_id: &str,
@@ -367,7 +371,15 @@ impl BrowserBridge {
         self.cancel_document_calls(browser_id, observation.tab_id, |call| {
             call.document_id != observation.document_id || call.catalog_digest != digest
         })?;
-        self.store.observe(browser_id, observation).await
+        match self.store.observe(browser_id, observation).await {
+            Err(refused @ BrowserError::InvalidRequest(_)) => {
+                self.store
+                    .close_document(browser_id, observation.tab_id, &observation.document_id)
+                    .await?;
+                Err(refused)
+            }
+            result => result,
+        }
     }
 
     /// Close one exact document owned by an authenticated browser.
@@ -395,14 +407,11 @@ impl BrowserBridge {
     ) -> Result<bool> {
         let (call_id, outcome) = match message {
             BrowserMessage::ToolResult { call_id, result } => (call_id, Ok(result)),
-            BrowserMessage::ToolError {
-                call_id,
-                kind,
-                message,
-            } => (
-                call_id,
-                Err(BrowserError::InvalidRequest(format!("{kind}: {message}"))),
-            ),
+            // The peer's own message is not carried: it is unbounded text from
+            // the browser side, and the kind already selects Labby's wording.
+            BrowserMessage::ToolError { call_id, kind, .. } => {
+                (call_id, Err(BrowserError::from_page_tool(&kind)))
+            }
             _ => {
                 return Err(BrowserError::InvalidRequest(
                     "expected tool completion".to_string(),
@@ -695,6 +704,44 @@ impl BrowserBridge {
         Ok(browser)
     }
 
+    /// Enable or disable calls for one observed document.
+    ///
+    /// Disabling also cancels the document's pending calls. A call admitted
+    /// before the change is cancelled here; a later one fails validation.
+    pub async fn set_session_enabled(
+        &self,
+        session_id: &str,
+        enabled: bool,
+        catalog_digest: &str,
+    ) -> Result<crate::store::DocumentSession> {
+        let bridge = self.clone();
+        let session_id = session_id.to_owned();
+        let catalog_digest = catalog_digest.to_owned();
+        // On its own task, so that a requester who stops waiting cannot leave
+        // the document off with its calls still running.
+        tokio::spawn(async move {
+            // Admission and dispatch take the same lock and check the document
+            // again, so no call slips between the change and the cancellation.
+            let _authority = bridge.authority.lock().await;
+            let session = bridge
+                .store
+                .set_session_enabled(&session_id, enabled, &catalog_digest)
+                .await?;
+            if !session.enabled {
+                bridge.cancel_document_calls(&session.browser_id, session.tab_id, |call| {
+                    call.document_id == session.document_id
+                })?;
+            }
+            Ok(session)
+        })
+        .await
+        .map_err(|error| {
+            BrowserError::StorageIo(std::io::Error::other(format!(
+                "browser session change did not finish: {error}"
+            )))
+        })?
+    }
+
     /// Approve pairing and evict the superseded identity for this browser credential.
     pub async fn approve_pairing(
         &self,
@@ -915,7 +962,10 @@ fn finish_generation(state: &mut HubState, connection: &LiveConnection) {
 }
 
 #[cfg(test)]
+#[path = "hub"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use ed25519_dalek::{Signer as _, SigningKey};
     use std::collections::BTreeMap;
@@ -923,8 +973,23 @@ mod tests {
 
     const EXTENSION_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
 
+    type CapturedEvents = Arc<Mutex<Vec<BTreeMap<String, String>>>>;
+
     #[derive(Clone, Default)]
-    struct EventCapture(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+    struct EventCapture(CapturedEvents);
+
+    impl EventCapture {
+        fn new() -> Self {
+            // While only one dispatcher is registered, `tracing` asks the current
+            // thread's default whether an event is wanted, so a test on another
+            // thread could switch a captured event off. A second one prevents that.
+            static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+            SECOND.get_or_init(|| {
+                tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+            });
+            Self::default()
+        }
+    }
 
     struct FieldCapture(BTreeMap<String, String>);
 
@@ -962,11 +1027,15 @@ mod tests {
         fn exit(&self, _: &span::Id) {}
     }
 
+    fn capture_events() -> (CapturedEvents, tracing::subscriber::DefaultGuard) {
+        let capture = EventCapture::new();
+        let events = capture.0.clone();
+        (events, tracing::subscriber::set_default(capture))
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_events_are_authoritative_ordered_and_redacted() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         let browser_id = connection.browser_id.clone();
@@ -1101,9 +1170,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_events_cover_each_terminal_transition() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         let browser_id = connection.browser_id.clone();
@@ -1206,9 +1273,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn pre_dispatch_failures_are_not_reported_as_dispatch_or_cancellation() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
 
         for expected in ["persistence_failed", "revalidation_failed"] {
             let bridge = BrowserBridge::memory().await.unwrap();
@@ -1317,9 +1382,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn disconnect_is_the_only_terminal_event_for_its_pending_generation() {
-        let capture = EventCapture::default();
-        let events = capture.0.clone();
-        let _subscriber = tracing::subscriber::set_default(capture);
+        let (events, _subscriber) = capture_events();
         let bridge = BrowserBridge::memory().await.unwrap();
         let mut connection = pair_and_authenticate(&bridge).await;
         enable_tool(
@@ -1373,9 +1436,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn administrative_generation_end_emits_one_authoritative_disconnect() {
         for approve_replacement in [false, true] {
-            let capture = EventCapture::default();
-            let events = capture.0.clone();
-            let _subscriber = tracing::subscriber::set_default(capture);
+            let (events, _subscriber) = capture_events();
             let bridge = BrowserBridge::memory().await.unwrap();
             let mut connection = pair_and_authenticate(&bridge).await;
             enable_tool(
@@ -1580,9 +1641,11 @@ mod tests {
                     catalog_fingerprint: "fingerprint".into(),
                     tools: vec![crate::protocol::ToolDescriptor {
                         name: name.into(),
+                        title: String::new(),
                         description: String::new(),
                         input_schema: serde_json::json!({"type":"object"}),
                         annotations: Value::Null,
+                        origin: String::new(),
                     }],
                 },
             )

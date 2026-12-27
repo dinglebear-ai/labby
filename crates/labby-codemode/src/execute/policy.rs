@@ -280,6 +280,11 @@ pub struct ToolScope {
     // fingerprint: it identifies a live request, not a scope.
     #[serde(skip)]
     request_native_context: Option<String>,
+    // The host resolves which namespaces these are, live, on every use. A
+    // property of the caller, not of the requested scope, so it is neither
+    // serialized nor part of the fingerprint and does not make a run "scoped".
+    #[serde(skip)]
+    admin_namespaces_omitted: bool,
 }
 
 impl fmt::Debug for ToolScope {
@@ -289,6 +294,7 @@ impl fmt::Debug for ToolScope {
             .field("tools", &self.tools)
             .field("access", &self.access)
             .field("resources_disabled", &self.resources_disabled)
+            .field("admin_namespaces_omitted", &self.admin_namespaces_omitted)
             .finish_non_exhaustive()
     }
 }
@@ -330,7 +336,24 @@ impl ToolScope {
             resources_disabled: false,
             request_skill_context: None,
             request_native_context: None,
+            admin_namespaces_omitted: false,
         }
+    }
+
+    /// Leave out the namespaces that the host keeps for administrators.
+    ///
+    /// The kernel does not know which those are. The host must apply this both
+    /// to discovery and, against its current configuration, to every use.
+    #[must_use]
+    pub fn omit_admin_namespaces(mut self) -> Self {
+        self.admin_namespaces_omitted = true;
+        self
+    }
+
+    /// Whether the host must leave out the namespaces it keeps for administrators.
+    #[must_use]
+    pub fn omits_admin_namespaces(&self) -> bool {
+        self.admin_namespaces_omitted
     }
 
     /// Bind a request-local Skills context, or prohibit Skills for this request.

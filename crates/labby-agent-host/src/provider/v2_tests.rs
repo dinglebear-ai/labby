@@ -1097,18 +1097,22 @@ async fn a_compaction_shows_once_for_each_status() {
 
 /// Interop with a real ACP v2 agent: `LABBY_TEST_ACP_V2_AGENT` names a script
 /// for `node` that serves one on stdio and asks one permission in its turn.
-/// Without the script or `node` there is nothing to check.
+/// How to run it: docs/dev/TESTING.md, "Tests that need an operator's setup".
 #[tokio::test]
+#[ignore = "needs node and a real ACP v2 agent: set LABBY_TEST_ACP_V2_AGENT to its script, see docs/dev/TESTING.md"]
 async fn a_real_v2_agent_completes_a_turn() {
-    let script = std::env::var_os("LABBY_TEST_ACP_V2_AGENT").map(PathBuf::from);
-    let Some(script) = script.filter(|script| script.is_file()) else {
-        eprintln!("skipped: LABBY_TEST_ACP_V2_AGENT names no script");
-        return;
-    };
-    if process::find_command("node").is_none() {
-        eprintln!("skipped: node is not on the PATH");
-        return;
-    }
+    let script = std::env::var_os("LABBY_TEST_ACP_V2_AGENT")
+        .map(PathBuf::from)
+        .expect("LABBY_TEST_ACP_V2_AGENT must name the agent's script");
+    assert!(
+        script.is_file(),
+        "LABBY_TEST_ACP_V2_AGENT is no file: {}",
+        script.display()
+    );
+    assert!(
+        process::find_command("node").is_some(),
+        "node is not on the PATH"
+    );
     let dir = tempfile::tempdir().unwrap();
     let mut spec = LaunchSpec::new("node");
     spec.args = vec![script.to_string_lossy().into_owned()];

@@ -2,8 +2,8 @@
 //! commit path.
 //!
 //! Every AHP SDK runs `types/test-cases/reducers/*.json` against its own
-//! reducers. This runs them against `Core` instead, all but those of
-//! [`UNSERVED`]: each fixture's initial state is put on a channel, its actions go
+//! reducers. This runs them against `Core`. Each fixture's initial state is
+//! put on a channel. Except for watches and the catalogue, its actions go
 //! in as the mapper's (`dispatch_server`), and the host must accept each one
 //! (or find it has no effect, or refuse an action type it does not know) and
 //! end in the fixture's expected state, with no action of its own on the
@@ -23,11 +23,6 @@ use super::state::{Core, NO_EFFECT};
 /// uses. Bump it with them.
 const AHP_RELEASE: &str = "a501ea480fde1adc2675243039cb6195085f4b96";
 const AHP_REPO: &str = "https://github.com/microsoft/agent-host-protocol.git";
-
-/// The reducers of channels the host does not serve yet, and of watches, whose
-/// changes have no state to change; how many fixtures each has, and what the
-/// host says to them. Whoever adds a channel takes its line out.
-const UNSERVED: &[(&str, usize, &str)] = &[("resourceWatch", 2, "watches have no fixtures")];
 
 fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
     let status = Command::new("git")
@@ -124,7 +119,7 @@ fn run(fixture: &Value) -> Result<(), String> {
         "annotations" => "ahp-annotations:/fixture",
         "canvas" => "ahp-canvas:/fixture",
         "changeset" => "ahp-changeset:/fixture",
-        "resourceWatch" => "ahp-resource-watch:/fixture",
+        "resourceWatch" => return run_watch(fixture),
         "terminal" => "ahp-terminal:/fixture",
         other => return Err(format!("no channel is known for {other}")),
     };
@@ -172,6 +167,64 @@ fn run(fixture: &Value) -> Result<(), String> {
     compare(actual, fixture)
 }
 
+/// Watch changes go straight to subscribers without entering the replay log.
+fn run_watch(fixture: &Value) -> Result<(), String> {
+    use super::window::Out;
+    use serde_json::json;
+
+    let uri = "ahp-resource-watch:/fixture";
+    let initial = &fixture["initial"];
+    let mut core = Core::new(Limits::default(), vec![]);
+    core.seed_for_test(
+        "ahp-session:/fixture",
+        json!({
+            "provider": "claude", "title": "fixture", "status": 1, "lifecycle": "ready",
+            "activeClients": [], "chats": [], "workingDirectories": [initial["root"]],
+        }),
+    )?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let conn = core.add_conn(
+        crate::OwnerId::new("fixture"),
+        tx,
+        Default::default(),
+        Default::default(),
+    );
+    let grant = core.grants(conn, None).pop().ok_or("no watch folder")?;
+    let folder = grant.folder.clone();
+    let (stop, _keep) = tokio::sync::oneshot::channel();
+    core.add_watch(conn, uri.to_owned(), (grant, folder), initial.clone(), stop)
+        .map_err(|e| format!("add watch: {e:?}"))?;
+    core.subscribe(conn, uri, None).ok_or("no watch")?;
+    for raw in fixture["actions"].as_array().ok_or("no actions")? {
+        let action = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        match action {
+            StateAction::ResourceWatchChanged(_) => {
+                let items = raw["changes"]["items"].as_array().ok_or("no changes")?;
+                if !core.watch_changed(uri, items) {
+                    return Err("watch ended".into());
+                }
+                let Ok(Out::Text(text)) = rx.try_recv() else {
+                    return Err("missing watch notification".into());
+                };
+                let sent: Value = serde_json::from_str(&text.take()).map_err(|e| e.to_string())?;
+                if sent["params"]["channel"] != uri || sent["params"]["action"] != *raw {
+                    return Err(format!("wrong watch notification: {sent}"));
+                }
+            }
+            StateAction::Unknown(_) => {
+                core.dispatch_server(uri, action)
+                    .expect_err("unknown watch action");
+            }
+            _ => return Err(format!("unexpected watch action: {raw}")),
+        }
+    }
+    if !rx.is_empty() {
+        return Err("extra watch notification".into());
+    }
+    let snapshot = core.subscribe(conn, uri, None).ok_or("watch gone")?;
+    compare(snapshot["state"].clone(), fixture)
+}
+
 /// The catalogue is an owner's, so its actions go in by owner.
 fn run_catalogue(fixture: &Value) -> Result<(), String> {
     let mut core = Core::new(Limits::default(), Vec::new());
@@ -215,15 +268,8 @@ fn shared_reducer_fixtures_hold_on_the_host() {
     fixtures.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(fixtures.len(), 351, "the fixtures of the release");
     let mut failures = Vec::new();
-    let mut gaps = std::collections::BTreeMap::<&str, usize>::new();
     for (path, fixture) in &fixtures {
         if let Err(why) = run(fixture) {
-            let reducer = fixture["reducer"].as_str().unwrap_or_default();
-            let gap = UNSERVED.iter().find(|gap| gap.0 == reducer);
-            if gap.is_some_and(|(_, _, says)| why == *says) {
-                *gaps.entry(reducer).or_insert(0) += 1;
-                continue;
-            }
             failures.push(format!(
                 "{} ({}): {why}",
                 path.file_name().unwrap_or_default().to_string_lossy(),
@@ -234,14 +280,8 @@ fn shared_reducer_fixtures_hold_on_the_host() {
     eprintln!(
         "{} AHP reducer fixtures: {} pass, {} fail",
         fixtures.len(),
-        fixtures.len() - failures.len() - gaps.values().sum::<usize>(),
+        fixtures.len() - failures.len(),
         failures.len()
     );
-    eprintln!("Known gaps: {gaps:?}");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-    assert_eq!(
-        gaps,
-        UNSERVED.iter().map(|gap| (gap.0, gap.1)).collect(),
-        "the known gaps changed: update UNSERVED"
-    );
 }

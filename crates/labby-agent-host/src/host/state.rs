@@ -23,8 +23,8 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, MessageKind, ResponsePart,
-    RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
+    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, ChatSummary, MessageKind,
+    ResponsePart, RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
@@ -39,6 +39,7 @@ pub(super) use automations::{Conversation, RunEnd, Signal};
 use changesets::ChangesetEntry;
 use terminals::TerminalEntry;
 
+use super::backlog::Backlog;
 use super::dispatchable::{
     self, Cuts, Env, Kind, client_owner, effective_kind, kind_of, session_id_of, tool_call_id_of,
     type_of,
@@ -124,6 +125,8 @@ struct ConnEntry {
     dropped: Arc<OnceLock<String>>,
     /// What waits to go out on its windowed subscriptions.
     windows: Arc<Windows>,
+    /// The size of what is in its queue.
+    backlog: Backlog,
     /// What came in on each windowed subscription.
     incoming: HashMap<String, Incoming>,
     /// Its TCP channels, and the tasks that copy for them.
@@ -207,6 +210,8 @@ pub(super) struct SessionEntry {
     /// host approves its calls. Every run has another name: the agent sees it,
     /// and could give it to a server of its own that its next run would use.
     pub(super) own_server: Option<String>,
+    /// The folder this run of the agent has as its working directory.
+    pub(super) agent_folder: Option<std::path::PathBuf>,
     /// The title a client gave the session that its agent has yet to hear.
     renamed: Option<String>,
     /// The agent is being told one.
@@ -270,7 +275,8 @@ pub(super) struct ForkSource {
 }
 
 impl SessionEntry {
-    /// When the session last changed: its newest chat change, else its creation.
+    /// When the session last changed, by the host's clock: its newest chat
+    /// change, else its creation.
     fn modified_at(&self) -> &str {
         self.state
             .chats
@@ -297,6 +303,67 @@ struct ChatEntry {
     taken: Vec<String>,
     /// What telemetry needs of the turn in it.
     told: telemetry::Told,
+    /// The last turn a client started here and when that reached the host.
+    /// Its `startedAt` is of the client's clock. `None` once it is resumed: it
+    /// then lasts from its first start.
+    arrived: Option<(String, jiff::Timestamp)>,
+    /// When a turn last started or ended here by the host's clock, for the
+    /// session's catalog and the list. The state keeps what AHP's reducer made
+    /// of the turn's own time, as every client does.
+    changed: Option<String>,
+}
+
+impl ChatEntry {
+    /// Note when a turn that `action` starts or ends did so by the host's
+    /// clock. AHP's reducer goes by `startedAt`, and a client's clock can be
+    /// wrong, while the host puts sessions and chats of all clients in order.
+    fn note_time(&mut self, action: &StateAction, source: Source) {
+        match action {
+            StateAction::ChatTurnStarted(start) if source == Source::Client => {
+                self.arrived = Some((start.turn_id.clone(), jiff::Timestamp::now()));
+            }
+            StateAction::ChatTurnResume(_) => {
+                self.arrived = None;
+                return;
+            }
+            StateAction::ChatTurnStarted(_)
+            | StateAction::ChatTurnComplete(_)
+            | StateAction::ChatTurnCancelled(_)
+            | StateAction::ChatError(_) => {}
+            _ => return,
+        }
+        // A subagent's turns have the host's times, which can be of the past.
+        if self.state.interactivity != Some(ChatInteractivity::ReadOnly) {
+            self.changed = Some(now());
+        }
+    }
+
+    /// The chat's catalog entry in its session.
+    fn summary(&self) -> Value {
+        let mut summary = chat_summary(&self.state);
+        if let Some(changed) = &self.changed {
+            summary["modifiedAt"] = json!(changed);
+        }
+        summary
+    }
+
+    /// When the open turn started, by the host's clock where it is known.
+    fn turn_began(&self) -> Option<jiff::Timestamp> {
+        let turn = self.state.active_turn.as_ref()?;
+        let arrived = self.arrived.as_ref().filter(|(id, _)| *id == turn.id);
+        arrived.map_or_else(|| turn.started_at.parse().ok(), |(_, at)| Some(*at))
+    }
+
+    /// How long the open turn has run, in milliseconds.
+    fn elapsed_ms(&self) -> i64 {
+        self.turn_began()
+            .and_then(|start| {
+                let ran = jiff::Timestamp::now().duration_since(start);
+                i64::try_from(ran.as_millis()).ok()
+            })
+            .unwrap_or(0)
+            .max(0)
+    }
 }
 
 /// What a subscriber has of a chat's turns when it asked for the newest ones.
@@ -524,6 +591,7 @@ impl Core {
                 held: None,
                 dropped,
                 windows,
+                backlog: Backlog::default(),
                 incoming: HashMap::new(),
                 tunnels: HashMap::new(),
                 asked: HashMap::new(),
@@ -627,11 +695,34 @@ impl Core {
         self.close(conn);
     }
 
-    /// Send a message to a connection. A connection whose queue is full has
+    /// Send an answer to a connection. A connection whose queue is full has
     /// fallen too far behind and is dropped, as go-ahp's outbound byte bound
     /// does.
-    pub(super) fn send(&mut self, conn: ConnId, message: String) {
-        self.queue(conn, Out::Text(message));
+    pub(super) fn send(&mut self, conn: ConnId, message: impl Into<Arc<String>>) {
+        if let Some(entry) = self.conns.get(&conn) {
+            let answer = entry.backlog.answer(message.into());
+            self.queue(conn, Out::Text(answer));
+        }
+    }
+
+    /// Send a connection what it did not ask for just now. One with too many
+    /// bytes in its queue has fallen too far behind as well.
+    fn tell(&mut self, conn: ConnId, message: Arc<String>) {
+        let Some(entry) = self.conns.get(&conn).filter(|entry| entry.tx.is_some()) else {
+            return;
+        };
+        match entry.backlog.admit(message, self.limits.outbound_bytes) {
+            Some(news) => self.queue(conn, Out::Text(news)),
+            None => self.fell_behind(conn),
+        }
+    }
+
+    /// Whether `conn` has taken enough of its answers to be given more; `None`
+    /// once it is closed.
+    pub(super) fn takes_answers(&self, conn: ConnId) -> Option<bool> {
+        let entry = self.conns.get(&conn)?;
+        let open = entry.tx.as_ref().is_some_and(|tx| !tx.is_closed());
+        open.then(|| entry.backlog.answers() <= self.limits.outbound_bytes)
     }
 
     fn queue(&mut self, conn: ConnId, out: Out) {
@@ -1261,6 +1352,22 @@ impl Core {
         }
     }
 
+    /// The earlier turns of `chat` came. Clients of its session need not say any
+    /// more that it has some.
+    fn history_shown(&mut self, chat: &str) {
+        let Some(uri) = self.session_of(chat) else {
+            return;
+        };
+        let state = &self.sessions[&uri].state;
+        let marked = |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD);
+        if state.default_chat.as_deref() == Some(chat) && state.meta.as_ref().is_some_and(marked) {
+            let told = self.update_meta(&uri, |meta| drop(meta.remove(HISTORY_UNREAD)));
+            if let Err(error) = told {
+                tracing::debug!(surface = "agent_host", error, "session metadata skipped");
+            }
+        }
+    }
+
     fn client_key(&self, conn: ConnId) -> Option<ClientKey> {
         let entry = self.conns.get(&conn)?;
         Some((entry.owner.clone(), entry.client_id.clone()?))
@@ -1274,6 +1381,7 @@ impl Core {
             return;
         };
         if !entry.subs.remove(uri) {
+            entry.windows.cancel_finish(uri);
             return;
         }
         entry.windows.close(uri);
@@ -1377,6 +1485,8 @@ impl Core {
                     held: false,
                     taken: Vec::new(),
                     told: telemetry::Told::default(),
+                    arrived: None,
+                    changed: None,
                 },
             );
         }
@@ -1415,6 +1525,7 @@ impl Core {
                 plugins_given: Vec::new(),
                 signed_in: None,
                 own_server: None,
+                agent_folder: None,
                 renamed: None,
                 renaming: false,
                 agent_title: None,
@@ -1602,6 +1713,8 @@ impl Core {
             );
             state.title = record.title.clone().unwrap_or_default();
             state.origin = session_origin(&extras);
+            state.meta = shown_account(&record)
+                .map(|account| Map::from_iter([(ACCOUNT_KEY.to_owned(), account)]));
             if extras.first_closed {
                 state.chats.clear();
                 state.default_chat = None;
@@ -1636,6 +1749,10 @@ impl Core {
                         .as_ref()
                         .is_some_and(|record| record.provider_session_id.is_some());
                 entry.partial = entry.unread;
+                if entry.unread {
+                    let meta = entry.state.meta.get_or_insert_default();
+                    meta.insert(HISTORY_UNREAD.to_owned(), json!(true));
+                }
                 // What the agent listed last time, with what it has confirmed
                 // since; its next start says what it offers now.
                 let extras = &entry.extras;
@@ -2141,11 +2258,12 @@ impl Core {
             drop(self.dispose(&session));
             return Ok(());
         }
-        if let Some(turn) = self.chats[uri].state.active_turn.as_ref() {
+        let chat = &self.chats[uri];
+        if let Some(turn) = chat.state.active_turn.as_ref() {
             let cancel = action(json!({
                 "type": "chat/turnCancelled",
                 "turnId": turn.id,
-                "duration": elapsed_ms(&turn.started_at),
+                "duration": chat.elapsed_ms(),
             }));
             self.commit_internal(uri, cancel);
         }
@@ -2910,10 +3028,14 @@ impl Core {
                     .state,
                 &action,
             ),
-            Kind::Chat => apply_action_to_chat(
-                &mut self.chats.get_mut(channel).ok_or("unknown channel")?.state,
-                &action,
-            ),
+            Kind::Chat => {
+                let chat = self.chats.get_mut(channel).ok_or("unknown channel")?;
+                let outcome = apply_action_to_chat(&mut chat.state, &action);
+                if matches!(outcome, ReduceOutcome::Applied) {
+                    chat.note_time(&action, source);
+                }
+                outcome
+            }
             Kind::AutomationRun => apply_action_to_automation_run(
                 self.run_state_mut(channel).ok_or("unknown channel")?,
                 &action,
@@ -2971,7 +3093,7 @@ impl Core {
         }
         let envelope = self.stamp(channel, channel, raw, origin);
         let seq = self.seq;
-        let message = notification("action", envelope.clone());
+        let message = Arc::new(notification("action", envelope.clone()));
         // What is typed can be a password, so only its sender hears of it.
         let subscribers = match &action {
             StateAction::TerminalInput(_) => Vec::new(),
@@ -3009,7 +3131,7 @@ impl Core {
         for conn in &subscribers {
             match views.remove(conn) {
                 Some(message) => self.send_on(*conn, channel, message, None),
-                None => self.send_on(*conn, channel, message.clone(), Some(&envelope)),
+                None => self.send_on(*conn, channel, Arc::clone(&message), Some(&envelope)),
             }
         }
         if let Some(from) = from.filter(|from| !subscribers.contains(from)) {
@@ -3266,6 +3388,9 @@ impl Core {
                 {
                     self.keep_chosen_folders(channel);
                 }
+                if matches!(action, StateAction::ChatTurnsLoaded(_)) {
+                    self.history_shown(channel);
+                }
                 self.keep_reply(channel, action);
                 self.sync_chat(channel);
             }
@@ -3469,7 +3594,7 @@ impl Core {
             return;
         };
         let session = chat.session.clone();
-        let want = chat_summary(&chat.state);
+        let want = chat.summary();
         let requests = input_requests(chat_uri, &chat.state);
         let have = self
             .sessions
@@ -3631,11 +3756,12 @@ impl Core {
         else {
             return;
         };
-        self.send_root(&owner, &notification(method, params));
+        self.send_root(&owner, notification(method, params));
     }
 
     /// Send a message to an owner's clients that follow the root channel.
-    fn send_root(&mut self, owner: &OwnerId, message: &str) {
+    fn send_root(&mut self, owner: &OwnerId, message: String) {
+        let message = Arc::new(message);
         let watching: Vec<ConnId> = self
             .root_subs
             .iter()
@@ -3644,7 +3770,7 @@ impl Core {
             .collect();
         for conn in watching {
             let root = ahp_types::common::ROOT_RESOURCE_URI;
-            self.send_on(conn, root, message.to_owned(), None);
+            self.send_on(conn, root, Arc::clone(&message), None);
         }
     }
 
@@ -3680,7 +3806,7 @@ impl Core {
         self.seq += 1;
         self.sessions_changed.insert(owner.clone(), self.seq);
         let envelope = self.session_count_envelope(owner, self.seq);
-        self.send_root(owner, &notification("action", envelope));
+        self.send_root(owner, notification("action", envelope));
     }
 
     /// Remove a client from a session's active clients, failing the tool
@@ -3915,6 +4041,24 @@ impl Core {
         }
     }
 
+    /// Tell clients which account the session at `uri` is under now.
+    pub(super) fn show_account(&mut self, uri: &str) {
+        let Some(entry) = self.sessions.get(uri) else {
+            return;
+        };
+        let account = entry.record.as_ref().and_then(shown_account);
+        let meta = entry.state.meta.as_ref();
+        if account.as_ref() == meta.and_then(|meta| meta.get(ACCOUNT_KEY)) {
+            return;
+        }
+        drop(self.update_meta(uri, |meta| {
+            match account {
+                Some(account) => meta.insert(ACCOUNT_KEY.to_owned(), account),
+                None => meta.remove(ACCOUNT_KEY),
+            };
+        }));
+    }
+
     /// Change a session's `_meta` and send it, with no other change between
     /// the read and the write.
     pub(super) fn update_meta(
@@ -3970,6 +4114,8 @@ impl Core {
                 held: false,
                 taken: Vec::new(),
                 told: telemetry::Told::default(),
+                arrived: None,
+                changed: None,
             };
             self.chats.insert(uri.to_owned(), entry);
         }
@@ -4346,9 +4492,10 @@ impl Core {
     /// no more of. A client's turn waits for the next start.
     pub(super) fn end_own_work(&mut self, uri: &str) {
         for chat_uri in self.own_chats(uri) {
-            let Some(chat) = self.chats.get(&chat_uri).map(|chat| &chat.state) else {
+            let Some(entry) = self.chats.get(&chat_uri) else {
                 continue;
             };
+            let chat = &entry.state;
             let worker = chat.interactivity == Some(ChatInteractivity::ReadOnly);
             let own = chat
                 .active_turn
@@ -4358,7 +4505,7 @@ impl Core {
                 json!({
                     "type": "chat/turnComplete",
                     "turnId": turn.id,
-                    "duration": elapsed_ms(&turn.started_at),
+                    "duration": entry.elapsed_ms(),
                 })
             });
             let work = chat.background_work.iter().flatten();
@@ -4397,18 +4544,18 @@ impl Core {
                     action(json!({"type": "chat/backgroundWorkRemoved", "id": id})),
                 );
             }
-            let Some(turn) = self
+            let Some((chat, turn)) = self
                 .chats
                 .get(&chat_uri)
                 .filter(|_| except != Some(chat_uri.as_str()))
-                .and_then(|c| c.state.active_turn.as_ref())
+                .and_then(|c| Some((c, c.state.active_turn.as_ref()?)))
             else {
                 continue;
             };
             let next = action(json!({
                 "type": "chat/error",
                 "turnId": turn.id,
-                "duration": elapsed_ms(&turn.started_at),
+                "duration": chat.elapsed_ms(),
                 "part": {
                     "kind": "error",
                     "error": {"errorType": kind, "message": reason},
@@ -4573,7 +4720,7 @@ impl Core {
                 let entry = self.annotated_mut(channel).ok_or("no session")?;
                 entry.extras.annotations = from_fixture(state["annotations"].clone())?;
             }
-            Kind::Watch => return Err("watches have no fixtures".to_owned()),
+            Kind::Watch => return Err("seed watches with add_watch".to_owned()),
             Kind::Terminal => self.seed_terminal_for_test(channel, from_fixture(state)?),
             Kind::Changeset => self.seed_changeset_for_test(channel, from_fixture(state)?),
             Kind::Canvas => self.seed_canvas_for_test(channel, owner, from_fixture(state)?),
@@ -4634,6 +4781,10 @@ fn is_steered(meta: Option<&Map<String, Value>>) -> bool {
 #[derive(Debug, Clone)]
 pub(super) struct ClientKeyRef(ClientKey);
 
+/// The key in a session's `_meta` that says its chat has earlier messages which
+/// it does not show, since only the agent has them.
+const HISTORY_UNREAD: &str = "historyUnread";
+
 pub(super) const NO_EFFECT: &str = "action has no effect on the current state";
 
 fn not_found(uri: &str) -> RpcError {
@@ -4670,19 +4821,15 @@ fn is_active_client(state: &SessionState, client_id: &str) -> bool {
         .any(|c| c.client_id == client_id)
 }
 
-fn elapsed_ms(started_at: &str) -> i64 {
-    started_at
-        .parse::<jiff::Timestamp>()
-        .ok()
-        .and_then(|start| {
-            jiff::Timestamp::now()
-                .duration_since(start)
-                .as_millis()
-                .try_into()
-                .ok()
-        })
-        .unwrap_or(0)
-        .max(0)
+/// The session `_meta` key for the id of the account it is under.
+const ACCOUNT_KEY: &str = "account";
+
+/// The account clients are shown of a session: none for an agent that brings
+/// its own login.
+fn shown_account(record: &SessionRecord) -> Option<Value> {
+    let account = record.account.as_ref();
+    let account = account.filter(|_| record.provider.has_accounts())?;
+    Some(account.as_str().into())
 }
 
 fn session_state(
@@ -4719,32 +4866,22 @@ fn empty_chat(uri: &str, at: &str) -> ChatState {
     .expect("chat state literal")
 }
 
-/// A chat's catalog entry in its session.
+/// A chat's catalog entry in its session. It is made after every action on the
+/// chat, so it reads none of the messages.
 fn chat_summary(chat: &ChatState) -> Value {
-    let mut summary = json!({
-        "resource": chat.resource,
-        "title": chat.title,
-        "status": chat.status,
-        "modifiedAt": chat.modified_at,
-    });
-    // Field by field: this runs for each piece an agent streams, and the whole
-    // chat, with all its turns, is not to be copied for that.
-    let mut set = |key: &str, value: Option<Value>| {
-        if let Some(value) = value {
-            summary[key] = value;
-        }
-    };
-    set("activity", chat.activity.as_ref().map(to_value));
-    set("changes", chat.changes.as_ref().map(to_value));
-    set("origin", chat.origin.as_ref().map(to_value));
-    set("movable", chat.movable.as_ref().map(to_value));
-    set("interactivity", chat.interactivity.as_ref().map(to_value));
-    set("provider", chat.provider.as_ref().map(to_value));
-    set(
-        "workingDirectories",
-        chat.working_directories.as_ref().map(to_value),
-    );
-    summary
+    to_value(&ChatSummary {
+        resource: chat.resource.clone(),
+        title: chat.title.clone(),
+        status: chat.status,
+        activity: chat.activity.clone(),
+        modified_at: chat.modified_at.clone(),
+        changes: chat.changes.clone(),
+        origin: chat.origin.clone(),
+        movable: chat.movable,
+        interactivity: chat.interactivity,
+        provider: chat.provider.clone(),
+        working_directories: chat.working_directories.clone(),
+    })
 }
 
 /// What the chat's active turn waits on, as session `inputNeeded` entries.
@@ -4776,12 +4913,14 @@ fn input_requests(chat_uri: &str, chat: &ChatState) -> Vec<Value> {
                     continue;
                 }
                 let id = format!("{chat_uri}#tool:{id}");
-                let tool_call = to_value(&call.tool_call);
+                // Only for a call that waits: this runs after every action, and
+                // the calls that are over can hold a lot of text.
+                let tool_call = || to_value(&call.tool_call);
                 let request = match &call.tool_call {
                     ToolCallState::PendingConfirmation(_)
                     | ToolCallState::PendingResultConfirmation(_) => json!({
                         "kind": "toolConfirmation", "id": id, "chat": chat_uri,
-                        "turnId": turn.id, "toolCall": tool_call,
+                        "turnId": turn.id, "toolCall": tool_call(),
                     }),
                     ToolCallState::Running(running) => {
                         let Some(client) = client_owner(running.contributor.as_ref()) else {
@@ -4789,12 +4928,12 @@ fn input_requests(chat_uri: &str, chat: &ChatState) -> Vec<Value> {
                         };
                         json!({
                             "kind": "toolClientExecution", "id": id, "chat": chat_uri,
-                            "turnId": turn.id, "clientId": client, "toolCall": tool_call,
+                            "turnId": turn.id, "clientId": client, "toolCall": tool_call(),
                         })
                     }
                     ToolCallState::AuthRequired(_) => json!({
                         "kind": "toolAuthentication", "id": id, "chat": chat_uri,
-                        "turnId": turn.id, "toolCall": tool_call,
+                        "turnId": turn.id, "toolCall": tool_call(),
                     }),
                     _ => continue,
                 };

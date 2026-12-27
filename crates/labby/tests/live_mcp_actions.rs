@@ -1616,6 +1616,23 @@ async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipt
     // daemon's copy, and the stale local copy of the same name is never used.
     let daemon_store = guard.root().join("labby-home/snippets");
     std::fs::create_dir_all(&daemon_store).unwrap();
+    let server = format!("{}/", guard.connection().base_url.trim_end_matches('/'));
+    let snippet = async |args: &[&str]| {
+        let mut command = tokio::process::Command::from(live_labby::isolated_command(home.path()));
+        // This exercises the root MCP endpoint; Team-bound CLI selection is a separate guarded contract.
+        let mut authorization = tokio::process::Command::new(env!("CARGO_BIN_EXE_labby"));
+        guard.authorize_cli(&mut authorization);
+        for (key, value) in authorization.as_std().get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        command.args(["--json", "snippet"]).args(args);
+        tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
+            .await
+            .unwrap()
+            .unwrap()
+    };
     for (name, declaration, raw) in [
         ("remote-legacy", "", false),
         ("remote-deny-all", "tools: []\n", false),
@@ -1642,22 +1659,7 @@ async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipt
             body("daemon-store"),
         )
         .unwrap();
-        let mut command = tokio::process::Command::from(live_labby::isolated_command(home.path()));
-        // This exercises the root MCP endpoint; Team-bound CLI selection is a separate guarded contract.
-        let mut authorization = tokio::process::Command::new(env!("CARGO_BIN_EXE_labby"));
-        guard.authorize_cli(&mut authorization);
-        for (key, value) in authorization.as_std().get_envs() {
-            if let Some(value) = value {
-                command.env(key, value);
-            }
-        }
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            command.args(["--json", "snippet", "run", name]).output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let output = snippet(&["run", name]).await;
         assert!(
             output.status.success(),
             "{}",
@@ -1667,6 +1669,7 @@ async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipt
         let response = response.get("data").unwrap_or(&response);
         assert_eq!(response["result"]["source"], "daemon-store", "{response}");
         assert_eq!(response["receipt_status"], "persisted", "{response}");
+        assert_eq!(response["server"], server, "{response}");
         assert!(
             response["execution_id"]
                 .as_str()
@@ -1675,6 +1678,25 @@ async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipt
             "{response}"
         );
     }
+
+    // Removal says whose copy goes: in the preview, the question and the result.
+    let copies = [
+        daemon_store.join("remote-legacy.md"),
+        home.path().join(".labby/snippets/remote-legacy.md"),
+    ];
+    let preview = snippet(&["remove", "remote-legacy", "--dry-run"]).await;
+    let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(preview["server"], server, "{preview}");
+    let refused = snippet(&["remove", "remote-legacy"]).await;
+    assert!(!refused.status.success());
+    let refused = String::from_utf8_lossy(&refused.stderr);
+    assert!(refused.contains(&server), "{refused}");
+    assert!(copies.iter().all(|copy| copy.exists()));
+    let removed = snippet(&["remove", "remote-legacy", "--yes"]).await;
+    let removed: serde_json::Value = serde_json::from_slice(&removed.stdout).unwrap();
+    assert_eq!(removed["removed"], true, "{removed}");
+    assert_eq!(removed["server"], server, "{removed}");
+    assert_eq!(copies.map(|copy| copy.exists()), [false, true]);
     assert!(guard.finish().await.is_clean());
 }
 

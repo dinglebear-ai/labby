@@ -207,7 +207,7 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
             <span className="text-[12px] font-medium text-aurora-text-muted">{envCount ? `${envCount} vars` : 'Optional'}</span>
           </summary>
           <div className="mt-3 space-y-2">
-            <textarea className={cn('min-h-[112px] w-full resize-none rounded-aurora-1 px-3 py-2 font-mono text-xs text-aurora-text-primary outline-none focus:border-aurora-accent-primary focus:ring-2 focus:ring-aurora-accent-primary/34', inputClassName)} placeholder={'GOOGLE_APPLICATION_CREDENTIALS=/path/to/creds.json\nMCP_LOG_LEVEL=info'} value={envText} onChange={(event) => onEnvTextChange(event.target.value)} />
+            <textarea aria-label="Environment variables" className={cn('min-h-[112px] w-full resize-none rounded-aurora-1 px-3 py-2 font-mono text-xs text-aurora-text-primary outline-none focus:border-aurora-accent-primary focus:ring-2 focus:ring-aurora-accent-primary/34', inputClassName)} placeholder={'GOOGLE_APPLICATION_CREDENTIALS=/path/to/creds.json\nMCP_LOG_LEVEL=info'} value={envText} onChange={(event) => onEnvTextChange(event.target.value)} />
             <p className="text-[12px] leading-5 text-aurora-text-muted">
               {sshHost === 'local'
                 ? <>One <code>KEY=VALUE</code> per line. Saved with this server config.</>

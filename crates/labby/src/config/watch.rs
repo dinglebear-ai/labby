@@ -19,6 +19,7 @@
 //! `gateway.reload` keep working.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -150,6 +151,8 @@ pub(crate) fn spawn(manager: Arc<GatewayManager>, config_path: PathBuf) {
 struct WatchState {
     /// Bytes of both files when they were last handled.
     last_seen: (Option<Vec<u8>>, Option<Vec<u8>>),
+    /// Whether `config.toml` has existed since the start.
+    config_seen: bool,
     /// The startup file's restart-bound settings, which stay in force until restart.
     startup: toml::Table,
     /// Restart-bound sections reported by the previous change.
@@ -174,6 +177,7 @@ impl WatchState {
                 config.as_ref().map(|_| Vec::new()),
                 std::fs::read(env_path).ok(),
             ),
+            config_seen: config.is_some(),
             startup,
             reported: BTreeSet::new(),
             pending_credentials: BTreeSet::new(),
@@ -204,6 +208,7 @@ async fn run(
         let mut changed_env_keys =
             changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref());
         changed_env_keys.retain(|key| !managed_keys.contains(key));
+        state.config_seen |= current.0.is_some();
         state.last_seen = current;
         // Resolve against the running config now, so a rotation saved while
         // config.toml is invalid is still applied once the file is fixed.
@@ -216,12 +221,12 @@ async fn run(
         // it must never pick up a file that failed validation earlier. The
         // reconcile itself revalidates the exact text it applies, under the
         // gateway's mutation lock, so a save racing this one cannot slip in.
-        if let Err(error) = validated_config(&config_path) {
+        if let Err(error) = check_config(&config_path, state.config_seen) {
             tracing::warn!(
                 surface = "cli",
                 action = "config.watch",
                 error = %format!("{error:#}"),
-                "config.toml is invalid; nothing was reloaded and the running config stays in force"
+                "{}", validation_failure_message(&error)
             );
             continue;
         }
@@ -289,6 +294,40 @@ impl Drop for WatchHost {
             crate::dispatch::setup::refresh_built_in_upstream_registry(previous);
         }
     }
+}
+
+fn validation_failure_message(error: &anyhow::Error) -> &'static str {
+    match io_error_kind(error) {
+        Some(ErrorKind::NotFound) => {
+            "config.toml is gone; nothing was reloaded and the running config stays in force"
+        }
+        Some(_) => {
+            "config.toml could not be read; nothing was reloaded and the running config stays in force"
+        }
+        None => {
+            "config.toml is invalid; nothing was reloaded and the running config stays in force"
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "watch_validation_test.rs"]
+mod validation_tests;
+
+/// Whether the files can be reloaded. `config.toml` is optional, so one that
+/// never existed counts as empty, as at startup. One that has gone is refused:
+/// reloading it as empty would remove every configured server.
+fn check_config(config_path: &Path, config_seen: bool) -> anyhow::Result<()> {
+    match validated_config(config_path) {
+        Err(error) if !config_seen && io_error_kind(&error) == Some(ErrorKind::NotFound) => Ok(()),
+        checked => checked.map(drop),
+    }
+}
+
+fn io_error_kind(error: &anyhow::Error) -> Option<ErrorKind> {
+    error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
 }
 
 /// Read and fully validate `config.toml`, the same checks startup runs.

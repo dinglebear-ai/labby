@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
-    Extension, Json,
+    Extension,
     extract::{ConnectInfo, State},
     http::{HeaderMap, HeaderValue, header},
     response::IntoResponse,
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::{ActionRequest, state::AppState};
@@ -117,7 +118,7 @@ async fn search_tools(
         .await
         .map_err(|error| private_tool_error(error, "tools.search", started, &headers))?;
     authority
-        .validate_before_external_effect()
+        .confirm_current_authority()
         .await
         .map_err(|error| private_tool_error(error, "tools.search", started, &headers))?;
     tracing::info!(
@@ -180,7 +181,7 @@ async fn describe_tool(
         .await
         .map_err(|error| private_tool_error(error, "tools.describe", started, &headers))?;
     authority
-        .validate_before_external_effect()
+        .confirm_current_authority()
         .await
         .map_err(|error| private_tool_error(error, "tools.describe", started, &headers))?;
     tracing::info!(
@@ -363,7 +364,7 @@ fn require_gateway_admin(
     })
 }
 
-async fn handle(
+pub(super) async fn handle(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -372,6 +373,14 @@ async fn handle(
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let request_id = headers.get("x-request-id").and_then(|v| v.to_str().ok());
+    if auth.is_some() {
+        crate::dispatch::helpers::require_known_action(
+            "gateway",
+            crate::dispatch::gateway::ACTIONS,
+            &req.action,
+        )
+        .map_err(|error| ApiError::new(error).with_service_action("gateway", &req.action))?;
+    }
     require_gateway_admin(&req.action, request_id, auth.as_ref())?;
     let auth_context = auth.as_ref().ok_or_else(|| {
         ApiError::from(ToolError::Forbidden {
@@ -434,11 +443,18 @@ async fn handle(
             let auth = auth_for_dispatch.clone();
             let gateway_authority = gateway_authority_for_dispatch.clone();
             async move {
+                let reserved = crate::mcp::context::upstreams_not_shareable_by(
+                    &manager,
+                    auth.as_ref().map(|value| &value.0),
+                    None,
+                )
+                .await;
                 let params = crate::access::prepare_gateway_action_params(
                     gateway_authority.as_ref(),
                     &action,
                     team_id.as_deref(),
                     params,
+                    &reserved,
                 )
                 .await?;
                 if let Some(authority) = gateway_authority.as_ref() {
@@ -1735,6 +1751,7 @@ mod tests {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,

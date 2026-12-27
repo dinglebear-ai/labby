@@ -3,10 +3,11 @@
 //! A thin adapter over the shared `skill_sources` dispatch. Every action except
 //! `help` and `schema` requires `lab:admin`, checked here before dispatch.
 
-use axum::{Extension, Json, http::HeaderMap, routing::post};
+use axum::{Extension, http::HeaderMap, routing::post};
 use serde_json::Value;
 
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::services::helpers::{
     dispatch_meta_from_headers, handle_action_with_meta, require_action_admin,

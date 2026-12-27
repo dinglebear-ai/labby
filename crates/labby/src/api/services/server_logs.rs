@@ -5,8 +5,7 @@
 //! removed syslog/fleet log-ingestion service.
 
 use axum::{
-    Extension, Json,
-    extract::Query,
+    Extension,
     http::HeaderMap,
     routing::{get, post},
 };
@@ -14,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::error::ApiError;
+use crate::api::extract::{Json, Query};
 use crate::api::oauth::AuthContext;
 use crate::api::services::helpers::{
     dispatch_meta_from_headers, handle_action_with_meta, require_action_admin,
@@ -57,6 +57,7 @@ pub(crate) fn data_descriptors() -> Vec<crate::api::route_registry::RouteDescrip
 struct ServerLogsQuery {
     limit: Option<u64>,
     level: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_csv_levels")]
     levels: Option<Vec<String>>,
     target: Option<String>,
     service: Option<String>,
@@ -67,6 +68,15 @@ struct ServerLogsQuery {
     max_scan_bytes: Option<u64>,
     stop_after_limit: Option<bool>,
     correlated_only: Option<bool>,
+}
+
+// GET query strings encode one scalar; POST keeps the existing array contract.
+fn deserialize_csv_levels<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+        .map(|value| value.map(|list| list.split(',').map(str::to_owned).collect()))
 }
 
 async fn query(
@@ -131,6 +141,10 @@ impl ServerLogsQuery {
         serde_json::to_value(self).unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
     }
 }
+
+#[cfg(test)]
+#[path = "server_logs_query_tests.rs"]
+mod query_tests;
 
 #[cfg(test)]
 mod tests {

@@ -5,7 +5,7 @@
 //!
 //! 1. Backup is part of merge: `.env` → `.env.bak.<unix-seconds>` before any
 //!    write. Backup retention pruned to the last 10 entries.
-//! 2. Atomic write via [`tempfile::NamedTempFile::new_in`] (same directory) +
+//! 2. Atomic write via [`labby_runtime::private_temp::new_in`] (same directory) +
 //!    [`std::fs::File::sync_all`] + [`tempfile::NamedTempFile::persist`].
 //! 3. Existing key order is preserved.
 //! 4. Comments (`#`) and blank lines pass through unchanged.
@@ -26,8 +26,6 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
-
-use tempfile::NamedTempFile;
 
 use super::host_write::HostConfigLock;
 
@@ -518,10 +516,11 @@ fn write_atomically(
     parent: &Path,
     backup_path: Option<&Path>,
 ) -> Result<(), MergeError> {
-    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| MergeError::TempCreate {
-        parent: parent.to_path_buf(),
-        source: e,
-    })?;
+    let mut tmp =
+        labby_runtime::private_temp::new_in(parent).map_err(|e| MergeError::TempCreate {
+            parent: parent.to_path_buf(),
+            source: e,
+        })?;
     set_secure_perms(tmp.path())?;
     #[cfg(windows)]
     labby_winjob::fs::set_created_owner(tmp.path(), tmp.as_file(), false).map_err(|error| {

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full, Limited};
 use labby_agent_host::{OwnerId, SecretValue};
+use labby_gateway::upstream::agent_host_peer::peer_limits;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Child;
@@ -901,7 +902,11 @@ impl Devices {
             .headers_mut()
             .insert(axum::http::header::AUTHORIZATION, bearer(host, &token)?);
         let tunnel = self.ssh.tunnel(host, place.port)?;
-        let opening = tokio_tungstenite::client_async(request, tunnel.stream);
+        let opening = tokio_tungstenite::client_async_with_config(
+            request,
+            tunnel.stream,
+            Some(peer_limits()),
+        );
         match tokio::time::timeout(QUESTION_LIMIT, opening).await {
             Ok(Ok((socket, _))) => {
                 tracing::info!(

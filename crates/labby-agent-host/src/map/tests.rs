@@ -280,7 +280,8 @@ impl ProviderRuntime for Adapter {
     ) -> Result<()> {
         self.record(
             "respond",
-            json!({"id": request_id, "outcome": outcome.unwrap_or_default()}),
+            json!({"id": request_id,
+                "outcome": outcome.unwrap_or_else(|error| json!({"error": error}))}),
         );
         if self
             .holding_answers
@@ -1299,6 +1300,32 @@ fn a_folded_free_text_answer_keeps_its_length_limits() {
 }
 
 #[test]
+fn a_form_with_one_question_keeps_its_message() {
+    let shown = |question: Value| {
+        let params = json!({
+            "mode": "form",
+            "message": "Delete 3 files?",
+            "requestedSchema": {"type": "object", "properties": {"branch": question}},
+        });
+        let plan = super::elicitation::plan_form(&params, "f1").unwrap();
+        let asked = plan.request["questions"][0]["message"].clone();
+        (plan.request["message"].clone(), asked)
+    };
+    let described = json!({"type": "string", "description": "Branch name"});
+    assert_eq!(
+        shown(described),
+        (json!("Delete 3 files?"), json!("Branch name"))
+    );
+    // Said once, by the question when that has no words of its own.
+    for same in [
+        json!({"type": "string"}),
+        json!({"type": "string", "description": "Delete 3 files?"}),
+    ] {
+        assert_eq!(shown(same), (Value::Null, json!("Delete 3 files?")));
+    }
+}
+
+#[test]
 fn a_submitted_empty_selection_is_an_answer() {
     let params = json!({
         "mode": "form",
@@ -1564,6 +1591,7 @@ async fn an_option_a_set_answer_adds_can_be_set_and_an_empty_list_clears_the_con
     };
     f.eventually(|f| config(f).schema.properties.contains_key("effort"))
         .await;
+    f.adapter.answer("session/set_config_option", json!({}));
     f.change(json!({"effort": "high"})).await;
     f.eventually(|f| f.adapter.calls("session/set_config_option").len() == 2)
         .await;
@@ -1631,7 +1659,8 @@ async fn titles_map_and_everything_else_passes_through() {
     assert_eq!(f.acp_meta()["params"]["update"]["currentModeId"], "plan");
     f.ask(3, "fs/read_text_file", json!({"path": "/etc/hosts"}))
         .await;
-    assert_eq!(f.acp_meta()["requestId"], 3);
+    f.eventually(|f| f.acp_meta()["params"]["requestId"] == 3)
+        .await;
 }
 
 #[test]
@@ -4205,6 +4234,7 @@ mod edges;
 /// What a question about a call shows of the change it is for.
 mod proposed;
 mod reports;
+mod unshown;
 mod usage;
 mod waiting;
 
@@ -4732,13 +4762,14 @@ async fn a_link_that_is_no_web_address_is_not_offered() {
     f.start_turn("t1").await;
     let params = json!({"sessionId": "acp-s1", "mode": "url", "elicitationId": "l1",
         "message": "Open me", "url": "javascript://x/%0aalert(1)"});
-    f.ask(9, "elicitation/create", params.clone()).await;
+    f.ask(9, "elicitation/create", params).await;
     assert_eq!(asked(&f), Vec::<Value>::new());
-    assert_eq!(f.adapter.calls("respond"), Vec::<Value>::new());
-    // The agent waits, so clients at least hear of it.
+    // No client can answer it, so the host does.
+    f.eventually(|f| f.adapter.calls("respond").len() == 1)
+        .await;
     assert_eq!(
-        f.acp_meta(),
-        json!({"method": "elicitation/create", "params": params, "requestId": 9})
+        f.adapter.calls("respond"),
+        [json!({"id": 9, "outcome": {"action": "cancel"}})]
     );
 }
 

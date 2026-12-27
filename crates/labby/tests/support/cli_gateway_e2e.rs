@@ -383,7 +383,7 @@ for line in sys.stdin:
     let removed = success(
         &guard,
         owned.path(),
-        &["server", "remove", UPSTREAM, "--json"],
+        &["server", "remove", UPSTREAM, "--yes", "--json"],
     )
     .await;
     assert_eq!(removed["config"]["name"], UPSTREAM);

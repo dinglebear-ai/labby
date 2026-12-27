@@ -474,3 +474,39 @@ test('shows the outcome of the newest of two setup links that are checked at onc
     await view.unmount()
   }
 })
+
+for (const [name, methods, unknown] of [
+  ['first refused check', {}, true],
+  ['one unknown method', { loginAvailable: false }, true],
+  ['confirmed no methods', { loginAvailable: false, bearerLoginAvailable: false }, false],
+] as const) {
+  test(`sign-in presentation distinguishes ${name}`, async () => {
+    installTestDom()
+    const previousFetch = globalThis.fetch
+    let requests = 0
+    globalThis.fetch = (async () => { requests += 1; throw new Error('No network in this fixture') }) as typeof globalThis.fetch
+    const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+    const { __setBrowserSessionStateForTests } = await import('../../lib/auth/session-store.ts')
+    const { LoginScreen } = await import('./login-screen.tsx')
+    __setBrowserSessionStateForTests({ status: 'unauthenticated', ...methods })
+    const view = await renderClient(<LoginScreen returnTo="/" />)
+    try {
+      const text = document.body.textContent ?? ''
+      const retry = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')
+      if (unknown) {
+        assert.match(text, /Could not determine which sign-in methods are available/)
+        assert.doesNotMatch(text, /no interactive browser sign-in method/)
+        assert.ok(retry)
+      } else {
+        assert.match(text, /no interactive browser sign-in method/)
+        assert.equal(retry, undefined)
+      }
+      assert.doesNotMatch(text, /Continue with sign-in provider/)
+      assert.equal(document.querySelector('#labby-bearer-token'), null)
+      assert.equal(requests, 0)
+    } finally {
+      await view.unmount()
+      globalThis.fetch = previousFetch
+    }
+  })
+}
