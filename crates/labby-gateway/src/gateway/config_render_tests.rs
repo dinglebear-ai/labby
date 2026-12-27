@@ -74,6 +74,21 @@ fn an_edit_keeps_windows_line_endings() {
 }
 
 #[test]
+fn windows_line_endings_do_not_change_newlines_in_values() {
+    let raw = HAND_WRITTEN.replace('\n', "\r\n");
+    let rendered = edit(&raw, |cfg| {
+        cfg.upstream[0]
+            .headers
+            .insert("note".into(), "first\nsecond".into());
+    });
+    assert!(!rendered.replace("\r\n", "").contains('\n'));
+    assert_eq!(
+        parse(&rendered).unwrap().upstream[0].headers["note"],
+        "first\nsecond"
+    );
+}
+
+#[test]
 fn a_changed_value_keeps_its_comment_and_everything_else() {
     let rendered = edit(HAND_WRITTEN, |cfg| {
         cfg.upstream_request_timeout_ms = Some(60_000);

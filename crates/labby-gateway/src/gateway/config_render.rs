@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
+use toml_edit::visit_mut::VisitMut;
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 /// Render `candidate`'s `owned_keys` into `raw`.
@@ -27,7 +28,11 @@ pub fn render_owned_config<T: Serialize>(
         Ok(table)
     };
     let rendered_whole = toml::to_string(candidate)?;
-    let source: DocumentMut = rendered_whole.parse()?;
+    let mut source: DocumentMut = rendered_whole.parse()?;
+    let windows_lines = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
+    if windows_lines {
+        EscapeNewlines.visit_document_mut(&mut source);
+    }
     let current = owned(&parse(raw)?)?;
     let desired = owned(candidate)?;
     // What a reload makes of the candidate, which is what the file must mean.
@@ -44,8 +49,6 @@ pub fn render_owned_config<T: Serialize>(
     if current == desired && explicit.iter().all(written) {
         return Ok(raw.to_string());
     }
-    // The TOML editor writes only bare newlines.
-    let windows_lines = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
     let finish = |mut document: DocumentMut| {
         for key in explicit {
             if !document.contains_key(key)
@@ -94,6 +97,22 @@ pub fn render_owned_config<T: Serialize>(
         "the edited configuration would not read back as intended"
     );
     Ok(replaced)
+}
+
+/// CRLF conversion must not turn a newline in a new string into two bytes.
+/// JSON string escapes also work in basic TOML strings. Only rewrite the
+/// generated source, leaving operator formatting in the original untouched.
+struct EscapeNewlines;
+
+impl VisitMut for EscapeNewlines {
+    fn visit_string_mut(&mut self, node: &mut toml_edit::Formatted<String>) {
+        if node.value().contains('\n')
+            && let Ok(quoted) = serde_json::to_string(node.value())
+            && let Ok(toml_edit::Value::String(escaped)) = quoted.parse()
+        {
+            *node = escaped;
+        }
+    }
 }
 
 /// Keep the comments between tables with the entry they describe.
