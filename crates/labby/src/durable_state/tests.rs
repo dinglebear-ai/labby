@@ -1532,3 +1532,28 @@ fn an_unreadable_setting_is_named_without_the_contents_of_its_file() {
         assert!(read(&path, Unreadable::Ignore).is_ok());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn logs_are_left_out_of_export_and_kept_by_restore() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("installation");
+    private_dir(&root.join("logs")).unwrap();
+    write_private(&root.join("notes.json"), b"saved").unwrap();
+    write_private(&root.join("logs/lab.2026-12-25.log"), b"before\n").unwrap();
+    let paths = InstallationPaths::from_root(&root).unwrap();
+    let bundle = temp.path().join("bundle");
+    private_dir(&bundle.join("payload")).unwrap();
+
+    let manifest = export_locked(&paths, &bundle).unwrap();
+    let sources: Vec<_> = manifest.entries.iter().map(|entry| &entry.source).collect();
+    assert_eq!(sources, [&root.join("notes.json")]);
+
+    // The restore command logs too, so its own file must not be undone.
+    fs::write(root.join("logs/lab.2026-12-25.log"), b"before\nrestoring\n").unwrap();
+    restore_bundle_locked(&paths, &bundle).unwrap();
+    assert_eq!(
+        fs::read(root.join("logs/lab.2026-12-25.log")).unwrap(),
+        b"before\nrestoring\n"
+    );
+}

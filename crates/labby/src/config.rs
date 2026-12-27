@@ -1864,9 +1864,9 @@ pub struct LogPreferences {
     /// file rather than real process/shell env.
     #[serde(default)]
     pub color: Option<String>,
-    /// Directory for rolling log files. Defaults to `~/.local/share/labby/logs`.
-    /// Overridden by `LABBY_LOG_DIR` env var. Read directly from `config.toml`
-    /// at startup, before `.env` loads, for the same reason as `color`.
+    /// Directory for rolling log files. Defaults to `$LABBY_HOME/logs` when
+    /// `LABBY_HOME` names an existing installation, else to `~/.local/share/labby/logs`.
+    /// Overridden by `LABBY_LOG_DIR`, from the process environment or `.env`.
     #[serde(default)]
     pub dir: Option<PathBuf>,
 }
@@ -3188,6 +3188,54 @@ pub fn load_dotenv() -> Result<()> {
     }
 
     Ok(())
+}
+
+const LOG_DIR_ENV: &str = "LABBY_LOG_DIR";
+static STARTUP_LOG_DIR_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+
+/// Resolve `LABBY_LOG_DIR` for the log writer and keep the answer for
+/// [`log_dir_override`].
+///
+/// Tracing starts before `.env` is loaded, so the writer peeks at that one key.
+/// An existing process value hides the file, and a blank one means "not set".
+/// Unreadable files are left for [`load_dotenv`] to report.
+#[must_use]
+pub fn resolve_startup_log_dir_override() -> Option<String> {
+    STARTUP_LOG_DIR_OVERRIDE
+        .get_or_init(|| {
+            std::env::var(LOG_DIR_ENV)
+                .ok()
+                .or_else(|| {
+                    paths::dotenv_candidates()
+                        .ok()?
+                        .iter()
+                        .filter_map(|path| std::fs::read(path).ok())
+                        .find_map(|bytes| first_dotenv_value(&bytes, LOG_DIR_ENV))
+                })
+                .filter(|dir| !dir.trim().is_empty())
+        })
+        .clone()
+}
+
+/// The `LABBY_LOG_DIR` this process writes its log to, for log readers.
+///
+/// Without a started writer (tests) this is the current environment value.
+#[must_use]
+pub fn log_dir_override() -> Option<String> {
+    STARTUP_LOG_DIR_OVERRIDE.get().cloned().unwrap_or_else(|| {
+        std::env::var(LOG_DIR_ENV)
+            .ok()
+            .filter(|dir| !dir.trim().is_empty())
+    })
+}
+
+/// First value of `key`, as dotenv loading applies it: a leading byte-order
+/// mark is skipped and nothing after a malformed line counts.
+fn first_dotenv_value(bytes: &[u8], key: &str) -> Option<String> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    dotenvy::from_read_iter(bytes)
+        .map_while(Result::ok)
+        .find_map(|(name, value)| (name == key).then_some(value))
 }
 
 /// Load `.env` + `config.toml` in a single call (convenience for tests).

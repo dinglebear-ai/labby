@@ -1,7 +1,7 @@
 use super::store::{FileStashStoreError, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 pub(super) const APPLICATION_ID: i64 = 0x4c_46_53_31;
-pub(super) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
 pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<()> {
     let found: i64 = connection

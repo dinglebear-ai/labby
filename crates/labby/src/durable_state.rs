@@ -22,6 +22,8 @@ const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
+/// Log files. The commands that export and restore write to them themselves.
+const LOGS: &str = "logs";
 const AUTH_DATABASE_ENV: &str = "LABBY_AUTH_SQLITE_PATH";
 const AUTH_KEY_ENV: &str = "LABBY_AUTH_KEY_PATH";
 /// Present from before a restore's first change until its clean-up is done.
@@ -1301,12 +1303,13 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
     Ok(())
 }
 
-/// Folders whose content is not durable state: agents' working files, and
+/// Folders whose content is not durable state: agents' working files, logs, and
 /// caches that are built again. They can hold the links that durable state
 /// refuses, so export and restore leave them alone.
 fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
         || relative == Path::new(SKILL_SOURCES)
+        || relative == Path::new(LOGS)
         // Each Codex account's home has a `tmp` with links to helper programs,
         // and a `.tmp` with a checkout of the plugins Codex offers.
         || relative

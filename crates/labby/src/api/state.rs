@@ -450,6 +450,18 @@ fn protected_mcp_connect_timeout() -> Duration {
         )
 }
 
+/// A protected route's backend is an upstream like any other, so it gets the
+/// same redirect policy: same-origin 307 and 308 only.
+#[cfg(feature = "gateway")]
+fn protected_mcp_redirect_policy() -> reqwest::redirect::Policy {
+    labby_gateway::upstream::http_client::same_origin_redirect_policy()
+}
+
+#[cfg(not(feature = "gateway"))]
+fn protected_mcp_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::none()
+}
+
 fn build_protected_mcp_http_client() -> reqwest::Client {
     // See entrypoint.rs::run for why this call is needed under
     // "rustls-no-provider" -- idempotent, safe to ignore Err. entrypoint::run
@@ -460,6 +472,7 @@ fn build_protected_mcp_http_client() -> reqwest::Client {
         // Keep long-lived MCP streams possible, but fail unreachable upstreams
         // instead of letting proxy connection attempts hang indefinitely.
         .connect_timeout(protected_mcp_connect_timeout())
+        .redirect(protected_mcp_redirect_policy())
         .build()
         .expect("protected MCP HTTP client configuration is valid")
 }

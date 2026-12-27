@@ -10,26 +10,33 @@ mod dispatch;
 mod params;
 
 pub use catalog::ACTIONS;
+pub(crate) use client::{keep_server_log_dir, log_dir_to_write};
 pub use dispatch::dispatch;
 
 /// A day's log at or above this size usually means something is flooding it.
-/// Files rotate daily and seven are kept, so this also bounds the directory.
+/// The writer (`log_fmt::rolling_file`) bounds the directory as a whole.
 pub const LOG_DAY_WARN_BYTES: u64 = 100 * 1024 * 1024;
 
-/// One retained daily log file at or above [`LOG_DAY_WARN_BYTES`].
+/// One retained day of logs at or above [`LOG_DAY_WARN_BYTES`]. `name` is the
+/// day's first file; `bytes` counts all of the day's files.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OversizedLogFile {
     pub name: String,
     pub bytes: u64,
 }
 
-/// Retained log files at or above [`LOG_DAY_WARN_BYTES`], newest first.
+/// Retained days at or above [`LOG_DAY_WARN_BYTES`], newest first.
 ///
 /// # Errors
 /// Returns an error when the log directory cannot be read, so a caller can
 /// say the size is unknown instead of reporting a healthy empty list.
 pub fn oversized_log_files() -> Result<Vec<OversizedLogFile>, crate::dispatch::error::ToolError> {
     oversized_log_files_in(&client::log_dir(), LOG_DAY_WARN_BYTES)
+}
+
+/// The directory the retained logs are read from.
+pub(crate) fn log_dir() -> std::path::PathBuf {
+    client::log_dir()
 }
 
 pub(crate) fn oversized_log_files_in(
@@ -39,18 +46,25 @@ pub(crate) fn oversized_log_files_in(
     Ok(oversized_of(&client::log_files(dir)?, threshold))
 }
 
-/// The files at or above `threshold`, newest first (`log_files` lists oldest
+/// The days at or above `threshold`, newest first (`log_files` lists oldest
 /// first).
 fn oversized_of(files: &[client::LogFile], threshold: u64) -> Vec<OversizedLogFile> {
-    files
-        .iter()
-        .rev()
-        .filter(|file| file.bytes >= threshold)
-        .map(|file| OversizedLogFile {
-            name: file.name.clone(),
-            bytes: file.bytes,
-        })
-        .collect()
+    let mut days = Vec::<OversizedLogFile>::new();
+    for file in files.iter().rev() {
+        let name = crate::log_fmt::rolling_file::parse_log_name(&file.name).map_or_else(
+            || file.name.clone(),
+            |(day, _)| crate::log_fmt::rolling_file::log_name(day, 0),
+        );
+        match days.iter_mut().find(|day| day.name == name) {
+            Some(day) => day.bytes = day.bytes.saturating_add(file.bytes),
+            None => days.push(OversizedLogFile {
+                name,
+                bytes: file.bytes,
+            }),
+        }
+    }
+    days.retain(|day| day.bytes >= threshold);
+    days
 }
 
 /// Tail the local `labby` systemd journal for the CLI adapter.

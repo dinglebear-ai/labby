@@ -56,7 +56,7 @@ dotenv secrets, access/auth databases, snippets, gateway state,
 `code-mode-artifacts/`, `code-mode-workspaces/`, and other
 future state without relying on a maintained filename allowlist. It excludes
 `lifecycle.lock`, `browser/browser.db.lock`, the restore transaction's
-`restore.journal.json`, `agent-host/workspaces/`, and the caches that Labby and
+`restore.journal.json`, `agent-host/workspaces/`, the log files in `logs/`, and the caches that Labby and
 Codex fill again themselves: `skill-sources/` and each Codex account's
 `agent-host/codex/<account id>/tmp/` and `.tmp/`. A new host therefore has to
 reach the same git servers, for skills and for Codex plugin sources. Recovery also acquires the existing browser storage

@@ -763,8 +763,8 @@ pub async fn run_system_checks() -> Vec<Finding> {
         "rust:cargo",
         command_available_command("cargo"),
         "`cargo` is available".into(),
-        Severity::Warn,
-        "`cargo` not found on PATH".into(),
+        Severity::Ok,
+        "`cargo` not found on PATH; it is only needed to build Labby from source".into(),
     ));
     let mut disk_command = std::process::Command::new("sh");
     disk_command.args(["-c", "used=$(df -P / | awk 'NR==2 {gsub(/%/, \"\", $5); print $5}'); test -n \"$used\" && test \"$used\" -lt 90"]);
@@ -787,6 +787,10 @@ pub async fn run_system_checks() -> Vec<Finding> {
         )
         .await,
     );
+    if let Some(install_root) = install_root {
+        findings.extend(super::storage::findings(install_root).await);
+        findings.extend(super::state_files::installed_findings().await);
+    }
     findings.extend(run_capability_checks());
     findings.extend(installed_stdio_isolation_finding());
     findings.push(log_size_finding(
@@ -937,7 +941,7 @@ fn config_startup_findings() -> Vec<Finding> {
         .collect()
 }
 
-/// Project subsystems this process recorded as degraded at startup.
+/// Project subsystems this process recorded as degraded.
 ///
 /// Only a serving process records degradations; a standalone CLI run reports
 /// none here and relies on `config:startup-validation` instead.
@@ -949,7 +953,7 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
             service: "lab".into(),
             check: format!("capability:{code}"),
             severity: Severity::Fail,
-            message: format!("Unavailable since startup: {detail}"),
+            message: format!("Unavailable: {detail}"),
         })
         .collect()
 }
@@ -1570,20 +1574,20 @@ fn provider_finding(is_oauth: bool, setting: Option<&str>) -> Finding {
 /// - set + valid → Ok
 /// - set + invalid → Fail (caller validates and supplies `invalid_message`)
 /// - missing + oauth → Fail
-/// - missing + non-oauth → Warn
+/// - missing + non-oauth → Ok, because the setting does not apply
 fn oauth_required_env(
     value: &str,
     is_oauth: bool,
     ok_message: impl Into<String>,
     fail_when_oauth: &str,
-    warn_otherwise: &str,
+    not_needed: &str,
 ) -> (Severity, String) {
     if !value.is_empty() {
         (Severity::Ok, ok_message.into())
     } else if is_oauth {
         (Severity::Fail, fail_when_oauth.to_string())
     } else {
-        (Severity::Warn, warn_otherwise.to_string())
+        (Severity::Ok, not_needed.to_string())
     }
 }
 
@@ -1847,8 +1851,8 @@ pub fn run_auth_checks_with_config(
         )
     } else {
         (
-            Severity::Warn,
-            "LABBY_PUBLIC_URL not set — required if using LABBY_AUTH_MODE=oauth".into(),
+            Severity::Ok,
+            "LABBY_PUBLIC_URL not set — only needed for OAuth".into(),
         )
     };
     findings.push(auth_finding("auth:public-url", url_severity, url_message));
@@ -1863,7 +1867,7 @@ pub fn run_auth_checks_with_config(
             is_oauth && uses_google,
             "LABBY_GOOGLE_CLIENT_ID is set",
             "LABBY_GOOGLE_CLIENT_ID not set — required for LABBY_AUTH_MODE=oauth",
-            "LABBY_GOOGLE_CLIENT_ID not set — required if using LABBY_AUTH_MODE=oauth",
+            "LABBY_GOOGLE_CLIENT_ID not set — only needed for LABBY_AUTH_MODE=oauth",
         );
         findings.push(auth_finding(
             "auth:google-client-id",
@@ -1876,7 +1880,7 @@ pub fn run_auth_checks_with_config(
             is_oauth && uses_google,
             "LABBY_GOOGLE_CLIENT_SECRET is set",
             "LABBY_GOOGLE_CLIENT_SECRET not set — required for LABBY_AUTH_MODE=oauth",
-            "LABBY_GOOGLE_CLIENT_SECRET not set — required if using LABBY_AUTH_MODE=oauth",
+            "LABBY_GOOGLE_CLIENT_SECRET not set — only needed for LABBY_AUTH_MODE=oauth",
         );
         findings.push(auth_finding(
             "auth:google-client-secret",

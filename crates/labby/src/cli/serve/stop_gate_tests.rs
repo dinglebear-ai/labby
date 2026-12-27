@@ -8,7 +8,8 @@ use axum::routing::get;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{GatedService, gate};
+use super::gate;
+use crate::http_connections::{BoundedListener, ConnectionLimits, bounded_service};
 
 struct Server {
     address: SocketAddr,
@@ -27,7 +28,8 @@ async fn serve(limit: Duration) -> Server {
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (gate, listener) = gate(listener);
     let accepted = std::sync::Arc::clone(&gate.0);
-    let server = axum::serve(listener, GatedService(router))
+    let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
+    let server = axum::serve(listener, bounded_service(router))
         .with_graceful_shutdown(async move {
             let _ = stopped.await;
             gate.close(limit).await;

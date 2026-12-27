@@ -6,20 +6,15 @@
 //! until each accepted connection has sent something. The server's own
 //! graceful stop answers those requests.
 
-use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use axum::extract::ConnectInfo;
-use axum::middleware::AddExtension;
-use axum::serve::{IncomingStream, Listener};
-use axum::{Extension, Router};
+use axum::serve::Listener;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
-use tower::{Layer as _, Service};
 
 #[derive(Debug)]
 struct State {
@@ -149,30 +144,6 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for GatedIo<T> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
-    }
-}
-
-/// `router` for a [`GatedListener`]. Handlers see the peer as
-/// `ConnectInfo<L::Addr>`.
-#[derive(Clone)]
-pub(super) struct GatedService(pub(super) Router);
-
-impl<L> Service<IncomingStream<'_, GatedListener<L>>> for GatedService
-where
-    L: Listener,
-    L::Addr: Clone + Send + Sync,
-{
-    type Response = AddExtension<Router, ConnectInfo<L::Addr>>;
-    type Error = Infallible;
-    type Future = std::future::Ready<Result<Self::Response, Infallible>>;
-
-    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, stream: IncomingStream<'_, GatedListener<L>>) -> Self::Future {
-        let peer = ConnectInfo(stream.remote_addr().clone());
-        std::future::ready(Ok(Extension(peer).layer(self.0.clone())))
     }
 }
 

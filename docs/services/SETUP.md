@@ -194,6 +194,10 @@ Local host mutations are additionally constrained by the product's local-action 
 
 Commands that use the installation read `.env` at startup. When it cannot be read, for example because a container bind mount left a directory in its place, the command exits with status 2 and an error that names the path.
 
+### Startup files
+
+`setup check` and the check phase of `setup repair` include a `state_files` check: the read-only `state:<file>` findings of `doctor system.checks`. It is blocking when `labby serve` would refuse to start or never become ready, and advisory when one feature would be off.
+
 ### Access-store projection
 
 `setup check` and the check phase of `setup repair` include an `access_store` check derived from the same read-only health inspection as `doctor access.check`:
