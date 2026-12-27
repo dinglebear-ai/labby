@@ -7,7 +7,7 @@
 //!
 //! A ping waits behind the messages sent before it. So that a client on a slow
 //! network is not taken for one that left, whoever still has a large message to
-//! take gets the time that [`SLOWEST`] needs for it on top. Each ping carries
+//! take gets the time that `SLOWEST` needs for it on top. Each ping carries
 //! how much was sent before it, and its answer brings that back.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
