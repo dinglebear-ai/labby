@@ -2103,6 +2103,13 @@ async fn serve_tcp_listener(
         "labby serve ready"
     );
 
+    // Without this each small answer that follows another waits for the
+    // client's delayed acknowledgement: 40 ms for every key in a terminal.
+    let listener = axum::serve::ListenerExt::tap_io(listener, |stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "could not set TCP_NODELAY");
+        }
+    });
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     #[cfg(unix)]
     {
