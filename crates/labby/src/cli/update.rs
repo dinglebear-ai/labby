@@ -47,6 +47,14 @@ struct UpdateOutcome {
 }
 
 pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
+    run_with_lookup(args, format, crate::self_update::published_release).await
+}
+
+async fn run_with_lookup(
+    args: UpdateArgs,
+    format: OutputFormat,
+    lookup: impl AsyncFnOnce(&str, crate::self_update::UpdateChannel) -> Result<String>,
+) -> Result<ExitCode> {
     if cfg!(windows) {
         anyhow::bail!(
             "labby host update is not supported on Windows; close Labby and rerun the verified PowerShell installer described at https://github.com/dinglebear-ai/labby#quick-start to update labby.exe"
@@ -70,7 +78,7 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
     let binary = install_dir.join("labby");
 
     if args.dry_run {
-        let release = crate::self_update::published_release(&args.version, channel).await?;
+        let release = lookup(&args.version, channel).await?;
         let outcome = UpdateOutcome {
             channel,
             version: args.version,
@@ -206,29 +214,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dry_run_uses_the_channel_saved_with_the_installation() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(".labby-update-channel"), "dev\n").unwrap();
-        let format = OutputFormat::from_json_flag(
-            true,
-            crate::output::ColorPolicy::Plain,
-            crate::output::RenderEnv::stdout(),
-        );
-        let args = |version: &str, channel| UpdateArgs {
-            channel,
-            automatic: false,
-            auto_update: None,
-            version: version.into(),
-            install_dir: Some(dir.path().to_path_buf()),
-            dry_run: true,
-        };
-        let stable = Some(crate::self_update::UpdateChannel::Stable);
-        assert!(run(args("v3.0.0-dev.3", None), format).await.is_ok());
-        assert!(run(args("v2.11.0", None), format).await.is_err());
-        assert!(run(args("v2.11.0", stable), format).await.is_ok());
-    }
-
-    #[tokio::test]
     async fn dry_run_rejects_dev_tag_without_channel_opt_in() {
         use clap::Parser;
         #[derive(Parser)]
@@ -277,3 +262,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, not(windows)))]
+mod channel_tests;
