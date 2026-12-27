@@ -846,7 +846,7 @@ impl LabConfig {
                         .map_err(|_| ConfigError::InvalidProtectedRoute {
                             name: route.name.clone(),
                             field: "backend_url",
-                            value: labby_runtime::redact::redact_url(&route.backend_url),
+                            value: labby_runtime::redact::redact_refused_url(&route.backend_url),
                         })?;
             }
             route.backend_mcp_path = default_mcp_path();

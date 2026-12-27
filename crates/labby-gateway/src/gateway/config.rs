@@ -1507,7 +1507,7 @@ fn is_valid_env_var_name(value: &str) -> bool {
 fn validate_gateway_url(url: &str) -> Result<(), ToolError> {
     // These errors reach logs, terminals and API answers; the URL may hold
     // credentials.
-    let shown = || labby_runtime::redact::redact_url(url);
+    let shown = || labby_runtime::redact::redact_refused_url(url);
     // Accept both http:// and https:// — OAuth and other auth layers provide
     // security for servers that need it; homelab services routinely use http://.
     if !url.starts_with("http://") && !url.starts_with("https://") {

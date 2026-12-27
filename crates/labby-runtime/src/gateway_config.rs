@@ -1478,7 +1478,7 @@ impl UpstreamConfig {
             let canonical =
                 canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: crate::redact::redact_url(raw),
+                    url: crate::redact::redact_refused_url(raw),
                 })?;
             // Only HTTP(S) and WebSocket upstream URLs are allowed.
             // Other schemes (file://, ftp://, etc.) are rejected at validation time
@@ -1487,7 +1487,7 @@ impl UpstreamConfig {
             if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
                 return Err(ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: crate::redact::redact_url(raw),
+                    url: crate::redact::redact_refused_url(raw),
                 });
             }
         }
@@ -1700,7 +1700,7 @@ impl UpstreamConfig {
         self.url.as_deref().map(|raw| {
             canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                 name: self.name.clone(),
-                url: crate::redact::redact_url(raw),
+                url: crate::redact::redact_refused_url(raw),
             })
         })
     }
@@ -2745,7 +2745,7 @@ impl GatewayConfig {
                         .map_err(|_| ConfigError::InvalidProtectedRoute {
                             name: route.name.clone(),
                             field: "backend_url",
-                            value: crate::redact::redact_url(&route.backend_url),
+                            value: crate::redact::redact_refused_url(&route.backend_url),
                         })?;
             }
             route.backend_mcp_path = default_mcp_path();

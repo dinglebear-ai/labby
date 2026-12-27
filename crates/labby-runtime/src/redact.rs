@@ -247,6 +247,35 @@ pub fn redact_url(url: &str) -> String {
     }
 }
 
+/// Show an address that was refused, for an error message.
+///
+/// A mistyped address can parse with its credentials in the wrong place, such as
+/// `name:password@host/path`, where `name` is taken for the scheme. So the query is
+/// never shown, and an address with an `@` left in it is hidden whole.
+#[must_use]
+pub fn redact_refused_url(url: &str) -> String {
+    const HIDDEN: &str = "[invalid-url-redacted]";
+    let Ok(mut parsed) = Url::parse(url) else {
+        return HIDDEN.to_string();
+    };
+    // A password with a `?` or `#` in it moves the `@` out of the path.
+    let has_at = |part: &str| part.contains('@') || part.contains("%40");
+    if parsed.query().is_some_and(has_at) || parsed.fragment().is_some_and(has_at) {
+        return HIDDEN.to_string();
+    }
+    let had_query = parsed.query().is_some();
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let mut shown = redact_parsed_url(parsed);
+    if has_at(&shown) {
+        return HIDDEN.to_string();
+    }
+    if had_query {
+        shown.push_str("?[redacted]");
+    }
+    shown
+}
+
 /// Redact a single stdio argument or `KEY=value` token when its key is sensitive.
 pub fn redact_stdio_value(value: &str) -> String {
     if let Some((key, _)) = value.split_once('=')
@@ -294,9 +323,9 @@ fn snake_case_key(key: &str) -> String {
 }
 
 /// Terminal control sequences: colors and cursor movement, window titles, and
-/// two-character escapes.
+/// short escapes such as the character set choice that `tput sgr0` prints.
 static TERMINAL_ESCAPE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\^_])")
+    Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[()*+][0-~]|[0-Z\\^_c])|[\x0e\x0f]")
         .expect("terminal escape regex is valid")
 });
 

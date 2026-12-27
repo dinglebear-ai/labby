@@ -100,3 +100,17 @@ fn colored_fields_are_redacted_once_their_escapes_are_removed() {
         assert!(!redact_log_line(&stripped).contains("s3cr3t"), "{line:?}");
     }
 }
+
+#[test]
+fn short_terminal_escapes_do_not_hide_a_name_from_its_value() {
+    // What `tput sgr0` prints for xterm-256color: a character set choice, then a reset.
+    let stripped = strip_terminal_escapes("\u{1b}[31mAPI_TOKEN\u{1b}(B\u{1b}[m=unique-value");
+    assert_eq!(stripped, "API_TOKEN=unique-value");
+    assert!(!redact_log_line(&stripped).contains("unique-value"));
+    let stripped = strip_terminal_escapes("API_TOKEN\u{1b}[m\u{f}=unique-value");
+    assert_eq!(stripped, "API_TOKEN=unique-value");
+    let key = "\u{1b}-----BEGIN PRIVATE KEY-----";
+    assert!(strip_terminal_escapes(key).ends_with("-----BEGIN PRIVATE KEY-----"));
+    assert!(strip_terminal_escapes("\u{1b}token=unique-value").ends_with("token=unique-value"));
+    assert_eq!(strip_terminal_escapes("a\u{1b}7b\u{1b}=c\u{1b}Md"), "abcd");
+}

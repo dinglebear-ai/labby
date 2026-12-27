@@ -1997,6 +1997,14 @@ fn a_refused_gateway_url_is_shown_without_its_credentials() {
         "ws://user:unique-pass@h.example/mcp?token=unique-token",
         "http://user:unique-pass@0.0.0.0/mcp?token=unique-token",
         "http://user:unique-pass@h.example:port/mcp",
+        "user:unique-pass@h.example:8080/mcp",
+        "user:/unique-pass@h.example/mcp",
+        "user:unique-pass%40h.example/mcp",
+        "ws://user:12/unique-pass@h.example/mcp",
+        "user:unique-pass?word@h.example/mcp",
+        "user:unique-pass#word@h.example/mcp",
+        "ws://user:12/unique-pass?rest@h.example/mcp",
+        "ws://h.example/mcp?%74oken=unique-token&accessToken=unique-token",
     ] {
         let error = validate_gateway_url(url).unwrap_err().to_string();
         assert!(!error.contains("unique-"), "{error}");
