@@ -316,16 +316,21 @@ export function SnippetsPageContent() {
   React.useEffect(() => { if (createOpen) openedCreateDraftRef.current = createDraftRef.current }, [createOpen])
 
   React.useEffect(() => {
+    setCreating(false)
+    setSaving(false)
     setToolSchemas({});setInputValues({});setFixtureJson({});setExecutionPreview(undefined);setActionStates({});setRunningActions([])
     setWorkflowPlan({version:1,steps:[]});setCreateInputJson('{}');setBuilderInputSpecsState({});setBuilderEdit(undefined);setBuilderMappingError('');setCreateBody('async () => ({ok:true})');setCreateOpen(false);setEditOpen(false);setEditBody('');
     setCreateStep(0);setCreateIntent('inspect');setExpertCreate(false);setCreateName('');setCreateDescription('');setCreateError(null);setEditDescription('');setEditError(null);setDiscardDraft(null)
     setTypedCode(undefined);setReplacementDraft(undefined);sourceNameRef.current = ''
   }, [authorityEpoch])
 
-  const reload = React.useCallback(async () => {
+  const sameSession = () => getBrowserSessionEpoch() === authorityEpoch
+
+  const reload = async () => {
     setLoading(true)
     try {
       const response = await snippetsApi.listDetails()
+      if (!sameSession()) return
       const next = response.snippets.filter((snippet) => !snippet.shadowed)
       setDiagnostics(response.diagnostics ?? [])
       setDiagnosticsOmitted(response.diagnostics_omitted ?? 0)
@@ -337,11 +342,11 @@ export function SnippetsPageContent() {
       })
       setError(null)
     } catch (err) {
-      setError(errorMessage(err))
+      if (sameSession()) setError(errorMessage(err))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -614,6 +619,7 @@ export function SnippetsPageContent() {
     try {
       const runParams = runAfterSave ? JSON.parse(createInputJson) as Record<string, unknown> : {}
       await snippetsApi.validate(name, createBody)
+      if (!sameSession()) return
       const created = await snippetsApi.create({
         name,
         body: createBody,
@@ -621,7 +627,9 @@ export function SnippetsPageContent() {
         ...(replaces ? replacing(name, replaces) : {}),
         ...(createDescription.trim() ? { description: createDescription.trim() } : {}),
       })
+      if (!sameSession()) return
       await reload()
+      if (!sameSession()) return
       setSelectedKey(snippetKey(created))
       setCreateOpen(false)
       resetCreate()
@@ -633,11 +641,12 @@ export function SnippetsPageContent() {
           : { kind: 'success', label: 'Create', detail: `Created ${created.name}` })
       }
     } catch (err) {
+      if (!sameSession()) return
       setCreateError(err instanceof SnippetsApiError && err.code === 'confirmation_required'
         ? `${name} is the name of a built-in snippet. Choose another name.`
         : errorMessage(err))
     } finally {
-      setCreating(false)
+      if (sameSession()) setCreating(false)
     }
   }
 
@@ -667,20 +676,23 @@ export function SnippetsPageContent() {
       const descriptionChanged = editDescription !== (selectedDetail?.description ?? '')
       const body = descriptionChanged ? withSnippetDescription(editBody, editDescription.trim()) : editBody
       await snippetsApi.validate(selected.name, body)
+      if (!sameSession()) return
       const updated = await snippetsApi.create({
         name: selected.name,
         body,
         ...(editDescription.trim() ? { description: editDescription.trim() } : {}),
         ...replacing(selected.name, editDigest),
       })
+      if (!sameSession()) return
       await reload()
+      if (!sameSession()) return
       setSelectedKey(snippetKey(updated))
       setEditOpen(false)
       setActionState(updated, { kind: 'success', label: 'Save', detail: `Saved ${updated.name}` })
     } catch (err) {
-      setEditError(errorMessage(err))
+      if (sameSession()) setEditError(errorMessage(err))
     } finally {
-      setSaving(false)
+      if (sameSession()) setSaving(false)
     }
   }
 
@@ -835,8 +847,8 @@ export function SnippetsPageContent() {
                           <span className="orbit-icon-box" aria-hidden="true" title={`${snippet.source} snippet · ${snippet.path}`}><FileCode2 /></span>
                           <span>
                             <button type="button" className="catalog-row-toggle" aria-pressed={isSelected} onClick={() => setSelectedKey(isSelected ? null : key)}>
-                              <span className="orbit-mono">{snippet.name}</span>
-                              <span className="orbit-muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 12 }}>{snippet.description ?? 'No description provided.'}</span>
+                              <span className="orbit-mono">{snippet.name}</span>{' '}
+                              <span className="orbit-muted" style={{ fontWeight: 400, marginLeft: 4, fontSize: 12 }}>{snippet.description ?? 'No description provided.'}</span>
                             </button>
                           </span>
                         </span>

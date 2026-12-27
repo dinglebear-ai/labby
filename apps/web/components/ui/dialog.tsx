@@ -4,6 +4,7 @@ import * as React from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { XIcon } from 'lucide-react'
 
+import { keepOpenWhileComposing } from '@/lib/composing'
 import { useReturnFocus } from '@/lib/hooks/use-return-focus'
 import { cn } from '@/lib/utils'
 
@@ -71,13 +72,7 @@ function DialogContent({
         )}
         {...props}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
-        onEscapeKeyDown={(event) => {
-          if (event.isComposing || event.keyCode === 229) {
-            event.preventDefault()
-            return
-          }
-          onEscapeKeyDown?.(event)
-        }}
+        onEscapeKeyDown={keepOpenWhileComposing(onEscapeKeyDown)}
       >
         {returnFocus.marker}
         {children}
