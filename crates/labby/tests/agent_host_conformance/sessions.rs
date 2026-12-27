@@ -1364,6 +1364,14 @@ pub(crate) async fn recovering(host: &Host, report: &Report) -> Check {
                     state["config"]["values"]["speed"] == "slow",
                     format!("the session has no settings: {state}"),
                 )?;
+                early.action(uri, "session/ready", |_| true).await?;
+                let refreshed = early.state(uri).await?;
+                ensure(
+                    refreshed["config"] == state["config"]
+                        && refreshed["config"]["schema"]["properties"]["speed"].is_object(),
+                    "resubscribing after ready did not restore the settings".to_owned(),
+                )?;
+                early.keeps_to_the_protocol()?;
                 early.conforms().await
             },
         )

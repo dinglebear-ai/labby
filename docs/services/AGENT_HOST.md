@@ -1924,10 +1924,12 @@ with `flowControl`.
   its agent runs, and no AHP action can bring a session's `config.schema` to a
   client that subscribed before: `session/configChanged` has only values, only
   `chat/moved` has a schema, for a chat, and a new snapshot comes only with a new
-  subscription. Such a client gets the settings in `_meta.acpSession` with
-  `session/metaChanged`, and in `config` when it subscribes again after
-  `session/ready`. It needs a change of AHP, so the conformance test lists it as
-  the one [known gap](../dev/TESTING.md#agent-host-conformance).
+  subscription. Early subscribers receive the values through `session/configChanged`
+  and the agent's settings in `_meta.acpSession` through `session/metaChanged`.
+  Subscribe again after `session/ready` to refresh the schema. The conformance
+  test checks that the new snapshot contains the full settings and allows only
+  the missing schema in the original subscription as a
+  [known gap](../dev/TESTING.md#agent-host-conformance).
 - **Capabilities first.** The host calls `session/load`, `session/resume`,
   `session/close`, `session/list`, `session/fork`, `session/delete`,
   `session/set_title`, `session/archive`, `session/status`, `auth/status` and

@@ -398,6 +398,20 @@ impl Peer {
             Ok(state)
         };
         let (mirror, host) = (plain(state)?, plain(now.state)?);
+        // Only an empty startup schema can explain the known gap. Any
+        // other difference, including missing values, must fail the case.
+        if mirror["config"]["schema"]["properties"] == json!({})
+            && host["config"]["schema"]["properties"]["speed"].is_object()
+        {
+            let mut refreshed = mirror.clone();
+            refreshed["config"]["schema"] = host["config"]["schema"].clone();
+            if refreshed == host {
+                return Err(format!(
+                    "{} lacks only the session settings schema for {uri}",
+                    self.id
+                ));
+            }
+        }
         ensure(
             mirror == host,
             format!(
