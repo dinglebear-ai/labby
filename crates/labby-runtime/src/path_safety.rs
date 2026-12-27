@@ -102,7 +102,19 @@ pub const SYSTEM_STORE_ROOT_DENYLIST: &[&str] = &[
 /// Directories the whole system shares, which must not be Labby's home itself:
 /// Labby treats its home as private and can make it owner-only. A container's
 /// `/data` or `/config` volume is not one of them.
-const SHARED_HOME_DENYLIST: &[&str] = &["/", "/var", "/opt", "/srv", "/mnt", "/media"];
+const SHARED_HOME_DENYLIST: &[&str] = &[
+    "/",
+    "/home",
+    "/var",
+    "/var/cache",
+    "/var/lib",
+    "/var/log",
+    "/var/spool",
+    "/opt",
+    "/srv",
+    "/mnt",
+    "/media",
+];
 
 /// Resolve the directory Labby will own as a private store and reject unsafe
 /// ones.
@@ -727,9 +739,12 @@ mod tests {
             "/sys/x",
             "/run/labby",
             "/var/run/labby/artifacts",
-            // The homes `/`, `/var`, `/opt`, `/srv`, `/mnt` and `/media`.
+            // Homes that are themselves directories the whole system shares.
             "/artifacts",
+            "/home/artifacts",
             "/var/artifacts",
+            "/var/lib/artifacts",
+            "/var/log/artifacts",
             "/opt/artifacts",
             "/srv/artifacts",
             "/mnt/artifacts",
