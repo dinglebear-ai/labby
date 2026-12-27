@@ -2,7 +2,7 @@
 #![allow(clippy::panic)]
 use super::{BrowserStorageLock, Store, storage};
 
-fn directory() -> tempfile::TempDir {
+fn directory() -> super::PrivateTestDirectory {
     super::private_test_directory()
 }
 
@@ -77,17 +77,17 @@ async fn child_process_ownership_probe() {
 
 #[tokio::test]
 async fn second_process_cannot_open_owned_database() {
-    let root = directory();
+    let root = super::unguarded_test_directory();
     let path = root.path().join("browser.db");
     let _store = Store::open(&path).await.unwrap();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "store::storage_tests::child_process_ownership_probe",
-        ])
-        .env("LABBY_BROWSER_STORE_LOCK_TEST", &path)
-        .spawn()
-        .unwrap();
+    let mut child = super::start_test_process(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::storage_tests::child_process_ownership_probe",
+            ])
+            .env("LABBY_BROWSER_STORE_LOCK_TEST", &path),
+    );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         if let Some(status) = child.try_wait().unwrap() {

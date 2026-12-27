@@ -2,7 +2,8 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use super::Account;
+use super::borrowed::Mirrored;
+use super::{Account, BorrowedFrom, machine};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -21,7 +22,27 @@ CREATE TABLE accounts (
 CREATE UNIQUE INDEX accounts_one_default ON accounts (owner, provider) WHERE is_default = 1;
 ";
 
-const COLUMNS: &str = "id, owner, provider, label, is_default, created_at, sealed";
+/// The Codex accounts that were removed, whose homes must not come back, and the
+/// homes that were there before this file was, whose accounts another file can
+/// still have. Rows stay. One of a borrowed account that is shared here again
+/// says nothing while it is in `accounts`. Created without a new schema version,
+/// for the reason given at [`super::pools::SCHEMA`].
+const HOMES_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS removed_codex_accounts (
+    account_id TEXT PRIMARY KEY NOT NULL
+);
+CREATE TABLE IF NOT EXISTS found_codex_homes (
+    account_id TEXT PRIMARY KEY NOT NULL
+);
+";
+
+const COLUMNS: &str = "id, owner, provider, label, is_default, created_at, sealed,
+    home, home_name, withdrawn, version, identity, ready, message,
+    EXISTS (SELECT 1 FROM shared WHERE shared.id = accounts.id)
+     OR EXISTS (SELECT 1 FROM pool_members JOIN shared ON shared.id = pool_id
+                WHERE pool_members.account_id = accounts.id)";
+const TABLES: &str =
+    "accounts LEFT JOIN borrowed_accounts ON borrowed_accounts.account_id = accounts.id";
 
 /// A row as written by [`insert`].
 pub(super) struct NewAccount {
@@ -36,9 +57,15 @@ pub(super) struct NewAccount {
 pub(super) struct StoredAccount {
     pub(super) account: Account,
     pub(super) sealed: Option<Vec<u8>>,
+    /// What the Labby that shares it last said, for a borrowed one.
+    pub(super) mirrored: Option<Mirrored>,
 }
 
-pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
+/// Bring the file up to date. A new one keeps which Codex homes were `found`.
+pub(super) fn migrate(
+    connection: &mut Connection,
+    found: impl FnOnce() -> Vec<AccountId>,
+) -> Result<()> {
     // Read the version under the write lock, so two first opens of one new
     // file cannot both create the schema.
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -47,26 +74,59 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
         0 => {
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()?;
-            Ok(())
         }
-        SCHEMA_VERSION => Ok(()),
-        newer => Err(AgentHostError::Conflict(format!(
-            "account store schema {newer} is newer than this Labby understands"
-        ))),
+        SCHEMA_VERSION => {}
+        newer => {
+            return Err(AgentHostError::Conflict(format!(
+                "account store schema {newer} is newer than this Labby understands"
+            )));
+        }
     }
+    tx.execute_batch(super::pools::SCHEMA)?;
+    tx.execute_batch(super::lending::SCHEMA)?;
+    tx.execute_batch(super::borrowed::SCHEMA)?;
+    tx.execute_batch(HOMES_SCHEMA)?;
+    if version == 0 {
+        for home in found() {
+            tx.execute(
+                "INSERT OR IGNORE INTO found_codex_homes (account_id) VALUES (?1)",
+                [home.as_str()],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Insert an account. The first account for an owner and provider becomes
-/// the default.
+/// the default, unless it is the machine's own login: that has to be picked.
 pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let account = insert_in(&tx, row)?;
+    tx.commit()?;
+    Ok(account)
+}
+
+/// [`insert`] within a transaction the caller began.
+pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
     let has_default: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM accounts WHERE owner = ?1 AND provider = ?2 AND is_default = 1)",
         params![row.owner.as_str(), row.provider.as_str()],
         |r| r.get(0),
     )?;
+    let machine_login = machine::is(&row.id);
+    let is_default = !has_default && !machine_login;
     let created_at = jiff::Timestamp::now();
+    // Removing an account leaves its rows here. The machine's own login comes
+    // back with its old id, but not into a pool by itself.
+    tx.execute(
+        "DELETE FROM pool_members WHERE account_id = ?1",
+        [row.id.as_str()],
+    )?;
+    tx.execute(
+        "UPDATE pools SET active = '' WHERE active = ?1",
+        [row.id.as_str()],
+    )?;
     let inserted = tx.execute(
         "INSERT INTO accounts (id, owner, provider, label, sealed, is_default, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -76,7 +136,7 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
             row.provider.as_str(),
             row.label,
             row.sealed,
-            !has_default,
+            is_default,
             created_at.to_string(),
         ],
     );
@@ -86,28 +146,30 @@ pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Ac
             if error.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
             return Err(AgentHostError::Conflict(format!(
-                "a {} account named `{}` already exists",
+                "a {} account named `{}` already exists; pick another name, or sign in to that one again",
                 row.provider.as_str(),
                 row.label
             )));
         }
         Err(error) => return Err(error.into()),
     }
-    tx.commit()?;
     Ok(Account {
         id: row.id.clone(),
         owner: row.owner.clone(),
         provider: row.provider,
         label: row.label.clone(),
-        is_default: !has_default,
+        is_default,
+        machine_login,
         created_at,
+        borrowed: None,
+        shared: false,
     })
 }
 
 pub(super) fn get(connection: &mut Connection, id: &AccountId) -> Result<Option<StoredAccount>> {
     Ok(connection
         .query_row(
-            &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
+            &format!("SELECT {COLUMNS} FROM {TABLES} WHERE id = ?1"),
             [id.as_str()],
             stored,
         )
@@ -116,12 +178,12 @@ pub(super) fn get(connection: &mut Connection, id: &AccountId) -> Result<Option<
 }
 
 pub(super) fn list(
-    connection: &mut Connection,
+    connection: &Connection,
     owner: &OwnerId,
     provider: Option<ProviderKind>,
 ) -> Result<Vec<Account>> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {COLUMNS} FROM accounts
+        "SELECT {COLUMNS} FROM {TABLES}
          WHERE owner = ?1 AND (?2 IS NULL OR provider = ?2)
          ORDER BY provider, is_default DESC, label"
     ))?;
@@ -132,19 +194,25 @@ pub(super) fn list(
     rows.map(|row| Ok(row??.account)).collect()
 }
 
-/// The owner's default for `provider`, or the only account when there is
-/// just one.
+/// The one of an owner's `accounts` that runs when none is named: the default,
+/// or the only one when there is just one. The machine's own login runs only as
+/// the default, which somebody made it, and does not count otherwise.
+pub(super) fn unnamed(accounts: &[Account]) -> Option<&Account> {
+    let mut own = accounts.iter().filter(|account| !account.machine_login);
+    let only = own.next().filter(|_| own.next().is_none());
+    accounts.iter().find(|account| account.is_default).or(only)
+}
+
+/// The owner's account for sessions of `provider` that name none. One that is
+/// not shared here any more is no choice.
 pub(super) fn default_for(
     connection: &mut Connection,
     owner: &OwnerId,
     provider: ProviderKind,
 ) -> Result<Option<AccountId>> {
-    let accounts = list(connection, owner, Some(provider))?;
-    Ok(accounts
-        .iter()
-        .find(|account| account.is_default)
-        .or_else(|| (accounts.len() == 1).then(|| &accounts[0]))
-        .map(|account| account.id.clone()))
+    let mut accounts = list(connection, owner, Some(provider))?;
+    accounts.retain(|account| !account.is_withdrawn());
+    Ok(unnamed(&accounts).map(|account| account.id.clone()))
 }
 
 pub(super) fn set_default(
@@ -154,6 +222,12 @@ pub(super) fn set_default(
 ) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut account = owned(&tx, owner, id)?;
+    if let Some(borrowed) = account.borrowed.as_ref().filter(|from| from.withdrawn) {
+        return Err(AgentHostError::InvalidRequest(super::borrowed::withdrawn(
+            &account.label,
+            &borrowed.name,
+        )));
+    }
     tx.execute(
         "UPDATE accounts SET is_default = 0 WHERE owner = ?1 AND provider = ?2",
         params![owner.as_str(), account.provider.as_str()],
@@ -167,6 +241,23 @@ pub(super) fn set_default(
     Ok(account)
 }
 
+/// Replace the sealed secret of an account the owner has.
+pub(super) fn reseal(
+    connection: &mut Connection,
+    owner: &OwnerId,
+    id: &AccountId,
+    sealed: &[u8],
+) -> Result<Account> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let account = owned(&tx, owner, id)?;
+    tx.execute(
+        "UPDATE accounts SET sealed = ?2 WHERE id = ?1",
+        params![id.as_str(), sealed],
+    )?;
+    tx.commit()?;
+    Ok(account)
+}
+
 pub(super) fn remove(
     connection: &mut Connection,
     owner: &OwnerId,
@@ -174,21 +265,69 @@ pub(super) fn remove(
 ) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let account = owned(&tx, owner, id)?;
+    super::borrowed::can_be_removed(&account)?;
+    for table in ["borrowed_accounts", "loans"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE account_id = ?1"),
+            [id.as_str()],
+        )?;
+    }
+    tx.execute("DELETE FROM shared WHERE id = ?1", [id.as_str()])?;
     tx.execute("DELETE FROM accounts WHERE id = ?1", [id.as_str()])?;
+    if account.provider == ProviderKind::Codex && !account.machine_login {
+        tx.execute(
+            "INSERT OR IGNORE INTO removed_codex_accounts (account_id) VALUES (?1)",
+            [id.as_str()],
+        )?;
+    }
     tx.commit()?;
     Ok(account)
 }
 
-fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
+/// Whether `id` was a Codex account with a home of its own, and is gone.
+pub(super) fn was_removed(connection: &mut Connection, id: &AccountId) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM removed_codex_accounts WHERE account_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+        [id.as_str()],
+        |row| row.get(0),
+    )?)
+}
+
+/// The ids whose Codex homes stay as they are, of all accounts there are and of
+/// homes the file found, and those of the Codex accounts that were removed.
+pub(super) fn known(connection: &Connection) -> Result<(Vec<String>, Vec<AccountId>)> {
+    let ids = |query: &str| -> rusqlite::Result<Vec<String>> {
+        let mut statement = connection.prepare(query)?;
+        statement.query_map([], |row| row.get(0))?.collect()
+    };
+    let kept = ids("SELECT id FROM accounts UNION SELECT account_id FROM found_codex_homes")?;
+    let removed = ids("SELECT account_id FROM removed_codex_accounts
+         WHERE account_id NOT IN (SELECT id FROM accounts)")?;
+    Ok((kept, removed.into_iter().map(AccountId::new).collect()))
+}
+
+pub(super) fn no_account(id: &AccountId) -> AgentHostError {
+    if machine::is(id) {
+        return AgentHostError::NotFound(format!(
+            "account {id}, this machine's own login, which was removed; add that login again under Settings, Agent accounts, or with `labby auth account add claude|codex NAME --machine-login`, and its chats go on if it is still in the same folder"
+        ));
+    }
+    AgentHostError::NotFound(format!(
+        "account {id}; it may have been removed, and `labby auth account list` shows the ones you have"
+    ))
+}
+
+pub(super) fn owned(connection: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
     let record = connection
         .query_row(
-            &format!("SELECT {COLUMNS} FROM accounts WHERE id = ?1"),
+            &format!("SELECT {COLUMNS} FROM {TABLES} WHERE id = ?1"),
             [id.as_str()],
             stored,
         )
         .optional()?
         .transpose()?
-        .ok_or_else(|| AgentHostError::NotFound(format!("account {id}")))?;
+        .ok_or_else(|| no_account(id))?;
     if &record.account.owner != owner {
         return Err(AgentHostError::Forbidden);
     }
@@ -217,15 +356,36 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     let label: String = row.get(3)?;
     let is_default: bool = row.get(4)?;
     let sealed: Option<Vec<u8>> = row.get(6)?;
+    let mirrored = match row.get::<_, Option<String>>(7)? {
+        None => None,
+        Some(home) => Some(Mirrored {
+            from: BorrowedFrom {
+                labby: home,
+                name: row.get(8)?,
+                withdrawn: row.get(9)?,
+            },
+            version: row.get(10)?,
+            identity: row.get(11)?,
+            ready: row.get(12)?,
+            message: row.get(13)?,
+        }),
+    };
+    let machine_login = machine::is(&AccountId::new(id.as_str()));
+    // The machine's own login stays there, also when its pool is shared.
+    let shared = row.get::<_, bool>(14)? && !machine_login;
     Ok(parsed.map(|(provider, created_at)| StoredAccount {
         account: Account {
+            machine_login,
             id: AccountId::new(id),
             owner: OwnerId::new(owner),
             provider,
             label,
             is_default,
             created_at,
+            borrowed: mirrored.as_ref().map(|mirrored| mirrored.from.clone()),
+            shared,
         },
         sealed,
+        mirrored,
     }))
 }

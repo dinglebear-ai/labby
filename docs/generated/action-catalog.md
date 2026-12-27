@@ -23,6 +23,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `access` | `access.team_invitation.accept` | false | false | false |  | `resource_capability` | `scope.operate` | `platform` | `token*: string` | `object` | mcp, api |
 | `access` | `access.team_invitation.create` | false | false | false |  | `resource_capability` | `membership.manage` | `platform` | `team_id*: string`<br>`principal_id*: string`<br>`role*: string`<br>`token*: string`<br>`ttl_seconds*: integer` | `object` | mcp, api |
 | `access` | `access.team_project.assign` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`project_id*: string`<br>`role*: string` | `object` | mcp, api |
+| `access` | `access.whoami` | false | false | false |  | `caller_identity_projection` | `-` | `-` |  | `object` | mcp, api |
 | `access` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `access` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `artifacts` | `artifacts.activate` | false | false | false |  | `transport` | `-` | `-` | `artifact_id*: string`<br>`expected_revision_id*: string`<br>`expected_library_version*: integer`<br>`idempotency_key*: string` | `SkillMutationReceipt` | mcp, api, web |
@@ -124,7 +125,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.protected_route.stage_update` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `name*: string`<br>`route*: json` | `ProtectedMcpRouteStageResult` | cli, mcp, api, web |
 | `gateway` | `gateway.protected_route.test` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `route*: json` | `ProtectedMcpRouteTestResult` | cli, mcp, api, web |
 | `gateway` | `gateway.protected_route.update` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `name*: string`<br>`route*: json` | `ProtectedMcpRouteConfig` | cli, mcp, api, web |
-| `gateway` | `gateway.public_urls.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `{app: string?, mcp_gateway: string?, effective_mcp_gateway: string?}` | cli, mcp, api |
+| `gateway` | `gateway.public_urls.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `{app: string?, mcp_gateway: string?, effective_mcp_gateway: string?}` | cli, mcp, api, web |
 | `gateway` | `gateway.reload` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `GatewayCatalogDiff` | cli, mcp, api |
 | `gateway` | `gateway.remove` | false | true | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.schema` | false | false | false |  | `transport` | `-` | `-` | `name*: string` | `GatewayServerSchema` | mcp, api |

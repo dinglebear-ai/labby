@@ -17,6 +17,7 @@ This directory adapts shared Labby operations to HTTP. It is a peer of CLI and M
 - operation semantics and validation belong in shared dispatch or the owning reusable crate
 - use shared action metadata for destructive/admin policy; do not maintain a second action catalog
 - preserve `ToolError`/agent-error structure until HTTP mapping
+- read `/v1` bodies and queries with `api::extract::{Json, Query}`, so a request that cannot be read gets the error envelope
 - do not expose secrets through error bodies, tracing fields, or debug responses
 - keep canonical observability surface value `api`
 - MCP-only elicitation behavior must not be copied blindly into HTTP; apply the HTTP contract documented in `docs/dev/ERRORS.md` and `docs/surfaces/MCP.md`

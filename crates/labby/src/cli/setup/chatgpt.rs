@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use dialoguer::{Confirm, theme::ColorfulTheme};
 
 use super::{SetupArgs, SetupAuthArg, SetupOauthArg, SetupRoleArg};
+use crate::cli::prompt;
 use crate::output::OutputFormat;
 use crate::proxy::config::{ProxyAuthMode, ProxyExposure, ProxyPortPreference, ProxyPreferences};
 
@@ -102,12 +103,14 @@ pub(super) async fn run(
     args.chatgpt = false;
     args.role = Some(SetupRoleArg::Server);
     args.config_only = true;
+    // The proxy is on loopback, so there is no listen address to ask about.
+    args.advanced = false;
     args.auth = Some(SetupAuthArg::OAuth);
     args.oauth = Some(SetupOauthArg::Google);
     args.public_url = Some(origin);
     args.port = None;
     let dry_run = args.dry_run;
-    let mut outcome = super::onboarding::configure_only(&args, interactive)?;
+    let mut outcome = super::onboarding::configure_only(&args, interactive).await?;
     let preferences = ProxyPreferences {
         exposure: ProxyExposure::Funnel,
         auth: ProxyAuthMode::Oauth,
@@ -139,10 +142,12 @@ pub(super) async fn run(
     );
     if interactive
         && !dry_run
-        && Confirm::with_theme(&ColorfulTheme::default())
-            .with_prompt("Start the proxy now? Keep this terminal open while using ChatGPT")
-            .default(true)
-            .interact()?
+        && prompt::menu(|| {
+            Confirm::with_theme(&ColorfulTheme::default())
+                .with_prompt("Start the proxy now? Keep this terminal open while using ChatGPT")
+                .default(true)
+                .interact()
+        })?
     {
         // A fresh process loads the saved env/config without mutating this
         // process's environment or accidentally retaining stale OAuth settings.
@@ -220,17 +225,41 @@ fn ensure_dependencies(interactive: bool, skip_deps: bool, no_browser: bool) -> 
             );
         }
         #[cfg(target_os = "linux")]
-        if !skip_deps && interactive && Confirm::with_theme(&ColorfulTheme::default())
+        if !skip_deps
+            && interactive
+            && prompt::menu(|| {
+                Confirm::with_theme(&ColorfulTheme::default())
             .with_prompt("Download Tailscale's official installer from https://tailscale.com/install.sh and run it with sudo?")
-            .default(true).interact()?
+            .default(true).interact()
+            })?
         {
             let installer = tempfile::NamedTempFile::new()?;
-            if !Command::new("curl").args(["--fail", "--location", "--proto", "=https", "--tlsv1.2", "--max-time", "60", "--output"])
-                .arg(installer.path()).arg("https://tailscale.com/install.sh").status()?.success()
+            if !Command::new("curl")
+                .args([
+                    "--fail",
+                    "--location",
+                    "--proto",
+                    "=https",
+                    "--tlsv1.2",
+                    "--max-time",
+                    "60",
+                    "--output",
+                ])
+                .arg(installer.path())
+                .arg("https://tailscale.com/install.sh")
+                .status()?
+                .success()
             {
-                bail!("Tailscale installer download failed; install from {TAILSCALE_DOWNLOAD} and rerun setup");
+                bail!(
+                    "Tailscale installer download failed; install from {TAILSCALE_DOWNLOAD} and rerun setup"
+                );
             }
-            if !Command::new("sudo").arg("sh").arg(installer.path()).status()?.success() {
+            if !Command::new("sudo")
+                .arg("sh")
+                .arg(installer.path())
+                .status()?
+                .success()
+            {
                 bail!("Tailscale installation failed; resolve the installer error and rerun setup");
             }
             bail!("Tailscale installed. Run tailscale up to sign in, then rerun setup");
@@ -290,14 +319,15 @@ fn install_offer(
     if skip_deps || !interactive || !super::onboarding::installed_client_program(installer) {
         return Ok(false);
     }
-    if !Confirm::with_theme(&ColorfulTheme::default())
-        .with_prompt(format!(
-            "Install {label} with {installer} {}?",
-            arguments.join(" ")
-        ))
-        .default(true)
-        .interact()?
-    {
+    if !prompt::menu(|| {
+        Confirm::with_theme(&ColorfulTheme::default())
+            .with_prompt(format!(
+                "Install {label} with {installer} {}?",
+                arguments.join(" ")
+            ))
+            .default(true)
+            .interact()
+    })? {
         return Ok(false);
     }
     if !Command::new(installer).args(arguments).status()?.success() {

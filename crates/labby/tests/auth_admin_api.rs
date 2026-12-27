@@ -112,6 +112,7 @@ impl Harness {
                     socket_path: None,
                     headers: Default::default(),
                     headers_env: Default::default(),
+                    agent_host_url: None,
                     bearer_token_env: None,
                     command: None,
                     args: Vec::new(),
@@ -120,6 +121,7 @@ impl Harness {
                     proxy_prompts: false,
                     proxy_skills: false,
                     proxy_apps: false,
+                    share_with_members: false,
                     expose_tools: None,
                     expose_resources: None,
                     expose_prompts: None,
@@ -247,6 +249,7 @@ impl Harness {
                 azp: "client".to_string(),
                 identity_issuer: Some("https://accounts.google.com".to_string()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap()
     }

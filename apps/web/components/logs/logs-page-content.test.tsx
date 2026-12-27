@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import React, { act } from 'react'
 import { __setBrowserSessionStateForTests } from '../../lib/auth/session-store.ts'
@@ -48,7 +48,7 @@ test('log stream retains pause and filter controls with accessible literal row d
     const sourcePicker = view.container.querySelector('[role="combobox"][aria-label="Log source"]')
     assert.ok(sourcePicker)
     assert.equal(sourcePicker.getAttribute('data-visible-label'), '1')
-    assert.equal(view.container.querySelector('select[aria-label="Log source"]'), null)
+    assert.ok(view.container.querySelector('select[aria-label="Log source"]') === null)
     const stream = view.container.querySelector('[role="log"]'); assert.ok(stream)
     assert.equal(stream.getAttribute('aria-live'), 'polite')
     const header = stream.querySelector<HTMLElement>('[data-log-header="1"]'); assert.ok(header)
@@ -58,8 +58,8 @@ test('log stream retains pause and filter controls with accessible literal row d
     await act(async () => { row.dispatchEvent((new window.MouseEvent('click', { bubbles: true }) as unknown as Event)) })
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.match(stream.querySelector('[data-log-detail="1"]')?.textContent ?? '', /<script>not executable<\/script>/)
-    assert.equal(stream.querySelector('script'), null)
-    const copy = row.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]'); assert.ok(copy)
+    assert.ok(stream.querySelector('script') === null)
+    const copy = row.parentElement!.querySelector<HTMLButtonElement>('button[aria-label="Copy log line"]'); assert.ok(copy)
     await act(async () => { copy.dispatchEvent((new window.MouseEvent('click', { bubbles: true }) as unknown as Event)); await Promise.resolve() })
     assert.match(copiedText, /2026-09-09T12:00:00Z ERROR gateway Request timed out/)
     assert.equal(row.getAttribute('aria-expanded'), 'true')
@@ -99,8 +99,8 @@ test('embedded logs scope exact upstream fields inside the bounded query sample'
   }
   const view = await renderClient(<LogsPageContent embedded upstream="git" />)
   try {
-    assert.equal(view.container.querySelector('h1'), null)
-    assert.equal(view.container.querySelector('header'), null)
+    assert.ok(view.container.querySelector('h1') === null)
+    assert.ok(view.container.querySelector('header') === null)
     assert.equal(params.query, 'git')
     assert.equal(params.upstream, undefined)
     assert.equal(params.limit, 250)
@@ -112,4 +112,71 @@ test('embedded logs scope exact upstream fields inside the bounded query sample'
     await view.unmount()
     globalThis.fetch = previousFetch
   }
+})
+
+/** Renders the page with every request held open, and the 5-second poll fired by hand. */
+async function openPolled(t: TestContext) {
+  const window = installTestDom()
+  const previousFetch = globalThis.fetch
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'admin' }, expiresAt: 100, csrfToken: 'csrf', isAdmin: true })
+  let tick = () => {}
+  window.setInterval = ((run: () => void, every: number) => { assert.equal(every, 5_000); tick = run; return 1 }) as never
+  window.clearInterval = (() => { tick = () => {} }) as never
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const requests: Array<{ aborted: boolean; answer: (response: Response) => void }> = []
+  globalThis.fetch = (_input, init) => new Promise((resolve, reject) => {
+    const request = { aborted: false, answer: resolve }
+    init?.signal?.addEventListener('abort', () => { request.aborted = true; reject(new DOMException('aborted', 'AbortError')) })
+    requests.push(request)
+  })
+  const view = await renderClient(<LogsPageContent />)
+  t.after(async () => { await view.unmount(); globalThis.fetch = previousFetch })
+  return {
+    view, requests,
+    poll: () => act(async () => { t.mock.timers.tick(5_000); tick(); await new Promise((resolve) => setTimeout(resolve, 0)) }),
+    answer: (index: number, response: Response) => act(async () => { requests[index].answer(response); await new Promise((resolve) => setTimeout(resolve, 0)) }),
+    alert: () => view.container.querySelector('[role="alert"]'),
+  }
+}
+
+const logsAnswer = (message: string) => new Response(JSON.stringify({ kind: 'server_logs', entries: [{ ...logEntry('gateway'), message }], available_sources: ['gateway'], available_sources_complete: true, matched: 1, scanned_lines: 1, malformed_lines: 0, scanned_bytes: 1, max_scan_bytes: 1, truncated: false }), { status: 200 })
+const logsFailure = () => new Response(JSON.stringify({ kind: 'internal_error', message: 'log directory is not readable' }), { status: 500 })
+
+test('an answer that takes longer than one poll is still shown', async (t) => {
+  const page = await openPolled(t)
+  await page.poll()
+  await page.poll()
+  assert.equal(page.requests.length, 1, 'a poll does not start over while an answer is on its way')
+  assert.equal(page.requests[0].aborted, false)
+  await page.answer(0, logsAnswer('late but here'))
+  assert.match(page.view.container.textContent ?? '', /late but here/)
+  await page.poll()
+  assert.equal(page.requests.length, 2, 'polling goes on after the answer')
+})
+
+test('a request that never answers is given up after 30 seconds', async (t) => {
+  const page = await openPolled(t)
+  for (let polls = 0; polls < 5; polls += 1) await page.poll()
+  assert.equal(page.requests.length, 1)
+  await page.poll()
+  assert.equal(page.requests.length, 2)
+  assert.equal(page.requests[0].aborted, true)
+  await page.answer(1, logsAnswer('second try'))
+  assert.match(page.view.container.textContent ?? '', /second try/)
+})
+
+test('an error that lasts is announced once and leaves with the next good answer', async (t) => {
+  const page = await openPolled(t)
+  await page.answer(0, logsFailure())
+  const alert = page.alert()
+  assert.match(alert?.textContent ?? '', /log directory is not readable/)
+  await page.poll()
+  assert.equal(page.requests.length, 2)
+  assert.equal(page.alert() === alert, true, 'the same alert stays while the next poll runs')
+  await page.answer(1, logsFailure())
+  assert.equal(page.alert() === alert, true)
+  await page.poll()
+  await page.answer(2, logsAnswer('back again'))
+  assert.ok(page.alert() === null)
+  assert.match(page.view.container.textContent ?? '', /back again/)
 })

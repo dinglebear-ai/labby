@@ -104,7 +104,7 @@ test('shows the administrator list and allowed users to a configured admin', asy
       const text = view.container.textContent ?? ''
       assert.match(text, /Administrators/)
       assert.match(text, /Allowed users/)
-      assert.equal(view.container.querySelector('[role="alert"]'), null)
+      assert.ok(view.container.querySelector('[role="alert"]') === null)
       assert.deepEqual(
         [...calls].sort(),
         ['auth.allowed_user.list', 'settings.schema', 'settings.state:authentication'],

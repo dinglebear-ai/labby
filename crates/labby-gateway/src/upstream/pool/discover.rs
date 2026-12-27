@@ -27,9 +27,9 @@ use super::capability::discover_capability_counts;
 use super::connect::connect_upstream;
 use super::entries::resolve_upstream_exposure_policies;
 use super::helpers::{
-    cached_upstream_tool, classify_upstream_error, upstream_discovery_concurrency,
-    upstream_discovery_timeout, upstream_name_is_uri_safe, upstream_target_redacted,
-    upstream_transport,
+    DISCOVERY_TIMED_OUT, cached_upstream_tool, classify_upstream_error,
+    upstream_discovery_concurrency, upstream_discovery_timeout, upstream_name_is_uri_safe,
+    upstream_target_redacted, upstream_transport,
 };
 use super::logging::capability_name;
 use super::skills_list::peer_declares_skills;
@@ -313,7 +313,7 @@ impl UpstreamPool {
                         }
                         Err(_) => {
                             let error = format!(
-                                "upstream discovery timed out after {}s waiting for {} MCP list_tools response from {}",
+                                "{DISCOVERY_TIMED_OUT}{}s waiting for {} MCP list_tools response from {}",
                                 discovery_timeout.as_secs(),
                                 upstream_transport(&config),
                                 upstream_target_redacted(&config)

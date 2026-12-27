@@ -35,6 +35,10 @@ pub const SOURCE_GATEWAY_MCP_APPS_SET: &str = "gateway.mcp_apps.set";
 /// into the visible `codemode` tool description.
 pub const SOURCE_GATEWAY_ENRICH_HINT: &str = "gateway.enrich.hint_apply";
 
+/// An upstream answered its first contact after the raw tools/list that made
+/// it had returned.
+pub const SOURCE_GATEWAY_TOOL_DISCOVERY: &str = "gateway.tool_discovery";
+
 /// Post-run catalog delta observed by a `codemode` tool call. Emitted while
 /// the caller's turn is still open, so this is the source most likely to
 /// invalidate a client binding mid-turn.
@@ -75,6 +79,7 @@ pub const SOURCES: &[&str] = &[
     SOURCE_GATEWAY_CODE_MODE_SET,
     SOURCE_GATEWAY_MCP_APPS_SET,
     SOURCE_GATEWAY_ENRICH_HINT,
+    SOURCE_GATEWAY_TOOL_DISCOVERY,
     SOURCE_MCP_CALL_CODEMODE,
     SOURCE_MCP_CALL_MCP_APP,
     SOURCE_MCP_CALL_UPSTREAM,

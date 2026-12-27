@@ -9,26 +9,29 @@ import {cancelWebMcp, invokeWebMcp} from "../src/probe.js";
 // Run the actual worker handlers with Chrome boundary fakes; do not start its
 // unrelated identity/scan bootstrap or maintain a second handler implementation.
 function worker({
+  Channel = class {},
   getSettings = async () => ({}),
   setSettings = async () => {},
   removeSettings = async () => {},
   execute = async () => [],
   discover = discoverCurrentDocument,
+  fingerprint = async (tools) => JSON.stringify(tools),
   identityManager = {ensure: async () => ({publicKey: "fixture-key"}), revoke: async () => {}}
 } = {}) {
   const listener = {addListener() {}};
   const storageWrites = [];
   const context = vm.createContext({
+    LabbyBrowserChannel: Channel, parseBaseUrl: (url) => url,
     console, URL, TextEncoder, setTimeout, clearTimeout, cancelWebMcp, invokeWebMcp, TabScanScheduler, discoverCurrentDocument: discover, publishCurrentObservation,
     verifiedPairingFingerprint: async (payload) => payload?.pairing_fingerprint,
     createIdentityManager: () => identityManager, IndexedDbIdentityStore: class {},
     indexedDB: {}, crypto: {subtle: {}}, bridgeFailureKind: (error) => error instanceof Error ? error.message : String(error),
-    stableStringify: JSON.stringify, canScanTab: async () => true,
+    stableStringify: JSON.stringify, catalogFingerprint: fingerprint, canScanTab: async () => true,
     executionAllowed: () => true,
     chrome: {
       runtime: {onInstalled: listener, onStartup: listener, onMessage: listener},
       tabs: {onUpdated: listener, onActivated: listener, onRemoved: listener, get: async () => ({id: 7})},
-      alarms: {onAlarm: listener}, permissions: {onAdded: listener, onRemoved: listener, contains: async () => true},
+      alarms: {onAlarm: listener, create: async () => {}}, permissions: {onAdded: listener, onRemoved: listener, contains: async () => true},
       storage: {onChanged: listener, local: {
         get: getSettings,
         set: async (value) => { storageWrites.push({type: "set", value}); await setSettings(value); },
@@ -40,11 +43,76 @@ function worker({
   });
   const source = readFileSync(new URL("../src/service_worker.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace(/\ninitialize\(\);\s*$/, "");
-  vm.runInContext(`${source}\n globalThis.handlers = {scanTab, executeToolCall, cancelDisconnectedCalls, resumeAndScan, reportBridgeFailure, handleUiMessage, handleServerEvent, schedulePairingPoll, pendingCalls, observations, setChannel(value) { channel = value; }, pairingGeneration() { return pairingGeneration; }, advancePairingGeneration() { pairingGeneration += 1; }, pairingPollActive() { return pairingPollTimer !== undefined; }, pairingPollHandle() { return pairingPollTimer; }, clearPairingPoll() { clearTimeout(pairingPollTimer); pairingPollTimer = undefined; }};`, context);
+  vm.runInContext(`${source}\n globalThis.handlers = {initialize, scanTab, executeToolCall, cancelDisconnectedCalls, resumeAndScan, reportBridgeFailure, handleUiMessage, handleServerEvent, schedulePairingPoll, pendingCalls, observations, setChannel(value) { channel = value; }, pairingGeneration() { return pairingGeneration; }, advancePairingGeneration() { pairingGeneration += 1; }, pairingPollActive() { return pairingPollTimer !== undefined; }, pairingPollHandle() { return pairingPollTimer; }, clearPairingPoll() { clearTimeout(pairingPollTimer); pairingPollTimer = undefined; }};`, context);
   context.handlers.observations.set(7, {tab_id: 7, document_id: "doc", tools: []});
   context.handlers.storageWrites = storageWrites;
   return context.handlers;
 }
+
+test("an idle extension stays offline until Pair and disconnects after rejection", async () => {
+  const settings = {};
+  const events = [];
+  const handlers = worker({
+    getSettings: async () => settings,
+    setSettings: async (values) => Object.assign(settings, values),
+    removeSettings: async (keys) => [].concat(keys).forEach((key) => delete settings[key]),
+    Channel: class {
+      connect() { events.push("open"); }
+      close() { events.push("close"); }
+      async message(type) {
+        events.push(type);
+        if (type === "pairing.status") throw new Error("pairing_not_pending");
+        return {payload: {pairing_id: "request"}};
+      }
+    }
+  });
+  await handlers.initialize();
+  assert.deepEqual(events, []);
+  await handlers.handleUiMessage({type: "pair"});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    assert.equal(handlers.pairingPollActive(), false);
+  } finally {
+    handlers.clearPairingPoll();
+  }
+  assert.deepEqual(events, ["open", "pairing.request", "pairing.status", "close"]);
+  assert.equal(settings.pairingId, undefined);
+  await handlers.initialize();
+  assert.equal(events.length, 4);
+});
+
+test("a failed pairing save closes the new socket and scan-now requires pairing", async () => {
+  let closed = false;
+  const handlers = worker({
+    setSettings: async () => { throw new Error("write failed"); },
+    Channel: class {
+      connect() {}
+      close() { closed = true; }
+      async message() { return {payload: {pairing_id: "unsaved"}}; }
+    }
+  });
+  await assert.rejects(handlers.handleUiMessage({type: "pair"}), /write failed/);
+  assert.equal(closed, true);
+  assert.equal(handlers.pairingPollActive(), false);
+  const reply = await handlers.handleUiMessage({type: "scan-now"});
+  assert.equal(reply.ok, false);
+  assert.match(reply.error, /Pair/);
+});
+
+test("startup resumes both approved and pending associations", async () => {
+  for (const settings of [{browserId: "approved"}, {pairingId: "pending"}]) {
+    const connections = [];
+    const handlers = worker({
+      getSettings: async () => settings,
+      Channel: class {
+        constructor(options) { this.browserId = options.browserId; }
+        connect() { connections.push(this.browserId); }
+      }
+    });
+    await handlers.initialize();
+    assert.deepEqual(connections, [settings.browserId]);
+  }
+});
 
 test("stale persisted browser id cannot promote an unauthenticated reconnect", async () => {
   const handlers = worker({getSettings: async () => ({browserId: "stale-browser"})});
@@ -163,6 +231,43 @@ test("disconnect during permission wait cancels exact document and prevents page
   assert.equal(replies.length, 0);
 });
 
+test("a server cancellation aborts the running page tool and sends no late reply", async () => {
+  const page = deferred();
+  const entered = deferred();
+  const catalog = '[{"annotations":{"consequential_hint":false,"read_only_hint":false,"untrusted_content_hint":false},"description":"","input_schema":{},"name":"tool","origin":"","title":""}]';
+  /** @type {AbortSignal | undefined} */
+  let signal;
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {configurable: true, value: {modelContext: {
+    async getTools() { return [{name: "tool", description: "", inputSchema: {}}]; },
+    async executeTool(_tool, _input, options) {
+      signal = options.signal;
+      entered.resolve();
+      return page.promise;
+    }
+  }}});
+  try {
+    const handlers = worker({execute: async (request) => {
+      const args = Array.from(request.args);
+      if (request.func === invokeWebMcp) args[3] = catalog;
+      return [{result: await request.func(...args)}];
+    }});
+    const replies = [];
+    const connection = {isCurrent: () => true, messageNow: async (...args) => replies.push(args)};
+    const running = handlers.handleServerEvent({type: "tool.call", payload}, connection);
+    await entered.promise;
+    await handlers.handleServerEvent({type: "tool.cancel", payload: {call_id: "call"}}, connection);
+    assert.equal(signal?.aborted, true);
+    page.resolve("late");
+    await running;
+    assert.equal(replies.length, 0);
+  } finally {
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else delete globalThis.document;
+    delete globalThis.__webbyToolCalls;
+  }
+});
+
 test("late old execution cannot deliver to or delete a replacement generation call", async () => {
   const execution = deferred();
   const entered = deferred();
@@ -226,7 +331,7 @@ test("worker overlap publishes only the latest document without closing a health
     return [{documentId: request.target.documentIds[0], result: {supported: true, tools: [{name: "search"}]}}];
   }});
   const messages = [];
-  handlers.setChannel({message: async (type, payload) => { messages.push({type, payload}); return {}; }});
+  handlers.setChannel({browserId: "approved", message: async (type, payload) => { messages.push({type, payload}); return {}; }});
   const first = handlers.scanTab({id: 7, url: "https://page.example/"});
   await started;
   document = "latest-doc";
@@ -243,10 +348,49 @@ test("worker overlap publishes only the latest document without closing a health
 test("an inconclusive discovery keeps the current observation open", async () => {
   const handlers = worker({discover: async () => { throw new Error("discovery_inconclusive"); }});
   const messages = [];
-  handlers.setChannel({message: async (type, payload) => { messages.push({type, payload}); return {}; }});
+  handlers.setChannel({browserId: "approved", message: async (type, payload) => { messages.push({type, payload}); return {}; }});
 
   await handlers.scanTab({id: 7, url: "https://page.example/"});
 
   assert.deepEqual(messages, []);
   assert.equal(handlers.observations.get(7).document_id, "doc");
+});
+
+test("a refused page is forgotten locally and leaves the bridge connected", async () => {
+  const handlers = worker({
+    getSettings: async () => ({}),
+    discover: async (tab) => ({url: tab.url, title: "", tools: [{name: "search"}], tab_id: tab.id, document_id: "refused-doc"})
+  });
+  handlers.setChannel({browserId: "browser", message: async (type, payload) => ({payload: {rejected: (payload.observations ?? []).map(({tab_id, document_id}) => ({tab_id, document_id}))}})});
+  await handlers.scanTab({id: 9, url: "https://page.example/"});
+  assert.equal(handlers.observations.has(9), false);
+
+  assert.equal(handlers.observations.has(7), true);
+  await handlers.resumeAndScan();
+  assert.equal(handlers.observations.has(7), false);
+  const statuses = handlers.storageWrites.flatMap(({value}) => value?.bridgeStatus?.state ?? []);
+  assert.deepEqual(statuses, ["connected"]);
+});
+
+test("a cancel that arrives while the catalog is hashed stops the call", async () => {
+  const hashing = deferred();
+  let executed = 0;
+  const handlers = worker({fingerprint: () => hashing.promise, execute: async () => { executed += 1; return []; }});
+  const connection = {isCurrent: () => true, messageNow: async () => {}};
+  const running = handlers.executeToolCall(payload, connection);
+  assert.equal(handlers.pendingCalls.size, 1);
+  handlers.pendingCalls.get("call").cancelled = true;
+  hashing.resolve("[]");
+  await running;
+  assert.equal(executed, 0);
+  assert.equal(handlers.pendingCalls.size, 0);
+});
+
+test("a call for a different catalog is refused as stale", async () => {
+  const sent = [];
+  const handlers = worker();
+  await handlers.executeToolCall({...payload, catalog_fingerprint: "other"}, {isCurrent: () => true, messageNow: async (...args) => { sent.push(args); }});
+  assert.equal(sent[0][0], "tool.error");
+  assert.equal(sent[0][1].error.kind, "stale_document");
+  assert.equal(handlers.pendingCalls.size, 0);
 });

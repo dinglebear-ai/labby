@@ -304,6 +304,11 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
         .expect("recipient list body");
     assert_eq!(recipient_list["files"][0]["file_id"], file_id);
     assert_eq!(recipient_list["files"][0]["owned"], false);
+    let owner_ref = recipient_list["files"][0]["owner_ref"]
+        .as_str()
+        .expect("owner_ref")
+        .to_owned();
+    assert_eq!(owner_ref.len(), 32);
     let recipient_stats: Value = client
         .get(format!("{}/v1/stash/stats", identity.base()))
         .bearer_auth(identity.static_token_for_request())
@@ -347,6 +352,18 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
         .await
         .expect("post-restart bytes");
     assert_eq!(Sha256::digest(&persisted), Sha256::digest(bytes));
+    let relisted: Value = client
+        .get(format!("{}/v1/stash", identity.base()))
+        .bearer_auth(identity.static_token_for_request())
+        .send()
+        .await
+        .expect("post-restart list")
+        .error_for_status()
+        .expect("post-restart list status")
+        .json()
+        .await
+        .expect("post-restart list body");
+    assert_eq!(relisted["files"][0]["owner_ref"], owner_ref);
 
     assert_eq!(
         client

@@ -85,9 +85,13 @@ hyphenated arguments as `--arg=-y`. API and MCP callers use the write-only
 ```bash
 labby server set <name> --url https://new.example.invalid/mcp --json
 labby server set <name> --bearer-token-env NEW_GATEWAY_BEARER_TOKEN --json
-labby server remove <name> --json
+labby server remove <name> --dry-run --json
+labby server remove <name> --yes --json
 labby gateway reload --json
 ```
+
+`server remove` prompts on a terminal; without one it changes nothing and returns
+`confirmation_required` unless `--yes` is passed.
 
 Use `gateway.reload` after direct config/env changes to reconcile runtime state.
 Only reload promises to pick up changed bearer-token env values.

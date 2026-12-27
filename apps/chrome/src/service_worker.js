@@ -1,6 +1,6 @@
 import {LabbyBrowserChannel} from "./channel.js";
 import {bridgeFailureKind} from "./errors.js";
-import {discoverCurrentDocument, canScanTab, ignoredObservationTabIds, stableStringify} from "./scanning.js";
+import {catalogFingerprint, discoverCurrentDocument, canScanTab, ignoredObservationTabIds, stableStringify} from "./scanning.js";
 import {cancelWebMcp, invokeWebMcp} from "./probe.js";
 import {reconcileModeAfterRemoval} from "./permissions.js";
 import {parseBaseUrl} from "./base_url.js";
@@ -48,16 +48,17 @@ const identityManager = createIdentityManager({
   subtle: crypto.subtle
 });
 
-/**
- * The channel is created by `initialize()`, which runs at worker start and
- * before any listener can fire. Callers that only run in response to a server
- * event therefore have one; this keeps that assumption in a single place
- * instead of scattering optional chaining that would silently do nothing.
- * @returns {LabbyBrowserChannel}
- */
+/** @returns {LabbyBrowserChannel} */
 function requireChannel() {
   if (!channel) throw new Error("channel_unavailable");
   return channel;
+}
+
+function closeUnpairedChannel() {
+  if (channel && !channel.browserId) {
+    channel.close();
+    channel = undefined;
+  }
 }
 
 chrome.runtime.onInstalled.addListener(() => initialize());
@@ -70,7 +71,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   await closeObservation(tabId);
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "labby-periodic-scan") {
+  if (channel && alarm.name === "labby-periodic-scan") {
     void resumeAndScan().catch((error) => reportBridgeFailure(error, {kind: "periodic_resync_failed"}));
   }
 });
@@ -96,7 +97,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return true;
 });
 
-async function initialize() {
+async function initialize(pairing = false) {
   await chrome.alarms.create("labby-periodic-scan", {periodInMinutes: 1});
   const settings = {...DEFAULTS, ...await chrome.storage.local.get(Object.keys(DEFAULTS))};
   try { settings.baseUrl = parseBaseUrl(settings.baseUrl); } catch {
@@ -104,6 +105,8 @@ async function initialize() {
     await chrome.storage.local.set({baseUrl: settings.baseUrl});
   }
   const identity = await ensureIdentity();
+  // An idle, unpaired socket can only hit the gateway's authentication deadline.
+  if (!identity.browserId && !pairing && !identity.pairingId) return identity;
   if (!channel) {
     channel = new LabbyBrowserChannel({
       baseUrl: settings.baseUrl,
@@ -119,6 +122,7 @@ async function initialize() {
   }
   if (settings.scanningPaused) await closeAllObservations();
   else if (identity.browserId) await scanAll();
+  return identity;
 }
 
 /** @param {unknown} error @param {{kind?: string, pairingId?: string, pairingGeneration?: number} | unknown} context */
@@ -148,6 +152,7 @@ async function reportBridgeFailure(error, context) {
       clearTimeout(pairingPollTimer);
       pairingPollTimer = undefined;
       pairingPollExpiresAt = undefined;
+      closeUnpairedChannel();
       await chrome.storage.local.remove(["pairingId", "pairingFingerprint"]);
       if (failureContext.pairingGeneration !== pairingGeneration) return;
       await chrome.storage.local.set({bridgeStatus: {state: "error", message, updatedAt: Date.now()}});
@@ -159,12 +164,12 @@ async function reportBridgeFailure(error, context) {
 }
 
 /**
- * @returns {Promise<{publicKey: string, privateKey: CryptoKey, browserId?: string}>}
+ * @returns {Promise<{publicKey: string, privateKey: CryptoKey, browserId?: string, pairingId?: string}>}
  */
 async function ensureIdentity() {
   const identity = await identityManager.ensure();
-  const {browserId} = await chrome.storage.local.get("browserId");
-  return {...identity, browserId};
+  const {browserId, pairingId} = await chrome.storage.local.get(["browserId", "pairingId"]);
+  return {...identity, browserId, pairingId};
 }
 
 /**
@@ -264,6 +269,7 @@ function schedulePairingPoll(expiresAt, generation = pairingGeneration) {
 async function finalizePairingExpiry(generation) {
   await serializedPairingState(async () => {
     if (generation !== pairingGeneration) return;
+    closeUnpairedChannel();
     await chrome.storage.local.remove(["pairingId", "pairingFingerprint"]);
     if (generation !== pairingGeneration) return;
     await chrome.storage.local.set({bridgeStatus: {state: "error", message: "pairing_expired", updatedAt: Date.now()}});
@@ -333,10 +339,14 @@ async function executeToolCall(payload, connection) {
   const sendError = (/** @type {string} */ kind, /** @type {string} */ message) => connection.messageNow("tool.error", {call_id: payload.call_id, error: {kind, message}});
   try {
     const observation = observations.get(payload.tab_id);
-    if (!observation || observation.document_id !== payload.document_id || stableStringify(observation.tools) !== payload.catalog_fingerprint) {
+    // Registered before the first wait, so a cancel or a disconnect finds the call.
+    pendingCalls.set(payload.call_id, call);
+    const current = observation?.document_id === payload.document_id
+      && await catalogFingerprint(observation.tools) === payload.catalog_fingerprint;
+    if (call.cancelled || !connection.isCurrent()) return;
+    if (!observation || !current) {
       return await sendError("stale_document", "The requested document is no longer active");
     }
-    pendingCalls.set(payload.call_id, call);
     const settings = {...DEFAULTS, ...await chrome.storage.local.get(["scanningPaused"])};
     const permissionGranted = await canScanTab(await chrome.tabs.get(payload.tab_id).catch(() => undefined), chrome.permissions);
     if (call.cancelled || !connection.isCurrent()) return;
@@ -482,7 +492,7 @@ async function scanAllOnce() {
  * @param {boolean} [allowActiveTab]
  */
 function scanTab(tab, allowActiveTab = false) {
-  if (!tab?.id || !tab.url) return Promise.resolve();
+  if (!channel?.browserId || !tab?.id || !tab.url) return Promise.resolve();
   const generation = (scanGenerations.get(tab.id) ?? 0) + 1;
   scanGenerations.set(tab.id, generation);
   return tabScanScheduler.run(tab.id, () => scanTabOnce(tab, allowActiveTab, generation));
@@ -514,14 +524,16 @@ async function scanTabOnce(tab, allowActiveTab, generation) {
       await closeObservation(tabId);
       return;
     }
+    let refused = false;
     await publishCurrentObservation(
       generation,
       () => scanGenerations.get(tabId),
       async () => {
         const reply = await requireChannel().message("discovery.observed", {observations: [observation]});
+        refused = forgetRejected(reply);
         await persistIgnoredOrigins(reply);
       },
-      () => observations.set(tabId, observation)
+      () => { if (!refused) observations.set(tabId, observation); }
     );
   } catch (error) {
     if (!expectedScanError(error)) console.error("Labby browser tab scan failed", {tabId: tab.id, error});
@@ -562,11 +574,26 @@ async function closeIneligibleObservations() {
   })));
 }
 
+/**
+ * Labby keeps no session for a page it refused, so neither does the extension.
+ * @param {{payload?: {rejected?: Array<{tab_id: number, document_id: string}>}} | undefined} reply
+ * @returns {boolean} whether any page was refused
+ */
+function forgetRejected(reply) {
+  const rejected = reply?.payload?.rejected ?? [];
+  for (const {tab_id, document_id} of rejected) {
+    console.info("Labby browser refused a page's catalog", {tabId: tab_id});
+    if (observations.get(tab_id)?.document_id === document_id) observations.delete(tab_id);
+  }
+  return rejected.length > 0;
+}
+
 async function resync() {
   const active = [...observations.values()].filter(
     (observation) => pendingClosures.get(observation.tab_id) !== observation.document_id
   );
   const reply = await requireChannel().message("browser.resync", {observations: active});
+  forgetRejected(reply);
   for (const [tabId, documentId] of pendingClosures) {
     if (observations.get(tabId)?.document_id === documentId) observations.delete(tabId);
   }
@@ -589,17 +616,32 @@ async function handleUiMessage(message) {
       pairingPollExpiresAt = undefined;
       return {generation, previousPairingId: previous.pairingId, previousExpiresAt};
     });
-    let reply;
-    let identity;
     try {
-      identity = await ensureIdentity();
-      reply = await requireChannel().message("pairing.request", {display_name: message.displayName || "Chrome", public_key: identity.publicKey, scanning_mode: "granted_sites"});
+      const identity = channel ? await ensureIdentity() : await initialize(true);
+      const reply = await requireChannel().message("pairing.request", {display_name: message.displayName || "Chrome", public_key: identity.publicKey, scanning_mode: "granted_sites"});
       if (!reply?.payload?.pairing_id) throw new Error("invalid_pairing_reply");
+      const pairingFingerprint = await verifiedPairingFingerprint(reply.payload, chrome.runtime.id, identity.publicKey);
+      const stored = await serializedPairingState(async () => {
+        if (transition.generation !== pairingGeneration) return false;
+        await chrome.storage.local.set({
+          pairingId: reply.payload.pairing_id,
+          bridgeStatus: {state: "pairing", updatedAt: Date.now()},
+          ...(pairingFingerprint ? {pairingFingerprint} : {})
+        });
+        if (!pairingFingerprint) await chrome.storage.local.remove("pairingFingerprint");
+        return transition.generation === pairingGeneration;
+      });
+      if (stored) {
+        schedulePairingPoll(reply.payload.expires_at, transition.generation);
+        void resumeAndScan().catch((error) => reportBridgeFailure(error, {kind: "pairing_poll_failed", pairingGeneration: transition.generation}));
+      }
+      return {ok: true, ...reply};
     } catch (error) {
       /** @type {number | undefined} */
       let restoredGeneration;
       await serializedPairingState(async () => {
-        if (transition.generation !== pairingGeneration || !transition.previousPairingId) return;
+        if (transition.generation !== pairingGeneration) return;
+        if (!transition.previousPairingId) return closeUnpairedChannel();
         const current = await chrome.storage.local.get("pairingId");
         if (transition.generation !== pairingGeneration || current.pairingId !== transition.previousPairingId) return;
         restoredGeneration = ++pairingGeneration;
@@ -612,24 +654,9 @@ async function handleUiMessage(message) {
       }
       throw error;
     }
-    const pairingFingerprint = await verifiedPairingFingerprint(reply.payload, chrome.runtime.id, identity.publicKey);
-    const stored = await serializedPairingState(async () => {
-      if (transition.generation !== pairingGeneration) return false;
-      await chrome.storage.local.set({
-        pairingId: reply.payload.pairing_id,
-        bridgeStatus: {state: "pairing", updatedAt: Date.now()},
-        ...(pairingFingerprint ? {pairingFingerprint} : {})
-      });
-      if (!pairingFingerprint) await chrome.storage.local.remove("pairingFingerprint");
-      return transition.generation === pairingGeneration;
-    });
-    if (stored) {
-      schedulePairingPoll(reply.payload.expires_at, transition.generation);
-      void resumeAndScan().catch((error) => reportBridgeFailure(error, {kind: "pairing_poll_failed", pairingGeneration: transition.generation}));
-    }
-    return {ok: true, ...reply};
   }
   if (message.type === "scan-now") {
+    if (!channel?.browserId) return {ok: false, error: "Pair this browser with Labby before scanning."};
     const [activeTab] = await chrome.tabs.query({active: true, currentWindow: true});
     await scanTab(activeTab, true);
     return {ok: true};

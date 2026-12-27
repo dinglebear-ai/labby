@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 use super::domain::{ProjectRole, TeamRole};
 use super::error::{AccessStoreError, AccessStoreResult};
 use super::read::resolve_principal;
-use super::store::map_sqlite_error;
+use super::store::{map_insert_error, map_sqlite_error};
 
 const MAX_NAME: usize = 128;
 const MAX_ID: usize = 128;
@@ -265,7 +265,7 @@ pub(super) fn create_team(
     tx.execute(
         "INSERT INTO groups(group_id,organization_id,kind,name,status,policy_epoch,membership_epoch,created_by,created_at,updated_at,deleted_at) VALUES(?1,?2,'team',?3,'active',1,1,?4,?5,?5,NULL)",
         params![input.team_id, actor.organization_id, input.name, actor.id, now],
-    ).map_err(map_sqlite_error)?;
+    ).map_err(|error| map_insert_error("Team", error))?;
     tx.execute(
         "INSERT INTO team_memberships(membership_id,organization_id,team_id,principal_id,role,status,membership_epoch,created_by,created_at,updated_at,revoked_at) VALUES(?1,?2,?3,?4,'owner','active',1,?4,?5,?5,NULL)",
         params![format!("team-owner-{}-{}", input.team_id, actor.id), actor.organization_id, input.team_id, actor.id, now],
@@ -455,6 +455,10 @@ fn mutate_team_status(
     let now = unix_now()?;
     let changed = tx.execute("UPDATE groups SET status=?1,policy_epoch=policy_epoch+1,updated_at=?2 WHERE organization_id=?3 AND group_id=?4 AND kind='team' AND status!=?1 AND status!='deleted'", params![status,now,actor.organization_id,team_id]).map_err(map_sqlite_error)?;
     if changed != 1 {
+        // A repeat finds the Team already in the requested status: nothing to record.
+        if team_has_status(&tx, &actor.organization_id, team_id, status)? {
+            return Ok(());
+        }
         return Err(AccessStoreError::TeamUnavailable);
     }
     let policy_epoch: i64 = tx
@@ -560,8 +564,25 @@ fn mutate_member(
         _=>return Err(AccessStoreError::InvalidTeamInput),
     }.map_err(map_sqlite_error)?;
     if changed != 1 {
+        if member_has_state(
+            &tx,
+            &actor.organization_id,
+            team_id,
+            principal_id,
+            role,
+            status,
+        )? {
+            return Ok(());
+        }
         return Err(AccessStoreError::TeamUnavailable);
     }
+    let project_access_ended = status.is_some()
+        && super::team_provision::end_project_access_without_team(
+            &tx,
+            &actor.organization_id,
+            principal_id,
+            now,
+        )?;
     let team_epoch = advance_team_membership_epoch(&tx, &actor.organization_id, team_id, now)?;
     let revision = advance_global_revision(&tx, now)?;
     audit(
@@ -576,7 +597,67 @@ fn mutate_member(
         team_epoch,
         "team_manage",
     )?;
+    if project_access_ended {
+        audit(
+            &tx,
+            revision,
+            now,
+            &actor.id,
+            &actor.organization_id,
+            action,
+            "project_membership",
+            principal_id,
+            team_epoch,
+            "no_active_team",
+        )?;
+    }
     tx.commit().map_err(map_sqlite_error)
+}
+
+/// Whether an existing Team already has the requested (never `deleted`) status.
+/// Callers must have proven Team authority first.
+fn team_has_status(
+    tx: &Transaction<'_>,
+    organization_id: &str,
+    team_id: &str,
+    status: &str,
+) -> AccessStoreResult<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM groups
+         WHERE organization_id=?1 AND group_id=?2 AND kind='team' AND status=?3)",
+        params![organization_id, team_id, status],
+        |row| row.get(0),
+    )
+    .map_err(map_sqlite_error)
+}
+
+/// Whether a membership of a live Team already has the requested role or status.
+/// A removed member has no role to match. Callers must have proven Team authority first.
+fn member_has_state(
+    tx: &Transaction<'_>,
+    organization_id: &str,
+    team_id: &str,
+    principal_id: &str,
+    role: Option<TeamRole>,
+    status: Option<&str>,
+) -> AccessStoreResult<bool> {
+    tx.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM team_memberships m
+           JOIN groups g ON g.organization_id=m.organization_id AND g.group_id=m.team_id
+           WHERE m.organization_id=?1 AND m.team_id=?2 AND m.principal_id=?3
+             AND g.status!='deleted'
+             AND ((m.role=?4 AND m.status!='revoked') OR m.status=?5))",
+        params![
+            organization_id,
+            team_id,
+            principal_id,
+            role.map(TeamRole::as_persisted),
+            status
+        ],
+        |row| row.get(0),
+    )
+    .map_err(map_sqlite_error)
 }
 
 pub(super) fn grant_platform_admin(
@@ -1155,7 +1236,10 @@ fn valid_name(value: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "team"]
 mod tests {
+    mod regressions;
+
     use labby_auth::{Authenticator, VerifiedIdentity};
 
     use super::*;

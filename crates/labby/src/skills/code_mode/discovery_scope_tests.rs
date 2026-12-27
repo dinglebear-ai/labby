@@ -26,6 +26,7 @@ async fn discovery_scope_does_not_contact_an_excluded_skill_upstream() {
         socket_path: None,
         headers: Default::default(),
         headers_env: Default::default(),
+        agent_host_url: None,
         bearer_token_env: None,
         command: None,
         args: Vec::new(),
@@ -37,6 +38,7 @@ async fn discovery_scope_does_not_contact_an_excluded_skill_upstream() {
         expose_prompts: None,
         proxy_skills: true,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -124,4 +126,15 @@ async fn discovery_scope_does_not_contact_an_excluded_skill_upstream() {
             .is_err(),
         "the excluded upstream must receive zero TCP connections"
     );
+}
+
+#[test]
+fn an_invalid_uri_is_reported_in_one_readable_sentence() {
+    let error = uri_allowed("nope", &ToolScope::default()).unwrap_err();
+    assert_eq!(error.kind(), "invalid_param");
+    assert_eq!(
+        error.user_message(),
+        "invalid skill URI `nope`: expected a `<scheme>://` prefix"
+    );
+    assert_eq!(error.to_agent_value()["param"], "uri");
 }

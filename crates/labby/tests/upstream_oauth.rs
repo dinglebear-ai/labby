@@ -255,6 +255,7 @@ impl Harness {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: vec![],
@@ -266,6 +267,7 @@ impl Harness {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: Some(UpstreamOauthConfig {

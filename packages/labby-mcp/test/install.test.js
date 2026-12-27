@@ -24,7 +24,7 @@ test("builds Windows zip extraction command without PowerShell args", () => {
 });
 
 
-test("npm installation replaces an unmarked or older binary and keeps the prior one on failure", () => {
+test("npm installation replaces an unmarked or older binary and keeps the prior one on failure", async () => {
   const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
   const { spawnSync } = require("node:child_process");
   const { installArchive, installationValid, recoverInstallation } = require("../scripts/install");
@@ -39,7 +39,7 @@ test("npm installation replaces an unmarked or older binary and keeps the prior 
     fs.mkdirSync(destination);
     fs.writeFileSync(path.join(destination, "labby"), "interrupted binary");
     assert.equal(installationValid(destination, target, "v2.5.1"), false);
-    installArchive(archive, destination, target, "v2.5.1");
+    await installArchive(archive, destination, target, "v2.5.1");
     assert.equal(installationValid(destination, target, "v2.5.1"), true);
     assert.equal(installationValid(destination, target, "v2.5.2"), false);
     assert.equal(fs.readFileSync(path.join(destination, "labby"), "utf8"), "new binary");
@@ -50,9 +50,9 @@ test("npm installation replaces an unmarked or older binary and keeps the prior 
     const empty = path.join(tmp, "empty.tar.gz");
     fs.writeFileSync(path.join(stage, "README"), "no binary");
     assert.equal(spawnSync("tar", ["-czf", empty, "-C", stage, "README"]).status, 0);
-    assert.throws(() => installArchive(empty, destination, target, "v2.5.2-dev.1"), /ENOENT/);
+    await assert.rejects(installArchive(empty, destination, target, "v2.5.2-dev.1"), /ENOENT/);
     assert.equal(installationValid(destination, target, "v2.5.1"), true);
-    installArchive(archive, destination, target, "v2.5.2-dev.10");
+    await installArchive(archive, destination, target, "v2.5.2-dev.10");
     assert.equal(fs.readFileSync(path.join(destination, ".labby-update-channel"), "utf8"), "dev\n");
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

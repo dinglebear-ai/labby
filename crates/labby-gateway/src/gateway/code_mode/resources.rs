@@ -140,8 +140,9 @@ pub(super) async fn list_resources(
     }
     // Check scope before inspecting configuration or establishing a connection.
     if !scope.allows_resources()
-        || scope
-            .allowed_namespaces()
+        || manager
+            .scope_upstreams(scope)
+            .await
             .is_some_and(|allowed| !allowed.contains(upstream))
     {
         return Err(ToolError::Sdk {

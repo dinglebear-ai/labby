@@ -15,9 +15,10 @@ const ALLOWLIST_ADMISSION_DEADLINE: std::time::Duration = std::time::Duration::f
 use super::bootstrap::{BootstrapOutcome, BootstrapOwnerInput};
 use super::credential_verifier::{AccessCredentialAdapter, CredentialReadPool, LiveAuthority};
 use super::error::AccessStoreError;
-use super::health::{AccessHealthStatus, inspect_health};
+use super::health::{AccessHealthStatus, inspect_health, migration_guidance};
 use super::store::AccessStore;
 use super::{CredentialSnapshot, IssueCredentialInput, MutationOutcome};
+use crate::installation::readiness;
 
 /// A Stash owner resolution that retains the exact domain authority needed to
 /// revalidate at the dispatch and commit/open-handle boundaries.
@@ -71,10 +72,27 @@ impl FileStashOwnerAuthorization {
 pub(crate) enum AccessSetupReason {
     Missing,
     Uninitialized,
+    /// The store is valid but of an older schema. Owner setup does not apply;
+    /// the operator runs the offline migration, which keeps every user.
+    MigrationRequired {
+        found: i64,
+    },
     /// An owner bootstrap proof was prepared but not yet consumed. Both
     /// `labby setup` and browser owner setup refuse this state; the operator
     /// must consume or clean up the pending access bootstrap.
     ProofPending,
+}
+
+/// The part of an error message that says what is special about this state.
+impl std::fmt::Display for AccessSetupReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MigrationRequired { found } => {
+                write!(formatter, ": {}", migration_guidance(*found))
+            }
+            Self::Missing | Self::Uninitialized | Self::ProofPending => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,7 +114,7 @@ pub(crate) enum AccessRuntimeStatus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum AccessRuntimeError {
-    #[error("access setup is required")]
+    #[error("access setup is required{0}")]
     SetupRequired(AccessSetupReason),
     #[error("access runtime is blocked")]
     Blocked(AccessBlockedReason),
@@ -189,6 +207,8 @@ pub(crate) enum OwnerBootstrapOffer {
     AlreadyOwned,
     /// A proof-based bootstrap is prepared; only proof consumption may finish it.
     ProofPending,
+    /// An older-schema store exists; the operator migrates it offline.
+    MigrationRequired,
     /// This process is not the lifecycle owner (or the store is unavailable).
     NotLifecycleOwner,
     /// The store is blocked for another typed reason.
@@ -209,14 +229,30 @@ enum RuntimeState {
 ///
 /// Construction is observational: it never creates or migrates the store. Only the explicit
 /// bootstrap operation is allowed to initialize persistence and promote the runtime to `Ready`.
+/// A ready store leaves a note outside itself that accounts exist (see `note_accounts`), which
+/// tells a later start that a missing store was lost.
 #[derive(Clone)]
 pub(crate) struct AccessRuntime {
+    /// Verified sign-ins, bound once when OAuth is mounted; empty without it.
+    sign_ins: Arc<std::sync::OnceLock<labby_auth::sqlite::SqliteStore>>,
     path: Arc<PathBuf>,
     state: Arc<Mutex<RuntimeState>>,
     bootstrap_writer: Arc<Semaphore>,
+    /// Accounts were set up here before, but this process started without their store.
+    started_without_store: bool,
 }
 
 impl AccessRuntime {
+    /// Let `access.whoami` read the address a login verified. Every state this
+    /// process builds from one OAuth setup shares its store, so the first stays.
+    pub(crate) fn bind_sign_ins(&self, store: labby_auth::sqlite::SqliteStore) {
+        self.sign_ins.get_or_init(|| store);
+    }
+
+    pub(crate) fn sign_ins(&self) -> Option<labby_auth::sqlite::SqliteStore> {
+        self.sign_ins.get().cloned()
+    }
+
     pub(crate) async fn provision_team_member(
         &self,
         identity: labby_auth::VerifiedIdentity,
@@ -438,6 +474,22 @@ impl AccessRuntime {
             .map_err(sign_in_lookup_failed)
     }
 
+    /// Whether this sign-in holds `platform.manage` now. `false` before access
+    /// is set up, and for one that was withdrawn.
+    pub(crate) async fn manages_platform(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+    ) -> Result<bool, AccessRuntimeError> {
+        let Some(store) = self.store_if_set_up().await? else {
+            return Ok(false);
+        };
+        match store.session_authority(identity).await {
+            Ok(snapshot) => Ok(snapshot.platform_administrator),
+            Err(AccessStoreError::IdentityUnavailable) => Ok(false),
+            Err(error) => Err(sign_in_lookup_failed(error)),
+        }
+    }
+
     async fn security_store(&self) -> Result<AccessStore, AccessRuntimeError> {
         match &*self.state.lock().await {
             RuntimeState::Ready { store, .. } => Ok(store.clone()),
@@ -569,6 +621,7 @@ impl AccessRuntime {
     /// lifecycle owners. Production serve wiring must replace this with `initialize`.
     pub(crate) fn blocked_unavailable() -> Self {
         Self {
+            sign_ins: Arc::default(),
             // A blocked non-owner can never open or bootstrap this path. Keeping
             // the sentinel internal avoids platform-specific fake absolute paths.
             path: Arc::new(PathBuf::new()),
@@ -576,6 +629,7 @@ impl AccessRuntime {
                 AccessBlockedReason::Unavailable,
             ))),
             bootstrap_writer: Arc::new(Semaphore::new(1)),
+            started_without_store: false,
         }
     }
 
@@ -604,10 +658,34 @@ impl AccessRuntime {
             tracing::warn!(?reason, "access runtime initialization blocked");
             state = RuntimeState::Blocked(reason);
         }
+        if let RuntimeState::SetupRequired(AccessSetupReason::MigrationRequired { found }) = state {
+            tracing::warn!(
+                found_schema = found,
+                required_schema = super::migrations::SCHEMA_VERSION,
+                "{}",
+                migration_guidance(found)
+            );
+        }
+        let started_without_store = matches!(
+            state,
+            RuntimeState::SetupRequired(AccessSetupReason::Missing)
+        ) && path.parent().is_some_and(readiness::had_accounts);
+        if started_without_store {
+            tracing::warn!(
+                subsystem = "access",
+                phase = "initialize",
+                "access.db is missing, but accounts were set up in this installation before; stop Labby and restore the file from a backup, or set up the owner again"
+            );
+        }
+        if matches!(state, RuntimeState::Ready { .. }) {
+            note_accounts(&path);
+        }
         let runtime = Self {
+            sign_ins: Arc::default(),
             path: Arc::new(path),
             state: Arc::new(Mutex::new(state)),
             bootstrap_writer: Arc::new(Semaphore::new(1)),
+            started_without_store,
         };
         runtime
     }
@@ -623,6 +701,16 @@ impl AccessRuntime {
         }
     }
 
+    /// Whether the accounts that were set up here are still gone. `false` for an
+    /// installation that never had any, and after the owner was set up again.
+    pub(crate) async fn lost_its_store(&self) -> bool {
+        self.started_without_store
+            && matches!(
+                &*self.state.lock().await,
+                RuntimeState::SetupRequired(AccessSetupReason::Missing)
+            )
+    }
+
     /// Whether this process would accept a browser owner bootstrap right now.
     ///
     /// Observed under the same lifecycle lock that `bootstrap_owner` takes, and
@@ -631,6 +719,9 @@ impl AccessRuntime {
     /// it in a state the operation refuses.
     pub(crate) async fn owner_bootstrap_offer(&self) -> OwnerBootstrapOffer {
         match &*self.state.lock().await {
+            RuntimeState::SetupRequired(AccessSetupReason::MigrationRequired { .. }) => {
+                OwnerBootstrapOffer::MigrationRequired
+            }
             RuntimeState::SetupRequired(_) => OwnerBootstrapOffer::Available,
             RuntimeState::Prepared => OwnerBootstrapOffer::ProofPending,
             RuntimeState::Ready { .. } => OwnerBootstrapOffer::AlreadyOwned,
@@ -937,6 +1028,7 @@ impl AccessRuntime {
             store,
             credential_reads,
         };
+        note_accounts(&self.path);
         Ok(outcome)
     }
 
@@ -1092,7 +1184,22 @@ impl AccessRuntime {
             store: ready,
             credential_reads,
         };
+        note_accounts(&self.path);
         Ok(outcome)
+    }
+}
+
+/// The accounts work without this note, so a failure only costs the later
+/// report of a missing store.
+fn note_accounts(store: &Path) {
+    if let Some(root) = store.parent()
+        && let Err(error) = readiness::note_accounts(root)
+    {
+        tracing::debug!(
+            subsystem = "access",
+            %error,
+            "could not note that accounts are set up"
+        );
     }
 }
 
@@ -1106,6 +1213,9 @@ async fn observe_state(path: &Path) -> RuntimeState {
         AccessHealthStatus::Missing => RuntimeState::SetupRequired(AccessSetupReason::Missing),
         AccessHealthStatus::Uninitialized => {
             RuntimeState::SetupRequired(AccessSetupReason::Uninitialized)
+        }
+        AccessHealthStatus::MigrationRequired { found } => {
+            RuntimeState::SetupRequired(AccessSetupReason::MigrationRequired { found })
         }
         AccessHealthStatus::Prepared => RuntimeState::Prepared,
         AccessHealthStatus::Ready => {
@@ -1147,6 +1257,7 @@ fn blocked_reason(error: &AccessStoreError) -> AccessBlockedReason {
         | AccessStoreError::InvalidTeamInput
         | AccessStoreError::TeamUnavailable
         | AccessStoreError::TeamCredentialBindingUnavailable
+        | AccessStoreError::IdentifierTaken(_)
         | AccessStoreError::ProjectionWatermarkRegressed
         | AccessStoreError::LastActiveTeamOwner
         | AccessStoreError::IdentityUnavailable
@@ -1197,7 +1308,10 @@ fn credential_runtime_error(error: AccessStoreError) -> CredentialLifecycleError
 }
 
 #[cfg(test)]
+#[path = "runtime"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     use labby_auth::{Authenticator, VerifiedIdentity};
@@ -1474,7 +1588,14 @@ mod tests {
         let runtime = AccessRuntime::initialize(path.clone()).await;
         assert_eq!(
             runtime.status().await,
-            AccessRuntimeStatus::SetupRequired(AccessSetupReason::Uninitialized)
+            AccessRuntimeStatus::SetupRequired(AccessSetupReason::MigrationRequired {
+                found: super::super::migrations::V1_SCHEMA_VERSION
+            })
+        );
+        // Owner setup would be refused here, so it is not offered either.
+        assert_eq!(
+            runtime.owner_bootstrap_offer().await,
+            OwnerBootstrapOffer::MigrationRequired
         );
         let connection = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
@@ -1771,19 +1892,22 @@ mod tests {
             .unwrap();
         let team = OwnerScope::Team(TeamId::new("stash-team").unwrap());
         let ceiling = crate::access::AuthorityCeiling::trusted_local();
-        assert!(
-            runtime
+        // Every member acts as the Team, so its files have one owner whoever
+        // uploaded them.
+        for identity in [&member, &owner] {
+            let principal = runtime
                 .resolve_file_stash_owner(
-                    member.clone(),
+                    identity.clone(),
                     ceiling.clone(),
                     team.clone(),
                     "stash.list",
                     Capability::ScopeRead,
-                    10
+                    10,
                 )
                 .await
-                .is_ok()
-        );
+                .unwrap();
+            assert_eq!(principal.as_str(), "team:stash-team");
+        }
         assert!(
             runtime
                 .resolve_file_stash_owner(

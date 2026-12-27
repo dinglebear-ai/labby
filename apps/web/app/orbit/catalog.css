@@ -33,7 +33,12 @@
 /* Link styled as an Orbit button (the kit's OrbitButton is a <button>). */
 [data-catalog-page] a.orbit-btn { text-decoration: none; }
 
+/* A row's own button: its name and description, looking and focusing like the whole row. */
+[data-catalog-page] .catalog-row-toggle { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; white-space: inherit; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+[data-catalog-page] .catalog-row-toggle:focus-visible { outline: none; }
+[data-catalog-page] .orbit-tr:has(.catalog-row-toggle:focus-visible) { background: var(--aurora-hover-bg); }
+[data-catalog-page] .orbit-tr:has(.catalog-row-toggle:focus-visible)::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--aurora-accent-primary); }
 /* Selected row with an expanded detail panel under it (Snippets). */
-[data-catalog-page] .orbit-tr[aria-pressed='true'] { background: color-mix(in srgb, var(--aurora-accent-primary) 8%, transparent); }
+[data-catalog-page] .orbit-tr:has(.catalog-row-toggle[aria-pressed='true']) { background: color-mix(in srgb, var(--aurora-accent-primary) 8%, transparent); }
 [data-catalog-page] .catalog-th-sort { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
 

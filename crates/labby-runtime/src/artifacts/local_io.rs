@@ -38,11 +38,29 @@ pub(crate) fn snapshot_local_path(source: &Path) -> Result<Vec<SnapshotFile>, Ar
     snapshot_local_path_portable(source)
 }
 
+/// Snapshot a directory inside the store's own root. The store chose and
+/// resolved that root, so the policy for import sources does not apply.
+pub(crate) fn snapshot_store_path(source: &Path) -> Result<Vec<SnapshotFile>, ArtifactError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return snapshot_local_path_descriptor_relative(source, |_| {});
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        reject_symlink(source).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
+        snapshot_canonical_root(std::fs::canonicalize(source)?)
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn snapshot_local_path_portable(source: &Path) -> Result<Vec<SnapshotFile>, ArtifactError> {
     reject_symlink(source).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
     let root = canonicalize_and_reject_read_path(source)
         .map_err(|_| ArtifactError::UnsafePath("source_root"))?;
+    snapshot_canonical_root(root)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn snapshot_canonical_root(root: PathBuf) -> Result<Vec<SnapshotFile>, ArtifactError> {
     // Treat the validated, non-symlink source directory as the ownership
     // boundary. Canonicalizing first normalizes platform-managed ancestor
     // aliases such as macOS `/var` -> `/private/var`; all traversal below the
@@ -471,7 +489,17 @@ pub(crate) fn materialize_tree(
     }
     canonicalize_and_reject_write_path(root)
         .map_err(|_| ArtifactError::UnsafePath("destination_root"))?;
+    write_tree(root, files, allow_overwrite)
+}
 
+/// Write `files` below `root`, a directory the caller already validated and
+/// created: a checked export destination, or one inside the store's own root.
+pub(crate) fn write_tree(
+    root: &Path,
+    files: &[SnapshotFile],
+    allow_overwrite: bool,
+) -> Result<(), ArtifactError> {
+    reject_existing_symlinks_in_path(root).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
     for file in files {
         validate_relative_path(&file.path)?;
         let target = root.join(&file.path);

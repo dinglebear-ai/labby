@@ -75,7 +75,7 @@ impl CredentialStore for ProfileCredentialStore {
     {
         Box::pin(async move {
             // Match startup/login ordering: file lock, then the SDK store guard.
-            let file = super::lock_profile(&self.path)
+            let file = super::lock_profile(&self.path, super::Doing::Using)
                 .await
                 .map_err(|error| AuthError::CredentialStoreError(error.to_string()))?;
             let inner = self.inner.acquire_refresh_guard().await?;

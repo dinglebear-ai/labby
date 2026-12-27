@@ -355,3 +355,103 @@ fn discovery_describe_rejects_namespace_only_targets() {
     assert!(js.contains("ambiguous_target"));
     assert!(js.contains("github.search_issues"));
 }
+
+/// Run `body` against the discovery helpers for `entries`; `ranked` is the
+/// host's semantic ranking. `body` sets `globalThis.result` to a JSON string.
+fn run_discovery(
+    entries: &[CodeModeDiscoveryEntry],
+    ranked: &str,
+    body: &str,
+) -> serde_json::Value {
+    let js = generate_discovery_js(entries, 0.5, &[]).expect("js");
+    let script = format!(
+        "{js}\n\
+         globalThis.callTool = async (id) => id === '__lab_internal::semantic_rank'\n\
+           ? {{ranked: {ranked}}} : {{entries: []}};\n\
+         globalThis.result = null;\n\
+         (async () => {{ {body} }})()\n\
+           .catch(error => {{ globalThis.result = JSON.stringify({{error: String(error)}}); }});"
+    );
+    let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
+    runtime
+        .context()
+        .with(|cx| cx.eval::<(), _>(script))
+        .expect("script");
+    runtime.resolve_pending_jobs().expect("pending jobs");
+    let result: String = runtime
+        .context()
+        .with(|cx| cx.globals().get("result"))
+        .expect("result");
+    serde_json::from_str(&result).expect("json")
+}
+
+#[test]
+fn entry_ids_named_like_object_members_are_searched_and_described() {
+    for id in ["__proto__", "constructor", "toString"] {
+        let entry = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::metadata(
+            CodeModeCatalogKind::Skill,
+            "library",
+            id,
+            "fixture",
+            "stored entry",
+            Vec::new(),
+        ));
+        let id_json = serde_json::to_string(id).unwrap();
+        // Listed twice, so describe() must also merge the duplicates.
+        let value = run_discovery(
+            &[entry.clone(), entry],
+            &format!("[{{id: {id_json}, score: 1}}]"),
+            &format!(
+                "const semantic = await codemode.search('unrelatedsynonym');\n\
+                 const described = await codemode.describe({id_json});\n\
+                 globalThis.result = JSON.stringify({{\n\
+                   semantic: semantic.results.map(hit => hit.id), described: described.id }});"
+            ),
+        );
+        assert_eq!(
+            value,
+            serde_json::json!({"semantic": [id], "described": id}),
+            "entry {id}"
+        );
+    }
+}
+
+#[test]
+fn snippet_defaults_keep_every_object_key() {
+    let default = serde_json::json!({"__proto__": {"inner": 1}, "plain": 2});
+    let info = crate::snippet::store::SnippetInfo {
+        content_digest: None,
+        name: "defaults".into(),
+        description: Some("Default \"__proto__\": presentation".into()),
+        tags: vec![],
+        inputs: [(
+            "options".to_owned(),
+            crate::snippet::store::SnippetInputSpec {
+                ty: crate::snippet::store::SnippetInputType::Object,
+                required: false,
+                nullable: false,
+                default: Some(default.clone()),
+                description: None,
+            },
+        )]
+        .into(),
+        tools: None,
+        source: crate::snippet::store::SnippetSource::User,
+        path: "defaults.md".into(),
+        shadowed: false,
+    };
+    let entry = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::snippet(&info));
+    let value = run_discovery(
+        &[entry],
+        "[]",
+        "const described = await codemode.describe('snippet::defaults');\n\
+         globalThis.result = JSON.stringify({\n\
+           stored: __codemodeDiscovery[0].inputs[0].default, markdown: described.markdown });",
+    );
+    assert_eq!(value["stored"], default, "{value}");
+    let shown = format!("default: `{default}`");
+    assert!(
+        value["markdown"].as_str().unwrap().contains(&shown),
+        "{value}"
+    );
+}

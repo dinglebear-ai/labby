@@ -2,12 +2,14 @@
 
 import * as React from 'react'
 import { SWRConfig } from 'swr'
+import { toast } from 'sonner'
 import { getBrowserSessionContextIdentity, ownerBootstrapOffered } from '../../lib/auth/session-store.ts'
 
 import { LoginScreen } from './login-screen.tsx'
 import { OwnerSetupScreen } from './owner-setup-screen.tsx'
 import { shouldBypassBrowserSessionAuth } from '../../lib/auth/auth-mode.ts'
 import { loadBrowserSession, useBrowserSession } from '../../lib/auth/session.ts'
+import { takeSetupHandoff } from '../../lib/auth/setup-link.ts'
 
 type AuthBootstrapProps = {
   children: React.ReactNode
@@ -22,6 +24,34 @@ export function AuthBootstrap({ children }: AuthBootstrapProps) {
       void loadBrowserSession()
     }
   }, [bypassBrowserSessionAuth, session.status])
+
+  // The sign-in screen redeems a setup link. A signed-in tab has no use for one,
+  // so it only takes the capability out of the address bar.
+  const signedIn = session.status === 'authenticated'
+  React.useEffect(() => {
+    if (!signedIn) return
+    takeSetupHandoff()
+    // Opening a link to the page this tab already shows changes only the fragment.
+    window.addEventListener('hashchange', takeSetupHandoff)
+    return () => window.removeEventListener('hashchange', takeSetupHandoff)
+  }, [signedIn])
+
+  // An effect here runs after the page's own Toaster has mounted, so the
+  // notice also shows on the first paint after a reload.
+  const unavailableWorkspace = session.status === 'authenticated' ? session.unavailableWorkspace : undefined
+  const authority = session.status === 'authenticated' ? session.authority : undefined
+  const activeOwner = authority?.activeOwner
+  // The same name the workspace switcher shows.
+  const activeWorkspace = !activeOwner || activeOwner.kind === 'personal'
+    ? 'Personal'
+    : authority.projects.find((project) => project.id === activeOwner.id)?.name ?? activeOwner.id
+  React.useEffect(() => {
+    if (!unavailableWorkspace) return
+    const name = unavailableWorkspace.length > 80 ? `${unavailableWorkspace.slice(0, 79)}…` : unavailableWorkspace
+    toast.warning(`${name} is no longer available to you. This tab now shows ${activeWorkspace}.`, {
+      id: 'workspace-unavailable', duration: Infinity, closeButton: true,
+    })
+  }, [unavailableWorkspace, activeWorkspace])
 
   if (bypassBrowserSessionAuth) {
     return <>{children}</>

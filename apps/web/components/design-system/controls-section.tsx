@@ -102,7 +102,7 @@ export function ControlsSection() {
                 <Label htmlFor="design-input-focused" className="text-aurora-text-primary">
                   Focused-looking input
                 </Label>
-                <Input id="design-input-focused" defaultValue="focus preview" autoFocus={false} className="ring-aurora-focus-ring/40 ring-2" />
+                <Input id="design-input-focused" defaultValue="focus preview" autoFocus={false} className="border-aurora-accent-primary ring-aurora-accent-primary/34 ring-[3px]" />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="design-input-error" className="text-aurora-text-primary">

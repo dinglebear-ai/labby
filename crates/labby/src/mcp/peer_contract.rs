@@ -378,6 +378,18 @@ thread_local! {
 }
 
 impl PeerContract {
+    /// Read again which upstreams are kept for administrators. A subscription
+    /// outlives the request that opened it, and an upstream can be added,
+    /// shared or no longer shared while it stays open.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn refresh_member_scope(&mut self) {
+        if matches!(self.route_scope, McpRouteScope::MemberRoot { .. })
+            && let Some(manager) = &self.gateway_manager
+        {
+            self.route_scope = McpRouteScope::member_root(manager).await;
+        }
+    }
+
     /// Sharing one build during a fanout requires the same live data sources
     /// and the same complete request-derived visibility inputs.
     pub(super) fn same_inputs(&self, other: &Self) -> bool {
@@ -467,7 +479,7 @@ impl PeerContract {
         {
             self.audience.code_mode_execute_allowed
                 && self.route_scope.exposes_tools()
-                && self.route_scope.allowed_upstreams().is_none()
+                && self.route_scope.is_root()
                 && matches!(self.audience.project_listing, ProjectPeerListing::Legacy)
                 && match self.gateway_manager.as_deref() {
                     Some(manager) => manager.code_mode_native_namespace_available().await,
@@ -510,18 +522,33 @@ impl PeerContract {
         }
     }
 
-    /// Resolve the finite non-OAuth upstream set named by a protected route
-    /// before building that route's raw tool contract.
+    /// Make upstream tools known before building a raw tool contract. Callers
+    /// skip this when Code Mode hides raw tools: the synthetic tool must stay
+    /// available while upstreams are cold.
     ///
-    /// Root peers intentionally remain cache-only: their unbounded upstream set
-    /// can contain slow or unhealthy servers, and Code Mode must stay available
-    /// while those servers are cold. A protected subset is different: its
+    /// Root peers have an unbounded upstream set that can contain slow or
+    /// unhealthy servers, so they wait only for upstreams not contacted before
+    /// and only within the MCP warm-up budget.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn ensure_raw_tools_ready(&self) {
+        if self.route_scope.protected_upstreams().is_some() {
+            self.ensure_protected_subset_tools().await;
+        } else if self.route_scope.exposes_tools()
+            && let Some(manager) = &self.gateway_manager
+            && let Some(pool) = manager.current_pool().await
+        {
+            manager.ensure_tool_upstreams_ready(&pool).await;
+        }
+    }
+
+    /// Resolve the finite non-OAuth upstream set named by a protected route
+    /// before building that route's raw tool contract. A protected subset's
     /// allowlist is the complete advertised product surface, so returning an
     /// empty first catalog would make the route unusable until some unrelated
     /// operation happened to warm the same upstream.
     #[cfg(feature = "gateway")]
-    pub(crate) async fn ensure_protected_subset_tools(&self) {
-        let Some(allowed_upstreams) = self.route_scope.allowed_upstreams() else {
+    async fn ensure_protected_subset_tools(&self) {
+        let Some(allowed_upstreams) = self.route_scope.protected_upstreams() else {
             return;
         };
         let Some(manager) = &self.gateway_manager else {
@@ -1177,6 +1204,7 @@ mod tests {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1185,6 +1213,7 @@ mod tests {
             proxy_prompts: false,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_tools: None,
             expose_resources: None,
             expose_prompts: None,

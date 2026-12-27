@@ -70,7 +70,7 @@ test('failed revocation preserves confirmation for retry; successful retry close
     assert.ok(document.querySelector('[data-slot="alert-dialog-content"]'), 'failed revocation must leave its confirmation open')
     await act(async () => button('Revoke browser').click())
     assert.equal(calls, 2)
-    assert.equal(document.querySelector('[data-slot="alert-dialog-content"]'), null)
+    assert.ok(document.querySelector('[data-slot="alert-dialog-content"]') === null)
   } finally {
     await act(async () => root.unmount())
     container.remove()
@@ -184,3 +184,43 @@ for (const scenario of [
     }
   })
 }
+
+test('a page tool shows its title and the other site that registered it', async () => {
+  const window = installDom()
+  const { BrowsersPage } = await import('./browsers-page')
+  const { createRoot } = await import('react-dom/client')
+  const original = { ...browserApi }
+  const tool = { description: '', input_schema: {}, annotations: null }
+  browserApi.list = async () => [identity]
+  browserApi.pairings = async () => []
+  browserApi.sessions = async () => ({
+    sessions: [{
+      id: 'session-1', browser_id: identity.id, tab_id: 1, document_id: 'doc', origin: 'https://shop.example',
+      sanitized_path: '/', page_title: 'Shop', catalog_revision: 1, catalog_fingerprint: 'one', catalog_digest: 'digest',
+      enabled: false, status: 'active', last_seen_at: 1,
+      tools: [
+        { ...tool, name: 'cart', title: 'Show the cart', origin: 'https://shop.example' },
+        { ...tool, name: 'pay', origin: 'https://widgets.example' },
+        { ...tool, name: 'help' },
+      ],
+    }],
+    next_cursor: null,
+    detail_warnings: [],
+  })
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(<BrowsersPage />))
+    const [cart, pay, help] = [...container.querySelectorAll('.gw-tool-chip')].map((chip) => chip.textContent ?? '')
+    assert.match(cart, /Show the cart/)
+    assert.doesNotMatch(cart, /Registered by/)
+    assert.match(pay, /Registered by https:\/\/widgets\.example, not by this page/)
+    assert.doesNotMatch(help, /Registered by/)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    Object.assign(browserApi, original)
+    await window.happyDOM.close()
+  }
+})

@@ -64,6 +64,20 @@ export function encodeDocAssetPath(path: string) {
   return path.split('/').map(encodeURIComponent).join('/')
 }
 
+/**
+ * Turns YAML front matter into a code block. Markdown has no front matter: it
+ * reads the opening `---` as a rule and the fields as one large heading.
+ */
+export function fenceFrontMatter(markdown: string) {
+  const match = markdown.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/)
+  // Every field name is followed by a colon; without one this is a rule and text.
+  if (!match || !/^[\w-]+:(?:\s|$)/m.test(match[1])) return markdown
+
+  const longestRun = Math.max(2, ...[...match[1].matchAll(/`+/g)].map(([run]) => run.length))
+  const fence = '`'.repeat(longestRun + 1)
+  return fence + 'yaml\n' + match[1] + '\n' + fence + '\n\n' + markdown.slice(match[0].length)
+}
+
 function decodeRelativePath(path: string) {
   try {
     return path.split('/').map(decodeURIComponent).join('/')

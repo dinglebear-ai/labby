@@ -219,8 +219,8 @@ export function ActivityPage() {
     showIps && ip !== ALL,
   ].filter(Boolean).length
 
-  const tableMeta = isLoading && !data
-    ? 'Loading…'
+  const tableMeta = !data
+    ? error ? 'Calls could not be read' : 'Loading…'
     : `${formatCompactNumber(filtered)} matching call${filtered === 1 ? '' : 's'}${
         data ? ` of ${formatCompactNumber(data.total)}` : ''
       }${filtered > 0 ? ` · ${showingFrom}–${showingTo}` : ''}`

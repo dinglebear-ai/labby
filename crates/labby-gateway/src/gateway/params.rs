@@ -363,6 +363,9 @@ pub(crate) struct GatewayUpdatePatch {
     /// Replace environment-backed HTTP headers; an empty map clears them.
     #[serde(default)]
     pub headers_env: Option<BTreeMap<String, String>>,
+    /// Absent leaves the address alone; `null` works it out from `url` again.
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub agent_host_url: Option<Option<String>>,
     #[serde(default)]
     pub proxy_resources: Option<bool>,
     #[serde(default)]
@@ -375,6 +378,10 @@ pub(crate) struct GatewayUpdatePatch {
     /// MCP App widget trust for this upstream. Absent leaves it alone.
     #[serde(default)]
     pub proxy_apps: Option<bool>,
+    /// Whether people who are not administrators may use this upstream with
+    /// the installation's access. Absent leaves it alone.
+    #[serde(default)]
+    pub share_with_members: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_nullable")]
     pub expose_tools: Option<Option<Vec<String>>>,
     #[serde(default, deserialize_with = "deserialize_nullable")]
@@ -405,6 +412,10 @@ where
 {
     Ok(Some(Option::deserialize(deserializer)?))
 }
+
+#[cfg(test)]
+#[path = "params_task_ms_tests.rs"]
+mod task_ms_tests;
 
 #[cfg(test)]
 mod tests {
@@ -542,7 +553,7 @@ pub(crate) struct CodeModeSetParams {
     pub read_tool_enabled: Option<bool>,
     #[serde(default)]
     pub task_promotion: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_task_after_ms")]
     pub task_after_ms: Option<u64>,
     #[serde(default)]
     pub input_wait_ms: Option<u64>,
@@ -568,6 +579,20 @@ pub(crate) struct CodeModeSetParams {
     pub search_sources: Option<BTreeSet<CodeModeSearchSource>>,
     #[serde(default)]
     pub search_kinds: Option<BTreeSet<CodeModeSearchKind>>,
+}
+
+// The persisted TOML document represents integers as signed 64-bit values.
+fn deserialize_task_after_ms<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<u64>::deserialize(deserializer)?;
+    if value.is_some_and(|millis| millis > i64::MAX as u64) {
+        return Err(serde::de::Error::custom(
+            "task_after_ms exceeds the signed 64-bit integer range of the stored TOML document",
+        ));
+    }
+    Ok(value)
 }
 
 /// Parameters for `gateway.discover` — read-only scan of external MCP configs.

@@ -89,3 +89,7 @@ pub mod skill_sources;
 pub mod skills;
 #[cfg(feature = "gateway")]
 pub mod snippets;
+
+#[cfg(test)]
+#[path = "services/unknown_action_tests.rs"]
+mod unknown_action_tests;

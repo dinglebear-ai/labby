@@ -1276,8 +1276,11 @@ pub(crate) fn validate_transport_class(
             .any(|scope| matches!(scope.as_str(), "lab:read" | "lab" | "lab:admin"))
     };
     let valid = match caller.transport.surface {
+        // A console session opened with the operator token keeps that token's
+        // identity, so it also keeps the token's scopes as its ceiling.
         SkillLibrarySurface::ApiCookie => {
-            identity_transport == Authenticator::BrowserSession
+            (identity_transport == Authenticator::BrowserSession
+                || (identity_transport == Authenticator::StaticBearer && scope_allowed))
                 && caller.transport.same_origin
                 && (!mutation || caller.transport.csrf_verified)
         }
@@ -1416,7 +1419,10 @@ fn resolve_grant(
 }
 
 #[cfg(test)]
+#[path = "auth"]
 mod tests {
+    mod regressions;
+
     use labby_auth::PrincipalLink;
 
     use super::*;

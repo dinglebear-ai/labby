@@ -5,7 +5,7 @@
 mod documents;
 pub(crate) use documents::{MAX_DOCUMENT_BYTES, normalize_folder};
 
-use crate::dispatch::helpers::{action_schema, help_payload, require_str};
+use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 use crate::{
     access::AccessRuntime,
     dispatch::error::ToolError,
@@ -421,6 +421,9 @@ pub(crate) struct FileView {
     pub created_at: i64,
     pub updated_at: i64,
     pub owned: bool,
+    /// Same code on every file of one owner, as this caller sees them. It
+    /// never says who the owner is.
+    pub owner_ref: String,
 }
 #[derive(Debug, Serialize)]
 pub(crate) struct FilePage {
@@ -459,6 +462,7 @@ impl From<StashFile> for FileView {
             created_at: file.created_at,
             updated_at: file.updated_at,
             owned: file.owned,
+            owner_ref: file.owner_ref,
         }
     }
 }
@@ -854,11 +858,11 @@ pub(crate) async fn authorize_owner(
     owner_id: Option<&str>,
     action: &str,
 ) -> Result<crate::access::FileStashOwnerAuthorization, ToolError> {
+    let Some(capability) = required_capability(action) else {
+        require_known_action("stash", ACTIONS, action)?;
+        return Err(invalid("action"));
+    };
     let owner = selected_owner(runtime, &identity, kind, owner_id).await?;
-    let capability = required_capability(action).ok_or_else(|| ToolError::Sdk {
-        sdk_kind: "invalid_param".to_owned(),
-        message: "File Stash operation failed".to_owned(),
-    })?;
     runtime
         .authorize_file_stash_owner(identity, ceiling, owner, action, capability, unix_millis()?)
         .await
@@ -1118,14 +1122,14 @@ pub(crate) async fn dispatch(action: &str, params: Value) -> Result<Value, ToolE
     match action {
         "help" => Ok(help_payload("stash", ACTIONS)),
         "schema" => action_schema(ACTIONS, require_str(&params, "action")?),
-        _ => Err(ToolError::Forbidden {
+        _ => require_known_action("stash", ACTIONS, action).and(Err(ToolError::Forbidden {
             message: "File Stash requires a resolved caller identity".to_owned(),
             required_scopes: vec![
                 "lab:read".to_owned(),
                 "lab".to_owned(),
                 "lab:admin".to_owned(),
             ],
-        }),
+        })),
     }
 }
 
@@ -1272,6 +1276,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             owned: true,
+            owner_ref: "owner".into(),
         };
         assert_eq!(f.uri(), "stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV")
     }
@@ -1302,6 +1307,7 @@ mod tests {
             created_at,
             updated_at: created_at,
             owned: true,
+            owner_ref: "owner".into(),
         };
         let first = page_local_search(
             vec![

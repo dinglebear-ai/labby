@@ -1,7 +1,7 @@
 ---
 title: "Environment Variables"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Environment Variables
@@ -20,6 +20,8 @@ values from `$LABBY_HOME/.env`, and the access-control database from the fixed
 path `$LABBY_HOME/access.db`. Without it, the durable state root defaults to
 `~/.labby`. Do not use a relative working-directory path for daemon or stdio
 launches.
+See [Files and precedence](CONFIG.md#files-and-precedence) for the
+directories Labby accepts as its root.
 
 An explicit `LABBY_HOME` is exclusive: Labby does not consult a conflicting
 current-directory `config.toml` or `.env`, and gateway credential writes use
@@ -64,7 +66,9 @@ project and membership state.
 Labby reads an `op://vault/item/field` reference with the 1Password CLI
 (`op read`) in one place: a Claude account's `token` in
 [`agent_host.accounts.add`](../services/AGENT_HOST.md). Other variables take
-the text as is.
+the text as is. Space around the reference is ignored. `op://` must be in small
+letters and without quotes; anything else that reads as a reference is refused
+as `invalid_param`, not stored as the token.
 
 - `LABBY_OP_PROGRAM` names the `op` binary to run. Default: `op` on the `PATH`.
 - `op` must be signed in for the OS user that runs Labby. For a service, set
@@ -183,7 +187,7 @@ Rules:
 - bearer mode keeps using `LABBY_MCP_HTTP_TOKEN`
 - oauth mode requires `LABBY_PUBLIC_URL`, `LABBY_AUTH_ADMIN_EMAIL`, and exactly one complete provider configuration
 - Authelia support is open beta and pinned in CI to 4.39.10. Register only the exact `/auth/oidc/callback`, `client_secret_basic`, authorization code flow, and PKCE S256 with `openid email profile`; do not grant `offline_access`.
-- `LABBY_AUTH_ADMIN_EMAIL` is the provider-neutral administrator email, or a comma-separated list of them (for example `owner@example.com,second-admin@example.com`); startup fails closed if it is empty under oauth mode so no identity can authenticate without explicit permission. Only browser sessions whose verified email is in this list receive the configured static-token scopes (default `lab:read lab:admin`). The list is also editable in the web UI under **Settings → Authentication → Administrators** (`setup` action `settings.env.update`); only the operator — a listed administrator's browser session, a loopback caller, or an operator transport credential — may save it; an empty or malformed list is refused on every setup write path (`settings.env.update`, `draft.set`, `draft.commit`); and the change applies after restart. Because the process environment takes precedence over `.env`, a variable the service manager sets cannot be changed from Settings: `settings.state` reports the effective value with `overridden_by_env`, the UI shows it read-only, and `settings.env.update` refuses the write.
+- `LABBY_AUTH_ADMIN_EMAIL` is the provider-neutral administrator email, or a comma-separated list of them (for example `owner@example.com,second-admin@example.com`); startup fails closed if it is empty under oauth mode so no identity can authenticate without explicit permission. Only browser sessions whose verified email is in this list receive the configured static-token scopes (default `lab:read lab:admin`). The list is also editable in the web UI under **Settings → Authentication → Administrators**, one address per line or separated by commas (`setup` action `settings.env.update`); only the operator — a listed administrator's browser session, a loopback caller, or an operator transport credential — may save it; an empty or malformed list is refused on every setup write path (`settings.env.update`, `draft.set`, `draft.commit`); and the change applies after restart. Because the process environment takes precedence over `.env`, a variable the service manager sets cannot be changed from Settings: `settings.state` reports the effective value with `overridden_by_env`, the UI shows it read-only, and `settings.env.update` refuses the write.
 - The SQLite-backed allowlist admits additional users. It is admission, not an administrative grant: other allowlisted browser sessions receive the static-token scopes with each `<prefix>:admin` lowered to `<prefix>` (default `lab:read lab`). Grant administrative reach with `access.platform_admin.grant`; see [Browser session scopes](./OAUTH.md#browser-session-scopes-and-domain-admission).
 - `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` admits verified identities in the configured domains, but the match differs by provider and by surface. At the login callback, Google matches the provider-asserted `hd` (hosted domain) claim; Authelia and `oidc` match the domain of the verified email claim. After login, the per-request browser-session re-check honors the domain list only for Authelia and `oidc`, and project-bound MCP team auto-provision matches the email address suffix for all three. This inconsistency is an open issue; see the [per-surface table](./OAUTH.md#domain-allowlist-behavior-by-provider-and-surface). Empty (the default) disables domain-based access.
 - `LABBY_GOOGLE_CALLBACK_URL` optionally sends the browser callback to a webapp host that differs from the stable OAuth issuer in `LABBY_PUBLIC_URL`
@@ -226,7 +230,9 @@ LABBY_SERVER_URL=https://labby.example.com
 - `LABBY_SERVER_URL` is the ordinary CLI/stdio client target. Both explicit
   targets fail closed: invalid, unreachable, unauthorized, incompatible, or
   post-detection failures are returned and never read or execute against a
-  local `config.toml`.
+  local `config.toml`. When the probe before the action fails, the error names
+  the server and the cause and says that no side effects are expected; if Labby
+  is not running there, start it with `labby serve`.
 - Without either explicit target, detection remains opportunistic: local bind,
   then `LABBY_MCP_GATEWAY_URL`, then `LABBY_PUBLIC_URL`. Bounded exhaustion may
   fall back to standalone local state for bootstrap compatibility.
@@ -318,6 +324,7 @@ The host must separately provide working KVM access plus compatible `msb` and
 | --- | --- |
 | `LABBY_CODE_MODE_POOL_SIZE` | 2 reusable process runners. |
 | `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` | Up to 8 additional process runners during bursts. |
+| `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT` | Up to 8 calls at once to any one upstream, across all runs and direct calls (1 through 128). Further calls queue. |
 | `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` | Recycle a runner after 100 uses. |
 | `LABBY_CODE_MODE_RUNNER_EXE` | The current Labby executable starts the runner. Set an override to the absolute path of a runner from the same Labby build. The host and runner use a build-specific wire protocol and do not negotiate a version. |
 | `LABBY_CODE_MODE_GIT_EXE` | Workspace Git uses `/usr/bin/git` on Unix and `git.exe` on Windows. Use an absolute override for other installations. |
@@ -353,6 +360,13 @@ for example, a persisted upstream may point at
 Use [../generated/env-reference.md](../generated/env-reference.md) for the current
 required/optional environment-variable matrix, secret flags, and examples.
 
+### Agent process name
+
+Labby sets `LABBY_AGENT_RUN` for each agent it starts, to find what the agent
+left running once it stops; see
+[Agent host](../services/AGENT_HOST.md#availability). It is not a setting: do not
+set it, and unset it for a program that is to outlast its agent.
+
 ### Access-store migration approval
 
 Opening an existing access schema older than the binary's schema (currently
@@ -365,19 +379,44 @@ source and target, and an explicit activation. Supply it to the offline
 LABBY_ACCESS_MIGRATION_EVIDENCE=/run/labby/access-migration-v9.json
 ```
 
-The JSON document uses schema `labby.access-migration-approval/v1` and contains
-`operation_id`, `source_version`, `target_version`, `target_fingerprint`,
-`checkpoint_path`, `checkpoint_sha256`, and `activate: true`. For the current
-binary, `target_version` is `9` and `target_fingerprint` is
-`labby-access-v9-20260918`; `source_version` must match the actual store,
-including `8` for either recognized v8 shape. The checkpoint
-must be a separate consolidated SQLite copy of the quiesced source (`VACUUM
-INTO` or the online backup API) whose streamed file digest matches
-`checkpoint_sha256`; the live store is verified against it logically (schema
-manifest plus per-table content), so a WAL-mode source does not have to match
-byte-for-byte. An optional legacy `source_sha256` field is accepted and must
-equal `checkpoint_sha256`. Set this only after completing and retaining the
-rehearsal evidence described in the multi-user migration runbook. Missing,
+The document is one JSON object. This is a complete example for a v8 store:
+
+```json
+{
+  "schema_version": "labby.access-migration-approval/v1",
+  "operation_id": "access-v8-to-v9-2026-12-25",
+  "source_version": 8,
+  "target_version": 9,
+  "target_fingerprint": "labby-access-v9-20260918",
+  "checkpoint_path": "/absolute/path/to/access.checkpoint.db",
+  "checkpoint_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "activate": true
+}
+```
+
+Every key in the example is required, and an unknown key is refused:
+
+| Key | Value |
+| --- | --- |
+| `schema_version` | The format of this document, always `labby.access-migration-approval/v1`. It is not the version of the access store. |
+| `operation_id` | A name you choose for this migration, not blank and at most 96 bytes. Keep it unchanged when you retry an interrupted migration. |
+| `source_version` | The version of the store being migrated, as `PRAGMA user_version` reports it. Use `8` for either recognized v8 shape. |
+| `target_version` | The version this binary migrates to, currently `9`. |
+| `target_fingerprint` | The schema fingerprint of that version, currently `labby-access-v9-20260918`. |
+| `checkpoint_path` | The path of the rollback checkpoint, a different file from the live store. A relative path starts at the directory the command runs in. |
+| `checkpoint_sha256` | The SHA-256 digest of the checkpoint file, as 64 lowercase hexadecimal characters. |
+| `activate` | `true`, which approves the migration. |
+
+One more key, `source_sha256`, is optional. It is kept for older documents and
+must equal `checkpoint_sha256` when present.
+
+The checkpoint must be a separate consolidated SQLite copy of the quiesced
+source (`VACUUM INTO` or the online backup API) whose streamed file digest
+matches `checkpoint_sha256`; the live store is verified against it logically
+(schema manifest plus per-table content), so a WAL-mode source does not have to
+match byte-for-byte. Set this only after completing and retaining the
+rehearsal evidence described in the
+[multi-user migration runbook](../access-control/MIGRATION.md). Missing,
 stale, mismatched, or replayed evidence leaves the access runtime unavailable
 without changing the database. With the daemon stopped, run
 `labby state access migrate` to activate the approved migration under the
@@ -391,7 +430,16 @@ installation lifecycle lock; it does not bootstrap an owner or issue credentials
 TS_AUTHKEY=tskey-auth-...
 ```
 
-When set, provisioning installs Tailscale and joins the host to the
+When set, provisioning joins the host to the
 tailnet using `tailscale up --auth-key=file:/run/labby-ts-authkey`. The key is
 written only to a root-owned runtime file for the join, then removed. Leave it
-unset to skip Tailscale join.
+unset to skip the join. The Tailscale client is installed either way, unless
+`--skip-deps` is given, which skips both.
+
+```env
+LABBY_ENABLE_ANDROID_SDK=1
+```
+
+When set to `1`, provisioning also installs the Android SDK and `adb` for the
+claude-in-mobile MCP server. `install_android_sdk = true` under `[setup]` in
+`config.toml` does the same; either one is enough.

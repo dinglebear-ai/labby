@@ -1,8 +1,11 @@
 from pathlib import Path
 import ast
+import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import unittest
 
 import yaml
@@ -84,11 +87,10 @@ class CiPlatformPolicyTests(unittest.TestCase):
             self.assertNotIn("Pester", step.get("run", ""))
             self.assertNotIn("PSScriptAnalyzer", step.get("run", ""))
 
-    def test_self_hosted_jobs_require_legacy_guard_or_exact_manual_acceptance(self) -> None:
-        # Hosted runners stay the default. The self-hosted fleet is privileged
-        # (DinD on an Unraid host), so a job may only target it when it cannot
-        # gate a merge and cannot execute fork-PR code.
-        allowed = {("ci.yml", "test")}
+    def test_self_hosted_runner_is_only_used_by_the_exact_manual_acceptance(self) -> None:
+        # Every product, release, and gate job is GitHub-hosted. The self-hosted
+        # fleet is privileged (DinD on an Unraid host), so only the reviewed
+        # fixed probe may target it.
         for path in WORKFLOW_DIR.glob("*.y*ml"):
             text = path.read_text(encoding="utf-8")
             if path.name == policy.FARM_ACCEPTANCE_FILE:
@@ -98,14 +100,9 @@ class CiPlatformPolicyTests(unittest.TestCase):
             for name, job in (workflow.get("jobs") or {}).items():
                 runner = job.get("runs-on")
                 labels = runner if isinstance(runner, list) else [runner]
-                if not any(str(label).startswith("ci-pool-") or label == "self-hosted" for label in labels):
-                    continue
-                self.assertIn((path.name, name), allowed, f"{path.name}:{name} may not use the self-hosted fleet")
-                self.assertIs(True, job.get("continue-on-error"), f"{path.name}:{name} must be non-blocking")
-                self.assertIn(
-                    "github.event.pull_request.head.repo.full_name == github.repository",
-                    str(job.get("if", "")),
-                    f"{path.name}:{name} must refuse fork pull requests",
+                self.assertFalse(
+                    any(str(label).startswith("ci-pool-") or label == "self-hosted" for label in labels),
+                    f"{path.name}:{name} may not use the self-hosted fleet",
                 )
 
     def test_ci_gate_waits_for_required_suites_but_not_advisory_jobs(self) -> None:
@@ -151,6 +148,138 @@ class MergePathFailureReportTests(unittest.TestCase):
         script = job["steps"][0]["with"]["script"]
         self.assertIn("state: 'closed'", script, "a recovered run must close the issue")
         self.assertIn("merge-path-failure:${run.workflow_id}", script)
+
+
+class AlertIssueOwnerTests(unittest.TestCase):
+    """Automated alerts update and close only issues github-actions[bot] opened.
+
+    Each selector is executed as shipped, against a stubbed GitHub API. The
+    REST API reports issues opened with GITHUB_TOKEN as `github-actions[bot]`.
+    """
+
+    MERGE_PATH_MARKER = "<!-- merge-path-failure:7 -->"
+    SELECTORS = {
+        "merge-path-failures.yml": {"title": "Main-branch failure: CI", "body": MERGE_PATH_MARKER},
+        "release-publish-reminder.yml": {"title": "Draft release is waiting to be published"},
+        "mcp-upstream-drift.yml": {"title": "MCP upstream drift requires Labby updates"},
+        "manage-release-incident.sh": {"title": "Release publication is incomplete"},
+    }
+    RUN_SCRIPT = """
+const fixture = JSON.parse(process.argv[1]);
+const writes = [];
+const write = (kind) => async (args) => {
+  writes.push([kind, args.issue_number ?? null]);
+  return { data: { number: 99 } };
+};
+const issues = {
+  listForRepo: async () => ({ data: fixture.issues }),
+  create: write('create'), update: write('update'), createComment: write('comment'),
+};
+const repos = { listReleases: async () => ({ data: fixture.releases }) };
+const actions = { listJobsForWorkflowRun: async () => ({ data: [] }) };
+const github = {
+  rest: { issues, repos, actions },
+  paginate: async (call, args) => (await call(args)).data,
+};
+const context = {
+  repo: { owner: 'acme', repo: 'labby' }, serverUrl: 'https://github.test', workflow: 'w', runId: 1,
+  payload: { workflow_run: {
+    id: 1, workflow_id: 7, name: 'CI', event: 'push', run_number: 1,
+    html_url: 'https://github.test/run', head_sha: '0123456789abcdef', conclusion: fixture.conclusion,
+  } },
+};
+const core = { info() {}, notice() {} };
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github, context, core, require)
+  .then(() => console.log(JSON.stringify(writes)))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+    def writes(self, selector: str, issues: list[dict], *, failing: bool) -> list[list]:
+        """Run one selector and return its issue writes as [kind, issue number]."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            env = dict(os.environ)
+            if selector.endswith(".sh"):
+                (work / "reconciliation.json").write_text("{}", encoding="utf-8")
+                gh = work / "gh"
+                gh.write_text(
+                    '#!/bin/sh\nif [ "$2" = --paginate ]; then printf "%s" "$ISSUES"; '
+                    'else echo "$3 $4" >>"$CALLS"; fi\n',
+                    encoding="utf-8",
+                )
+                gh.chmod(0o755)
+                calls = work / "calls"
+                calls.touch()
+                env |= {
+                    "PATH": f"{work}:{env['PATH']}", "ISSUES": json.dumps(issues), "CALLS": str(calls),
+                    "GITHUB_REPOSITORY": "acme/labby", "GITHUB_SERVER_URL": "https://github.test",
+                    "GITHUB_RUN_ID": "1",
+                }
+                command = ["bash", str(ROOT / "scripts/ci" / selector), "false" if failing else "true"]
+            else:
+                (work / "target").mkdir()
+                (work / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
+                workflow = yaml.safe_load((WORKFLOW_DIR / selector).read_text(encoding="utf-8"))
+                script = next(
+                    step["with"]["script"] for job in workflow["jobs"].values() for step in job["steps"]
+                    if "listForRepo" in step.get("with", {}).get("script", "")
+                )
+                draft = {"id": 1, "draft": True, "tag_name": "v1", "created_at": "2026-01-01T00:00:00Z", "assets": []}
+                fixture = {
+                    "script": script, "issues": issues, "releases": [draft] if failing else [],
+                    "conclusion": "failure" if failing else "success",
+                }
+                command = ["node", "-e", self.RUN_SCRIPT, json.dumps(fixture)]
+            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(0, result.returncode, result.stderr)
+            if not selector.endswith(".sh"):
+                return json.loads(result.stdout)
+            writes = []
+            for line in calls.read_text(encoding="utf-8").splitlines():
+                method, path = line.split()
+                number = re.search(r"/issues/(\d+)", path)
+                kind = "comment" if path.endswith("/comments") else "update" if method == "PATCH" else "create"
+                writes.append([kind, int(number[1]) if number else None])
+            return writes
+
+    def issues_by_others(self, selector: str) -> list[dict]:
+        alert = {"body": None} | self.SELECTORS[selector]
+        bot = {"login": "github-actions[bot]", "type": "Bot"}
+        return [
+            alert | {"number": 1, "user": {"login": "someone", "type": "User"}},
+            alert | {"number": 2, "user": {"login": "github-actions", "type": "User"}},
+            alert | {"number": 3, "user": {"login": "another-app[bot]", "type": "Bot"}},
+            alert | {"number": 4, "user": None},
+            alert | {"number": 5, "user": bot, "pull_request": {}},
+            {"number": 6, "title": "Unrelated", "body": None, "user": bot},
+        ]
+
+    def test_issue_opened_by_anyone_else_is_never_the_alert(self) -> None:
+        for selector in self.SELECTORS:
+            with self.subTest(selector=selector):
+                others = self.issues_by_others(selector)
+                self.assertEqual([["create", None]], self.writes(selector, others, failing=True))
+                if selector != "mcp-upstream-drift.yml":  # it never closes its issue
+                    self.assertEqual([], self.writes(selector, others, failing=False))
+
+    def test_alert_opened_by_the_workflow_token_is_reused_and_closed(self) -> None:
+        for selector, alert in self.SELECTORS.items():
+            with self.subTest(selector=selector):
+                own = alert | {"number": 17, "user": {"login": "github-actions[bot]", "type": "Bot"}}
+                issues = [*self.issues_by_others(selector), own]
+                kind = "comment" if selector == "merge-path-failures.yml" else "update"
+                self.assertEqual([[kind, 17]], self.writes(selector, issues, failing=True))
+                if selector != "mcp-upstream-drift.yml":
+                    self.assertEqual(
+                        [["comment", 17], ["update", 17]], self.writes(selector, issues, failing=False)
+                    )
+
+    def test_every_open_issue_selector_is_covered(self) -> None:
+        sources = [*WORKFLOW_DIR.glob("*.y*ml"), *(ROOT / "scripts").rglob("*.sh")]
+        listing = re.compile(r"issues\.listForRepo|/issues\?|gh issue list|search\.issues")
+        found = {path.name for path in sources if listing.search(path.read_text(encoding="utf-8"))}
+        self.assertEqual(set(self.SELECTORS), found)
 
 
 def evaluate_condition(expression: str | None, context: dict) -> bool:
@@ -227,6 +356,34 @@ class ProductRoutingTests(unittest.TestCase):
         result = self.run_aggregate(context, test="skipped")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
+    def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:
+        from scripts.ci.changed_paths import classify
+
+        # check-package.js compares these repository files with the package, copies included.
+        shipped = ["README.md", "LICENSE", "LICENSE-MIT", "LICENSE.txt", "licence.md", "server.json", "packages/labby-mcp/README.md"]
+        for event in ("pull_request", "push"):
+            for path in shipped:
+                with self.subTest(event=event, path=path):
+                    self.assertTrue(classify(event, [path])["npm"])
+        # Same names elsewhere are not copied, and prose keeps its light routing.
+        for path in ("docs/README.md", "plugins/labby/LICENSE", "LICENSES/MIT.txt", "README.md.bak", "CHANGELOG.md"):
+            with self.subTest(path=path):
+                self.assertFalse(classify("pull_request", [path])["npm"])
+        for path in ("README.md", "LICENSE"):
+            for key in ("rust_compile", "web", "release", "workflow"):
+                self.assertFalse(classify("pull_request", [path])[key], f"{path} {key}")
+        steps = self.jobs["npm-launcher"]["steps"]
+        self.assertTrue(any("npm run check --prefix packages/labby-mcp" in step.get("run", "") for step in steps))
+        for path in ("README.md", "LICENSE"):
+            context = self.context("pull_request", False, [path])
+            self.assertTrue(evaluate_condition(self.jobs["npm-launcher"]["if"], context), path)
+            for outcome in ("failure", "cancelled"):
+                gate = self.run_aggregate(context, **{"npm-launcher": outcome})
+                self.assertNotEqual(0, gate.returncode, f"{path} {outcome}")
+                self.assertIn(f"npm-launcher concluded {outcome}", gate.stderr)
+            passed = self.run_aggregate(context)
+            self.assertEqual(0, passed.returncode, passed.stdout + passed.stderr)
+
     def test_identity_reader_changes_collect_the_real_python_suite(self) -> None:
         command = "python3 crates/labby/tests/fixtures/snippets/worktree-identity.test.py"
         steps = self.jobs["docs-check"]["steps"]
@@ -246,6 +403,213 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["crates/labby/tests/fixtures/snippets/worktree-identity.py"])
         failed = self.run_aggregate(context, **{"docs-check": "failure"})
         self.assertNotEqual(0, failed.returncode, failed.stdout + failed.stderr)
+
+
+class DriftIssueTests(unittest.TestCase):
+    """The drift report updates its open issue wherever the listing holds it."""
+
+    RUN_SCRIPT = """
+const fixture = JSON.parse(process.argv[1]);
+const writes = [];
+const issues = {
+  listForRepo: async ({ per_page = 30, page = 1 }) => ({
+    data: fixture.issues.slice((page - 1) * per_page, page * per_page),
+  }),
+  create: async () => writes.push('create'),
+  update: async ({ issue_number }) => writes.push(`update ${issue_number}`),
+};
+const github = {
+  rest: { issues },
+  paginate: async (list, args) => {
+    const all = [];
+    for (let page = 1; ; page += 1) {
+      const { data } = await list({ ...args, page });
+      all.push(...data);
+      if (data.length < args.per_page) return all;
+    }
+  },
+};
+const context = { repo: { owner: 'acme', repo: 'labby' } };
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+new AsyncFunction('github', 'context', 'require', fixture.script)(github, context, require)
+  .then(() => console.log(JSON.stringify(writes)))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+    def writes(self, issues: list[dict]) -> list[str]:
+        workflow = yaml.safe_load((WORKFLOW_DIR / "mcp-upstream-drift.yml").read_text(encoding="utf-8"))
+        step = next(s for s in workflow["jobs"]["inspect"]["steps"] if s.get("name") == "Open or update drift issue")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "target").mkdir()
+            (Path(tmp) / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
+            fixture = json.dumps({"script": step["with"]["script"], "issues": issues})
+            result = subprocess.run(
+                ["node", "-e", self.RUN_SCRIPT, fixture], cwd=tmp, capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(0, result.returncode, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_the_open_issue_is_found_behind_newer_issues(self) -> None:
+        others = [{"number": number, "title": f"Issue {number}"} for number in range(1, 251)]
+        drift = {
+            "number": 999, "title": "MCP upstream drift requires Labby updates",
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+        }
+        self.assertEqual(["create"], self.writes(others))
+        for position in (0, 99, 100, 250):
+            with self.subTest(position=position):
+                self.assertEqual(["update 999"], self.writes(others[:position] + [drift] + others[position:]))
+
+
+class ChangedPathResolutionTests(unittest.TestCase):
+    """The changed-file list names every path a change adds, edits, or removes."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.repo = self.temp / "repo"
+        self.repo.mkdir()
+        self.env = {
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        for path in ("crates/labby-gateway/src/lib.rs", "apps/web/lib/utils.ts", "docs/guide.md"):
+            self.write(path)
+        self.base = self.commit()
+
+    def git(self, *args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=self.repo, env=self.env, text=True).strip()
+
+    def write(self, path: str) -> None:
+        # Raw bytes, so a name that is not valid UTF-8 can be created too.
+        target = os.path.join(os.fsencode(self.repo), os.fsencode(path))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.write(b"".join(b"%s line %d\n" % (os.fsencode(path), line) for line in range(20)))
+
+    def commit(self) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def move(self, source: str, target: str) -> None:
+        (self.repo / target).parent.mkdir(parents=True, exist_ok=True)
+        self.git("mv", source, target)
+
+    def run_classifier(self, *args: str, **env: str) -> dict[str, str]:
+        output = self.temp / "outputs"
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts/ci/changed_paths.py"), *args, "--output", str(output)],
+            cwd=self.repo, env={**self.env, **env}, check=True, stdout=subprocess.DEVNULL,
+        )
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def route(self, event: str = "pull_request") -> tuple[list[str], dict[str, str]]:
+        """Commit the working tree and classify it the way the `changes` job does."""
+        head = self.commit()
+        listing = self.temp / "changed-files.txt"
+        env = {"HEAD_SHA": head}
+        env.update({"PR_BASE_SHA": self.base, "PR_HEAD_SHA": head} if event == "pull_request"
+                   else {"PUSH_BEFORE_SHA": self.base, "GITHUB_REF": "refs/heads/main"})
+        routed = self.run_classifier("--event", event, "--write-changed-files", str(listing), **env)
+        # The branch classifier reads the same list back; it must see the same paths.
+        self.assertEqual(routed, self.run_classifier("--event", event, "--changed-files", str(listing)))
+        return os.fsdecode(listing.read_bytes()).split("\n")[:-1], routed
+
+    def test_a_moved_file_routes_the_tree_it_left(self) -> None:
+        self.move("crates/labby-gateway/src/lib.rs", "attic/lib.rs")
+        self.move("apps/web/lib/utils.ts", "attic/utils.ts")
+        # A user's or runner's Git configuration must not change the list.
+        for setting in ("false", "true", "copies"):
+            with self.subTest(diff_renames=setting):
+                self.git("config", "diff.renames", setting)
+                paths, routed = self.route()
+                self.assertEqual(
+                    ["apps/web/lib/utils.ts", "attic/lib.rs", "attic/utils.ts", "crates/labby-gateway/src/lib.rs"],
+                    sorted(paths),
+                )
+                for key in ("rust_compile", "rust_test", "docs_check", "security", "web", "release"):
+                    self.assertEqual("true", routed[key], key)
+
+    def test_a_moved_file_routes_on_push_events(self) -> None:
+        self.move("crates/labby-gateway/src/lib.rs", "attic/lib.rs")
+        paths, routed = self.route("push")
+        self.assertIn("crates/labby-gateway/src/lib.rs", paths)
+        self.assertEqual("true", routed["rust_test"])
+
+    def test_removing_or_renaming_a_packaged_root_file_routes_npm(self) -> None:
+        for name in ("README.md", "LICENSE"):
+            self.write(name)
+        self.base = self.commit()
+        for event in ("pull_request", "push"):
+            for name in ("README.md", "LICENSE"):
+                for target in (None, "attic/moved.txt"):
+                    with self.subTest(event=event, name=name, target=target):
+                        self.git("reset", "-q", "--hard", self.base)
+                        if target:
+                            self.move(name, target)
+                        else:
+                            self.git("rm", "-q", name)
+                        paths, routed = self.route(event)
+                        self.assertEqual(sorted(filter(None, [name, target])), sorted(paths))
+                        self.assertEqual("true", routed["npm"])
+
+    def test_file_names_reach_the_classifier_unescaped(self) -> None:
+        names = {
+            "non-ASCII": "crates/labby/src/caf\u00e8.rs",
+            "quote": 'crates/labby/src/a"b.rs',
+            "tab": "crates/labby/src/a\tb.rs",
+            "line separator": "crates/labby/src/a\u2028b.rs",
+        }
+        if sys.platform != "darwin":  # APFS refuses to create a name that is not UTF-8.
+            names["not UTF-8"] = os.fsdecode(b"crates/labby/src/caf\xe8.rs")
+        for label, name in names.items():
+            with self.subTest(label):
+                self.git("reset", "-q", "--hard", self.base)
+                self.write(name)
+                paths, routed = self.route()
+                self.assertEqual([name], paths)
+                for key in ("rust_compile", "rust_test", "rust_api"):
+                    self.assertEqual("true", routed[key], key)
+
+    def test_the_changed_file_list_returns_the_names_it_was_given(self) -> None:
+        from scripts.ci.changed_paths import read_paths, write_paths
+        listing = self.temp / "round-trip.txt"
+        names = [" leading", "trailing ", "a\tb", "a\rb", "a\x0cb", "a\u2028b", os.fsdecode(b"caf\xe8")]
+        write_paths(listing, names)
+        self.assertEqual(names, read_paths(listing))
+        write_paths(listing, [])
+        self.assertEqual([], read_paths(listing))
+
+    def test_the_list_ends_at_the_pull_request_head(self) -> None:
+        # CI checks out the merge commit, which is not the pull request's head.
+        self.write("crates/labby/src/new.rs")
+        head = self.commit()
+        self.write("apps/web/lib/later.ts")
+        listing = self.temp / "changed-files.txt"
+        env = {"PR_BASE_SHA": self.base, "PR_HEAD_SHA": head, "HEAD_SHA": self.commit()}
+        self.run_classifier("--event", "pull_request", "--write-changed-files", str(listing), **env)
+        self.assertEqual("crates/labby/src/new.rs\n", listing.read_text())
+
+    def test_an_unlistable_diff_routes_everything(self) -> None:
+        listing = self.temp / "changed-files.txt"
+        env = {"PR_BASE_SHA": self.base, "PR_HEAD_SHA": "f" * 40}
+        routed = self.run_classifier("--event", "pull_request", "--write-changed-files", str(listing), **env)
+        self.assertEqual("", listing.read_text())
+        self.assertEqual({"true"}, set(routed.values()))
+
+    def test_a_moved_document_stays_out_of_the_product_lanes(self) -> None:
+        self.move("docs/guide.md", "docs/dev/guide.md")
+        paths, routed = self.route()
+        self.assertEqual(["docs/dev/guide.md", "docs/guide.md"], sorted(paths))
+        self.assertEqual("true", routed["docs_check"])
+        for key in ("rust_compile", "rust_test", "web", "release"):
+            self.assertEqual("false", routed[key], key)
 
 
 if __name__ == "__main__":

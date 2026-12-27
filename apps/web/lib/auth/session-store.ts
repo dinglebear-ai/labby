@@ -1,5 +1,6 @@
 import { invalidateAuthorityRequests } from './authority-context.ts'
 import { MalformedAuthorityResponseError, WorkspaceSelectionError, authorityIdentity, parseAuthoritySnapshot, resetAuthorityOpaqueValues, selectAuthorityWorkspace, type AuthorityOwner, type AuthoritySnapshot } from './authority.ts'
+import { __reloadWorkspaceChoiceForTests, forgetWorkspaceChoice, recallWorkspaceChoice, rememberWorkspaceChoice } from './workspace-choice.ts'
 
 export type SessionAuthority = AuthoritySnapshot
 export type SessionAuthorityState = 'ready' | 'transport' | 'unprovisioned'
@@ -41,6 +42,8 @@ export type BrowserSessionState =
        */
       isConfiguredAdmin?: boolean
       projectId?: string
+      /** Name of the workspace this tab had chosen, when the server no longer offers it. */
+      unavailableWorkspace?: string
     }
   | {
       status: 'unauthenticated'
@@ -49,6 +52,9 @@ export type BrowserSessionState =
     }
   | {
       status: 'auth_error'
+      /** Sign-in methods the server advertised before this check failed. */
+      loginAvailable?: boolean
+      bearerLoginAvailable?: boolean
       kind?: string
       message: string
       requestId?: string
@@ -169,6 +175,8 @@ function normalizePayload(payload: SessionPayload): BrowserSessionState {
       ...(typeof payload.bearer_login_available === 'boolean' ? { bearerLoginAvailable: payload.bearer_login_available } : {}),
     }
   }
+  // Every session identity is keyed on the subject; an answer without one cannot be a session.
+  if (typeof payload.user?.sub !== 'string') throw new MalformedAuthorityResponseError('user is missing')
   const authority = normalizeAuthority(payload)
   // normalizeAuthority already rejected unknown states, so any string left is one of ours.
   const authorityState = payload.authority_state ?? undefined
@@ -253,10 +261,46 @@ export function sessionHasCapability(capability: string) {
   return getSessionAuthority()?.capabilities.includes(capability) ?? false
 }
 
+/**
+ * Whose workspace choice this is. A project the server bound the session to is
+ * part of it: a choice made before the session was bound does not carry over.
+ */
+let workspaceChoiceOwner: string | undefined
+
+function choiceOwner(sub: string, authority: AuthoritySnapshot) {
+  return JSON.stringify([sub, authority.principalId, authority.organizationId, authority.activeProjectId ?? null])
+}
+
+/**
+ * Put a session the server just described back in the workspace this tab chose.
+ * The server always answers with its own default, so without this a reload or a
+ * session refresh would move the tab to another workspace.
+ */
+function restoreWorkspaceChoice(state: BrowserSessionState): BrowserSessionState {
+  if (state.status !== 'authenticated' || !state.authority) return state
+  workspaceChoiceOwner = choiceOwner(state.user.sub, state.authority)
+  const choice = recallWorkspaceChoice(workspaceChoiceOwner)
+  if (!choice) return state
+  try {
+    const authority = selectAuthorityWorkspace(state.authority, choice)
+    return { ...state, authority, projectId: authority.activeProjectId }
+  } catch (error) {
+    if (!(error instanceof WorkspaceSelectionError)) throw error
+    forgetWorkspaceChoice()
+    return { ...state, unavailableWorkspace: choice.name }
+  }
+}
+
 export function selectSessionWorkspace(selection: { teamId?: string | null; projectId?: string | null }) {
   if (currentState.status !== 'authenticated' || !currentState.authority) throw new WorkspaceSelectionError('Authority is unavailable')
   const authority = selectAuthorityWorkspace(currentState.authority, selection)
-  setState({ ...currentState, authority, projectId: authority.activeProjectId })
+  const { activeProjectId: projectId, activeTeamId: teamId } = authority
+  rememberWorkspaceChoice(workspaceChoiceOwner ?? choiceOwner(currentState.user.sub, currentState.authority), {
+    teamId,
+    projectId,
+    name: authority.projects.find((project) => project.id === projectId)?.name ?? projectId ?? teamId ?? 'Personal',
+  })
+  setState({ ...currentState, authority, projectId, unavailableWorkspace: undefined })
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTHORITY_WORKSPACE_CHANGED_EVENT))
   return authority
 }
@@ -264,6 +308,19 @@ export function selectSessionWorkspace(selection: { teamId?: string | null; proj
 /** Authority-adjacent cache generation. Never expose the subject in cache keys. */
 export function getBrowserSessionEpoch() {
   return sessionGeneration
+}
+
+/**
+ * The sign-in methods the server last advertised. Only a session answer states
+ * them, so a refused or failed check and a local sign-out carry them over.
+ */
+function advertisedSignInMethods() {
+  if (currentState.status === 'loading') return {}
+  const { loginAvailable, bearerLoginAvailable } = currentState
+  return {
+    ...(typeof loginAvailable === 'boolean' ? { loginAvailable } : {}),
+    ...(typeof bearerLoginAvailable === 'boolean' ? { bearerLoginAvailable } : {}),
+  }
 }
 
 export async function loadBrowserSession() {
@@ -280,11 +337,12 @@ export async function loadBrowserSession() {
       const payload = (await response.json()) as SessionPayload
       next = normalizePayload(payload)
     } else if (response.status === 401 || response.status === 403) {
-      next = { status: 'unauthenticated' }
+      next = { status: 'unauthenticated', ...advertisedSignInMethods() }
     } else {
       const payload = (await response.json().catch(() => null)) as SessionErrorPayload | null
       next = {
         status: 'auth_error',
+        ...advertisedSignInMethods(),
         kind: payload?.kind,
         message: payload?.message || SESSION_ERROR_MESSAGE,
         requestId: response.headers.get('x-request-id') ?? undefined,
@@ -292,10 +350,11 @@ export async function loadBrowserSession() {
     }
   } catch (error) {
     if (error instanceof MalformedAuthorityResponseError) {
-      next = { status: 'auth_error', kind: 'incompatible_authority', message: error.message }
+      next = { status: 'auth_error', ...advertisedSignInMethods(), kind: 'incompatible_authority', message: error.message }
     } else {
     next = {
       status: 'auth_error',
+      ...advertisedSignInMethods(),
       kind: 'network_error',
       message: SESSION_ERROR_MESSAGE,
     }
@@ -306,9 +365,13 @@ export async function loadBrowserSession() {
     return currentState
   }
 
+  next = restoreWorkspaceChoice(next)
   setState(next)
   return next
 }
+
+/** The server judged the submitted token and refused it. Every other failure leaves the token unjudged. */
+export class BearerTokenRefusedError extends Error {}
 
 export async function exchangeBearerBrowserSession(token: string) {
   const credential = token.trim()
@@ -321,10 +384,11 @@ export async function exchangeBearerBrowserSession(token: string) {
       authorization: `Bearer ${credential}`,
       accept: 'application/json',
     },
-  })
+  }).catch(() => { throw new Error(SESSION_ERROR_MESSAGE) })
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as SessionErrorPayload | null
-    throw new Error(payload?.message || 'Labby rejected that bearer token.')
+    if (response.status === 401) throw new BearerTokenRefusedError(payload?.message || 'Labby rejected that bearer token.')
+    throw new Error(payload?.message || `Labby could not complete the token sign-in (HTTP ${response.status}). Try again.`)
   }
   return loadBrowserSession()
 }
@@ -336,7 +400,7 @@ export async function redeemSetupBrowserHandoff(token: string) {
     method: 'POST', cache: 'no-store', credentials: 'include',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ token }),
-  })
+  }).catch(() => { throw new Error(SESSION_ERROR_MESSAGE) })
   if (!response.ok) throw new Error('This local setup link expired or could not be verified. Run setup again.')
   return loadBrowserSession()
 }
@@ -358,12 +422,7 @@ export class LogoutRevocationError extends Error {
  */
 export async function logoutBrowserSession() {
   const csrfToken = getSessionCsrfToken()
-  const loginMethods = currentState.status === 'authenticated' || currentState.status === 'unauthenticated'
-    ? {
-        ...(typeof currentState.loginAvailable === 'boolean' ? { loginAvailable: currentState.loginAvailable } : {}),
-        ...(typeof currentState.bearerLoginAvailable === 'boolean' ? { bearerLoginAvailable: currentState.bearerLoginAvailable } : {}),
-      }
-    : {}
+  const loginMethods = advertisedSignInMethods()
   let failure: LogoutRevocationError | undefined
   try {
     const response = await fetch('/auth/logout', {
@@ -382,6 +441,7 @@ export async function logoutBrowserSession() {
   } finally {
     sessionGeneration += 1
     resetAuthorityOpaqueValues()
+    forgetWorkspaceChoice()
     setState({ status: 'unauthenticated', ...loginMethods })
   }
   if (failure) throw failure
@@ -390,5 +450,7 @@ export async function logoutBrowserSession() {
 export function __setBrowserSessionStateForTests(state: BrowserSessionState) {
   sessionGeneration += 1
   currentState = state
+  workspaceChoiceOwner = undefined
+  __reloadWorkspaceChoiceForTests()
 }
 const SESSION_ERROR_MESSAGE = 'Unable to reach the authentication service. Try again.'

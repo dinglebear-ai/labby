@@ -399,24 +399,30 @@
       "role": "client",
       "keyword": "MUST",
       "text": "Before deleting sessions, Clients MUST first complete the initialization phase and verify the Agent supports this capability.",
-      "status": "not_applicable",
-      "reason": "The host never calls session/delete."
+      "status": "tested",
+      "tests": [
+        "a_client_deletes_a_session_with_its_agent"
+      ]
     },
     {
       "id": "ACP-V1-DELETE-CLIENT-CHECK-CAPABILITY",
       "role": "client",
       "keyword": "MUST",
       "text": "Before attempting to delete a session, Clients MUST verify that the Agent supports this capability by checking the sessionCapabilities.delete field in the initialize response:",
-      "status": "not_applicable",
-      "reason": "The host never calls session/delete."
+      "status": "tested",
+      "tests": [
+        "a_client_deletes_a_session_with_its_agent"
+      ]
     },
     {
       "id": "ACP-V1-DELETE-CLIENT-NO-DELETE-WITHOUT-CAPABILITY",
       "role": "client",
       "keyword": "MUST NOT",
       "text": "If sessionCapabilities.delete is omitted or null, the Agent does not support deleting sessions and Clients MUST NOT attempt to call session/delete. Supplying {} means the Agent supports the method.",
-      "status": "not_applicable",
-      "reason": "The host never calls session/delete."
+      "status": "tested",
+      "tests": [
+        "a_session_the_agent_does_not_delete_stays"
+      ]
     },
     {
       "id": "ACP-V1-PROMPT-INIT-AND-SETUP-FIRST",
@@ -1001,8 +1007,10 @@
       "role": "both",
       "keyword": "MUST",
       "text": "`session/delete` messages MUST conform to the stable schema: `params` is a DeleteSessionRequest object and a successful `result` is a DeleteSessionResponse object. Derived structure (generated from the pinned schema): /$defs/DeleteSessionRequest: required ['sessionId']; declared properties ['sessionId', '_meta'] | /$defs/DeleteSessionResponse: required none; declared properties ['_meta']",
-      "status": "not_applicable",
-      "reason": "The host never calls session/delete."
+      "status": "tested",
+      "tests": [
+        "a_client_deletes_a_session_with_its_agent"
+      ]
     },
     {
       "id": "ACP-V1-SCHEMA-SET-MODE-SHAPE",

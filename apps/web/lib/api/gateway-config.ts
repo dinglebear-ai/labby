@@ -31,6 +31,15 @@ export function skillSourcesActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/skill_sources`
 }
 
+export function agentHostActionUrl(baseUrl?: string): string {
+  return `${normalizeGatewayApiBase(baseUrl)}/agent-host`
+}
+
+/** Where a linked Labby or a device takes the account actions of its own agent host. */
+export function agentHostPeerActionUrl(name: string, baseUrl?: string): string {
+  return `${agentHostActionUrl(baseUrl)}/peers/${encodeURIComponent(name)}`
+}
+
 export function serverLogsActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/server_logs`
 }

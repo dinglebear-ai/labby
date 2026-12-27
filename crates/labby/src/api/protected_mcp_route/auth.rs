@@ -89,7 +89,7 @@ pub(super) async fn authenticate_protected_route_request(
         tracing::warn!(
             route = %route.name,
             resource = %resource,
-            method = %request.method(),
+            method = %crate::api::route_observability::loggable_client_value(request.method().as_str()),
             path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
             "protected MCP route auth failed: missing bearer token"
         );
@@ -286,7 +286,7 @@ pub(super) async fn authenticate_protected_route_request(
                 error = %error,
                 route = %route.name,
                 resource = %resource,
-                method = %request.method(),
+                method = %crate::api::route_observability::loggable_client_value(request.method().as_str()),
                 path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
                 "protected MCP route auth failed: JWT validation failed"
             );
@@ -449,7 +449,7 @@ mod tests {
         let owner = OwnerId::new("owner");
         let session = SessionId::new("s1");
         tokens.connected(&owner, "owner", true, &["lab:read".into()]);
-        let endpoint = tokens.issue(&owner, &session).unwrap();
+        let endpoint = tokens.issue(&owner, &session, false).unwrap();
         let authenticate = || async {
             let mut request = Request::builder()
                 .header(

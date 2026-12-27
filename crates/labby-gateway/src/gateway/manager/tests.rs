@@ -29,6 +29,7 @@ use super::{GatewayManager, GatewayRuntimeHandle};
 
 mod cleanup;
 mod code_mode;
+mod code_mode_checks;
 mod config_ops;
 mod enrichment;
 mod imports;
@@ -598,6 +599,7 @@ fn fixture_stdio_upstream(name: &str) -> UpstreamConfig {
         socket_path: None,
         headers: Default::default(),
         headers_env: Default::default(),
+        agent_host_url: None,
         bearer_token_env: None,
         command: Some("npx".to_string()),
         args: Vec::new(),
@@ -609,6 +611,7 @@ fn fixture_stdio_upstream(name: &str) -> UpstreamConfig {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -629,6 +632,7 @@ fn fixture_http_upstream(name: &str) -> UpstreamConfig {
         socket_path: None,
         headers: Default::default(),
         headers_env: Default::default(),
+        agent_host_url: None,
         bearer_token_env: None,
         command: None,
         args: Vec::new(),
@@ -640,6 +644,7 @@ fn fixture_http_upstream(name: &str) -> UpstreamConfig {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,

@@ -2,6 +2,7 @@
 //!
 //! `handle_action` is the single enforcement point for:
 //! - Unknown-action rejection gate (fail-closed — dispatch is never reached for unknown actions)
+//! - `params` shape: an object or absent, anything else is `invalid_param`
 //! - Dispatch timing + structured logging
 //! - JSON response wrapping
 //!
@@ -10,16 +11,17 @@
 
 use std::{future::Future, net::SocketAddr};
 
-use axum::{Extension, Json, http::HeaderMap};
+use axum::{Extension, http::HeaderMap};
 use serde_json::Value;
 use tracing::Instrument;
 
 use labby_primitives::action::ActionSpec;
 
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::{ActionRequest, oauth::AuthContext};
 use crate::dispatch::error::ToolError;
-use crate::dispatch::helpers::estimate_tokens_value;
+use crate::dispatch::helpers::{estimate_tokens_value, require_params_object};
 
 #[derive(Clone, Default)]
 pub struct ApiDispatchMeta<'a> {
@@ -208,6 +210,17 @@ where
         })
         .with_service_action(service, &action));
     }
+    if let Err(error) = require_params_object(&params) {
+        tracing::warn!(
+            surface = surface,
+            service,
+            action,
+            request_id,
+            kind = error.kind(),
+            "action rejected: params is not an object"
+        );
+        return Err(ApiError::new(error).with_service_action(service, &action));
+    }
     let instance = params
         .get("instance")
         .and_then(Value::as_str)
@@ -309,7 +322,10 @@ where
 }
 
 #[cfg(test)]
+#[path = "helpers"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use crate::test_support::{SharedBuf, captured_logs};
     use labby_primitives::action::{ActionSpec, ParamSpec};
@@ -603,6 +619,8 @@ mod tests {
         let err = result.unwrap_err().error;
         assert_eq!(err.kind(), "missing_param");
     }
+
+    // ── `params` is an object or absent ─────────────────────────────────────
 
     // ── Empty ACTIONS slice: any action is unknown ──────────────────────────
 

@@ -9,16 +9,80 @@ import type { MapClient, MapServer } from './gateway-map-layout'
 
 export type SlowTool = { upstream: string; tool: string; avgMs: number }
 
+/** Whether a map source has answered: `loading` before its first answer, `failed` when that answer never came. */
+export type MapRead = 'ready' | 'loading' | 'failed'
+
+export function mapRead(source: { data?: unknown; error?: unknown }): MapRead {
+  if (source.data !== undefined) return 'ready'
+  return source.error ? 'failed' : 'loading'
+}
+
+/** The reason to show: a source that never answered comes before one that only failed to refresh. */
+export function readError(...sources: Array<{ data?: unknown; error?: unknown }>): Error | undefined {
+  const source = sources.find((candidate) => mapRead(candidate) === 'failed') ?? sources.find((candidate) => candidate.error)
+  return source?.error as Error | undefined
+}
+
+/** Two sources behind one figure: it is known only when both have answered. */
+export function mapReadBoth(first: MapRead, second: MapRead): MapRead {
+  if (first === 'failed' || second === 'failed') return 'failed'
+  return first === 'ready' ? second : first
+}
+
+/** What a map knows. Anything not `ready` is unknown, which is not the same as zero. */
+export type MapReads = { servers: MapRead; calls: MapRead; clients: MapRead }
+
+export const ALL_READ: MapReads = { servers: 'ready', calls: 'ready', clients: 'ready' }
+
+const READ_NAMES: Record<keyof MapReads, string> = { servers: 'server list', calls: 'call counts', clients: 'connected clients' }
+
+const SOURCES = Object.keys(READ_NAMES) as Array<keyof MapReads>
+
+function nameList(sources: Array<keyof MapReads>): string {
+  const names = sources.map((source) => READ_NAMES[source])
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+}
+
+/** One line naming every source that failed, or null when none did. */
+export function unreadTitle(reads: MapReads): string | null {
+  const failed = SOURCES.filter((source) => reads[source] === 'failed')
+  return failed.length ? `The ${nameList(failed)} could not be read` : null
+}
+
+/** The sources that answered before and whose latest read failed. */
+export function staleReads(sources: Record<keyof MapReads, Array<{ data?: unknown; error?: unknown }>>): Array<keyof MapReads> {
+  return SOURCES.filter((source) => sources[source].some((read) => read.error && read.data !== undefined))
+}
+
+/** One line naming every source whose figures are from an earlier read, or null when none are. */
+export function staleTitle(stale: Array<keyof MapReads>): string | null {
+  if (!stale.length) return null
+  const list = nameList(stale)
+  return `${list[0].toUpperCase()}${list.slice(1)} ${stale.length === 1 && stale[0] === 'servers' ? 'is' : 'are'} from the last successful read.`
+}
+
 export type GatewayMapData = {
   servers: MapServer[]
   clients: MapClient[]
   slowest: SlowTool[]
+  /** All recorded calls in the shown window, including calls without a current server node. */
+  totalCalls?: number
+  /** Recorded calls to names absent from the server list, when both reads answered. */
+  unlistedServerCalls?: number
   /** Gateway-wide p50 over the window, in milliseconds. */
   p50Ms?: number
   /** Gateway views by id, for the inspector's status fields. */
   gateways: Gateway[]
   loading: boolean
   error?: Error
+  /** Which sources have answered; omitted means all of them. */
+  reads?: MapReads
+  /** Connected client figures are from an earlier successful read. */
+  clientsStale?: boolean
+  /** Sources whose figures are from an earlier successful read. */
+  staleReads?: Array<keyof MapReads>
+  /** Reads the sources that failed again. */
+  retry?: () => void
 }
 
 /** Join gateway runtime state to 1 h usage by server name (usage rows carry the name). */
@@ -37,6 +101,12 @@ export function joinServers(gateways: readonly Gateway[], upstreams: readonly Up
       ...(typeof row?.p50Ms === 'number' ? { p50Ms: row.p50Ms } : {}),
     }
   })
+}
+
+/** Count observed history outside the current server list, not an inferred difference between totals. */
+export function unlistedServerCalls(gateways: readonly Gateway[], upstreams: readonly UpstreamUsage[]): number {
+  const names = new Set(gateways.map((gateway) => gateway.name))
+  return upstreams.reduce((count, upstream) => count + (names.has(upstream.name) ? 0 : upstream.calls), 0)
 }
 
 /** One map node per client identity, newest observation first. */
@@ -98,9 +168,19 @@ export function useGatewayMapData(): GatewayMapData {
     servers: joinServers(views, metrics.data?.upstreams ?? []),
     clients: foldClientsByName(clientNodes(clients.data ?? [])),
     slowest: parseSlowTools(metrics.data?.latency.slowest ?? []),
+    totalCalls: metrics.data?.tool_calls.total,
+    ...(gateways.data && metrics.data ? { unlistedServerCalls: unlistedServerCalls(views, metrics.data.upstreams) } : {}),
     ...(typeof metrics.data?.latency.p50 === 'number' ? { p50Ms: metrics.data.latency.p50 } : {}),
     gateways: views,
     loading: Boolean(gateways.isLoading && !gateways.data),
-    error: (gateways.error as Error | undefined) ?? undefined,
+    error: readError(gateways, clients, metrics),
+    reads: { servers: mapRead(gateways), calls: mapRead(metrics), clients: mapRead(clients) },
+    clientsStale: Boolean(clients.error && clients.data !== undefined),
+    staleReads: staleReads({ servers: [gateways], calls: [metrics], clients: [clients] }),
+    retry: () => {
+      if (gateways.error) void gateways.mutate()
+      if (metrics.error) void metrics.refresh().catch(() => {})
+      if (clients.error) void clients.mutate()
+    },
   }
 }

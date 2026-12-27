@@ -198,7 +198,12 @@ enum SessionAuthority {
     /// owner). Authority is projected from the transport credential alone so
     /// bootstrap and local-operator flows stay reachable; nothing durable is
     /// claimed.
-    Transport { is_admin: bool },
+    Transport {
+        is_admin: bool,
+        /// Set when the store only needs the offline migration, for which owner
+        /// bootstrap is no remedy.
+        migration: Option<String>,
+    },
 }
 
 // An unprovisioned identity only exists once owner bootstrap has completed, so
@@ -246,6 +251,12 @@ async fn resolve_session_authority(
             );
             return Ok(SessionAuthority::Transport {
                 is_admin: transport_admin,
+                migration: match reason {
+                    crate::access::AccessSetupReason::MigrationRequired { found } => {
+                        Some(crate::access::migration_guidance(found))
+                    }
+                    _ => None,
+                },
             });
         }
         AccessRuntimeStatus::Blocked(AccessBlockedReason::Unavailable) => {
@@ -257,6 +268,7 @@ async fn resolve_session_authority(
             );
             return Ok(SessionAuthority::Transport {
                 is_admin: transport_admin,
+                migration: None,
             });
         }
         AccessRuntimeStatus::Blocked(reason) => {
@@ -446,7 +458,7 @@ struct SessionBody<'a> {
     authority_state: &'static str,
     authority: Option<AuthorityRef<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    remediation: Option<&'static str>,
+    remediation: Option<&'a str>,
     is_admin: bool,
     /// The caller is a browser session whose email is listed in
     /// `LABBY_AUTH_ADMIN_EMAIL`: the only caller the administrator-list and
@@ -567,8 +579,11 @@ fn authenticated_session_body(
                 .collect();
             body.authority_generation = Some(authority.authority_generation);
         }
-        SessionAuthority::Transport { is_admin } => {
-            body.remediation = Some(TRANSPORT_REMEDIATION);
+        SessionAuthority::Transport {
+            is_admin,
+            migration,
+        } => {
+            body.remediation = Some(migration.as_deref().unwrap_or(TRANSPORT_REMEDIATION));
             body.is_admin = *is_admin;
         }
         SessionAuthority::Unprovisioned => {
@@ -1189,7 +1204,7 @@ pub async fn auth_session(
         Ok(None) => {
             let response = unauthenticated_session_response(
                 login_available,
-                static_bearer_login_available(&state),
+                bearer_login_advertised(&state, &headers),
             );
             log_auth_dispatch("session.get", request_id.as_deref(), start, None, None);
             response
@@ -2594,6 +2609,7 @@ mod tests {
                 azp: "client".into(),
                 identity_issuer: Some("https://accounts.google.com".into()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap();
         let call = async || {
@@ -2774,3 +2790,7 @@ mod tests {
         assert_eq!(fixture.provision_audit_rows(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "browser_session_login_tests.rs"]
+mod login_tests;

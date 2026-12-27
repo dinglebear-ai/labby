@@ -13,7 +13,7 @@ const toggleVariants = cva(
       variant: {
         default: 'bg-transparent',
         outline:
-          'border border-input bg-transparent shadow-xs hover:bg-aurora-hover-bg hover:text-aurora-text-primary',
+          'border border-aurora-control-outline bg-transparent shadow-xs hover:bg-aurora-hover-bg hover:text-aurora-text-primary',
       },
       size: {
         default: 'h-9 px-2 min-w-9',

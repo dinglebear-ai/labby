@@ -11,7 +11,7 @@ export type ShortcutAction =
   | { kind: 'closeInspector' }
   | { kind: 'settings' }
 
-export type ShortcutKeyEvent = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'defaultPrevented'>
+export type ShortcutKeyEvent = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'defaultPrevented'> & Partial<Pick<KeyboardEvent, 'repeat'>>
 
 export type ShortcutContext = {
   spaces: ConsoleSpace[]
@@ -53,10 +53,13 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(element.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'))
 }
 
-/** Dialogs, menus, listboxes and popovers own their own keys, Escape included. */
+/**
+ * Dialogs, menus, listboxes and popovers own their own keys, Escape included.
+ * A menu marked `data-shell-keys` takes only the keys it handles itself.
+ */
 export function isInsideOverlay(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false
-  return Boolean((target as Element).closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]'))
+  return Boolean((target as Element).closest('[role="dialog"], [role="alertdialog"], [role="menu"]:not([data-shell-keys]), [role="listbox"], [data-radix-popper-content-wrapper]'))
 }
 
 /**
@@ -75,6 +78,7 @@ export function resolveShortcut(event: ShortcutKeyEvent, ctx: ShortcutContext): 
   if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === '`') return { kind: 'toggleLogs' }
   if (!mod && !event.altKey && event.key === '?') return { kind: 'shortcuts' }
   if (!mod && !event.altKey && !event.shiftKey && event.key === 'Escape') {
+    if (event.repeat) return null // A held key must not close another layer.
     // The prototype's order: inspector, Phoenix, logs drawer, then back to the map.
     if (ctx.inspectorOpen) return { kind: 'closeInspector' }
     if (ctx.phoenixOpen) return { kind: 'phoenix' }

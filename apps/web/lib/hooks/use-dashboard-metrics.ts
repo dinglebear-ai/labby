@@ -6,6 +6,7 @@ import { getBrowserSessionContextIdentity, getBrowserSessionEpoch, subscribeToBr
 import { normalizeGatewayApiBase } from '@/lib/api/gateway-config'
 import { fetchDashboardChangeToken, MetricsApiError } from '@/lib/api/metrics-client'
 import { createDashboardMetricsSampler } from '@/lib/api/dashboard-metrics-sampler'
+import { isTemporaryReadError } from './retry-failed-read'
 import type { DashboardMetrics, MetricsWindow } from '@/lib/types/metrics'
 
 export const dashboardMetricsKey = (window: MetricsWindow, base: string, context: string, epoch: number) =>
@@ -13,11 +14,6 @@ export const dashboardMetricsKey = (window: MetricsWindow, base: string, context
 
 const aggregateInterval: Record<MetricsWindow, number> = { '1h': 10_000, '24h': 30_000, '7d': 60_000, '30d': 60_000 }
 const isActive = () => typeof document === 'undefined' || (document.visibilityState !== 'hidden' && navigator.onLine !== false)
-const canRetryTelemetry = (error: unknown) => {
-  if (!(error instanceof Error) || error.name === 'AbortError') return false
-  const status = (error as Error & { status?: number }).status
-  return status === undefined || status === 408 || status === 429 || status >= 500
-}
 const metricsSubscribers = new Map<string, number>()
 const metricsRequests = new Map<string, Set<AbortController>>()
 
@@ -109,7 +105,7 @@ export function useDashboardMetrics(window: MetricsWindow) {
         sample.current = { authority, value: result }
         return result
       }).catch(error => {
-        if (currentAuthority.current === authority && !canRetryTelemetry(error) && error?.name !== 'AbortError') permanentFailure.current = { authority, error }
+        if (currentAuthority.current === authority && !isTemporaryReadError(error) && error?.name !== 'AbortError') permanentFailure.current = { authority, error }
         throw error
       }).finally(() => {
         if (flights.current.get(authority) === flight) flights.current.delete(authority)
@@ -160,14 +156,14 @@ export function useDashboardMetrics(window: MetricsWindow) {
   // SWR skips interval revalidation while a cached error exists. Separate,
   // bounded retries are needed even before the first successful sample.
   useEffect(() => {
-    if (!canRetryTelemetry(metricsError)) return
+    if (!isTemporaryReadError(metricsError)) return
     const timer = globalThis.window.setTimeout(() => {
       if (mounted.current && currentAuthority.current === authority && isActive()) void mutate().catch(() => {})
     }, 60_000)
     return () => globalThis.window.clearTimeout(timer)
   }, [authority, metricsError, mutate])
   useEffect(() => {
-    if (unsupported?.authority === authority || !canRetryTelemetry(signalError)) return
+    if (unsupported?.authority === authority || !isTemporaryReadError(signalError)) return
     const timer = globalThis.window.setTimeout(() => {
       if (mounted.current && currentAuthority.current === authority && isActive()) void refreshToken().catch(() => {})
     }, signalDelay)
@@ -194,7 +190,7 @@ export function useDashboardMetrics(window: MetricsWindow) {
       applied.current = { authority, token: currentToken }
       retry.current = { failures: 0, after: 0 }
     }).catch(error => {
-      if (currentAuthority.current !== authority || !canRetryTelemetry(error)) return
+      if (currentAuthority.current !== authority || !isTemporaryReadError(error)) return
       const failures = Math.min(retry.current.failures + 1, 5)
       retry.current = { failures, after: Date.now() + Math.min(2_000 * 2 ** (failures - 1), 30_000) }
     }).finally(() => {

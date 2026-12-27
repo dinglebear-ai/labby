@@ -289,7 +289,9 @@ fn confirm_destructive_relay_action(action: &str, detail: &str, yes: bool) -> Re
             action,
             "destructive action aborted by user"
         );
-        anyhow::bail!("aborted by user");
+        return Err(
+            crate::cli::helpers::cancelled_by_user(&format!("`{action}` ({detail})")).into(),
+        );
     }
     Ok(())
 }

@@ -13,9 +13,9 @@ test('settings pages follow the prototype groups in order', () => {
   assert.deepEqual([...new Set(listed.map((page) => page.group))], ['Gateway', 'Access', 'Health', 'Connections', 'Lifecycle'])
   assert.deepEqual(listed.map((page) => page.label), [
     'Overview', 'Core', 'Surfaces', 'Features', 'Advanced',
-    'People and admins', 'Teams', 'Credentials', 'Sign-in providers',
+    'People and admins', 'Teams', 'Credentials', 'Sign-in providers', 'Agent accounts',
     'Doctor', 'Notifications',
-    'OAuth relay', 'Extract',
+    'Agent devices', 'OAuth relay', 'Extract',
     'Setup', 'Service and updates', 'Backup and restore', 'Design system',
   ])
   assert.equal(new Set(SETTINGS_PAGES.map((page) => page.href)).size, SETTINGS_PAGES.length)
@@ -25,11 +25,14 @@ test('settings offers People and admins only to a configured admin', () => {
   const labels = (session: BrowserSessionState) => settingsPagesFor(session).map((page) => page.label)
   assert.equal(labels({ status: 'unauthenticated' }).includes('People and admins'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Notifications'), false)
+  assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent accounts'), false)
+  assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent devices'), false)
   // platform.manage alone: the server refuses the page's writes and its allowlist reads.
   const platformAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: false }))
   assert.equal(platformAdmin.includes('People and admins'), false)
   assert.equal(platformAdmin.includes('Notifications'), true)
   assert.equal(platformAdmin.includes('Extract'), true)
+  assert.equal(platformAdmin.includes('Agent accounts'), true)
   const configuredAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: true }))
   assert.equal(configuredAdmin.includes('People and admins'), true)
 })

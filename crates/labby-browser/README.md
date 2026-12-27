@@ -26,7 +26,7 @@ permissions, browser site access, and page execution around this library.
 | `BrowserRecord`, `PairingRequest`, `PairingStatus` | Durable browser identity and operator approval state. Public-key fields are excluded from normal serialization; private keys never enter the runtime. |
 | `DocumentSession`, `DocumentSessionSummary`, `SessionPage` | Exact catalog detail, metadata-only listings, and bounded cursor pagination. |
 | `BrowserStorageLock` | Offline ownership of the same protected storage directory used by the live runtime, without opening SQLite. |
-| `BrowserError`, `Result` | Typed failures retained until the product surface maps them. |
+| `BrowserError`, `PageToolFailure`, `Result` | Typed failures retained until the product surface maps them. |
 
 The private [hub](src/hub.rs), [protocol](src/protocol.rs), and
 [store](src/store.rs) modules implement these exports. [Cargo.toml](Cargo.toml)
@@ -82,8 +82,10 @@ this crate does not discover an ambient product configuration.
    origin, revision, and fingerprint. Reusing a peer fingerprint cannot preserve
    consent after changing a schema or document.
 
-Use the bridge's approval/revocation methods when a live hub exists: they
+Use the bridge's approval, enablement, and revocation methods when a live hub exists: they
 coordinate durable identity with current connections and pending calls.
+`set_session_enabled` turns one document on or off; turning it off also cancels
+that document's pending calls, even if the requester stops waiting.
 `revoke_browser` closes/disables durable sessions and ends live work. Re-pairing
 a credential evicts its superseded identity. A stale socket cannot disconnect
 its replacement or complete calls admitted under another generation.
@@ -105,7 +107,7 @@ a compatibility check does not establish the behavior of an installed extension.
 The hub admits at most 100 pending calls and uses a bounded event channel per
 connection. It validates the exact enabled catalog before admission and again
 before dispatch after audit I/O. Observation changes, document closure,
-disconnect, and replacement invalidate the affected pending calls. Late or
+disabling the document, disconnect, and replacement invalidate the affected pending calls. Late or
 wrong-generation completions return no accepted result.
 
 `call` defaults its reply-wait timeout to 15 seconds and accepts an explicit
@@ -140,8 +142,11 @@ form values, or callbacks for persistence.
 
 `BrowserError::kind()` distinguishes `auth_failed`, `browser_offline`,
 `server_busy`, `tool_timeout`, `cancelled`, and `stale_document`, plus validation
-and internal failures. Storage/JSON failures remain internal errors rather than
-appearing as a disconnected browser. Preserve these distinctions and avoid
+and internal failures. A failure that the extension reports for a page call
+becomes `BrowserError::PageTool` with a fixed `PageToolFailure`; an unrecognized
+kind becomes `tool_failed`, and the reported text is not kept. Storage/JSON
+failures remain internal errors rather than appearing as a disconnected browser.
+Preserve these distinctions and avoid
 retrying a page mutation merely because its result was lost.
 
 ## Verification

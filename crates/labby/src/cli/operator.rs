@@ -39,6 +39,9 @@ pub enum AuthCommand {
     },
     /// Operate OAuth callback relays and their registry.
     Relay(oauth::OauthArgs),
+    /// Manage your Claude and Codex accounts for agent sessions on the selected server.
+    #[cfg(feature = "gateway")]
+    Account(super::agent_accounts::AccountArgs),
     /// Manage credentials shared across upstreams and dependent grants.
     #[cfg(feature = "gateway")]
     Provider {
@@ -97,6 +100,8 @@ impl AuthArgs {
                 command: IdentityCommand::Move(args),
             } => setup_action(setup::SetupCommand::IdentityMove(args)),
             AuthCommand::Relay(args) => super::Command::Oauth(args),
+            #[cfg(feature = "gateway")]
+            AuthCommand::Account(args) => super::Command::AgentAccounts(args),
             #[cfg(feature = "gateway")]
             AuthCommand::Provider {
                 command:

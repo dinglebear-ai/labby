@@ -5,6 +5,7 @@ import {
   initialGatewayAuthMode,
   normalizeProtectedPublicPath,
   protectedRouteForGateway,
+  protectedRouteHost,
   protectedRoutePathInputValue,
 } from './gateway-protected-route'
 import type { Gateway, ProtectedMcpRoute } from './types/gateway'
@@ -124,4 +125,20 @@ test('normalizeProtectedPublicPath accepts slugs and URLs', () => {
   assert.equal(normalizeProtectedPublicPath('/tools/'), '/tools')
   assert.equal(normalizeProtectedPublicPath('https://mcp.example.com/tools'), '/tools')
   assert.throws(() => normalizeProtectedPublicPath('/'), /non-root/)
+})
+
+test('protectedRouteForGateway leaves a same-named loadout or backend route alone', () => {
+  for (const other of [
+    route({ upstream: null, backend_url: 'http://node.example:3100/mcp' }),
+    route({ upstream: null, target: { kind: 'gateway_subset', loadout: 'repomix' } as ProtectedMcpRoute['target'] }),
+  ]) {
+    assert.equal(protectedRouteForGateway(gateway(), [other], 'mcp.example.com'), null)
+  }
+})
+
+test('protectedRouteHost keeps the host and port of an HTTPS address only', () => {
+  assert.equal(protectedRouteHost('https://MCP.example.com/mcp'), 'mcp.example.com')
+  assert.equal(protectedRouteHost('https://mcp.example.com:443'), 'mcp.example.com')
+  assert.equal(protectedRouteHost('https://node.example.ts.net:5300/'), 'node.example.ts.net:5300')
+  for (const value of ['http://127.0.0.1:8765', 'mcp.example.com', '', null, undefined]) assert.equal(protectedRouteHost(value), '')
 })

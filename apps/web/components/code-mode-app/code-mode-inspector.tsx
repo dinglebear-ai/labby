@@ -1,7 +1,6 @@
 'use client'
 
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { toast } from 'sonner'
 import {
   AlertTriangle,
   Check,
@@ -393,7 +392,7 @@ export function CodeModeInspector({ initialTrace }: CodeModeInspectorProps) {
     >
       <div className="mx-auto w-full max-w-[680px]">
       <section
-        className={cn('w-full overflow-hidden border', minimized ? 'rounded-[10px]' : 'rounded-[18px]')}
+        className={cn('w-full overflow-hidden border has-[details[data-run-menu][open]]:overflow-visible', minimized ? 'rounded-[10px]' : 'rounded-[18px]')}
         style={{
           background: 'linear-gradient(180deg, var(--aurora-panel-strong-top), var(--aurora-panel-strong))',
           borderColor: 'color-mix(in srgb, var(--aurora-border-default) 45%, var(--aurora-page-bg))',
@@ -556,7 +555,7 @@ function WidgetHead({
         ].filter((item): item is string => item !== null)
   return (
     <div
-      className={cn('flex min-w-0 items-center gap-2 px-3', minimized ? 'py-1.5' : 'border-b py-2')}
+      className={cn('flex min-w-0 items-center gap-2 px-3', minimized ? 'rounded-[9px] py-1.5' : 'rounded-t-[17px] border-b py-2')}
       style={{ borderColor: minimized ? 'transparent' : HEAD_FOOT_BORDER, background: HEAD_FOOT_BG }}
     >
       <LabbyMark />
@@ -633,7 +632,7 @@ function RunMenu({
   }
   if (runs.length < 2) return null
   return (
-    <details className="group relative">
+    <details data-run-menu className="group relative">
       <summary
         aria-label="Run history"
         title="Run history"
@@ -642,7 +641,7 @@ function RunMenu({
         <MoreHorizontal className="size-3" strokeWidth={1.75} />
       </summary>
       <div
-        className="absolute right-0 top-6 z-20 grid min-w-36 gap-1 rounded-lg border p-1.5"
+        className="aurora-scrollbar absolute right-0 top-6 z-20 grid max-h-56 min-w-36 gap-1 overflow-y-auto overscroll-contain rounded-lg border p-1.5"
         style={{
           borderColor: 'var(--aurora-border-strong)',
           background: 'var(--aurora-control-surface)',
@@ -755,6 +754,7 @@ function ErrorRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors first:border-t-0 hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >
@@ -851,6 +851,7 @@ function CallRows({
             <button
               type="button"
               onClick={() => onToggle(key)}
+              aria-expanded={open}
               className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_52px_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors first:border-t-0 hover:bg-aurora-hover-bg/40"
               style={{ borderColor: index === 0 ? 'transparent' : HAIRLINE }}
             >
@@ -919,6 +920,44 @@ function CallRows({
         )
       })}
     </div>
+  )
+}
+
+/**
+ * Trust boundary for upstream `ui://` HTML (docs/dev/CODE_MODE.md, "Widget
+ * isolation in the Code Mode inspector"). The frame has an opaque origin and
+ * may run its own inline script and style, but it loads nothing from the
+ * network and opens no window or download. `allow-forms` stays because without
+ * it a widget's own `submit` handler never fires; `form-action 'none'` stops
+ * the navigation instead.
+ */
+const MCP_UI_SANDBOX = 'allow-scripts allow-forms'
+const MCP_UI_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  'img-src data: blob:',
+  'media-src data: blob:',
+  'font-src data:',
+  "frame-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  "webrtc 'block'",
+].join('; ')
+const MCP_UI_POLICY = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${MCP_UI_CSP}">`
+
+/**
+ * Wraps upstream HTML in two documents. A document's own policy does not cover
+ * where that document itself navigates; `frame-src` of the document that holds
+ * its frame does. So the widget sits in an inner frame, held by a document that
+ * Labby writes and that allows its frame no address. In both documents the
+ * policy comes before anything the upstream sent.
+ */
+function isolatedMcpUiDocument(html: string): string {
+  const widget = `${MCP_UI_POLICY}${html}`.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+  return (
+    `${MCP_UI_POLICY}<style>html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}</style>` +
+    `<iframe title="MCP App content" sandbox="${MCP_UI_SANDBOX}" referrerpolicy="no-referrer" srcdoc="${widget}"></iframe>`
   )
 }
 
@@ -1016,8 +1055,9 @@ function McpUiResourcePanel({
             title={`${ui.resourceUri} MCP UI`}
             className="block min-h-[320px] w-full border-0 bg-white"
             style={{ height: 'min(620px, 72vh)' }}
-            sandbox="allow-scripts allow-forms allow-popups allow-downloads"
-            srcDoc={html}
+            sandbox={MCP_UI_SANDBOX}
+            referrerPolicy="no-referrer"
+            srcDoc={isolatedMcpUiDocument(html)}
           />
         ) : (
           <div className="flex min-h-[220px] items-center justify-center px-5 text-center text-xs text-[#4a6872]">
@@ -1025,7 +1065,9 @@ function McpUiResourcePanel({
               ? 'Loading MCP UI...'
               : state === 'error'
                 ? 'Failed to load MCP UI resource.'
-                : 'MCP UI resource reader unavailable.'}
+                : resourceReader
+                  ? 'MCP UI resource did not return HTML.'
+                  : 'MCP UI resource reader unavailable.'}
           </div>
         )}
       </div>
@@ -1074,6 +1116,7 @@ function DiscoveryRows({
             <button
               type="button"
               onClick={() => onToggle(key)}
+              aria-expanded={open}
               className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors first:border-t-0 hover:bg-aurora-hover-bg/40"
               style={{ borderColor: index === 0 ? 'transparent' : HAIRLINE }}
             >
@@ -1125,6 +1168,7 @@ function InputRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >
@@ -1164,6 +1208,7 @@ function ResultRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >
@@ -1207,6 +1252,7 @@ function ArtifactsRow({
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
         className="grid w-full cursor-pointer grid-cols-[14px_minmax(0,auto)_minmax(30px,1fr)_13px] items-center gap-2 border-t px-3 py-1.5 text-left transition-colors hover:bg-aurora-hover-bg/40"
         style={{ borderColor: HAIRLINE }}
       >
@@ -1328,6 +1374,7 @@ function HistoryNote() {
 
 function CodeBlock({ value }: { value: string }) {
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState<string | null>(null)
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Cancelled-flag pattern (see McpUiResourcePanel): the clipboard promise can
   // resolve after unmount, and its .then must neither set state nor schedule
@@ -1356,8 +1403,14 @@ function CodeBlock({ value }: { value: string }) {
         aria-label="Copy"
         title="Copy"
         onClick={() => {
+          setCopyError(null)
+          if (!navigator.clipboard) {
+            // Browsers withhold the clipboard from pages that are not served over HTTPS.
+            setCopyError('Clipboard access is unavailable in this browser.')
+            return
+          }
           void navigator.clipboard
-            ?.writeText(value)
+            .writeText(value)
             .then(() => {
               if (cancelledRef.current) return
               setCopied(true)
@@ -1368,9 +1421,13 @@ function CodeBlock({ value }: { value: string }) {
               }, 1200)
             })
             .catch((error) => {
-              toast.error('Could not copy Code Mode output', {
-                description: error instanceof Error ? error.message : 'Clipboard access is unavailable in this browser.',
-              })
+              if (cancelledRef.current) return
+              setCopied(false)
+              setCopyError(
+                error instanceof Error && error.message
+                  ? error.message
+                  : 'Clipboard access is unavailable in this browser.',
+              )
             })
         }}
         className="absolute right-1.5 top-1.5 flex size-5 cursor-pointer items-center justify-center rounded border border-transparent text-aurora-text-muted transition-colors hover:border-aurora-border-strong hover:text-aurora-text-primary"
@@ -1381,6 +1438,12 @@ function CodeBlock({ value }: { value: string }) {
           <Copy className="size-3" strokeWidth={1.75} />
         )}
       </button>
+      {/* Shown here because this page renders outside the admin layout that hosts toasts. */}
+      {copyError ? (
+        <p role="alert" className="mt-1 text-[11px] text-aurora-error">
+          Could not copy: {copyError}
+        </p>
+      ) : null}
     </div>
   )
 }

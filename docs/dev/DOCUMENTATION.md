@@ -1,7 +1,7 @@
 ---
 title: "Documentation Maintenance"
 created: "2026-09-27"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Documentation Maintenance
@@ -201,6 +201,25 @@ The npm launcher's README is an intentional exception to deduplication:
 packaging. Change the root and run the sync script; do not edit the copy
 independently.
 
+## In-app documentation viewer
+
+The web UI build runs `apps/web/scripts/sync-docs.mjs`, which copies `docs/`
+into the export without `archive/`, `sessions/`, `superpowers/` and instruction
+files. The `/docs` page shows one of those files, named by `?doc=` with a path
+below `docs/`. Without `?doc=` it opens `README.md`; a path the build does not
+hold is reported as a missing document.
+
+Section links work as they do on GitHub. The viewer gives each heading its
+GitHub anchor, numbers repeated headings the same way, and moves to the section
+named by a `#section` link or by the page address, so write heading fragments
+for GitHub. In the page, the element ids carry the prefix `md-section-`, which
+keeps heading text away from ids the UI uses; links and addresses never contain
+it. Back to the address without a section returns to the start of the document.
+The rules live in `apps/web/components/markdown/section-links.ts`.
+
+YAML front matter at the top of a file is shown as a code block above the text.
+Its `status` is also the badge beside the document's name.
+
 ## Historical and generated boundaries
 
 `docs/sessions/` and `docs/superpowers/` are protected historical/work-product
@@ -238,7 +257,10 @@ through Git. Crate-root `README.md` files under `crates/` participate automatica
 when they have a sibling `Cargo.toml`; no per-crate allowlist needs updating.
 Nested component READMEs and separate workspaces retain their existing document
 classification. It checks current product links, stale naming, duplicate prose,
-service-index coverage, install/auth guidance, CLI examples, and instruction
+service-index coverage, install/auth guidance, the host package floor and trust
+table against the provisioning plan, the root README's list of APM-deployed
+skills against `plugins/labby/.apm/skills/`, CLI examples, `just` recipe names,
+readiness and doctor finding codes against their Rust sources, and instruction
 topology. It rejects private instruction filenames that are tracked or not
 ignored, including force-added local overrides. Canonical AGENTS.md files participate in product-doc validation;
 symlink aliases are not duplicate documents. Ignored worktrees, private
@@ -252,8 +274,28 @@ fragments, including canonical instruction files. The regression suites in
 these boundaries. Add a fixture whenever changing a checker, not just a prose
 rule describing its intended behavior.
 
-The full `just docs-check` recipe also checks code-generated freshness and
-shipped skill CLI examples. Finish with
+The full `just docs-check` recipe also checks code-generated freshness.
+The product docs checker compares `labby ...` commands with the generated CLI
+help in `bash`, `sh`, `shell`, and `console` fences in the shipped
+`using-labby` skill and its Markdown references. It also checks shell fences
+and inline commands in the [CLI](../surfaces/CLI.md) and
+[upstream](../services/UPSTREAM.md) references. Command words and options must
+exist, and commands that take no operands reject extra words. Operand and option
+values, operand counts, and missing arguments are not judged. In a `console`
+fence with `$ ` prompts, only the prompted lines are commands. Keep each skill
+example on one line or continue it with a trailing backslash: a quotation left
+open at the end of a line is reported. Inline commands in the skill are not
+checked, because its tables abbreviate them. The CLI resource-group table must
+name exactly the public top-level commands.
+In canonical documentation, every `README.md`, and the rest of `docs/`
+except plans and protected or archived trees, each `just NAME` command in a shell
+fence or inline code must name a recipe or alias of the [Justfile](../../Justfile);
+recipe arguments and calls that begin with an option are not judged.
+In the root README, the [Code Mode](./CODE_MODE.md) guide, and the
+[snippet guide](../snippets/README.md), a snippet named in a `labby snippet`
+command or a `codemode.run` call must be built in or created earlier on the page.
+The snippet guide's upstream table must match what each built-in declares.
+Finish with
 `git diff --check` and confirm the protected trees were not changed. A passing
 link checker proves link integrity, not that every product claim is correct;
 manual source comparison remains required.

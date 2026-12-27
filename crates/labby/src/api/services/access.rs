@@ -8,7 +8,7 @@
 use std::net::SocketAddr;
 
 use axum::{
-    Extension, Json,
+    Extension,
     extract::{ConnectInfo, State},
     http::HeaderMap,
     routing::post,
@@ -16,6 +16,7 @@ use axum::{
 use labby_auth::{AuthContext, VerifiedIdentity};
 use serde_json::Value;
 
+use crate::api::extract::Json;
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
 use crate::api::{ActionRequest, error::ApiError, state::AppState};
 use crate::dispatch::access::AccessDispatchContext;
@@ -38,7 +39,7 @@ pub(crate) fn descriptors() -> Vec<crate::api::route_registry::RouteDescriptor> 
 fn csrf_exempt(action: &str) -> bool {
     matches!(
         action,
-        "help" | "schema" | "access.team.list" | "access.project.effective.list"
+        "help" | "schema" | "access.whoami" | "access.team.list" | "access.project.effective.list"
     )
 }
 
@@ -92,6 +93,7 @@ async fn handle(
             crate::dispatch::access::dispatch(
                 AccessDispatchContext {
                     store,
+                    sign_ins: access_runtime.sign_ins(),
                     identity,
                     ceiling,
                     installation_id,

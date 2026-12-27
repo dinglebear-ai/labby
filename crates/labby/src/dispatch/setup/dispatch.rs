@@ -419,6 +419,11 @@ fn load_settings_config(path: &std::path::Path) -> Result<crate::config::LabConf
 }
 
 fn config_io_error(error: anyhow::Error) -> ToolError {
+    // A typed failure, such as a busy gateway configuration, keeps its kind.
+    let error = match error.downcast::<ToolError>() {
+        Ok(error) => return error,
+        Err(error) => error,
+    };
     let detail = format!("{error:#}");
     let param = stale_setting_param(&detail)
         .unwrap_or("config.toml")
@@ -819,17 +824,18 @@ async fn draft_commit_with_audit(
             Ok(outcome) => outcome,
             Err(error) => {
                 let mapped = map_merge_err(error);
-                claimed.restore().map_err(|restore_error| ToolError::Sdk {
-                    sdk_kind: "draft_restore_failed".into(),
-                    message: format!("environment commit failed and claimed draft could not be restored: {restore_error}; original error: {mapped}"),
-                })?;
+                claimed
+                    .restore()
+                    .map_err(|restore_error| draft_restore_failure(&restore_error, &mapped))?;
                 return Err(mapped);
             }
         };
         // env_merge::merge owns rollback semantics. Clearing the durable draft
         // is part of the same blocking transaction boundary: report a partial
         // commit instead of allowing the async adapter to claim success.
-        clear_draft_after_commit(&draft, outcome.backup_path.as_deref(), |_| claimed.discard())?;
+        clear_draft_after_commit(&draft, outcome.backup_path.as_deref(), |_| {
+            claimed.discard()
+        })?;
         Ok(outcome)
     })
     .await?;
@@ -857,6 +863,16 @@ async fn draft_commit_with_audit(
     );
 
     to_json(result)
+}
+
+fn draft_restore_failure(restore_error: &std::io::Error, original: &ToolError) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "draft_restore_failed".into(),
+        message: format!(
+            "environment commit failed and claimed draft could not be restored: {restore_error}; original error: {}",
+            original.user_message()
+        ),
+    }
 }
 
 fn clear_draft_after_commit<F>(
@@ -1816,6 +1832,21 @@ mod tests {
         for key in services.keys() {
             assert_eq!(key, "gateway-alpha");
         }
+    }
+
+    #[test]
+    fn a_failed_draft_restore_reports_both_causes_in_plain_words() {
+        let original = ToolError::Sdk {
+            sdk_kind: "commit_failed".into(),
+            message: "environment is read-only".into(),
+        };
+        let error = draft_restore_failure(&std::io::Error::other("draft reappeared"), &original);
+        assert_eq!(error.kind(), "draft_restore_failed");
+        assert_eq!(
+            error.user_message(),
+            "environment commit failed and claimed draft could not be restored: \
+             draft reappeared; original error: environment is read-only"
+        );
     }
 
     #[test]

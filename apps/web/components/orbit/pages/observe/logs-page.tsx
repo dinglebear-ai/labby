@@ -8,8 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   fieldValue,
   logDetailFields,
-  logLineText,
   logSource,
+  useLogLineCopy,
   useLogStream,
   type LogLevel,
 } from '@/components/logs/logs-page-content'
@@ -29,11 +29,11 @@ const LEVEL_CHIPS: Level[] = ['INFO', 'WARN', 'ERROR', 'DEBUG']
 export function LogsPage() {
   const {
     entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
-    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, hasFilters,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, streamKeys, sourceLabel, hasFilters,
     sourceFacetLabel, download,
   } = useLogStream({})
   const [expandedLine, setExpandedLine] = useState<string | null>(null)
-  const [copiedLine, setCopiedLine] = useState<string | null>(null)
+  const { copiedLine, copyLine } = useLogLineCopy()
 
   return <>
     <AppHeader breadcrumbs={[{ label: 'Logs' }]} />
@@ -100,31 +100,34 @@ export function LogsPage() {
             <span>Time</span><span>Level</span><span>Source</span><span>Message</span><span style={{ textAlign: 'right' }}>Took</span><span />
           </div>
           {streamEntries.map((entry, index) => {
-            const lineKey = `${entry.timestamp}-${index}`
+            const lineKey = streamKeys[index]
             const expanded = expandedLine === lineKey
             const level = entry.level?.toLowerCase()
             const elapsed = typeof entry.fields.elapsed_ms === 'number' && Number.isFinite(entry.fields.elapsed_ms) ? entry.fields.elapsed_ms : null
             return (
               <div key={lineKey} className={entry.level === 'ERROR' ? 'observe-log-row-error' : entry.level === 'WARN' ? 'observe-log-row-warn' : undefined}>
-                <div
-                  data-log-line="1"
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedLine(expanded ? null : lineKey)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      setExpandedLine(expanded ? null : lineKey)
-                    }
-                  }}
-                  className="observe-log-row observe-log-line"
-                >
-                  <span className="orbit-muted">{entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '--:--:--'}</span>
-                  <span className={cn('observe-lvl', level ? `observe-lvl-${level}` : null)}>{entry.level ?? '—'}</span>
-                  <span className="orbit-muted" title={logSource(entry)}>{logSource(entry)}</span>
-                  <span style={entry.level === 'ERROR' ? { color: 'var(--aurora-error)' } : entry.level === 'WARN' ? { color: 'var(--aurora-warn)' } : undefined}>{entry.message ?? entry.action ?? '—'}</span>
-                  <span className="orbit-muted" style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{elapsed === null ? '' : formatDuration(elapsed)}</span>
+                <div data-log-grid="1" className="observe-log-row">
+                  <button
+                    data-log-line="1"
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedLine(expanded ? null : lineKey)}
+                    onKeyDown={(event) => {
+                      // Keys pressed on the copy button are the button's.
+                      if (event.target !== event.currentTarget) return
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        setExpandedLine(expanded ? null : lineKey)
+                      }
+                    }}
+                    className="observe-log-line"
+                  >
+                    <span className="orbit-muted">{entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '--:--:--'}</span>
+                    <span className={cn('observe-lvl', level ? `observe-lvl-${level}` : null)}>{entry.level ?? '—'}</span>
+                    <span className="orbit-muted" title={logSource(entry)}>{logSource(entry)}</span>
+                    <span style={entry.level === 'ERROR' ? { color: 'var(--aurora-error)' } : entry.level === 'WARN' ? { color: 'var(--aurora-warn)' } : undefined}>{entry.message ?? entry.action ?? '—'}</span>
+                    <span className="orbit-muted" style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{elapsed === null ? '' : formatDuration(elapsed)}</span>
+                  </button>
                   <button
                     type="button"
                     aria-label={copiedLine === lineKey ? 'Log line copied' : 'Copy log line'}
@@ -132,10 +135,7 @@ export function LogsPage() {
                     className="observe-log-copy"
                     onClick={(event) => {
                       event.stopPropagation()
-                      void navigator.clipboard?.writeText(logLineText(entry)).then(
-                        () => setCopiedLine(lineKey),
-                        () => setCopiedLine(null),
-                      )
+                      void copyLine(lineKey, entry)
                     }}
                   >
                     {copiedLine === lineKey ? <Check size={12} /> : <Copy size={12} />}

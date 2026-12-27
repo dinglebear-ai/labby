@@ -9,7 +9,7 @@
 //! stdout frame over `MAX_FRAME_BYTES` stops the adapter, and stderr past
 //! `MAX_STDERR_BYTES` is cut.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,10 +19,14 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, OnceCell, mpsc, oneshot, watch};
 
-use super::redact::{redact_line, redact_value};
+use super::client_tools::{ClientTools, MESSAGE_METHOD, Taken};
+use super::detached;
+use super::redact::{hide, redact_line, redact_value};
 use super::rpc::{self, Incoming};
+use super::v2::{self, Asked, Translator};
+use super::writers;
 use crate::{
     AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
     Turnstile,
@@ -51,6 +55,8 @@ pub const STRAY_RESPONSE_METHOD: &str = "_labby/stray_response";
 /// Notification method telling clients the host answered an agent request
 /// itself, as ACP requires on cancel and close.
 pub const REQUEST_SETTLED_METHOD: &str = "_labby/request_settled";
+/// Request that no agent has to know: any answer shows that it still reads.
+const ARE_YOU_THERE_METHOD: &str = "_labby/are_you_there";
 /// Notification method sent before `session/load` starts replaying history.
 pub const HISTORY_STARTED_METHOD: &str = "_labby/history_started";
 /// Notification method sent once `session/load` has answered, after every
@@ -120,7 +126,7 @@ const INHERITED_ENV: &[&str] = &[
 ];
 
 /// The allowlisted part of an environment, sorted and deduplicated.
-pub(super) fn inherited_env<I>(vars: I) -> Vec<(String, String)>
+pub(crate) fn inherited_env<I>(vars: I) -> Vec<(String, String)>
 where
     I: IntoIterator<Item = (String, String)>,
 {
@@ -136,11 +142,35 @@ where
 type Pending = HashMap<u64, PendingRequest>;
 
 struct PendingRequest {
-    reply: oneshot::Sender<(std::result::Result<Value, Value>, Turnstile)>,
-    /// For `session/new`: the host session to route the answer's `sessionId` to,
-    /// registered before the next line is read so no update can miss it.
-    register: Option<(SessionId, OwnerId)>,
+    reply: v2::Reply,
+    follow: Follow,
+    /// What it asked, on an ACP v2 connection.
+    asked: Asked,
 }
+
+/// What the reader does with an answer before it reads the next line, so no
+/// message after the answer can come first.
+pub(super) enum Follow {
+    /// Only hand it to the caller.
+    Nothing,
+    /// For `session/new` and `session/fork`: route the answer's `sessionId` to this host session.
+    Register(SessionId, OwnerId),
+    /// For `session/load` of the agent session of this id: tell this host
+    /// session that its replay is over.
+    Replay(SessionId, String),
+    /// For `session/resume` of the agent session of this id.
+    Resume(String),
+    /// Tell this host session the answer as a notification of this name, in
+    /// order with what the agent sends next.
+    Tell(SessionId, &'static str),
+    /// For `session/prompt`: this host session's turn that it runs. An ACP v2
+    /// agent answers with the message it took it as.
+    Prompt(SessionId, String),
+}
+
+/// How many of its last lines say why an agent did not start: the very last one
+/// can be no more than a version.
+const LAST_WORDS: usize = 5;
 
 /// Where an adapter session's messages go.
 #[derive(Debug, Clone)]
@@ -153,6 +183,9 @@ struct Route {
 #[derive(Debug, Clone)]
 pub(super) struct InboundRequest {
     pub(super) session_id: SessionId,
+    /// The adapter session that asks: the host session's own, one of its
+    /// subagents', or none named.
+    agent_session: Option<String>,
     pub(super) id: Value,
     pub(super) method: String,
 }
@@ -163,27 +196,54 @@ struct Routing {
     routes: HashMap<String, Route>,
     /// Open agent requests, keyed by [`rpc::request_key`].
     inbound: HashMap<String, InboundRequest>,
+    /// The last lines it wrote to stderr before that, for why it did not start.
+    last_words: Vec<String>,
+    /// It was asked for a session, with its MCP servers and instructions, so what
+    /// it says can hold those and parts of a chat.
+    had_session: bool,
 }
 
 /// A running adapter.
 pub(super) struct AdapterProcess {
     provider: ProviderKind,
     pid: Option<u32>,
+    /// Where the Claude Code it starts keeps its files; `None` for other agents.
+    claude_config: Option<PathBuf>,
     /// Whole frames for the writer task; `None` once stdin is being closed.
     stdin: Mutex<Option<mpsc::Sender<String>>>,
     /// The exit reason, once the watcher has seen the adapter exit.
     exit: watch::Receiver<Option<String>>,
     /// Asks the watcher, which owns the child, to kill it.
     kill: Arc<Notify>,
+    /// How long it gets to exit by itself when its last lease ends.
+    grace: Duration,
+    /// Its name in [`detached::RUN_ENV`], and whether what it left running
+    /// outside its process group was stopped.
+    run: String,
+    detached: OnceCell<()>,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
     alive: Arc<AtomicBool>,
+    /// Marked at each line that it writes to stdout.
+    heard: watch::Sender<()>,
     initialize: Mutex<Option<Value>>,
     /// Operations in flight. Taking a lease and retiring an idle process both
     /// hold this lock, so a process is never retired under a new lease.
     leases: Mutex<usize>,
+    /// Set once the agent took ACP v2: everything after `initialize` goes
+    /// through it.
+    v2: Mutex<Option<Translator>>,
+    client_tools: Arc<ClientTools>,
+    /// No other process has it.
+    pub(super) number: u64,
+    /// The sign-in it was given. It is taken out of what the agent says, where a
+    /// message has it whole; an agent can still spread it over several.
+    secrets: Vec<String>,
 }
+
+/// How many processes were started.
+static STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// Removes a host request's pending entry unless its frame was queued.
 struct Unsent<'a> {
@@ -218,14 +278,21 @@ impl Lease {
 impl Drop for Lease {
     /// The last lease on a process with no sessions stops it, also when the
     /// operation that held it was cancelled; the exit watcher cleans up and
-    /// the pool replaces the dead process on next use.
+    /// the pool replaces the dead process on next use. It gets the usual time
+    /// to finish: it may be writing a login it just refreshed.
     fn drop(&mut self) {
         let mut leases = lock(&self.0.leases);
         *leases = leases.saturating_sub(1);
         if *leases == 0 && self.0.session_count() == 0 {
             // Dead from here on, so no later lease can be handed out on it.
             self.0.alive.store(false, Ordering::Release);
-            self.0.kill.notify_one();
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    let process = Arc::clone(&self.0);
+                    drop(runtime.spawn(async move { process.shutdown(process.grace).await }));
+                }
+                Err(_) => self.0.kill.notify_one(),
+            }
         }
     }
 }
@@ -236,7 +303,9 @@ impl AdapterProcess {
         provider: ProviderKind,
         spec: &LaunchSpec,
         env: &[(String, String)],
+        grace: Duration,
         events: ProviderEventSink,
+        client_tools: Arc<ClientTools>,
     ) -> Result<Arc<Self>> {
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so a Codex adapter runs in its own home, not wherever Labby
@@ -251,6 +320,8 @@ impl AdapterProcess {
             Some(base) => anchored(value, base, program),
             None => value.to_owned(),
         };
+        let run = detached::new_run();
+        let outer = std::env::var(detached::RUN_ENV).ok();
         let mut command = Command::new(anchor(&spec.command, true));
         if let Some(home) = home {
             command.current_dir(home);
@@ -261,10 +332,19 @@ impl AdapterProcess {
             .envs(inherited_env(std::env::vars()))
             .envs(&spec.env)
             .envs(env.iter().map(|(key, value)| (key, value)))
+            .env(detached::RUN_ENV, detached::run_env(outer.as_deref(), &run))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        let claude_config = (provider == ProviderKind::Claude)
+            .then(|| {
+                writers::config_dir(|name| {
+                    let set = command.as_std().get_envs().find(|(key, _)| *key == name)?;
+                    set.1?.to_str().map(str::to_owned)
+                })
+            })
+            .flatten();
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(|error| {
@@ -274,6 +354,7 @@ impl AdapterProcess {
                 spec.command
             ))
         })?;
+        crate::stop_before_labby(child.id());
         let stdin = child.stdin.take();
         let stdout = child
             .stdout
@@ -288,17 +369,31 @@ impl AdapterProcess {
         let process = Arc::new(Self {
             provider,
             pid: child.id(),
+            claude_config,
             stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
             exit,
             kill: Arc::clone(&kill),
+            grace,
+            run,
+            detached: OnceCell::new(),
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             routing: Arc::default(),
             alive: Arc::new(AtomicBool::new(true)),
+            heard: watch::Sender::new(()),
             initialize: Mutex::new(None),
             leases: Mutex::new(0),
+            v2: Mutex::default(),
+            client_tools,
+            number: STARTED.fetch_add(1, Ordering::Relaxed),
+            // Labby's accounts are for Claude and Codex. What another agent is
+            // given is what a client signed in with.
+            secrets: match provider {
+                ProviderKind::Custom(_) => env.iter().map(|(_, value)| value.clone()).collect(),
+                ProviderKind::Claude | ProviderKind::Codex => Vec::new(),
+            },
         });
-        tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
+        let errors = tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
         let (drained, stdout_done) = oneshot::channel();
         tokio::spawn(read_stdout(
             stdout,
@@ -310,7 +405,7 @@ impl AdapterProcess {
             child,
             kill,
             exited,
-            stdout_done,
+            async move { drop(tokio::join!(stdout_done, errors)) },
             Arc::clone(&process),
             events.clone(),
         ));
@@ -321,8 +416,38 @@ impl AdapterProcess {
         self.provider
     }
 
+    /// Whether another process than this adapter's has the agent session open.
+    /// Only Claude Code tells.
+    pub(super) async fn is_held_elsewhere(&self, provider_session_id: &str) -> bool {
+        let Some(config) = self.claude_config.clone() else {
+            return false;
+        };
+        let (session, adapter) = (provider_session_id.to_owned(), self.pid);
+        tokio::task::spawn_blocking(move || writers::held_elsewhere(&config, &session, adapter))
+            .await
+            .unwrap_or(false)
+    }
+
     pub(super) fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// Tells of each line that it writes from now on.
+    pub(super) fn listen(&self) -> watch::Receiver<()> {
+        self.heard.subscribe()
+    }
+
+    /// Whether it runs but does nothing any more, not even refuse a request that
+    /// it does not know within `limit`, as JSON-RPC has it.
+    pub(super) async fn is_hung(&self, limit: Duration) -> bool {
+        let mut heard = self.listen();
+        let sign = async {
+            tokio::select! {
+                _ = heard.changed() => {}
+                _ = self.request(ARE_YOU_THERE_METHOD, json!({}), Follow::Nothing) => {}
+            }
+        };
+        tokio::time::timeout(limit, sign).await.is_err() && self.is_alive()
     }
 
     /// The adapter's `initialize` result, once it has answered.
@@ -334,6 +459,22 @@ impl AdapterProcess {
         *lock(&self.initialize) = Some(result);
     }
 
+    /// The agent took ACP v2: keep its answer with v1's names, and translate
+    /// everything from here on.
+    pub(super) fn enter_v2(&self, result: &Value) {
+        self.set_initialize_result(v2::v1_view(result));
+        *lock(&self.v2) = Some(Translator::default());
+    }
+
+    fn is_v2(&self) -> bool {
+        lock(&self.v2).is_some()
+    }
+
+    /// Run `f` on the translator, on an ACP v2 connection.
+    fn with_v2<T>(&self, f: impl FnOnce(&mut Translator) -> T) -> Option<T> {
+        lock(&self.v2).as_mut().map(f)
+    }
+
     /// Whether `initialize` advertised a capability, by JSON pointer under
     /// `agentCapabilities` (for example `/loadSession`).
     pub(super) fn advertises(&self, pointer: &str) -> bool {
@@ -343,15 +484,15 @@ impl AdapterProcess {
             .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
     }
 
-    /// Send a request and wait for its answer. `register` routes the answer's
-    /// `sessionId` to a host session (for `session/new`).
+    /// Send a request and wait for its answer, which the reader follows up as
+    /// `follow` says.
     pub(super) async fn request(
         &self,
         method: &str,
         params: Value,
-        register: Option<(SessionId, OwnerId)>,
+        follow: Follow,
     ) -> Result<Value> {
-        self.request_in_order(method, params, register).await?.0
+        self.request_in_order(method, params, follow).await?.0
     }
 
     /// [`Self::request`], with what holds back the adapter's next lines.
@@ -359,11 +500,25 @@ impl AdapterProcess {
         &self,
         method: &str,
         params: Value,
-        register: Option<(SessionId, OwnerId)>,
+        follow: Follow,
     ) -> Result<(Result<Value>, Turnstile)> {
+        if method.starts_with("session/") {
+            lock(&self.routing).had_session = true;
+        }
+        let stdio = self.advertises("/mcpCapabilities/stdio");
+        let (method, params, asked) = match lock(&self.v2).as_mut() {
+            Some(v2) => v2.request(method, params, stdio)?,
+            None => (method.to_owned(), params, Asked::Plain),
+        };
+        let method = method.as_str();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
-        lock(&self.pending).insert(id, PendingRequest { reply, register });
+        let pending = PendingRequest {
+            reply,
+            follow,
+            asked,
+        };
+        lock(&self.pending).insert(id, pending);
         // Dropped before the frame is queued (exit, error or cancel): the
         // adapter can never answer this id, so forget it.
         let unsent = Unsent {
@@ -382,7 +537,7 @@ impl AdapterProcess {
         match answer.await {
             Ok((Ok(result), turnstile)) => Ok((Ok(result), turnstile)),
             Ok((Err(mut error), turnstile)) => {
-                redact_value(&mut error);
+                redact_value(&mut error, &self.secrets);
                 let error = AgentHostError::Provider(error.to_string());
                 Ok((Err(error), turnstile))
             }
@@ -394,7 +549,53 @@ impl AdapterProcess {
     }
 
     pub(super) async fn notify(&self, method: &str, params: &Value) -> Result<()> {
-        self.write(rpc::notification_line(method, params)).await
+        self.write(rpc::notification_line(method, params)).await?;
+        if method == "session/cancel"
+            && let Some(session_id) = rpc::session_id_of(params)
+        {
+            self.with_v2(|v2| v2.cancel(session_id));
+        }
+        Ok(())
+    }
+
+    /// Queue whole lines, such as those of [`ClientTools`].
+    pub(super) async fn write_all(&self, lines: Vec<String>) -> Result<()> {
+        for line in lines {
+            self.write(line).await?;
+        }
+        Ok(())
+    }
+
+    /// The agent withdrew a request (`$/cancel_request`), such as a question
+    /// answered elsewhere: answer it as cancelled and tell clients. An ACP v1
+    /// agent takes back only what it asks of an MCP server.
+    async fn withdraw(&self, request_id: &Value, events: &ProviderEventSink) {
+        if let Some(answer) = self.client_tools.stop_listening(self.number, request_id) {
+            if let Err(error) = self.write(answer).await {
+                tracing::debug!(%error, "could not end an agent's subscription");
+            }
+            return;
+        }
+        let open = lock(&self.routing)
+            .inbound
+            .get(&rpc::request_key(request_id))
+            .cloned();
+        let Some(open) = open.filter(|open| self.is_v2() || open.method == MESSAGE_METHOD) else {
+            return;
+        };
+        let answer = super::cancelled_answer(&open.method);
+        if let Err(error) = self.respond(&open.session_id, &open.id, &answer).await {
+            tracing::debug!(%error, "could not answer a withdrawn agent request");
+            return;
+        }
+        let mut params = super::settled_params(&open.id, &open.method, &answer);
+        params["withdrawn"] = json!(true);
+        let settled = ProviderEvent::Notification {
+            session_id: open.session_id,
+            method: REQUEST_SETTLED_METHOD.to_owned(),
+            params,
+        };
+        send(events, settled).await;
     }
 
     /// Answer an agent request. Fails with `NotFound` unless it is open and
@@ -442,7 +643,6 @@ impl AdapterProcess {
         Ok(())
     }
 
-    /// Write an answer to an agent request already taken from the open set.
     /// The open agent requests of one session. They stay open until each is
     /// answered through [`AdapterProcess::respond`].
     pub(super) fn open_requests(&self, session_id: &SessionId) -> Vec<InboundRequest> {
@@ -453,6 +653,65 @@ impl AdapterProcess {
             .filter(|open| &open.session_id == session_id)
             .cloned()
             .collect()
+    }
+
+    /// Answer a host session's open requests as cancelled, per ACP, and tell
+    /// clients that the host did. `only` limits it to the requests of one
+    /// adapter session; its flag also takes those that name none.
+    pub(super) async fn settle(
+        &self,
+        session_id: &SessionId,
+        only: Option<(&str, bool)>,
+        events: &ProviderEventSink,
+    ) {
+        // Each request stays open until its own answer is queued, so a
+        // settlement that is cancelled part way can simply run again.
+        for open in self.open_requests(session_id) {
+            let wanted = match (only, open.agent_session.as_deref()) {
+                (None, _) => true,
+                (Some((_, unnamed)), None) => unnamed,
+                (Some((id, _)), Some(asking)) => asking == id,
+            };
+            if !wanted {
+                continue;
+            }
+            let answer = super::cancelled_answer(&open.method);
+            if let Err(error) = self.respond(session_id, &open.id, &answer).await {
+                // Answered by a client meanwhile, or the adapter is gone.
+                tracing::debug!(%error, "could not settle agent request");
+                continue;
+            }
+            send(
+                events,
+                ProviderEvent::Notification {
+                    session_id: session_id.clone(),
+                    method: REQUEST_SETTLED_METHOD.to_owned(),
+                    params: super::settled_params(&open.id, &open.method, &answer),
+                },
+            )
+            .await;
+        }
+    }
+
+    /// Whether an adapter session id is routed to this host session.
+    pub(super) fn routes(&self, provider_session_id: &str, session_id: &SessionId) -> bool {
+        lock(&self.routing)
+            .routes
+            .get(provider_session_id)
+            .is_some_and(|route| &route.session_id == session_id)
+    }
+
+    /// Whether this process runs a host session, under this adapter session id if
+    /// one is given.
+    fn runs(&self, session_id: &SessionId, named: Option<&str>) -> bool {
+        match named {
+            Some(id) => self.routes(id, session_id),
+            None => {
+                let routing = lock(&self.routing);
+                let mut routes = routing.routes.values();
+                routes.any(|route| &route.session_id == session_id)
+            }
+        }
     }
 
     /// Route an adapter session id to a host session. Returns `false`, and
@@ -473,12 +732,13 @@ impl AdapterProcess {
         true
     }
 
-    /// Whether `provider_session_id` is routed to `session_id`.
-    pub(super) fn routes_to(&self, provider_session_id: &str, session_id: &SessionId) -> bool {
-        lock(&self.routing)
-            .routes
-            .get(provider_session_id)
-            .is_some_and(|route| &route.session_id == session_id)
+    /// Whether a host session's history is still being replayed. One that its
+    /// caller gave up on is not.
+    fn is_replaying(&self, session_id: &SessionId) -> bool {
+        lock(&self.pending).values().any(|pending| {
+            matches!(&pending.follow, Follow::Replay(id, _) if id == session_id)
+                && !pending.reply.is_closed()
+        })
     }
 
     /// Hold the process open while an operation is in flight; see
@@ -507,7 +767,8 @@ impl AdapterProcess {
             id,
             PendingRequest {
                 reply,
-                register: None,
+                follow: Follow::Nothing,
+                asked: Asked::Plain,
             },
         );
         if let Err(error) = self.write(rpc::request_line(id, method, params)).await {
@@ -516,16 +777,36 @@ impl AdapterProcess {
         }
     }
 
-    /// Drop every route that points at `session_id`.
-    pub(super) fn unregister_session(&self, session_id: &SessionId) {
-        lock(&self.routing)
-            .routes
-            .retain(|_, route| &route.session_id != session_id);
+    /// Close an adapter session that no host session has.
+    pub(super) async fn close_unowned(&self, provider_session_id: &str) {
+        let routed = lock(&self.routing).routes.contains_key(provider_session_id);
+        if !routed && self.advertises("/sessionCapabilities/close") {
+            let params = json!({ "sessionId": provider_session_id });
+            self.send_unawaited("session/close", &params).await;
+        }
     }
 
-    /// Drop the route of `provider_session_id`, only while it still belongs
-    /// to `session_id`: a later session that resumed the same adapter session
-    /// keeps its own route.
+    /// The adapter session routed to `session_id`, if it is only one.
+    pub(super) fn only_route(&self, session_id: &SessionId) -> Option<String> {
+        let routing = lock(&self.routing);
+        let routes = routing.routes.iter();
+        let mut own = routes.filter(|(_, route)| &route.session_id == session_id);
+        let (id, _) = own.next()?;
+        own.next().is_none().then(|| id.clone())
+    }
+
+    /// Drop every route that points at `session_id`.
+    pub(super) fn unregister_session(&self, session_id: &SessionId) {
+        let mut routing = lock(&self.routing);
+        routing
+            .routes
+            .retain(|_, route| &route.session_id != session_id);
+        self.with_v2(|v2| v2.retain(|id| routing.routes.contains_key(id)));
+    }
+
+    /// Drop the route of `provider_session_id` and those of its subagents,
+    /// only while it still belongs to `session_id`: a later session that
+    /// resumed the same adapter session keeps its own route.
     pub(super) fn unregister(&self, provider_session_id: &str, session_id: &SessionId) {
         let mut routing = lock(&self.routing);
         if routing
@@ -533,8 +814,24 @@ impl AdapterProcess {
             .get(provider_session_id)
             .is_some_and(|route| &route.session_id == session_id)
         {
-            routing.routes.remove(provider_session_id);
+            routing
+                .routes
+                .retain(|_, route| &route.session_id != session_id);
+            self.with_v2(|v2| v2.retain(|id| routing.routes.contains_key(id)));
         }
+    }
+
+    /// Whether every session on this process is one owner's.
+    pub(super) fn has_single_owner(&self) -> bool {
+        let pending = lock(&self.pending);
+        !single_owner_targets(&pending, &lock(&self.routing)).is_empty()
+    }
+
+    /// The host sessions on this process.
+    pub(super) fn sessions(&self) -> BTreeSet<SessionId> {
+        let routing = lock(&self.routing);
+        let routes = routing.routes.values();
+        routes.map(|route| route.session_id.clone()).collect()
     }
 
     pub(super) fn session_count(&self) -> usize {
@@ -565,7 +862,8 @@ impl AdapterProcess {
     /// group (Unix) or the process itself.
     ///
     /// The group is signalled even when the adapter exits on its own, so tools
-    /// it started that outlive it are stopped too.
+    /// it started that outlive it are stopped too. What left the group is
+    /// stopped last, where the system tells which programs those are.
     pub(super) async fn shutdown(&self, grace: Duration) {
         // Closing the queue lets the writer flush what is queued, then EOF.
         drop(lock(&self.stdin).take());
@@ -577,6 +875,30 @@ impl AdapterProcess {
         self.signal_group("-KILL").await;
         self.kill.notify_one();
         let _exited = self.wait_exit(grace).await;
+        self.stop_detached().await;
+    }
+
+    /// Stop what the adapter started outside its process group. Once for each
+    /// adapter; a second caller waits for the first.
+    async fn stop_detached(&self) {
+        let stop = || detached::stop(&self.run, self.grace);
+        self.detached.get_or_init(stop).await;
+    }
+
+    /// Whether it has stopped, with all it started.
+    pub(super) fn is_over(&self) -> bool {
+        self.detached.initialized()
+    }
+
+    /// How it ended, and the last it said, when it never got to a session.
+    pub(super) fn why_not_started(&self) -> Option<String> {
+        let exit = self.exit.borrow().clone()?;
+        let said = lock(&self.routing).last_words.join(" / ");
+        Some(if said.is_empty() {
+            exit
+        } else {
+            format!("{exit}; it said: {said}")
+        })
     }
 
     /// Wait up to `limit` for the adapter to exit; `true` once it has.
@@ -585,6 +907,12 @@ impl AdapterProcess {
         tokio::time::timeout(limit, exit.wait_for(Option::is_some))
             .await
             .is_ok_and(|seen| seen.is_ok())
+    }
+
+    /// Done once it has exited and what it started in its group is killed.
+    pub(super) fn exited(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut exit = self.exit.clone();
+        async move { drop(exit.wait_for(Option::is_some).await) }
     }
 
     /// Signal the whole process group, so tools the agent started go too.
@@ -617,12 +945,13 @@ async fn signal_group(pid: Option<u32>, signal: &str) {
 
 /// Own the child and act when it exits, whether or not its stdout closed (a
 /// tool can keep it open): mark the process dead, fail what waits on it, kill
-/// what is left of its group, and tell its sessions.
+/// what is left of its group and what it started outside it, and tell its
+/// sessions.
 async fn watch_exit(
     mut child: Child,
     kill: Arc<Notify>,
     exited: watch::Sender<Option<String>>,
-    stdout_done: oneshot::Receiver<()>,
+    output_done: impl Future<Output = ()>,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
 ) {
@@ -642,13 +971,14 @@ async fn watch_exit(
     };
     // Let the reader deliver what the adapter wrote before it exited; a tool
     // holding stdout open only delays this by the bound.
-    let _drained = tokio::time::timeout(STDOUT_DRAIN, stdout_done).await;
+    let _drained = tokio::time::timeout(STDOUT_DRAIN, output_done).await;
     process.alive.store(false, Ordering::Release);
     // Fail every waiting host request; dropping the senders does that.
     lock(&process.pending).clear();
+    process.with_v2(Translator::clear);
     #[cfg(unix)]
     signal_group(process.pid, "-KILL").await;
-    let sessions: Vec<SessionId> = {
+    let sessions: BTreeSet<SessionId> = {
         let mut routing = lock(&process.routing);
         routing.inbound.clear();
         routing
@@ -658,16 +988,15 @@ async fn watch_exit(
             .collect()
     };
     exited.send_replace(Some(reason.clone()));
-    for session_id in sessions {
-        send(
-            &events,
-            ProviderEvent::Exited {
-                session_id,
-                reason: reason.clone(),
-            },
-        )
-        .await;
-    }
+    // Neither waits for the other: a program can take its time to end, and a
+    // full sink to take the news.
+    let tell = async {
+        for session_id in sessions {
+            let reason = reason.clone();
+            send(&events, ProviderEvent::Exited { session_id, reason }).await;
+        }
+    };
+    tokio::join!(tell, process.stop_detached());
 }
 
 /// `value` as an absolute path when it names something relative to `base`.
@@ -717,8 +1046,10 @@ fn spawn_writer(mut stdin: ChildStdin, kill: Arc<Notify>) -> mpsc::Sender<String
 fn single_owner_targets(pending: &Pending, routing: &Routing) -> Vec<SessionId> {
     let opening = pending
         .values()
-        .filter_map(|request| request.register.as_ref())
-        .map(|(_, owner)| owner);
+        .filter_map(|request| match &request.follow {
+            Follow::Register(_, owner) => Some(owner),
+            _ => None,
+        });
     let mut owners = routing
         .routes
         .values()
@@ -728,13 +1059,13 @@ fn single_owner_targets(pending: &Pending, routing: &Routing) -> Vec<SessionId> 
         return Vec::new();
     };
     if owners.all(|owner| owner == first) {
-        let mut targets: Vec<SessionId> = routing
+        // A session with subagents has several routes.
+        let targets: BTreeSet<SessionId> = routing
             .routes
             .values()
             .map(|route| route.session_id.clone())
             .collect();
-        targets.sort();
-        targets
+        targets.into_iter().collect()
     } else {
         Vec::new()
     }
@@ -756,12 +1087,47 @@ fn targets_for(pending: &Pending, routing: &Routing, params: &Value) -> Vec<Sess
     }
 }
 
+/// A `subagent_update`'s child session id and its state's name.
+fn subagent_of<'a>(method: &str, params: &'a Value) -> Option<(&'a str, Option<&'a str>)> {
+    let update = params
+        .get("update")
+        .filter(|_| method == "session/update")?;
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("subagent_update") {
+        return None;
+    }
+    let state = update.pointer("/state/state").and_then(Value::as_str);
+    Some((rpc::session_id_of(update)?, state))
+}
+
+/// Route a subagent's messages where its owner's go. An id that is already
+/// routed keeps its route.
+fn route_subagent(routing: &mut Routing, params: &Value, child: &str) {
+    let Some(route) = rpc::session_id_of(params).and_then(|owner| routing.routes.get(owner)) else {
+        return;
+    };
+    let route = route.clone();
+    let routed = routing
+        .routes
+        .values()
+        .filter(|other| other.session_id == route.session_id)
+        .count();
+    if routing.routes.contains_key(child) {
+        return;
+    }
+    if routed > super::MAX_SUBAGENTS {
+        tracing::warn!(session = %route.session_id, "too many subagents; one is not followed");
+        return;
+    }
+    routing.routes.insert(child.to_owned(), route);
+}
+
 async fn read_stdout(
     stdout: tokio::process::ChildStdout,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
     drained: oneshot::Sender<()>,
 ) {
+    let _stops = StopAtEnd(Arc::clone(&process));
     let provider = process.provider.as_str();
     let mut stdout = BufReader::new(stdout);
     loop {
@@ -784,29 +1150,31 @@ async fn read_stdout(
                 .await;
                 break;
             }
-            Ok(Some((line, false))) => match String::from_utf8(line) {
-                Ok(line) => line,
-                Err(error) => {
-                    tracing::warn!(provider, %error, "adapter stdout read failed");
-                    break;
-                }
-            },
+            Ok(Some((line, false))) => line,
             Ok(None) => break,
             Err(error) => {
                 tracing::warn!(provider, %error, "adapter stdout read failed");
                 break;
             }
         };
+        process.heard.send_replace(());
+        // Bytes that are not UTF-8 are replaced, as on stderr: they say nothing
+        // about the rest of the line, nor about the adapter's other sessions.
+        let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }
         match rpc::classify(&line) {
-            Incoming::Response { id, outcome } => {
+            Incoming::Response { id, mut outcome } => {
+                match &mut outcome {
+                    Ok(answer) | Err(answer) => hide(answer, &process.secrets),
+                }
                 let created = outcome
                     .as_ref()
                     .ok()
                     .and_then(|result| result.get("sessionId"))
-                    .and_then(Value::as_str);
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 // Under one lock, so the owner of a session being opened is
                 // always counted, as waiting or as routed. A repeated id keeps
                 // its first route; the start then refuses this one.
@@ -816,15 +1184,25 @@ async fn read_stdout(
                     let mut abandoned = None;
                     if let Some(PendingRequest {
                         reply,
-                        register: Some((session_id, owner)),
+                        follow: Follow::Register(session_id, owner),
+                        ..
                     }) = &pending
                         && let Some(created) = created
                     {
                         if reply.is_closed() {
                             abandoned = Some(created);
                         } else {
-                            process.register(created, session_id.clone(), owner.clone());
+                            process.register(&created, session_id.clone(), owner.clone());
                         }
+                    }
+                    if let Some(PendingRequest {
+                        reply,
+                        follow: Follow::Replay(_, opened) | Follow::Resume(opened),
+                        ..
+                    }) = &pending
+                        && reply.is_closed()
+                    {
+                        abandoned = Some(opened.clone());
                     }
                     (pending, abandoned)
                 };
@@ -834,33 +1212,106 @@ async fn read_stdout(
                         Err(error) => json!({ "error": error }),
                     };
                     let mut notice = json!({ "id": id, "outcome": outcome });
-                    redact_value(&mut notice);
+                    redact_value(&mut notice, &process.secrets);
                     broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
                     continue;
                 };
+                let listed = match (&pending.asked, &mut outcome) {
+                    (Asked::Setup(asked), Ok(result)) => v2::setup(asked.as_deref(), result),
+                    _ => None,
+                };
+                if let Follow::Replay(session_id, _) = &pending.follow {
+                    let (method, params) = match &outcome {
+                        // The caller gave up on this one. What came of it until
+                        // now is not part of a later load of the same session.
+                        _ if pending.reply.is_closed() => (HISTORY_STARTED_METHOD, json!({})),
+                        Ok(_) => (HISTORY_LOADED_METHOD, json!({})),
+                        Err(_) => (HISTORY_LOADED_METHOD, json!({"failed": true})),
+                    };
+                    let over = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: method.to_owned(),
+                        params,
+                    };
+                    if method == HISTORY_LOADED_METHOD || process.is_replaying(session_id) {
+                        send(&events, over).await;
+                    }
+                }
+                if let (Follow::Prompt(session_id, turn), Asked::Prompt(_), Ok(result)) =
+                    (&pending.follow, &pending.asked, &outcome)
+                    && let Some(message) = result.get("messageId").filter(|id| id.is_string())
+                {
+                    let taken = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: super::PROMPT_TAKEN_METHOD.to_owned(),
+                        params: json!({"messageId": message, "turnId": turn}),
+                    };
+                    send(&events, taken).await;
+                }
+                if let (Follow::Prompt(session_id, _), Err(error)) = (&pending.follow, &outcome)
+                    && (error.pointer("/data/rateLimit").is_some()
+                        || crate::accounts::refused_at_limit(&json!({"error": error})))
+                {
+                    let limit = error.pointer("/data/rateLimit");
+                    let limited = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: super::RATE_LIMITED_METHOD.to_owned(),
+                        params: json!({"error": {"code": error["code"], "data": {"rateLimit": limit}}}),
+                    };
+                    send(&events, limited).await;
+                }
+                // Not when another owner's session has joined it meanwhile.
+                if let (Follow::Tell(session_id, method), Ok(result)) = (&pending.follow, &outcome)
+                    && process.has_single_owner()
+                {
+                    let told = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: (*method).to_owned(),
+                        params: result.clone(),
+                    };
+                    send(&events, told).await;
+                }
                 if let Some(created) = abandoned {
                     // The caller gave up (timeout or cancel): close the
                     // session it will never own instead of routing it. One a
                     // session already has stays open for that one.
-                    let params = json!({ "sessionId": created });
-                    let routed = lock(&process.routing).routes.contains_key(created);
-                    if !routed && process.advertises("/sessionCapabilities/close") {
-                        process.send_unawaited("session/close", &params).await;
-                    }
+                    process.close_unowned(&created).await;
                     continue;
                 }
-                let (turnstile, opened) = Turnstile::new();
-                // An asker that is gone, now or before it looks at the answer,
-                // drops the turnstile with it.
-                if pending.reply.send((outcome, turnstile)).is_ok() {
-                    let _dropped = opened.await;
+                if let Some((method, params)) = listed {
+                    deliver(&process, &events, method, params).await;
+                }
+                match (pending.asked, outcome) {
+                    // Its work has only begun: the answer waits for its end.
+                    (Asked::Prompt(session_id), Ok(result)) => {
+                        let opened = process.with_v2(|v2| {
+                            // A dead one never says that the work has ended.
+                            let alive = process.is_alive();
+                            alive.then(|| v2.prompt_taken(&session_id, &result, pending.reply))
+                        });
+                        if let Some(opened) = opened.flatten().flatten() {
+                            let _dropped = opened.await;
+                        }
+                    }
+                    (_, outcome) => {
+                        let (turnstile, opened) = Turnstile::new();
+                        // An asker that is gone, now or before it looks at the
+                        // answer, drops the turnstile with it.
+                        if pending.reply.send((outcome, turnstile)).is_ok() {
+                            let _dropped = opened.await;
+                        }
+                    }
                 }
             }
             Incoming::StrayResponse(mut notice) => {
-                redact_value(&mut notice);
+                redact_value(&mut notice, &process.secrets);
                 broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
             }
-            Incoming::Request { id, method, params } => {
+            Incoming::Request {
+                id,
+                method,
+                mut params,
+            } => {
                 if let Some(error) = unadvertised(&method, &params) {
                     // ACP: answer what the host never offered instead of
                     // leaving the agent waiting on a client that cannot.
@@ -870,15 +1321,37 @@ async fn read_stdout(
                     }
                     continue;
                 }
+                let called = if method == MESSAGE_METHOD {
+                    let taken = process.client_tools.take(
+                        process.number,
+                        &id,
+                        &params,
+                        |session, named| process.runs(session, named),
+                    );
+                    match taken {
+                        Taken::Answered(lines) => {
+                            if let Err(error) = process.write_all(lines).await {
+                                tracing::debug!(%error, "could not answer an agent's MCP request");
+                            }
+                            continue;
+                        }
+                        Taken::Call(session_id) => Some(session_id),
+                    }
+                } else {
+                    None
+                };
+                hide(&mut params, &process.secrets);
                 let target = {
                     let pending = lock(&process.pending);
                     let mut routing = lock(&process.routing);
-                    let target = targets_for(&pending, &routing, &params).into_iter().next();
+                    let target = called
+                        .or_else(|| targets_for(&pending, &routing, &params).into_iter().next());
                     if let Some(session_id) = &target {
                         routing.inbound.insert(
                             rpc::request_key(&id),
                             InboundRequest {
                                 session_id: session_id.clone(),
+                                agent_session: rpc::session_id_of(&params).map(str::to_owned),
                                 id: id.clone(),
                                 method: method.clone(),
                             },
@@ -888,6 +1361,9 @@ async fn read_stdout(
                 };
                 match target {
                     Some(session_id) => {
+                        if method == "session/request_permission" {
+                            process.with_v2(|v2| v2.permission(&mut params));
+                        }
                         send(
                             &events,
                             ProviderEvent::Request {
@@ -915,32 +1391,17 @@ async fn read_stdout(
                     }
                 }
             }
-            Incoming::Notification { method, params } => {
-                let targets = {
-                    let pending = lock(&process.pending);
-                    targets_for(&pending, &lock(&process.routing), &params)
-                };
-                if targets.is_empty() {
-                    tracing::warn!(
-                        provider,
-                        method,
-                        "adapter notification for an unknown session"
-                    );
+            Incoming::Notification { method, mut params } => {
+                hide(&mut params, &process.secrets);
+                if method == v2::CANCEL_REQUEST_METHOD {
+                    let id = params.get("requestId").unwrap_or(&Value::Null);
+                    process.withdraw(id, &events).await;
+                    continue;
                 }
-                for session_id in targets {
-                    send(
-                        &events,
-                        ProviderEvent::Notification {
-                            session_id,
-                            method: method.clone(),
-                            params: params.clone(),
-                        },
-                    )
-                    .await;
-                }
+                deliver(&process, &events, method, params).await;
             }
             Incoming::Invalid(text) => {
-                let (line, truncated) = redact_line(&text);
+                let (line, truncated) = redact_line(&text, &process.secrets);
                 broadcast(
                     &process,
                     &events,
@@ -952,16 +1413,92 @@ async fn read_stdout(
         }
     }
     let _watcher_gone = drained.send(());
-    // An adapter without output can't answer anything: stop it, and the
-    // exit watcher does the rest.
-    process.kill.notify_one();
 }
 
-/// The error for an agent request that the host's `initialize` did not
-/// offer, if it is one. The host advertises neither the file system nor
+/// Stops an adapter whose output is no longer read, a panic of the reader
+/// included: it can't answer anything. The exit watcher does the rest.
+struct StopAtEnd(Arc<AdapterProcess>);
+
+impl Drop for StopAtEnd {
+    fn drop(&mut self) {
+        self.0.kill.notify_one();
+    }
+}
+
+/// Hand an adapter notification to the sessions it is for.
+async fn deliver(
+    process: &AdapterProcess,
+    events: &ProviderEventSink,
+    method: String,
+    params: Value,
+) {
+    let subagent = subagent_of(&method, &params);
+    let targets = {
+        let pending = lock(&process.pending);
+        let mut routing = lock(&process.routing);
+        if let Some((child, _)) = subagent {
+            route_subagent(&mut routing, &params, child);
+        }
+        targets_for(&pending, &routing, &params)
+    };
+    if targets.is_empty() {
+        tracing::warn!(
+            provider = process.provider.as_str(),
+            method,
+            "adapter notification for an unknown session"
+        );
+        return;
+    }
+    let stopped = match subagent {
+        Some((child, Some("idle"))) => Some(child.to_owned()),
+        _ => None,
+    };
+    // Only for a routed session, so the translator keeps nothing for others.
+    let (notices, opened) = match lock(&process.v2).as_mut() {
+        Some(v2) if method == v2::UPDATE_METHOD => {
+            let adapter_session = params.get("sessionId").and_then(Value::as_str);
+            let adapter_session = adapter_session.unwrap_or_default().to_owned();
+            (v2.update(params), v2.opened(&adapter_session))
+        }
+        _ => (vec![(method, params)], Vec::new()),
+    };
+    for session_id in targets {
+        for (method, params) in &notices {
+            send(
+                events,
+                ProviderEvent::Notification {
+                    session_id: session_id.clone(),
+                    method: method.clone(),
+                    params: params.clone(),
+                },
+            )
+            .await;
+        }
+        // The turn a stopped subagent asked in is over, so nobody can answer
+        // what it left open. A replayed stop is an old one, and says nothing
+        // of what it asks now.
+        if let Some(child) = &stopped
+            && !process.is_replaying(&session_id)
+            && process.routes(child, &session_id)
+        {
+            process
+                .settle(&session_id, Some((child, false)), events)
+                .await;
+        }
+    }
+    for opened in opened {
+        let _dropped = opened.await;
+    }
+}
+
+/// The error for an agent request that has params no ACP method takes, or that
+/// the host's `initialize` did not offer, if it is one. The host advertises neither the file system nor
 /// terminals (the agents use their own), and only the form and URL
 /// elicitation modes.
 fn unadvertised(method: &str, params: &Value) -> Option<Value> {
+    if !params.is_object() && !params.is_null() {
+        return Some(rpc::error_object(-32602, "params must be an object"));
+    }
     if method.starts_with("fs/") || method.starts_with("terminal/") {
         return Some(rpc::error_object(-32601, "Method not found"));
     }
@@ -988,7 +1525,16 @@ async fn read_stderr(
         if text.trim().is_empty() {
             continue;
         }
-        let (line, truncated) = redact_line(&text);
+        let (line, truncated) = redact_line(&text, &process.secrets);
+        {
+            let mut routing = lock(&process.routing);
+            if !routing.had_session {
+                routing.last_words.push(line.clone());
+                if routing.last_words.len() > LAST_WORDS {
+                    routing.last_words.remove(0);
+                }
+            }
+        }
         broadcast(
             &process,
             &events,
@@ -1062,12 +1608,25 @@ async fn broadcast(
     method: &str,
     params: Value,
 ) {
-    let targets = {
+    let (targets, had_session) = {
         let pending = lock(&process.pending);
-        single_owner_targets(&pending, &lock(&process.routing))
+        let routing = lock(&process.routing);
+        (
+            single_owner_targets(&pending, &routing),
+            routing.had_session,
+        )
     };
     if targets.is_empty() {
-        tracing::info!(method, %params, "adapter notice with no session to receive it");
+        // Before its first session this is why an agent does not start. Later
+        // it can be part of a chat, which is no matter for the log.
+        let line = params["line"].as_str().filter(|_| !had_session);
+        tracing::info!(
+            provider = process.provider.as_str(),
+            method,
+            bytes = params.to_string().len(),
+            line,
+            "adapter notice with no session to receive it"
+        );
     }
     for session_id in targets {
         send(

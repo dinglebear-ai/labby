@@ -37,11 +37,19 @@ pub(super) async fn server_logs_app_page() -> Response {
     no_store_html(crate::app_assets::SERVER_LOGS_APP_HTML)
 }
 
-fn no_store_html(body: &'static str) -> Response {
+pub(super) fn no_store_html(body: impl IntoResponse) -> Response {
     let mut response = Html(body).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(super::web::PAGE_CONTENT_SECURITY_POLICY),
     );
     response
 }

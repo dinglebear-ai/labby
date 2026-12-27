@@ -176,6 +176,15 @@ impl UpstreamOauthManager {
         self
     }
 
+    /// The same manager, asking for SCOPES in place of the upstream's own.
+    #[must_use]
+    pub fn with_scopes(mut self, scopes: Vec<String>) -> Self {
+        if let Some(oauth) = self.upstream.oauth.as_mut() {
+            oauth.scopes = Some(scopes);
+        }
+        self
+    }
+
     /// Install a non-blocking notification for a successful refresh rejection CAS.
     #[must_use]
     pub fn with_refresh_rejection_handler(mut self, handler: OauthRefreshRejectionHandler) -> Self {
@@ -2134,6 +2143,7 @@ mod url_tests {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 command: None,
                 args: vec![],
                 bearer_token_env: None,
@@ -2142,6 +2152,7 @@ mod url_tests {
                 proxy_prompts: false,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_tools: None,
                 expose_resources: None,
                 expose_prompts: None,
@@ -2212,6 +2223,7 @@ mod url_tests {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 command: None,
                 args: vec![],
                 bearer_token_env: None,
@@ -2220,6 +2232,7 @@ mod url_tests {
                 proxy_prompts: false,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_tools: None,
                 expose_resources: None,
                 expose_prompts: None,
@@ -2438,6 +2451,7 @@ mod url_tests {
                     socket_path: None,
                     headers: Default::default(),
                     headers_env: Default::default(),
+                    agent_host_url: None,
                     command: None,
                     args: vec![],
                     bearer_token_env: None,
@@ -2446,6 +2460,7 @@ mod url_tests {
                     proxy_prompts: false,
                     proxy_skills: false,
                     proxy_apps: false,
+                    share_with_members: false,
                     expose_tools: None,
                     expose_resources: None,
                     expose_prompts: None,

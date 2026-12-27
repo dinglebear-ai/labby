@@ -4,7 +4,6 @@
 
 use super::types::{Finding, Severity, service_env_checks};
 use futures::StreamExt as _;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -608,17 +607,28 @@ fn command_check(service: &str, label: &str, cmd: &str, cancellation: &AtomicBoo
 /// surface can surface degraded capabilities without running the full Doctor
 /// probe suite or hiding the actionable reason in server logs.
 pub fn run_capability_checks() -> Vec<Finding> {
-    let mut by_check = BTreeMap::<String, Finding>::new();
-    for finding in config_startup_findings() {
-        by_check.insert(finding.check.clone(), finding);
-    }
-    // Runtime evidence is authoritative when the same capability was also
-    // predictable from static configuration. Replacing by stable check id
-    // avoids showing the operator two warnings for the same broken feature.
-    for finding in subsystem_findings(&crate::runtime_health::SubsystemHealth::process()) {
-        by_check.insert(finding.check.clone(), finding);
-    }
-    by_check.into_values().collect()
+    merge_capability_findings(
+        config_startup_findings(),
+        subsystem_findings(&crate::runtime_health::SubsystemHealth::process()),
+    )
+}
+
+/// Join what the configuration predicts with what this process recorded, sorted
+/// by check id.
+///
+/// Runtime evidence is authoritative when the same capability was also
+/// predictable from static configuration: it replaces every prediction with its
+/// check id, so the operator does not read two warnings for one broken feature.
+/// Several predictions can share an id, for example one for each ignored
+/// setting, and all of them stay.
+fn merge_capability_findings(predicted: Vec<Finding>, recorded: Vec<Finding>) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = predicted
+        .into_iter()
+        .filter(|finding| !recorded.iter().any(|record| record.check == finding.check))
+        .collect();
+    findings.extend(recorded);
+    findings.sort_by(|left, right| left.check.cmp(&right.check));
+    findings
 }
 
 /// Installation root the doctor inspects: the same root serve resolves,
@@ -687,6 +697,7 @@ pub async fn run_system_checks() -> Vec<Finding> {
     };
     let mut probes = Vec::new();
     if let Some(install_root) = install_root.as_deref() {
+        findings.extend(env_permissions_finding(&install_root.join(".env")));
         let env_path = install_root.join(".env").display().to_string();
         let lab_dir = install_root.display().to_string();
         let config_path = install_root.join("config.toml").display().to_string();
@@ -752,8 +763,8 @@ pub async fn run_system_checks() -> Vec<Finding> {
         "rust:cargo",
         command_available_command("cargo"),
         "`cargo` is available".into(),
-        Severity::Warn,
-        "`cargo` not found on PATH".into(),
+        Severity::Ok,
+        "`cargo` not found on PATH; it is only needed to build Labby from source".into(),
     ));
     let mut disk_command = std::process::Command::new("sh");
     disk_command.args(["-c", "used=$(df -P / | awk 'NR==2 {gsub(/%/, \"\", $5); print $5}'); test -n \"$used\" && test \"$used\" -lt 90"]);
@@ -776,11 +787,91 @@ pub async fn run_system_checks() -> Vec<Finding> {
         )
         .await,
     );
+    if let Some(install_root) = install_root {
+        findings.extend(super::storage::findings(install_root).await);
+        findings.extend(super::state_files::installed_findings().await);
+    }
     findings.extend(run_capability_checks());
+    findings.extend(installed_stdio_isolation_finding());
     findings.push(log_size_finding(
         crate::dispatch::server_logs::oversized_log_files(),
     ));
     findings
+}
+
+/// [`stdio_isolation_finding`] for the installed configuration and this process.
+/// A configuration that cannot be read has its own finding.
+fn installed_stdio_isolation_finding() -> Option<Finding> {
+    let config = crate::config::load_toml(&crate::config::toml_candidates().ok()?).ok()?;
+    let isolated =
+        std::env::var_os("LABBY_STDIO_SANDBOX_REQUIRED").is_some_and(|value| value == "1");
+    stdio_isolation_finding(&config.upstream, isolated)
+}
+
+/// Say whether the enabled local-command servers run with file isolation, or
+/// nothing when there are none. Only the Linux host service requires it.
+fn stdio_isolation_finding(
+    upstreams: &[crate::config::UpstreamConfig],
+    isolated: bool,
+) -> Option<Finding> {
+    let names: Vec<&str> = upstreams
+        .iter()
+        .filter(|upstream| {
+            upstream.enabled
+                && upstream.effective_transport()
+                    == Some(labby_runtime::gateway_config::UpstreamTransport::Stdio)
+        })
+        .map(|upstream| upstream.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let (severity, message) = if isolated {
+        (
+            Severity::Ok,
+            format!(
+                "file isolation is on for {} stdio server(s) that this Labby starts",
+                names.len()
+            ),
+        )
+    } else {
+        (
+            Severity::Warn,
+            format!(
+                "stdio servers that this Labby starts run without file isolation and can read every file its account can, Labby's own secrets file included: {}. The Linux host service isolates them; anywhere else, run only servers you trust",
+                names.join(", ")
+            ),
+        )
+    };
+    Some(Finding {
+        service: "lab".into(),
+        check: "stdio:file-isolation".into(),
+        severity,
+        message,
+    })
+}
+
+/// Warn when group or other users can access the secrets file. A missing file
+/// has its own finding, and only Unix has file modes to check.
+fn env_permissions_finding(env_path: &std::path::Path) -> Option<Finding> {
+    if !cfg!(unix) || !env_path.is_file() {
+        return None;
+    }
+    let path = env_path.display();
+    let (severity, message) =
+        match crate::config::secret_files::shared_secret_file_warning(env_path) {
+            None => (
+                Severity::Ok,
+                format!("{path} is accessible to its owner only"),
+            ),
+            Some(warning) => (Severity::Warn, format!("{path}: {warning}")),
+        };
+    Some(Finding {
+        service: "lab".into(),
+        check: "config:installation-root/.env:permissions".into(),
+        severity,
+        message,
+    })
 }
 
 /// Warn when a retained daily log is at or above the flood threshold.
@@ -809,7 +900,7 @@ fn log_size_finding(
         },
         Err(error) => (
             Severity::Warn,
-            format!("log sizes could not be read: {error}"),
+            format!("log sizes could not be read: {}", error.user_message()),
         ),
     };
     Finding {
@@ -850,10 +941,10 @@ fn config_startup_findings() -> Vec<Finding> {
         .collect()
 }
 
-/// Project subsystems this process recorded as degraded at startup.
+/// Project subsystems this process recorded as degraded.
 ///
 /// Only a serving process records degradations; a standalone CLI run reports
-/// none here and relies on `config:startup-validation` instead.
+/// none here and relies on `config_startup_findings` instead.
 fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Finding> {
     health
         .degraded_details()
@@ -862,13 +953,24 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
             service: "lab".into(),
             check: format!("capability:{code}"),
             severity: Severity::Fail,
-            message: format!("Unavailable since startup: {detail}"),
+            message: format!("Unavailable: {detail}"),
         })
         .collect()
 }
 
 #[cfg(test)]
+#[path = "system/stdio_isolation_tests.rs"]
+mod stdio_isolation_tests;
+
+#[cfg(test)]
+#[path = "system/capability_findings_tests.rs"]
+mod capability_findings_tests;
+
+#[cfg(test)]
+#[path = "system"]
 mod subsystem_finding_tests {
+    mod regressions;
+
     use super::*;
 
     #[test]
@@ -906,6 +1008,7 @@ mod subsystem_finding_tests {
             matches!(unreadable.severity, Severity::Warn),
             "unknown is not healthy"
         );
+        assert_eq!(unreadable.message, "log sizes could not be read: fixture");
     }
 
     #[test]
@@ -1439,20 +1542,20 @@ fn provider_finding(is_oauth: bool, setting: Option<&str>) -> Finding {
 /// - set + valid → Ok
 /// - set + invalid → Fail (caller validates and supplies `invalid_message`)
 /// - missing + oauth → Fail
-/// - missing + non-oauth → Warn
+/// - missing + non-oauth → Ok, because the setting does not apply
 fn oauth_required_env(
     value: &str,
     is_oauth: bool,
     ok_message: impl Into<String>,
     fail_when_oauth: &str,
-    warn_otherwise: &str,
+    not_needed: &str,
 ) -> (Severity, String) {
     if !value.is_empty() {
         (Severity::Ok, ok_message.into())
     } else if is_oauth {
         (Severity::Fail, fail_when_oauth.to_string())
     } else {
-        (Severity::Warn, warn_otherwise.to_string())
+        (Severity::Ok, not_needed.to_string())
     }
 }
 
@@ -1716,8 +1819,8 @@ pub fn run_auth_checks_with_config(
         )
     } else {
         (
-            Severity::Warn,
-            "LABBY_PUBLIC_URL not set — required if using LABBY_AUTH_MODE=oauth".into(),
+            Severity::Ok,
+            "LABBY_PUBLIC_URL not set — only needed for OAuth".into(),
         )
     };
     findings.push(auth_finding("auth:public-url", url_severity, url_message));
@@ -1732,7 +1835,7 @@ pub fn run_auth_checks_with_config(
             is_oauth && uses_google,
             "LABBY_GOOGLE_CLIENT_ID is set",
             "LABBY_GOOGLE_CLIENT_ID not set — required for LABBY_AUTH_MODE=oauth",
-            "LABBY_GOOGLE_CLIENT_ID not set — required if using LABBY_AUTH_MODE=oauth",
+            "LABBY_GOOGLE_CLIENT_ID not set — only needed for LABBY_AUTH_MODE=oauth",
         );
         findings.push(auth_finding(
             "auth:google-client-id",
@@ -1745,7 +1848,7 @@ pub fn run_auth_checks_with_config(
             is_oauth && uses_google,
             "LABBY_GOOGLE_CLIENT_SECRET is set",
             "LABBY_GOOGLE_CLIENT_SECRET not set — required for LABBY_AUTH_MODE=oauth",
-            "LABBY_GOOGLE_CLIENT_SECRET not set — required if using LABBY_AUTH_MODE=oauth",
+            "LABBY_GOOGLE_CLIENT_SECRET not set — only needed for LABBY_AUTH_MODE=oauth",
         );
         findings.push(auth_finding(
             "auth:google-client-secret",

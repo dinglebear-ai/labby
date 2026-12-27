@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use crate::oauth::cli_session::is_loopback_url;
 use futures::StreamExt;
 use rmcp::RoleClient;
 use rmcp::service::RunningService;
@@ -229,15 +230,6 @@ fn normalize_base_url(raw: &str) -> Result<Url, url::ParseError> {
     Ok(url)
 }
 
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    }
-}
-
 fn invalid_target(reason: &str) -> ToolError {
     ToolError::Sdk {
         sdk_kind: "invalid_param".to_string(),
@@ -299,11 +291,7 @@ pub async fn detect(
         // Keep the OAuth refresh future out of every CLI command's stack frame.
         token = Box::pin(crate::oauth::cli_session::token(base_url))
             .await
-            .map_err(|_| ToolError::Sdk {
-                sdk_kind: "auth_failed".to_owned(),
-                message: "Saved CLI sign-in is unavailable; run labby auth login for this server"
-                    .to_owned(),
-            })?;
+            .map_err(|error| saved_cli_error(&error))?;
         token.is_some()
     } else {
         false
@@ -313,7 +301,7 @@ pub async fn detect(
         gateway.saved_cli_session = if saved_cli_session {
             Some(
                 crate::installation::InstallationPaths::resolve()
-                    .map_err(|_| saved_cli_auth_error())?
+                    .map_err(|error| ToolError::internal_message(error.to_string()))?
                     .root()
                     .to_path_buf(),
             )
@@ -348,12 +336,12 @@ pub(crate) async fn detect_bound_bearer_target(
     })
 }
 
-fn saved_cli_auth_error() -> ToolError {
-    ToolError::Sdk {
-        sdk_kind: "auth_failed".to_owned(),
-        message: "Saved CLI sign-in is unavailable; run labby auth login for this server"
-            .to_owned(),
-    }
+/// The saved sign-in says itself why it cannot be used.
+fn saved_cli_error(error: &anyhow::Error) -> ToolError {
+    error
+        .downcast_ref::<ToolError>()
+        .cloned()
+        .unwrap_or_else(|| ToolError::internal_message(format!("{error:#}")))
 }
 
 /// Select only the encrypted OAuth profile under this protected installation.
@@ -365,8 +353,8 @@ pub(crate) async fn detect_bound_saved_cli_target(
     let base_url = normalize_explicit_target(server)?;
     let token = crate::oauth::cli_session::token_for_root(root, &base_url)
         .await
-        .map_err(|_| saved_cli_auth_error())?
-        .ok_or_else(saved_cli_auth_error)?;
+        .map_err(|error| saved_cli_error(&error))?
+        .ok_or_else(|| crate::oauth::cli_session::failure::not_signed_in(&base_url))?;
     let mut gateway = detect_bound_bearer_target(server, token).await?;
     gateway.saved_cli_session = Some(root.to_path_buf());
     Ok(gateway)
@@ -436,7 +424,7 @@ async fn detect_targets(
                     actions,
                 ))),
                 Err(failure) => {
-                    let error = probe_error(&base_url, &failure, true);
+                    let error = probe_error(&base_url, &failure, true, source.name());
                     tracing::warn!(
                         surface,
                         service = "gateway",
@@ -763,7 +751,8 @@ fn probe_transport_error(stage: ProbeStage, error: reqwest::Error) -> ProbeFailu
         message: if error.is_timeout() {
             "request timed out".to_string()
         } else {
-            "request failed".to_string()
+            // Down to the cause, such as "Connection refused".
+            format!("{:#}", anyhow::Error::new(error.without_url()))
         },
     }
 }
@@ -787,21 +776,75 @@ fn probe_status_error(
     }
 }
 
-fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool) -> ToolError {
+/// Which sign-in or token to set right: each way to choose a server has its own.
+fn how_to_get_in(server: &Url, source: &str, refused: bool) -> String {
+    let origin = sanitized_origin(server);
+    // Browser sign-in takes only an https origin.
+    let browser = crate::oauth::cli_session::server_url(server.as_str()).is_ok();
+    let named =
+        source == ExplicitSource::Argument.name() || source == ExplicitSource::Context.name();
+    if source == ExplicitSource::Plugin.name() {
+        "Set the API token in the settings of the Labby plugin (CLAUDE_PLUGIN_OPTION_API_TOKEN) to the token of that Labby, then start it again.".to_owned()
+    } else if named && browser {
+        format!("Run `labby auth login --server {origin}`, then run this again.")
+    } else if named {
+        format!(
+            "Set LABBY_SERVER_URL to {server} and LABBY_MCP_HTTP_TOKEN to its token, then run this again without --server or --context, which use neither."
+        )
+    } else if source == ExplicitSource::Operator.name() && browser {
+        if refused {
+            format!(
+                "If LABBY_MCP_HTTP_TOKEN is set, correct or unset it, since it goes before a sign-in. Otherwise run `labby auth login --server {origin}`. Then run this again."
+            )
+        } else {
+            format!(
+                "Run `labby auth login --server {origin}`, or set LABBY_MCP_HTTP_TOKEN to its token. Then run this again."
+            )
+        }
+    } else {
+        "Set LABBY_MCP_HTTP_TOKEN to the token of that Labby, then run this again.".to_owned()
+    }
+}
+
+fn probe_error(base_url: &Url, failure: &ProbeFailure, explicit: bool, source: &str) -> ToolError {
     let suppression = if explicit {
         "; local fallback suppressed"
     } else {
         ""
     };
-    ToolError::Sdk {
-        sdk_kind: failure.kind.to_string(),
-        message: format!(
-            "configured Labby server {} failed during {:?}: {}{suppression}",
-            sanitized_origin(base_url),
-            failure.stage,
-            failure.message
-        ),
+    let server = sanitized_origin(base_url);
+    let unauthorized = match failure.kind {
+        "auth_required" => Some(format!("You are not signed in to {server}{suppression}.")),
+        "auth_failed" => Some(format!(
+            "{server} refused the sign-in or token this command sent{suppression}."
+        )),
+        _ => None,
+    };
+    if let Some(message) = unauthorized {
+        return crate::oauth::cli_session::failure::with_next(
+            failure.kind,
+            labby_runtime::agent_error::AgentRecoveryAction::Reauthenticate,
+            message,
+            how_to_get_in(base_url, source, failure.kind == "auth_failed"),
+        );
     }
+    let (action, message, next) = if failure.kind == "forbidden" {
+        (
+            labby_runtime::agent_error::AgentRecoveryAction::DoNotRetry,
+            format!("{server} does not allow this sign-in or token to manage it{suppression}."),
+            "Ask an administrator of that Labby for access, or sign in as somebody who has it.",
+        )
+    } else {
+        (
+            labby_runtime::agent_error::AgentRecoveryAction::RetryLater,
+            format!(
+                "Could not use the Labby at {server}: {}{suppression}.",
+                failure.message
+            ),
+            "Check the address, and that Labby runs there and can be reached from this computer. If it is not running, start it there with `labby serve`. Then run this again.",
+        )
+    };
+    crate::oauth::cli_session::failure::with_next(failure.kind, action, message, next.to_owned())
 }
 
 fn sanitized_origin(url: &Url) -> String {
@@ -886,6 +929,12 @@ impl LiveGateway {
     #[must_use]
     pub fn team_id(&self) -> Option<&str> {
         self.team_id.as_deref()
+    }
+
+    /// Whether requests carry a credential.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn has_credential(&self) -> bool {
+        self.token.is_some()
     }
 
     #[must_use]
@@ -1012,7 +1061,9 @@ impl LiveGateway {
             Some(actions) => Ok(actions.clone()),
             None => fetch_actions(&self.client, &self.base_url, self.token.as_deref())
                 .await
-                .map_err(|failure| probe_error(&self.base_url, &failure, self.explicit)),
+                .map_err(|failure| {
+                    probe_error(&self.base_url, &failure, self.explicit, self.source)
+                }),
         }
     }
 
@@ -1086,6 +1137,25 @@ impl LiveGateway {
         params: Value,
     ) -> Result<Value, ToolError> {
         self.dispatch_surface_action_with("v1/snippets", action, params, true)
+            .await
+    }
+
+    /// Dispatch one of the caller's agent host account actions through
+    /// `POST /v1/agent-host`. The daemon files accounts under the signed-in
+    /// caller, so there is no local equivalent to fall back to.
+    pub(crate) async fn dispatch_agent_host_action(
+        &self,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ToolError> {
+        self.dispatch_surface_action_with("v1/agent-host", action, params, true)
+            .await
+    }
+
+    /// Dispatch one `doctor` action, so the daemon reports its own state.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn dispatch_doctor_action(&self, action: &str) -> Result<Value, ToolError> {
+        self.dispatch_surface_action("v1/doctor", action, Value::Object(Default::default()))
             .await
     }
 
@@ -1393,11 +1463,7 @@ impl LiveGateway {
                 self.client.clone(),
             )
             .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Saved CLI sign-in is unavailable; run labby auth login for this server"
-                )
-            })?;
+            .ok_or_else(|| crate::oauth::cli_session::failure::not_signed_in(&self.base_url))?;
             // Let the SDK read/refresh the saved session on every request.
             transport_config.auth_header = None;
             let worker = StreamableHttpClientWorker::new(client, transport_config);
@@ -1537,9 +1603,12 @@ impl LiveGateway {
                 sdk_kind: "bridge_transport_error".to_string(),
                 message: "remote Labby MCP initialization timed out".to_string(),
             })?
-            .map_err(|error| ToolError::Sdk {
-                sdk_kind: "bridge_transport_error".to_string(),
-                message: format!("remote Labby MCP initialization failed: {error}"),
+            .map_err(|error| match error.downcast::<ToolError>() {
+                Ok(known) => known,
+                Err(error) => ToolError::Sdk {
+                    sdk_kind: "bridge_transport_error".to_string(),
+                    message: format!("remote Labby MCP initialization failed: {error}"),
+                },
             })
     }
 }
@@ -1598,6 +1667,18 @@ fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, T
         .structured_content
         .unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::String(text.clone())));
     if result.is_error == Some(true) {
+        // Labby's own envelope holds the error under `error`, beside the tool
+        // and action it belongs to.
+        if let Some(error) = payload
+            .get("error")
+            .filter(|error| error.get("kind").is_some_and(Value::is_string))
+        {
+            return Err(contract_error_from_envelope(
+                error,
+                "bridge_transport_error",
+                "remote Code Mode tool returned an error".to_string(),
+            ));
+        }
         let sdk_kind = payload
             .get("kind")
             .and_then(Value::as_str)
@@ -1685,7 +1766,13 @@ fn contract_error_from_envelope(
 mod snippet_source_compat;
 
 #[cfg(test)]
+mod codemode_error_tests;
+
+#[cfg(test)]
+#[path = "live_gateway"]
 pub(crate) mod tests {
+    mod regressions;
+
     use super::*;
     use serde_json::json;
     use std::sync::Arc;
@@ -1895,9 +1982,13 @@ pub(crate) mod tests {
             ),
         ] {
             let failure = probe_status_error(ProbeStage::Actions, status, credentials_supplied);
-            let envelope =
-                probe_error(&Url::parse("https://example.com/").unwrap(), &failure, true)
-                    .to_agent_value();
+            let envelope = probe_error(
+                &Url::parse("https://example.com/").unwrap(),
+                &failure,
+                true,
+                "--server",
+            )
+            .to_agent_value();
             assert_eq!(envelope["kind"], expected_kind);
             assert_eq!(envelope["recovery"]["action"], expected_recovery);
             assert_eq!(envelope["recovery"]["same_arguments"], "never");
@@ -2271,6 +2362,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refused_command_is_told_to_fix_what_it_really_used() {
+        let web = Url::parse("https://labby.example").unwrap();
+        let local = Url::parse("http://127.0.0.1:8765").unwrap();
+        for (server, source, login, variable) in [
+            (&web, "--server", true, None),
+            (&web, "CLI connection context", true, None),
+            (&local, "--server", false, Some("LABBY_SERVER_URL")),
+            (&web, "LABBY_SERVER_URL", true, Some("LABBY_MCP_HTTP_TOKEN")),
+            (
+                &local,
+                "LABBY_SERVER_URL",
+                false,
+                Some("LABBY_MCP_HTTP_TOKEN"),
+            ),
+            (
+                &web,
+                "CLAUDE_PLUGIN_OPTION_SERVER_URL",
+                false,
+                Some("CLAUDE_PLUGIN_OPTION_API_TOKEN"),
+            ),
+            (&web, "opportunistic", false, Some("LABBY_MCP_HTTP_TOKEN")),
+        ] {
+            for refused in [true, false] {
+                let told = how_to_get_in(server, source, refused);
+                assert_eq!(told.contains("labby auth login"), login, "{source}: {told}");
+                match variable {
+                    Some(variable) => assert!(told.contains(variable), "{source}: {told}"),
+                    None => assert!(!told.contains("LABBY_"), "{source}: {told}"),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn explicit_probe_error_is_sanitized_and_suppresses_fallback() {
         let base_url = Url::parse("https://example.com/").unwrap();
         let error = probe_error(
@@ -2282,10 +2407,29 @@ pub(crate) mod tests {
                 message: "daemon probe returned HTTP 401 Unauthorized".to_string(),
             },
             true,
+            "LABBY_SERVER_URL",
         );
         assert_eq!(error.kind(), "auth_required");
         assert!(error.to_string().contains("local fallback suppressed"));
         assert_eq!(sanitized_origin(&base_url), "https://example.com");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_is_named_with_the_cause() {
+        ensure_tls_provider();
+        // Free again once dropped, so nothing listens there.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let base_url = normalize_base_url(&url).unwrap();
+        let client = reqwest::Client::new();
+        let failure = probe_target(&client, &base_url, None, true).await.err();
+        let error = probe_error(&base_url, &failure.unwrap(), true, "--server").to_string();
+        assert!(
+            error.contains(&url) && error.to_lowercase().contains("refused"),
+            "{error}"
+        );
+        assert!(!error.contains("Health"), "{error}");
     }
 
     #[tokio::test]

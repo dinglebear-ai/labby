@@ -402,6 +402,7 @@ fn oauth_claims(resource: &str, issuer: &str, scope: &str) -> AccessClaims {
         azp: "proxy-test".to_string(),
         identity_issuer: Some("https://accounts.google.com".to_string()),
         identity_credential_id: None,
+        grant_family: None,
     }
 }
 
@@ -766,11 +767,20 @@ async fn bearer_proxy_rejects_missing_token_and_accepts_configured_token() {
         .await
         .unwrap();
     assert_eq!(rejected.status(), reqwest::StatusCode::UNAUTHORIZED);
-    assert!(
-        rejected
-            .headers()
-            .contains_key(reqwest::header::WWW_AUTHENTICATE)
+    // Nothing at this origin serves OAuth metadata, so no address is named.
+    assert_eq!(
+        rejected.headers()[reqwest::header::WWW_AUTHENTICATE],
+        "Bearer"
     );
+    let metadata = reqwest::get(
+        proxy
+            .url()
+            .join("/.well-known/oauth-protected-resource")
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(metadata.status().is_client_error());
     let wrong_token = reqwest::Client::new()
         .post(proxy.url().clone())
         .bearer_auth("wrong-secret")
@@ -780,6 +790,10 @@ async fn bearer_proxy_rejects_missing_token_and_accepts_configured_token() {
         .await
         .unwrap();
     assert_eq!(wrong_token.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        wrong_token.headers()[reqwest::header::WWW_AUTHENTICATE],
+        "Bearer"
+    );
 
     let service = connect(proxy.url(), Some("proxy-secret")).await;
     assert_eq!(service.peer().list_all_tools().await.unwrap().len(), 1);
@@ -860,6 +874,49 @@ async fn cli_prints_real_url_serves_tools_and_stops_cleanly_on_sigint() {
         .expect("CLI did not stop after Ctrl+C")
         .unwrap();
     assert!(status.success(), "CLI exited with {status}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_stops_quietly_and_reaps_its_child_when_nobody_reads_the_ready_output() {
+    use tokio::process::Command;
+
+    for json in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let pid_file = temp.path().join("cli-child.pid");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_labby"));
+        if json {
+            command.arg("--json");
+        }
+        let child = command
+            .args(["proxy", "--local", "--auth", "none"])
+            .arg(env!("CARGO_BIN_EXE_stdio-mcp-fixture"))
+            .arg("--pid-file")
+            .arg(&pid_file)
+            .env("HOME", temp.path())
+            .env("LABBY_HOME", temp.path())
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+            .await
+            .expect("the proxy kept running without a reader")
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "json={json}: {stderr}");
+        assert!(!stderr.contains("panicked"), "json={json}: {stderr}");
+        assert!(!stderr.contains("Error ["), "json={json}: {stderr}");
+
+        let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+        assert!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err(),
+            "json={json}: child PID {pid} survived the proxy"
+        );
+    }
 }
 
 #[cfg(unix)]

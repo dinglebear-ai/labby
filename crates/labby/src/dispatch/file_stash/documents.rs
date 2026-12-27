@@ -820,6 +820,64 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn owner_refs_tell_apart_people_and_teams_sharing_into_one_folder() {
+        let (service, runtime, _temp) = fixture().await;
+        let viewer = PrincipalId::for_test("viewer");
+        let author = PrincipalId::for_test("author");
+        let stranger = PrincipalId::for_test("stranger");
+        // A Team scope reaches the service as the Team's own key.
+        let team = PrincipalId::for_test("team:stash-team");
+        for (owner, name) in [
+            (&author, "v1.md"),
+            (&author, "v2.md"),
+            (&stranger, "v9.md"),
+            (&team, "team.md"),
+        ] {
+            let file = service
+                .save_text(owner, name, name, None, Some("artifacts/plan"))
+                .await
+                .unwrap();
+            service
+                .create_grant_validated(owner, &file.file_id, &viewer)
+                .await
+                .unwrap();
+        }
+        let own = service
+            .save_text(&viewer, "own.md", "own", None, Some("artifacts/plan"))
+            .await
+            .unwrap();
+        let listed = service
+            .list_in_folder(&viewer, None, None, None, Some("artifacts/plan"))
+            .await
+            .unwrap()
+            .files;
+        assert_eq!(listed.len(), 5);
+        let code = |name: &str| {
+            let file = listed.iter().find(|file| file.display_name == name);
+            file.unwrap().owner_ref.clone()
+        };
+        assert_eq!(code("v1.md"), code("v2.md"));
+        let distinct = ["v1.md", "v9.md", "team.md", "own.md"]
+            .map(code)
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(distinct.len(), 4);
+        assert_eq!(code("own.md"), own.owner_ref);
+        for file in &listed {
+            let metadata = service.metadata(&viewer, &file.file_id).await.unwrap();
+            assert_eq!(metadata.owner_ref, file.owner_ref);
+            let found = service
+                .search(&viewer, &file.display_name, None, None)
+                .await
+                .unwrap();
+            assert_eq!(found.files.len(), 1);
+            assert_eq!(found.files[0].owner_ref, file.owner_ref);
+        }
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn folder_counts_include_active_shared_files_and_exclude_private_or_revoked_files() {
         let (service, runtime, _temp) = fixture().await;
         let owner = PrincipalId::for_test("owner");

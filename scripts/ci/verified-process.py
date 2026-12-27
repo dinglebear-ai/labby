@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import signal
@@ -81,9 +82,12 @@ def stop(args: argparse.Namespace) -> int:
         signal.pidfd_send_signal(pidfd, signal.SIGTERM)
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline:
-            observed = inspect(proc_root, args.pid)
-            if observed is None or observed[0] != args.start:
-                return 0
+            # An exiting process loses its executable link shortly before it
+            # becomes a zombie. Keep waiting; the deadline still fails closed.
+            with contextlib.suppress(RuntimeError):
+                observed = inspect(proc_root, args.pid)
+                if observed is None or observed[0] != args.start:
+                    return 0
             time.sleep(0.1)
         raise RuntimeError("verified process did not stop")
     finally:

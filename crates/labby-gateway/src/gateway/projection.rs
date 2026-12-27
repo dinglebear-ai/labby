@@ -7,7 +7,7 @@ use crate::gateway::types::{
 use crate::gateway::view_models::{
     ServerConfigSummaryView, ServerView, SurfaceStateView, SurfaceStatesView,
 };
-use crate::upstream::pool::{UpstreamCachedSummary, UpstreamPool};
+use crate::upstream::pool::{UpstreamCachedSummary, UpstreamPool, classify_upstream_error};
 use crate::upstream::types::{UpstreamCapability, UpstreamHealth};
 use labby_runtime::gateway_config::{CodeModeConfig, UpstreamConfig, normalize_code_mode_hint};
 use labby_runtime::redact::{
@@ -26,6 +26,7 @@ pub(super) fn config_view(
         name: upstream.name.clone(),
         enabled: upstream.enabled,
         url: upstream.url.as_deref().map(redact_url),
+        agent_host_url: upstream.agent_host_url.as_deref().map(redact_url),
         command,
         args,
         bearer_token_env: upstream.bearer_token_env.clone(),
@@ -38,6 +39,8 @@ pub(super) fn config_view(
         expose_prompts: upstream.expose_prompts.clone(),
         proxy_skills: upstream.proxy_skills,
         proxy_apps: upstream.proxy_apps,
+        share_with_members: upstream.share_with_members,
+        admin_only: upstream.is_admin_only(),
         expose_skills: upstream.expose_skills.clone(),
         code_mode_hint: upstream
             .code_mode_hint
@@ -292,7 +295,7 @@ pub(super) fn operator_visible_upstream_error(message: Option<String>) -> Option
 fn indicates_capability_absent(message: &str) -> bool {
     message.contains("Method not found")
         || message.contains("method_not_found")
-        || message.contains("-32601")
+        || message.contains("error: -32601")
         || message.contains("Not implemented")
         || message.starts_with("does not implement MCP prompts discovery")
         || message.starts_with("does not implement MCP resources discovery")
@@ -392,31 +395,7 @@ pub(super) fn upstream_warning_code(message: &str) -> &'static str {
     if dependency_hint_from_error(message).is_some() {
         return "dependency_missing";
     }
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("auth required")
-        || lower.contains("unauthorized")
-        || lower.contains("forbidden")
-        || lower.contains("invalid_token")
-        || lower.contains("oauth")
-    {
-        "auth_failed"
-    } else if lower.contains("bearer")
-        || lower.contains("token")
-        || lower.contains("api key")
-        || lower.contains("api_key")
-    {
-        "auth_required"
-    } else if lower.contains("timed out") || lower.contains("timeout") {
-        "timeout"
-    } else if lower.contains("response_too_large") {
-        "response_too_large"
-    } else if lower.contains("dns") || lower.contains("name or service not known") {
-        "dns_error"
-    } else if lower.contains("connection refused") {
-        "connection_refused"
-    } else {
-        "connection_error"
-    }
+    classify_upstream_error(message)
 }
 
 pub(super) fn dependency_hint_from_error(message: &str) -> Option<DependencyHintView> {
@@ -594,7 +573,9 @@ pub(super) async fn server_view_from_upstream(
     // actively exposing capabilities or healthy. The health term keeps lazily
     // discovered upstreams — whose catalog stays empty until their first use —
     // from rendering as "Disconnected" at rest, while upstreams with stale
-    // exposed counts plus a current error still surface as down.
+    // exposed counts plus a current error still surface as down. An upstream
+    // that is ready but was never tried carries the `catalog_warming` warning,
+    // which clients render as not contacted yet rather than as connected.
     let exposing_capabilities = summary.exposed_tool_count > 0
         || summary.exposed_resource_count > 0
         || summary.exposed_prompt_count > 0
@@ -636,7 +617,7 @@ pub(super) async fn server_view_from_upstream(
     if catalog_warming {
         warnings.push(super::view_models::ServerWarningView {
             code: "catalog_warming".to_string(),
-            message: "upstream is healthy but its capability catalog has not been materialized yet; counts are provisional until discovery or refresh completes".to_string(),
+            message: "upstream has not been contacted yet, so its capability catalog is empty and its counts are provisional until first use or a refresh".to_string(),
         });
     }
     let (command, args) = redacted_stdio_command(upstream);
@@ -853,6 +834,7 @@ pub(super) async fn scoped_runtime_view(
         None => Default::default(),
     };
     view.capability_observation = Some(scoped.observation());
+    view.server_name = scoped.server_name.clone();
     view.connected = scoped.connected;
     view.tool_count = scoped.summary.discovered_tool_count;
     view.exposed_tool_count = scoped.summary.exposed_tool_count;
@@ -873,7 +855,10 @@ pub(super) async fn scoped_runtime_view(
 }
 
 #[cfg(test)]
+#[path = "projection"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[test]
@@ -890,6 +875,18 @@ mod tests {
         assert_eq!(view.args[2], "prefix-[REDACTED]-suffix");
         assert_eq!(view.args[3], "--token");
         assert_eq!(view.args[4], "[redacted]");
+    }
+
+    #[test]
+    fn config_view_shows_a_configured_agent_host_address() {
+        let mut upstream = upstream_fixture(None, &[], Some("https://proxy.example/b/mcp/x"));
+        let view = |upstream: &UpstreamConfig| {
+            config_view(upstream, &CodeModeConfig::default()).agent_host_url
+        };
+        assert_eq!(view(&upstream), None);
+        let address = "wss://proxy.example/b/v1/agent-host";
+        upstream.agent_host_url = Some(address.to_string());
+        assert_eq!(view(&upstream).as_deref(), Some(address));
     }
 
     #[tokio::test]
@@ -996,6 +993,7 @@ mod tests {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: command.map(str::to_string),
             args: args.iter().map(|a| a.to_string()).collect(),
@@ -1007,6 +1005,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,

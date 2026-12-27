@@ -17,8 +17,9 @@ jobs:
     env:
       CARGO_TARGET_DIR: tools/verification/target
       LABBY_JAVA: java
-      LABBY_TLA_TOOLS_JAR: verification-tools/tla2tools-1.7.4.jar
-      LABBY_ALLOY_JAR: verification-tools/alloy-6.2.0.jar
+      # Absolute: Cargo runs each adapter test from its own package directory.
+      LABBY_TLA_TOOLS_JAR: ${{ github.workspace }}/verification-tools/tla2tools-1.7.4.jar
+      LABBY_ALLOY_JAR: ${{ github.workspace }}/verification-tools/alloy-6.2.0.jar
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:

@@ -170,13 +170,13 @@ impl GatewayManager {
     ) -> Result<ToolsRender, ToolError> {
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
-        let allowed = scope.allowed_namespaces();
+        let allowed = self.scope_upstreams(scope).await;
         let render = search::build_tools_render(
             self,
             allow_cold_connect,
             &owner,
             oauth_subject,
-            allowed,
+            allowed.as_ref(),
             scope,
             include_snippets,
             use_cache,
@@ -279,7 +279,8 @@ impl GatewayManager {
         let Some(pool) = self.current_pool().await else {
             return entries.into_values().collect();
         };
-        let allowed = scope.allowed_namespaces();
+        let allowed = self.scope_upstreams(scope).await;
+        let allowed = allowed.as_ref();
 
         // Same cache-only contract as the MCP resources/list handler: warm
         // never-listed peers, then read the snapshots instead of fanning out.
@@ -585,7 +586,7 @@ impl CodeModeHost for GatewayManager {
                 oauth_subject,
                 Some(propagated_caller_auth(caller)),
                 Some(PropagatedCallerUpstreamScope::new(
-                    scope.allowed_namespaces().cloned(),
+                    self.scope_upstreams(scope).await,
                 )),
                 Some(upstream_tool),
                 &checked_contract_hash,
@@ -643,12 +644,12 @@ impl CodeModeHost for GatewayManager {
                 message: "upstream resources are disabled by the Code Mode scope".into(),
             });
         }
+        let allowed = self.scope_upstreams(scope).await;
+        let allowed = allowed.as_ref();
         if let Some(upstream) = uri
             .strip_prefix("lab://upstream/")
             .and_then(|rest| rest.split_once('/').map(|(name, _)| name))
-            && scope
-                .allowed_namespaces()
-                .is_none_or(|allowed| allowed.contains(upstream))
+            && allowed.is_none_or(|allowed| allowed.contains(upstream))
             && let Some(config) = self.upstream_config(upstream).await
             && config.serves_resources()
             && config.oauth.is_none()
@@ -664,7 +665,6 @@ impl CodeModeHost for GatewayManager {
             });
         };
 
-        let allowed = scope.allowed_namespaces();
         let result = if uri.starts_with("lab://upstream/") {
             let upstream = uri
                 .strip_prefix("lab://upstream/")
@@ -761,8 +761,9 @@ impl CodeModeHost for GatewayManager {
             param: "prompt".to_string(),
         })?;
 
-        if scope
-            .allowed_namespaces()
+        if self
+            .scope_upstreams(scope)
+            .await
             .is_some_and(|allowed| !allowed.contains(upstream))
         {
             return Err(ToolError::Sdk {

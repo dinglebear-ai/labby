@@ -60,6 +60,10 @@ pub(crate) fn map_store_error(
             message: "team must retain an active owner".to_owned(),
             existing_id: "team_owner".to_owned(),
         },
+        E::IdentifierTaken(what) => ToolError::Conflict {
+            message: format!("a {what} with this id already exists; choose another id"),
+            existing_id: what.to_ascii_lowercase().replace(' ', "_"),
+        },
         E::ProjectLoadoutConflict => ToolError::Conflict {
             message: "project already has a different loadout assignment".to_owned(),
             existing_id: "project_loadout".to_owned(),
@@ -140,6 +144,7 @@ fn map_runtime_error_with_action(
             let reason_code = match reason {
                 AccessSetupReason::Missing => "missing",
                 AccessSetupReason::Uninitialized => "uninitialized",
+                AccessSetupReason::MigrationRequired { .. } => "migration_required",
                 AccessSetupReason::ProofPending => "proof_pending",
             };
             tracing::warn!(
@@ -147,7 +152,12 @@ fn map_runtime_error_with_action(
                 action,
                 reason = reason_code,
                 kind = ACCESS_SETUP_REQUIRED_KIND,
-                "access store setup is required; complete owner setup (browser owner setup, or `labby setup` then restart) or finish the pending access bootstrap"
+                "access store setup is required; {}",
+                match reason {
+                    AccessSetupReason::MigrationRequired { found } =>
+                        crate::access::migration_guidance(found),
+                    _ => "complete owner setup (browser owner setup, or `labby setup --role server` then restart) or finish the pending access bootstrap".to_owned(),
+                }
             );
             setup_required(reason)
         }
@@ -222,6 +232,10 @@ fn setup_required(reason: AccessSetupReason) -> ToolError {
         AccessSetupReason::Missing | AccessSetupReason::Uninitialized => format!(
             "access setup is required: this Labby server's access store has not been initialized, so nothing ran. {ACCESS_SETUP_OPERATOR_GUIDANCE} Retry after setup succeeds."
         ),
+        AccessSetupReason::MigrationRequired { found } => format!(
+            "access setup is required, so nothing ran: {} This is a step for the operator of the Labby server. Retry after the migration succeeds.",
+            crate::access::migration_guidance(found)
+        ),
         AccessSetupReason::ProofPending => format!(
             "access setup is required: an owner access bootstrap was prepared on this Labby server but not completed, so nothing ran. {} Then complete owner setup. Retry after setup succeeds.",
             pending_access_bootstrap_operator_guidance(" --prepare-id <id>")
@@ -234,7 +248,10 @@ fn setup_required(reason: AccessSetupReason) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "access_errors"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use serde_json::Value;
 
@@ -312,7 +329,7 @@ mod tests {
             assert_eq!(envelope["recovery"]["same_arguments"], "never");
             let message = envelope["message"].as_str().unwrap();
             assert!(message.contains("access setup is required"), "{message}");
-            assert!(message.contains("`labby setup`"), "{message}");
+            assert!(message.contains("`labby setup --role server`"), "{message}");
             assert!(!message.contains("temporarily"), "{message}");
         }
     }
@@ -330,7 +347,7 @@ mod tests {
             for phrase in [
                 "access setup is required",
                 "Ask the operator of the Labby server",
-                "`labby setup`",
+                "`labby setup --role server`",
                 "restart the serving Labby process",
                 "OAuth provider",
                 "browser owner setup",

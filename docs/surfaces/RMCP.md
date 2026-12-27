@@ -1,7 +1,7 @@
 ---
 title: "RMCP"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-25"
 ---
 
 # RMCP
@@ -122,7 +122,8 @@ and redirect statuses that can rewrite POST requests are rejected. Request
 headers, POST bodies, and response-size enforcement remain in effect across
 accepted redirects. This policy preserves the configured upstream network
 boundary; it does not add DNS pinning or prohibit administrator-configured local
-network servers.
+network servers. Protected routes that proxy to a `backend_url` or a named
+upstream follow the same redirect policy.
 
 ### Additional SDK auth and HTTP policies
 

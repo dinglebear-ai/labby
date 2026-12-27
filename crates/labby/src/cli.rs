@@ -2,6 +2,11 @@
 //!
 //! The Clap tree is the source of truth for parsing, help, documentation, and completion.
 
+// `println!` panics when stdout is closed or full; see `crate::output::stdout`.
+#![deny(clippy::print_stdout)]
+
+#[cfg(feature = "gateway")]
+pub mod agent_accounts;
 pub mod completion_cache;
 pub mod completions;
 pub mod config_inspect;
@@ -25,6 +30,7 @@ pub mod migration;
 pub mod oauth;
 pub mod operator;
 pub mod params;
+pub(crate) mod prompt;
 pub mod proxy;
 pub mod serve;
 #[cfg(feature = "gateway")]
@@ -131,7 +137,7 @@ pub enum Command {
     /// Execute Code Mode and manage its settings, UI, and upstream hints.
     #[cfg(feature = "gateway")]
     Code(server::CodeArgs),
-    /// Manage saved executable snippets in the local installation.
+    /// Manage saved executable snippets: on the configured Labby server, or else in the local installation.
     #[cfg(feature = "gateway")]
     #[command(name = "snippet")]
     Snippets(snippets::SnippetsArgs),
@@ -179,6 +185,9 @@ pub enum Command {
     Update(update::UpdateArgs),
     #[command(skip)]
     Oauth(oauth::OauthArgs),
+    #[cfg(feature = "gateway")]
+    #[command(skip)]
+    AgentAccounts(agent_accounts::AccountArgs),
     #[cfg(feature = "skills")]
     #[command(skip)]
     Skills(skills::SkillsArgs),
@@ -263,6 +272,8 @@ impl Command {
             Self::Docs(_) => "docs",
             Self::Health => "health",
             Self::Login(_) => "login",
+            #[cfg(feature = "gateway")]
+            Self::AgentAccounts(_) => "auth",
             Self::Logs(_) => "logs",
             Self::Setup(_) => "setup",
             Self::Update(_) => "update",
@@ -368,6 +379,8 @@ fn dispatch_inner(mut cli: Cli, mut config: LabConfig) -> impl Future<Output = R
                 }
                 login::run(args, format, stderr_format).await
             }
+            #[cfg(feature = "gateway")]
+            Command::AgentAccounts(args) => agent_accounts::run(args, &config, format).await,
             Command::Setup(args) => setup::run(args, format).await,
             Command::Update(args) => update::run(args, format).await,
             Command::State(args) => state::run(args, format).await,

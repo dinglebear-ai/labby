@@ -190,10 +190,13 @@ mod tests {
         ] {
             assert_eq!(cache_control_for(std::path::Path::new(path)), "no-store");
         }
-        assert_eq!(
-            guess_content_type(std::path::Path::new("app.js")),
-            "application/javascript; charset=utf-8"
-        );
+        for path in ["app.js", "chunks/worker.mjs"] {
+            assert_eq!(
+                guess_content_type(std::path::Path::new(path)),
+                "application/javascript; charset=utf-8",
+                "{path}"
+            );
+        }
         assert_eq!(
             cache_control_for(std::path::Path::new("static/app.js")),
             "public, max-age=31536000, immutable"

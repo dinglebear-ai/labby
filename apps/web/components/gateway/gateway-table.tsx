@@ -46,6 +46,7 @@ import { GatewaySelectionToolbar } from './gateway-selection-toolbar'
 import type { GatewayBatchCallbacks } from './gateway-selection-model'
 import type { Gateway } from '@/lib/types/gateway'
 import { gatewayLabel } from '@/lib/gateway-label'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { gatewayDetailHref } from '@/lib/api/gateway-config'
 import { buildGatewayEndpointPreview } from '@/lib/api/gateway-mobile'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
@@ -80,7 +81,7 @@ const GATEWAY_TABLE_BADGE =
  * mock's computed styles.
  */
 const GW_CARD =
-  'overflow-hidden rounded-aurora-2 border border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-[var(--aurora-shadow-strong),inset_0_1px_0_rgba(255,255,255,0.05)]'
+  'overflow-clip rounded-aurora-2 border border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-[var(--aurora-shadow-strong),inset_0_1px_0_rgba(255,255,255,0.05)]'
 
 const GW_GRID =
   'grid items-center'
@@ -168,6 +169,7 @@ export function GatewayTable({
   onBatchSetEnabled,
   onBatchReload,
 }: GatewayTableProps) {
+  const mayOpen = useMayOpenPage()
   const [columnOrder, setColumnOrder] = useState(() => normalizeGatewayColumns(null))
   const [viewportWidth, setViewportWidth] = useState(1600)
   const draggedColumn = useRef<GatewayColumn | null>(null)
@@ -475,6 +477,8 @@ export function GatewayTable({
     const status = gateway.status
     const isExpanded = expandedDesktopGatewayId === gateway.id
     const displayName = gateway.display_name?.trim() ? gatewayLabel(gateway) : gatewayDisplayName(gateway.name)
+    const detailHref = gatewayDetailHref(gateway.id)
+    const canOpenDetails = mayOpen(detailHref)
 
     const columnCells = {
       endpoint: (<div data-gateway-cell="endpoint" className="min-w-0 max-w-full justify-self-center px-2.5 text-center">
@@ -584,13 +588,22 @@ export function GatewayTable({
                 <Check className="size-2.5 text-aurora-accent-strong" aria-hidden="true" />
               ) : null}
             </button>
-            <Link
-              href={gatewayDetailHref(gateway.id)}
-              title={gateway.display_name?.trim() ? `${operational.label} · ${operational.reason} · ID: ${gateway.name}` : `${gateway.name} · ${operational.label} · ${operational.reason}`}
-              className="min-w-0 max-w-full break-words font-display text-[13.5px] leading-[1.16] [font-weight:760] text-aurora-text-primary underline-offset-4 hover:text-aurora-accent-strong hover:underline"
-            >
-              {displayName}
-            </Link>
+            {canOpenDetails ? (
+              <Link
+                href={detailHref}
+                title={gateway.display_name?.trim() ? `${operational.label} · ${operational.reason} · ID: ${gateway.name}` : `${gateway.name} · ${operational.label} · ${operational.reason}`}
+                className="min-w-0 max-w-full break-words font-display text-[13.5px] leading-[1.16] [font-weight:760] text-aurora-text-primary underline-offset-4 hover:text-aurora-accent-strong hover:underline"
+              >
+                {displayName}
+              </Link>
+            ) : (
+              <span
+                title={gateway.display_name?.trim() ? `${operational.label} · ${operational.reason} · ID: ${gateway.name}` : `${gateway.name} · ${operational.label} · ${operational.reason}`}
+                className="min-w-0 max-w-full break-words font-display text-[13.5px] leading-[1.16] [font-weight:760] text-aurora-text-primary"
+              >
+                {displayName}
+              </span>
+            )}
             {isDisabled ? (
               <Badge
                 className={cn(
@@ -641,7 +654,7 @@ export function GatewayTable({
                   <span className="sr-only">Reload server</span>
                 </button>
               ) : null}
-              <Link href={`${gatewayDetailHref(gateway.id)}&tab=logs`} className={GW_ROW_ACTION} title="View server logs" aria-label={`View logs for ${gateway.name}`}><FileText size={11}/></Link>
+              {mayOpen(`${detailHref}&tab=logs`) ? <Link href={`${detailHref}&tab=logs`} className={GW_ROW_ACTION} title="View server logs" aria-label={`View logs for ${gateway.name}`}><FileText size={11}/></Link> : null}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button type="button" data-visible-label className={GW_ROW_ACTION}>
@@ -651,12 +664,14 @@ export function GatewayTable({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onClick={() => setExpandedDesktopGatewayId((current) => current === gateway.id ? null : gateway.id)}>{isExpanded ? 'Collapse' : 'Expand'} runtime details</DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href={gatewayDetailHref(gateway.id)}>
-                      <Eye className="mr-2 size-4" />
-                      View details
-                    </Link>
-                  </DropdownMenuItem>
+                  {canOpenDetails ? (
+                    <DropdownMenuItem asChild>
+                      <Link href={detailHref}>
+                        <Eye className="mr-2 size-4" />
+                        View details
+                      </Link>
+                    </DropdownMenuItem>
+                  ) : null}
                   <DropdownMenuItem onClick={() => onEdit(gateway)}>
                     <Pencil className="mr-2 size-4" />
                     Edit server
@@ -755,9 +770,11 @@ export function GatewayTable({
               <p className="text-[10px] text-aurora-text-muted">
                 CPU, memory, and per-server client history are not reported by the gateway API. Runtime process age is shown when available.
               </p>
-              <Button asChild variant="outline" size="sm" className="h-8 shrink-0">
-                <Link href={gatewayDetailHref(gateway.id)}>Open server page</Link>
-              </Button>
+              {canOpenDetails ? (
+                <Button asChild variant="outline" size="sm" className="h-8 shrink-0">
+                  <Link href={detailHref}>Open server page</Link>
+                </Button>
+              ) : null}
             </div>
           </div></div>
         ) : null}
@@ -782,6 +799,8 @@ export function GatewayTable({
           const showsCommandLine = gateway.transport === 'stdio'
           const isExpanded = expandedMobileGatewayId === gateway.id
           const displayName = gateway.display_name?.trim() ? gatewayLabel(gateway) : gatewayDisplayName(gateway.name)
+          const detailHref = gatewayDetailHref(gateway.id)
+          const canOpenDetails = mayOpen(detailHref)
           const envCount = Object.keys(gateway.config.env ?? {}).length
           const runtimeLabel = runtimeAgeLabel(gateway) ?? EM_DASH
           const cleanupSummary = cleanupSummaryByGatewayId[gateway.id]
@@ -808,13 +827,22 @@ export function GatewayTable({
                 <div className="flex min-w-0 items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <Link
-                        href={gatewayDetailHref(gateway.id)}
-                        title={gateway.name}
-                        className="min-w-0 truncate font-display text-[15px] font-bold leading-tight text-aurora-text-primary underline-offset-4 hover:text-aurora-accent-strong hover:underline"
-                      >
-                        {displayName}
-                      </Link>
+                      {canOpenDetails ? (
+                        <Link
+                          href={detailHref}
+                          title={gateway.name}
+                          className="min-w-0 truncate font-display text-[15px] font-bold leading-tight text-aurora-text-primary underline-offset-4 hover:text-aurora-accent-strong hover:underline"
+                        >
+                          {displayName}
+                        </Link>
+                      ) : (
+                        <span
+                          title={gateway.name}
+                          className="min-w-0 truncate font-display text-[15px] font-bold leading-tight text-aurora-text-primary"
+                        >
+                          {displayName}
+                        </span>
+                      )}
                       <span title={`${operational.label}. ${operational.reason}`} className={cn('inline-flex min-h-6 items-center gap-1.5 rounded-full border px-2 text-[10px] font-semibold', statusTone.text)}>
                         <span className={cn('size-1.5 rounded-full', statusTone.dot)} aria-hidden="true" />
                         {operational.label}
@@ -843,7 +871,7 @@ export function GatewayTable({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="min-w-56">
-                      <DropdownMenuItem asChild><Link href={gatewayDetailHref(gateway.id)}><Eye className="mr-2 size-4" />View details</Link></DropdownMenuItem>
+                      {canOpenDetails ? <DropdownMenuItem asChild><Link href={detailHref}><Eye className="mr-2 size-4" />View details</Link></DropdownMenuItem> : null}
                       <DropdownMenuItem onClick={() => onEdit(gateway)}><Pencil className="mr-2 size-4" />Edit server</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => requestToggleEnabled(gateway)}>
                         {gateway.enabled ?? true ? <><Power className="mr-2 size-4" />Disable server</> : <><Play className="mr-2 size-4" />Enable server</>}
@@ -892,8 +920,8 @@ export function GatewayTable({
                   {gateway.warnings.length > 0 ? <span className="text-aurora-warn">· {gateway.warnings.length} warning{gateway.warnings.length === 1 ? '' : 's'}</span> : null}
                 </div>
 
-                {presentation === 'cards' ? <div className="grid grid-cols-3 gap-2">
-                  <Button asChild variant="outline" size="sm" className="min-h-11"><Link href={gatewayDetailHref(gateway.id)}><Eye className="mr-1.5 size-4" />Open</Link></Button>
+                {presentation === 'cards' ? <div className={cn('grid gap-2', canOpenDetails ? 'grid-cols-3' : 'grid-cols-2')}>
+                  {canOpenDetails ? <Button asChild variant="outline" size="sm" className="min-h-11"><Link href={detailHref}><Eye className="mr-1.5 size-4" />Open</Link></Button> : null}
                   <Button variant="outline" size="sm" className="min-h-11" onClick={() => onTest(gateway)}><Play className="mr-1.5 size-4" />Test</Button>
                   <Button variant="outline" size="sm" className="min-h-11" onClick={() => onReload(gateway)}><RefreshCw className="mr-1.5 size-4" />Reload</Button>
                 </div> : null}
@@ -914,7 +942,7 @@ export function GatewayTable({
       >
         <div
           data-gwtablewrap="1"
-          className="aurora-scrollbar overflow-x-auto min-[1101px]:overflow-x-visible"
+          className="aurora-scrollbar max-h-[max(12rem,calc(100dvh-12rem))] overflow-auto min-[1101px]:max-h-none min-[1101px]:overflow-visible"
         >
           <GatewaySelectionToolbar gateways={gateways} selectedIds={selectedGatewayIds} onClear={() => setSelectedGatewayIds([])} onBatchSetEnabled={onBatchSetEnabled} onBatchReload={onBatchReload}/>
           <div data-gwtable="1" role="table" aria-label="Server inventory" aria-colcount={visibleColumns.length + 2} className="min-w-[1010px]">
@@ -924,7 +952,7 @@ export function GatewayTable({
               style={gridStyle}
               className={cn(
                 GW_GRID,
-                'sticky top-0 z-[18] h-10 border-b border-aurora-border-strong bg-[var(--gw-head)] pl-5',
+                'sticky top-0 z-[18] h-10 border-b border-aurora-border-strong bg-aurora-panel-strong bg-[linear-gradient(var(--gw-head),var(--gw-head))] pl-5',
               )}
             >
               <div role="columnheader" aria-colindex={1} aria-sort={sortKey === 'name' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}><SortHeader label="Server" sort="name" align="start" /></div>

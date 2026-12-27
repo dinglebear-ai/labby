@@ -8,7 +8,7 @@ use crate::cli::gateway::{GatewayOauthUpstreamArgs, LazyGatewayManager};
 use crate::config::LabConfig;
 use crate::output::OutputFormat;
 
-use super::dispatch::dispatch_gateway_action;
+use super::dispatch::gateway_daemon;
 
 #[derive(Debug, Deserialize)]
 struct GatewayOauthStartView {
@@ -23,14 +23,8 @@ pub(super) async fn run_gateway_oauth_start(
 ) -> Result<ExitCode> {
     let params = json!({ "upstream": args.name });
     let start = std::time::Instant::now();
-    let value = dispatch_gateway_action(manager, config, "gateway.oauth.start".to_string(), params)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "{}",
-                serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
-            )
-        })?;
+    let live = gateway_daemon(manager, config).await?;
+    let value = live.dispatch_action("gateway.oauth.start", params).await?;
     tracing::info!(
         surface = "cli",
         service = "gateway",
@@ -76,22 +70,15 @@ pub(super) async fn run_gateway_oauth_start(
             format,
             format!("Waiting for OAuth completion for `{}`", args.name),
         );
-        let wait_value = dispatch_gateway_action(
-            manager,
-            config,
-            "gateway.oauth.wait".to_string(),
-            json!({
-                "upstream": args.name,
-                "timeout_secs": args.wait_timeout_secs,
-            }),
-        )
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "{}",
-                serde_json::to_string(&error).unwrap_or_else(|_| error.to_string())
+        let wait_value = live
+            .dispatch_action(
+                "gateway.oauth.wait",
+                json!({
+                    "upstream": args.name,
+                    "timeout_secs": args.wait_timeout_secs,
+                }),
             )
-        })?;
+            .await?;
         drop(progress);
 
         let (result, exit_code) = oauth_wait_outcome(value, wait_value)?;
@@ -170,8 +157,13 @@ fn open_in_browser(url: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "oauth"]
 mod tests {
+    mod regressions;
+
     use super::*;
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn oauth_wait_reports_final_state_and_failure_on_timeout() {

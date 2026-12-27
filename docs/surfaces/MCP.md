@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-19"
+updated: "2026-12-25"
 ---
 
 # MCP Surface
@@ -33,6 +33,14 @@ Each service tool accepts:
   "params": {}
 }
 ```
+
+`params` is a JSON object. It can be left out or `null` when an action needs
+none. Any other type, such as an object serialized to a string, returns
+`invalid_param` with `param: "params"` before the action runs, and a non-string
+`action` returns `invalid_param` with `param: "action"`. The same holds for
+`mcp_app`, `add_server`, `gateway_status`, and `settings`. Atomic tools and
+upstream tools have no such envelope, so arguments of theirs with these names
+follow their own schemas.
 
 Every service also supports shared `help` and `schema` discovery. Generated
 MCP help lives in [../generated/mcp-help.md](../generated/mcp-help.md).
@@ -171,6 +179,11 @@ provides two text entry points:
   optional `codemode_ui` tool has the same execution authority and adds the
   Lab-owned trace inspector.
 
+On the root route, a caller without `lab:admin` is served without the upstreams
+that run with the installation's own access and are not shared, in every listing
+and for every direct use. See
+[Who may use an upstream](../services/UPSTREAM.md#who-may-use-an-upstream).
+
 The full-execution tools are annotated as write-capable and potentially
 destructive. Their annotations describe the approval boundary; upstream tool
 authorization is still enforced again at dispatch time.
@@ -180,6 +193,16 @@ names and normalized operator hints. They change when those configuration
 determinants change, but remain stable across runtime health and discovered-tool
 churn. Call `codemode.search(...)` and `codemode.describe(...)` inside a run to
 inspect the current route-scoped tool catalog.
+
+A direct `tools/call` to a tool that Code Mode folds away fails with `not_found`
+and says the tool is hidden while Code Mode is enabled. Labby says so only for a
+built-in service, or for a published upstream tool that the caller's route, Team
+credential, OAuth subject, and read/execute scope can reach. Any other name gets
+a `not_found` that says the tool was not found among the tools available to this
+caller. That one answer covers names that do not exist, tools of a disabled or
+unavailable upstream, and tools outside the caller's reach, and does not tell
+them apart. Upstream MCP Apps and their callbacks are resolved first and keep
+[their own answers](#upstream-mcp-app-trust).
 
 ### Labby MCP App manager
 
@@ -362,6 +385,25 @@ Later pages read the retained, authorization-audience-isolated snapshot rather
 than repeating upstream discovery. Snapshots are bounded and process-local; an
 expired, evicted, or pre-restart cursor fails with `invalid_cursor` and callers
 must restart from the first page.
+
+For `skills/list` and `resources/directory/read`, a malformed or stale cursor
+returns JSON-RPC `-32602` with `data.kind = "invalid_cursor"`. Restart the
+listing without the cursor.
+
+## Tool discovery
+
+With Code Mode off, `tools/list` contacts enabled upstreams whose tools are not
+known yet. On the root endpoint it waits only for upstreams that have not been
+contacted before, for at most `gateway.mcp_list_warm_timeout_ms` in total;
+servers that answer later are announced with `tools/list_changed` and appear in
+the next listing, and a server that keeps
+failing is not waited for again. A protected route waits for each of its allowed
+upstreams up to that upstream's discovery limit. With Code Mode on, `tools/list`
+never connects an upstream.
+
+A bare tool name is matched against known tools; use `<server>::<tool>` to call
+a tool of a server that no request has contacted yet. A name nobody offers
+returns `unknown_tool`.
 
 ## Prompt discovery and required arguments
 

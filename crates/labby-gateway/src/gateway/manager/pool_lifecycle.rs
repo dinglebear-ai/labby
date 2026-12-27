@@ -1050,7 +1050,7 @@ fn upstream_fingerprint_map(cfg: &GatewayConfig) -> BTreeMap<String, String> {
 /// Tokens mirroring the global config-derived determinants of each peer's
 /// route-scoped Code Mode description. Route scope itself is tracked by
 /// `lab_owned_surface_changed`; this global superset catches upstream
-/// add/remove/enable and normalized hint edits without reacting to runtime
+/// add/remove/enable, sharing, and normalized hint edits without reacting to runtime
 /// health or discovered-tool churn.
 fn code_mode_namespace_tokens(cfg: &GatewayConfig) -> BTreeSet<String> {
     cfg.upstream
@@ -1062,7 +1062,13 @@ fn code_mode_namespace_tokens(cfg: &GatewayConfig) -> BTreeSet<String> {
                 .as_deref()
                 .and_then(labby_runtime::gateway_config::normalize_code_mode_hint)
                 .unwrap_or_default();
-            format!("{NS_TOKEN_PREFIX}{}\u{1}{hint}", upstream.name)
+            // Who may use it decides whose description names it.
+            let audience = if upstream.is_admin_only() {
+                "\u{1}admin"
+            } else {
+                ""
+            };
+            format!("{NS_TOKEN_PREFIX}{}\u{1}{hint}{audience}", upstream.name)
         })
         .collect()
 }
@@ -1261,7 +1267,10 @@ async fn file_change_reconcile(
 
 fn read_config_snapshot(path: &std::path::Path) -> Result<String, ToolError> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => Ok(raw),
+        Ok(raw) => {
+            crate::gateway::config::refuse_emptied_config(path, &raw)?;
+            Ok(raw)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(ToolError::internal_message(format!(
             "failed to read {}: {error}",

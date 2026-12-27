@@ -1,7 +1,7 @@
 ---
 title: "Reverse Proxy Deployment"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Reverse Proxy Deployment
@@ -19,7 +19,9 @@ front of that listener and configure public MCP routes in Labby.
 
 ## Required Proxy Behavior
 
-- Preserve the original `Host` header.
+- Preserve the original `Host` header. A proxy that speaks cleartext HTTP/2 to
+  Labby may name the host in `:authority` instead; Labby uses it when the
+  request has no `Host`.
 - Set `X-Forwarded-Proto` to the original scheme.
 - Forward `Authorization`, `Accept`, `Content-Type`, `Mcp-Protocol-Version`,
   and every SEP-2243 `Mcp-*` routing header (`Mcp-Method`, `Mcp-Name`, and
@@ -219,8 +221,8 @@ labby doctor proxy \
 The repository also ships `plugins/scripts/protected-mcp-smoke` as a thin
 compatibility wrapper around the same command. Use `LABBY_BIN=/path/to/labby`
 or `--labby-bin /path/to/labby` with that wrapper when testing a specific
-binary. There is no `just protected-mcp-smoke` target and no
-`scripts/protected-mcp-smoke` path in the current repository.
+binary. Run the wrapper by that path: it has no Justfile recipe and no copy
+under `scripts/`.
 
 The check verifies app health, route-specific protected-resource metadata, and
 the expected unauthenticated OAuth bearer challenge on the protected route.

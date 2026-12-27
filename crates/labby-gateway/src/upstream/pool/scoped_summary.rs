@@ -96,6 +96,8 @@ impl super::SubjectScopedConnection {
 #[derive(Default)]
 pub(crate) struct SubjectSummary {
     pub summary: UpstreamCachedSummary,
+    /// What the server called itself on this subject's connection.
+    pub server_name: Option<String>,
     pub connected: bool,
     pub tools_known: bool,
     pub resources_known: bool,
@@ -241,6 +243,7 @@ impl UpstreamPool {
             None => Default::default(),
         };
         SubjectSummary {
+            server_name: entry._connection.runtime.server_name.clone(),
             skills_observation: skills_observation.clone(),
             connected,
             last_error,

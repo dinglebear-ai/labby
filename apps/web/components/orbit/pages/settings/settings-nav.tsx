@@ -4,10 +4,12 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   Bell,
+  Bot,
   Gauge,
   Globe,
   History,
   KeyRound,
+  Laptop,
   Layers,
   ListChecks,
   Lock,
@@ -61,8 +63,10 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   { id: 's-teams', label: 'Teams', href: '/settings/teams/', icon: UserPlus, group: 'Access', sub: 'The Teams your account belongs to, and your role in each.' },
   { id: 's-creds', label: 'Credentials', href: '/settings/credentials/', icon: Lock, group: 'Access', sub: 'Where server and gateway credentials are kept. Values are never shown in the browser.' },
   { id: 's-auth', label: 'Sign-in providers', href: '/settings/sign-in/', icon: KeyRound, group: 'Access', sub: 'How operators sign in to this gateway.' },
+  { id: 's-agent-accounts', label: 'Agent accounts', href: '/settings/accounts/', icon: Bot, group: 'Access', access: 'admin', sub: 'Your Claude and Codex logins that agent sessions on this gateway run under.' },
   { id: 's-doctor', label: 'Doctor', href: '/settings/doctor/', icon: ShieldCheck, group: 'Health', sub: 'System, access, auth and capability checks for this gateway.' },
   { id: 's-notif', label: 'Notifications', href: '/settings/notifications/', icon: Bell, group: 'Health', access: 'admin', sub: 'Operational events this Labby recorded earlier.' },
+  { id: 's-devices', label: 'Agent devices', href: '/settings/devices/', icon: Laptop, group: 'Connections', access: 'admin', sub: 'Your other machines that run agent sessions through this Labby.' },
   { id: 's-relay', label: 'OAuth relay', href: '/settings/relay/', icon: Route, group: 'Connections', sub: 'Public OAuth callback relays this gateway uses.' },
   { id: 's-extract', label: 'Extract', href: '/settings/extract/', icon: ScanSearch, group: 'Connections', sub: 'Find service URLs and credentials on this host and SSH hosts, and apply them to a draft.' },
   { id: 's-setup', label: 'Setup', href: '/settings/setup/', icon: Rocket, group: 'Lifecycle', sub: 'Setup works on a draft: change, review, commit, finalize. Same flow as labby setup.' },

@@ -1,5 +1,5 @@
-//! ACP form elicitations as AHP input requests, and AHP answers back as ACP
-//! form content.
+//! ACP elicitations, by form or link, as AHP input requests, and AHP answers
+//! back as ACP form content.
 //!
 //! Ported from hydra-ahp's `src/bridge/elicitation.ts` (MIT, Copyright (c)
 //! 2026 Sam Magnuson, <https://github.com/smagnuso/hydra-ahp>). Length, range
@@ -134,23 +134,60 @@ fn recommend(options: Vec<Value>, preset: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// Turns an `elicitation/create` into an AHP input request, or `None` when AHP
+/// has no way to ask it.
+pub(super) fn plan(params: &Value, request_id: &str) -> Option<FormPlan> {
+    match text(params, "mode") {
+        Some("url") => plan_link(params, request_id),
+        _ => plan_form(params, request_id),
+    }
+}
+
+/// A link the person is to open. It asks nothing here, so it has no fields, and
+/// only a web address is one to offer.
+fn plan_link(params: &Value, request_id: &str) -> Option<FormPlan> {
+    let url = text(params, "url")?;
+    let scheme = url.split_once("://")?.0.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "https" | "http") {
+        return None;
+    }
+    let mut request = json!({"id": request_id, "url": url});
+    if let Some(message) = non_empty(params, "message") {
+        request["message"] = json!(message);
+    }
+    Some(FormPlan {
+        request,
+        fields: Vec::new(),
+    })
+}
+
 /// Turns an `elicitation/create` form into an AHP input request, or `None`
-/// when AHP has no way to ask it.
+/// when AHP has no way to ask it. A form without properties asks for a plain
+/// yes or no, so it is its message alone.
 pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
     if text(params, "mode").is_some_and(|mode| mode != "form") {
         return None;
     }
     let schema = field(params, "requestedSchema");
-    let props = field(schema, "properties").as_object()?;
+    let none = Map::new();
+    let props = match field(schema, "properties") {
+        Value::Null => &none,
+        props => props.as_object()?,
+    };
+    let message = non_empty(params, "message");
+    if props.is_empty() {
+        let message = message.filter(|message| !message.trim().is_empty())?;
+        return Some(FormPlan {
+            request: json!({"id": request_id, "message": message}),
+            fields: Vec::new(),
+        });
+    }
     let required: BTreeSet<&str> = field(schema, "required")
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    if props.is_empty() {
-        return None;
-    }
     let mut folded = BTreeSet::new();
     for (key, prop) in props {
         let custom = format!("{key}{CUSTOM_SUFFIX}");
@@ -163,7 +200,6 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
             folded.insert(custom);
         }
     }
-    let message = non_empty(params, "message");
     let standalone: Vec<&String> = props.keys().filter(|key| !folded.contains(*key)).collect();
     let mut questions = Vec::new();
     let mut fields = Vec::new();
@@ -295,8 +331,11 @@ pub(super) fn plan_form(params: &Value, request_id: &str) -> Option<FormPlan> {
         }
         questions.push(question);
     }
+    // The one question of a form can say the message itself.
+    let is_asked = |message: &&str| matches!(&questions[..], [only] if only["message"] == *message);
+    let message = message.filter(|message| !is_asked(message));
     let mut request = json!({"id": request_id, "questions": questions});
-    if let Some(message) = message.filter(|_| standalone.len() != 1) {
+    if let Some(message) = message {
         request["message"] = json!(message);
     }
     Some(FormPlan { request, fields })

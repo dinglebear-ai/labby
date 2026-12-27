@@ -35,9 +35,15 @@ export function safeReplayDefaults(
       .map(([key, spec]) => [key, spec.default]),
   )
 }
+/**
+ * Every input the plan's steps use, marked `writeOnly` where it may be sensitive.
+ * A step without a loaded schema marks all of its inputs, unless
+ * `missingSchemas` is `'ignore'`: then only names mark them.
+ */
 export function inheritedInputSchema(
   plan: WorkflowPlan | undefined,
   schemas: Record<string, ParameterSchema>,
+  missingSchemas: 'sensitive' | 'ignore' = 'sensitive',
 ): ParameterSchema {
   const root: ParameterSchema = {
     type: 'object',
@@ -85,19 +91,21 @@ export function inheritedInputSchema(
     schema?: ParameterSchema,
     name = '',
     inherited = false,
+    unknown = false,
   ) => {
     const sensitive =
       inherited ||
       sensitiveWorkflowSchema(schema) ||
       sensitiveWorkflowName(name)
     if (typeof value === 'string' && value.startsWith('$input.'))
-      mark(value.slice(7).split('.'), sensitive ? { writeOnly: true } : sensitivity(schema))
+      mark(value.slice(7).split('.'), sensitive ? { writeOnly: true } : unknown ? {} : sensitivity(schema))
     else if (Array.isArray(value))
-      value.forEach((item) => walk(item, schema?.items, '', sensitive))
+      value.forEach((item) => walk(item, schema?.items, '', sensitive, unknown))
     else if (value && typeof value === 'object')
       for (const [key, item] of Object.entries(value))
-        walk(item, schema?.properties?.[key], key, sensitive)
+        walk(item, schema?.properties?.[key], key, sensitive, unknown)
   }
-  for (const step of plan?.steps ?? []) walk(step.mapping, schemas[step.id])
+  for (const step of plan?.steps ?? [])
+    walk(step.mapping, schemas[step.id], '', false, missingSchemas === 'ignore' && !schemas[step.id])
   return root
 }

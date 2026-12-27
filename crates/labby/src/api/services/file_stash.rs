@@ -4,15 +4,17 @@ use axum::{
     Json,
     body::Body,
     extract::{
-        Path, Query, State,
+        ConnectInfo, FromRequestParts, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Version, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
 };
 use std::{
+    convert::Infallible,
     future::Future,
+    net::SocketAddr,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -36,6 +38,8 @@ use crate::{
     },
     dispatch::file_stash::FileStashService,
 };
+
+mod send_queue;
 
 pub fn routes(_state: AppState) -> RouteGroup {
     descriptors()
@@ -395,6 +399,8 @@ async fn action_impl(
         &action,
     )
     .await?;
+    crate::dispatch::helpers::require_params_object(&request.params)
+        .map_err(|error| ApiError::new(error).with_service_action("stash", &action))?;
     let validated_grantee = if action == "stash.grants.create" {
         let recipient = request
             .params
@@ -1119,13 +1125,38 @@ async fn upload_impl(
         .into_response())
 }
 
+/// How a download request arrived.
+struct DownloadTransport {
+    method: Method,
+    /// TCP peer whose connection carries this response alone. HTTP/2 shares one
+    /// connection between responses, and Unix sockets have no peer port.
+    peer: Option<SocketAddr>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for DownloadTransport {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(peer)| *peer)
+            .filter(|peer| peer.port() != 0 && parts.version <= Version::HTTP_11);
+        Ok(Self {
+            method: parts.method.clone(),
+            peer,
+        })
+    }
+}
+
 async fn download(
     State(state): State<AppState>,
+    DownloadTransport { method, peer }: DownloadTransport,
     headers: HeaderMap,
     auth: Option<axum::Extension<AuthContext>>,
     identity: Option<axum::Extension<VerifiedIdentity>>,
     Path(file_id): Path<String>,
-    Query(owner): Query<OwnerQuery>,
+    crate::api::extract::Query(owner): crate::api::extract::Query<OwnerQuery>,
 ) -> Result<Response, ApiError> {
     let started = std::time::Instant::now();
     let result: Result<Response, ApiError> = async {
@@ -1141,7 +1172,15 @@ async fn download(
             .await
             .map_err(map_principal_error)?;
         let size = opened.size;
-        let mut response = Response::new(blob_body(opened, file_id.clone(), started));
+        // `HEAD` declares the size but transfers no content, so it has no body
+        // to observe and gives its admission back here.
+        let body = if method == Method::HEAD {
+            drop(opened);
+            Body::empty()
+        } else {
+            blob_body(opened, file_id.clone(), started, peer)
+        };
+        let mut response = Response::new(body);
         *response.status_mut() = StatusCode::OK;
         let headers = response.headers_mut();
         headers.insert(
@@ -1173,30 +1212,47 @@ async fn download(
         Ok(response)
     }
     .await;
-    if let Err(error) = &result {
+    // Once a body exists it records its own terminal outcome.
+    let terminal = match &result {
+        Err(error) => Some(("error", None, Some(error.error.kind()))),
+        Ok(_) if method == Method::HEAD => Some(("success", Some(0), None)),
+        Ok(_) => None,
+    };
+    if let Some((outcome, byte_count, kind)) = terminal {
         crate::dispatch::file_stash::observe_operation(
             "api",
             "stash.download",
-            "error",
+            outcome,
             Some(&file_id),
             None,
-            None,
+            byte_count,
             false,
             u64::try_from(started.elapsed().as_millis())
                 .unwrap_or(u64::MAX)
                 .max(1),
-            Some(error.error.kind()),
+            kind,
         );
     }
     result
 }
 
-/// Async reader that owns the opened blob until EOF/drop, while its independent
-/// watchdog cancels the stream and releases admission at the total deadline.
+/// Async reader that owns the opened blob until its last byte, a drop, or a
+/// deadline. The HTTP layer neither polls nor drops a body it cannot write, so
+/// both deadlines run in their own tasks, release the file and its admission
+/// there, and leave the next poll, if one comes, an error.
+///
+/// The download succeeds when the declared byte count has been handed to the
+/// HTTP layer. That layer stops reading once `Content-Length` is satisfied, so
+/// EOF cannot be the signal. A body dropped earlier is `cancelled`.
+///
+/// Handing over is all this layer can observe. It does not prove the client
+/// received the bytes: the last ones may still sit in HTTP or socket buffers
+/// when the connection breaks, and that download is recorded as a success.
 struct HeldBlob {
     blob: crate::file_stash::OpenedBlob,
-    cancel: CancellationToken,
-    idle: Pin<Box<tokio::time::Sleep>>,
+    /// Declared bytes not yet handed to the HTTP layer.
+    remaining: u64,
+    release: crate::file_stash::DownloadRelease,
     observation: DownloadObservation,
 }
 
@@ -1205,14 +1261,27 @@ impl HeldBlob {
         blob: crate::file_stash::OpenedBlob,
         file_id: String,
         started: std::time::Instant,
+        peer: Option<SocketAddr>,
     ) -> Self {
-        let cancel = blob.cancellation();
-        let idle = Box::pin(tokio::time::sleep(blob.idle_timeout));
+        let release = blob.release_handle();
+        let observation = {
+            let release = release.clone();
+            DownloadObservation::new(file_id, started, async move { release.released().await })
+        };
+        tokio::spawn(
+            release_when_idle(
+                Arc::clone(&observation.state),
+                release.clone(),
+                blob.idle_timeout,
+                peer,
+            )
+            .instrument(tracing::Span::current()),
+        );
         Self {
+            remaining: blob.size,
             blob,
-            cancel: cancel.clone(),
-            idle,
-            observation: DownloadObservation::new(file_id, started, cancel),
+            release,
+            observation,
         }
     }
 }
@@ -1224,48 +1293,110 @@ impl AsyncRead for HeldBlob {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
-        if this.cancel.is_cancelled() {
-            this.observation.finish("error", Some("timeout"));
-            return Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "File Stash download exceeded its total deadline",
-            )));
+        if this.remaining == 0 {
+            this.observation.finish("success", None);
+            return Poll::Ready(Ok(()));
         }
         let before = buf.filled().len();
         match Pin::new(&mut this.blob).poll_read(cx, buf) {
             Poll::Ready(Ok(())) => {
-                if buf.filled().len() > before {
-                    this.observation.add_bytes(buf.filled().len() - before);
-                    this.idle
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + this.blob.idle_timeout);
-                } else {
+                let count = buf.filled().len() - before;
+                let remaining = this
+                    .remaining
+                    .checked_sub(u64::try_from(count).unwrap_or(u64::MAX))
+                    .filter(|_| count > 0);
+                let Some(remaining) = remaining else {
+                    // The blob ended early, or this read ran past its declared
+                    // size.
+                    this.observation.finish("error", Some("integrity_error"));
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "File Stash blob does not match its declared size",
+                    )));
+                };
+                this.remaining = remaining;
+                this.observation.add_bytes(count);
+                if remaining == 0 {
                     this.observation.finish("success", None);
+                    // The HTTP layer keeps the body until it has flushed what
+                    // it buffered, which takes as long as the client likes.
+                    this.release.release();
                 }
                 Poll::Ready(Ok(()))
             }
             Poll::Ready(Err(error)) => {
-                this.observation
-                    .finish("error", Some("service_unavailable"));
+                let kind = if error.kind() == std::io::ErrorKind::TimedOut {
+                    "timeout"
+                } else {
+                    "service_unavailable"
+                };
+                this.observation.finish("error", Some(kind));
                 Poll::Ready(Err(error))
             }
-            Poll::Pending => match this.idle.as_mut().poll(cx) {
-                Poll::Ready(()) => {
-                    this.observation.finish("error", Some("timeout"));
-                    Poll::Ready(Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "File Stash download exceeded its idle deadline",
-                    )))
-                }
-                Poll::Pending => Poll::Pending,
-            },
+            Poll::Pending => Poll::Pending,
         }
+    }
+}
+
+/// End the download once neither the HTTP layer has taken bytes nor the client
+/// has drained the connection for `idle`, checked every tenth of it.
+async fn release_when_idle(
+    observation: Arc<Mutex<DownloadObservationState>>,
+    release: crate::file_stash::DownloadRelease,
+    idle: std::time::Duration,
+    peer: Option<SocketAddr>,
+) {
+    let expired = async {
+        let mut transferred = 0;
+        let mut queued = None;
+        let mut progress = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(idle / 10).await;
+            let now_transferred = lock_observation(&observation).transferred_bytes;
+            if now_transferred != transferred {
+                transferred = now_transferred;
+                queued = None;
+                progress = tokio::time::Instant::now();
+                continue;
+            }
+            // The kernel asks for more only once a good part of its send
+            // buffer is free. A slow client drains it for far longer than the
+            // deadline before the body is read again.
+            if let Some(peer) = peer {
+                let now_queued =
+                    tokio::task::spawn_blocking(move || send_queue::unacknowledged_bytes(peer))
+                        .await
+                        .ok()
+                        .flatten();
+                if now_queued.is_some() {
+                    if queued.is_some() && queued != now_queued {
+                        progress = tokio::time::Instant::now();
+                    }
+                    queued = now_queued;
+                }
+            }
+            if progress.elapsed() >= idle {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = expired => {
+            finish_download_observation(&observation, "error", Some("timeout"));
+            release.release();
+        }
+        () = release.released() => {}
     }
 }
 
 impl Drop for HeldBlob {
     fn drop(&mut self) {
-        self.observation.finish("error", Some("cancelled"));
+        // The HTTP layer never reads the body of an empty file.
+        if self.remaining == 0 {
+            self.observation.finish("success", None);
+        } else {
+            self.observation.finish("error", Some("cancelled"));
+        }
     }
 }
 
@@ -1281,7 +1412,11 @@ struct DownloadObservationState {
 }
 
 impl DownloadObservation {
-    fn new(file_id: String, started: std::time::Instant, cancel: CancellationToken) -> Self {
+    fn new(
+        file_id: String,
+        started: std::time::Instant,
+        cancelled: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
         let state = Arc::new(Mutex::new(DownloadObservationState {
             file_id,
             started,
@@ -1292,7 +1427,7 @@ impl DownloadObservation {
         let request_span = tracing::Span::current();
         tokio::spawn(
             async move {
-                cancel.cancelled().await;
+                cancelled.await;
                 finish_download_observation(&watchdog_state, "error", Some("timeout"));
             }
             .instrument(request_span),
@@ -1301,10 +1436,7 @@ impl DownloadObservation {
     }
 
     fn add_bytes(&self, count: usize) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_observation(&self.state);
         if !state.finished {
             state.transferred_bytes = state
                 .transferred_bytes
@@ -1317,15 +1449,21 @@ impl DownloadObservation {
     }
 }
 
+fn lock_observation(
+    observation: &Mutex<DownloadObservationState>,
+) -> std::sync::MutexGuard<'_, DownloadObservationState> {
+    observation
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn finish_download_observation(
     observation: &Arc<Mutex<DownloadObservationState>>,
     result: &'static str,
     kind: Option<&str>,
 ) {
     let terminal = {
-        let mut state = observation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_observation(observation);
         if state.finished {
             return;
         }
@@ -1361,8 +1499,11 @@ fn blob_body(
     opened: crate::file_stash::OpenedBlob,
     file_id: String,
     started: std::time::Instant,
+    peer: Option<SocketAddr>,
 ) -> Body {
-    Body::from_stream(ReaderStream::new(HeldBlob::new(opened, file_id, started)))
+    Body::from_stream(ReaderStream::new(HeldBlob::new(
+        opened, file_id, started, peer,
+    )))
 }
 
 fn validate_header_budget(headers: &HeaderMap, limit: usize) -> Result<(), ApiError> {
@@ -1453,7 +1594,10 @@ impl Drop for CancelOnDrop {
 }
 
 #[cfg(test)]
+#[path = "file_stash"]
 mod tests {
+    mod regressions;
+
     use super::*;
     #[cfg(target_os = "linux")]
     use axum::body::Bytes;
@@ -1539,7 +1683,7 @@ mod tests {
         let eof = DownloadObservation::new(
             "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
             std::time::Instant::now(),
-            eof_cancel.clone(),
+            eof_cancel.clone().cancelled_owned(),
         );
         eof.add_bytes(7);
         eof.finish("success", None);
@@ -1550,7 +1694,7 @@ mod tests {
         let partial = DownloadObservation::new(
             "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
             std::time::Instant::now(),
-            partial_cancel.clone(),
+            partial_cancel.clone().cancelled_owned(),
         );
         partial.add_bytes(3);
         drop(partial);
@@ -1564,7 +1708,7 @@ mod tests {
             DownloadObservation::new(
                 "01ARZ3NDEKTSV4RRFFQ69G5FAX".into(),
                 std::time::Instant::now(),
-                timeout_cancel.clone(),
+                timeout_cancel.clone().cancelled_owned(),
             )
         };
         timeout_cancel.cancel();
@@ -1805,7 +1949,7 @@ mod tests {
             .open_download(&principal, &file_id, false)
             .await
             .unwrap();
-        let body = blob_body(opened, file_id.clone(), std::time::Instant::now());
+        let body = blob_body(opened, file_id.clone(), std::time::Instant::now(), None);
         assert!(
             service
                 .open_download(&principal, &file_id, false)
@@ -1822,6 +1966,19 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     async fn ready_router_fixture() -> (
+        Router,
+        FileStashService,
+        crate::access::AccessPrincipalId,
+        Arc<crate::file_stash::FileStashRuntime>,
+        tempfile::TempDir,
+    ) {
+        ready_router_fixture_with(crate::config::FileStashPreferences::default()).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn ready_router_fixture_with(
+        preferences: crate::config::FileStashPreferences,
+    ) -> (
         Router,
         FileStashService,
         crate::access::AccessPrincipalId,
@@ -1853,8 +2010,13 @@ mod tests {
             .resolve_file_stash_principal(identity.clone())
             .await
             .unwrap();
-        let stash =
-            Arc::new(crate::file_stash::FileStashRuntime::initialize(root.join("stash")).await);
+        let stash = Arc::new(
+            crate::file_stash::FileStashRuntime::initialize_with_preferences(
+                root.join("stash"),
+                preferences,
+            )
+            .await,
+        );
         let state = AppState::new()
             .with_access_runtime(Arc::clone(&access))
             .with_file_stash_runtime(Arc::clone(&stash));

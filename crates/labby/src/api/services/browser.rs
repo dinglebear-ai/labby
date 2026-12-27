@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::{
-    Extension, Json,
+    Extension,
     extract::{ConnectInfo, State},
     http::HeaderMap,
     response::Response,
@@ -18,6 +18,7 @@ use labby_browser::{BrowserEnvelope, BrowserMessage, PairingStatus};
 use serde_json::Value;
 
 use crate::api::error::ApiError;
+use crate::api::extract::Json;
 use crate::api::oauth::AuthContext;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
 use crate::api::services::helpers::{dispatch_meta_from_headers, handle_action_with_meta};
@@ -321,15 +322,12 @@ async fn run_socket(
     let mut preauth_permit = Some(preauth_permit);
 
     let handshake_deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
-    while authenticated.is_none() {
-        // Check explicitly: a continuously ready input stream must not extend admission.
-        if tokio::time::Instant::now() >= handshake_deadline {
-            return Err(labby_browser::BrowserError::ToolTimeout);
-        }
-        let Some(message) = tokio::time::timeout_at(handshake_deadline, source.next())
-            .await
-            .map_err(|_| labby_browser::BrowserError::ToolTimeout)?
-        else {
+    // A continuously ready input stream must not extend admission.
+    while authenticated.is_none() && tokio::time::Instant::now() < handshake_deadline {
+        let Ok(message) = tokio::time::timeout_at(handshake_deadline, source.next()).await else {
+            break;
+        };
+        let Some(message) = message else {
             return Ok(());
         };
         let Message::Text(text) =
@@ -486,8 +484,16 @@ async fn run_socket(
         }
     }
 
+    let Some(mut connection) = authenticated else {
+        tracing::info!(
+            surface = "api",
+            service = "browser",
+            kind = "handshake_timeout",
+            "browser extension did not authenticate before the deadline"
+        );
+        return Ok(());
+    };
     let protocol_version = negotiated_version.expect("protocol version negotiated before auth");
-    let mut connection = authenticated.expect("authenticated connection set");
     let browser_id = connection.browser_id.clone();
     let connection_id = connection.connection_id.clone();
     let loop_result: Result<(), labby_browser::BrowserError> = async {
@@ -502,7 +508,16 @@ async fn run_socket(
                 let Some(inbound) = inbound else { break; };
                 let message = inbound.map_err(|_| labby_browser::BrowserError::ConnectionClosed)?;
                 let Message::Text(text) = message else { continue; };
-                let envelope: BrowserEnvelope = serde_json::from_str(text.as_str())?;
+                let envelope: BrowserEnvelope = match serde_json::from_str(text.as_str()) {
+                    Ok(envelope) => envelope,
+                    // Every page shares this socket, so a message that page content
+                    // made undecodable is answered on its own.
+                    Err(error) => {
+                        let Some(reply) = refuse_undecodable(text.as_str(), protocol_version) else { return Err(error.into()); };
+                        send_envelope(&mut sink, &reply).await?;
+                        continue;
+                    }
+                };
                 envelope.validate_server_version()?;
                 if envelope.version != protocol_version {
                     return Err(labby_browser::BrowserError::InvalidRequest(
@@ -512,7 +527,14 @@ async fn run_socket(
                 let request_id = envelope.request_id.clone();
                 let received = match envelope.message {
                     BrowserMessage::Heartbeat => "heartbeat",
-                    BrowserMessage::Observe(observation) => { bridge.observe(&browser_id, &connection_id, &observation).await?; "observe" }
+                    BrowserMessage::Observe(observation) => match bridge.observe(&browser_id, &connection_id, &observation).await {
+                        Ok(()) => "observe",
+                        Err(error @ labby_browser::BrowserError::InvalidRequest(_)) => {
+                            send_envelope(&mut sink, &refused(protocol_version, request_id, &error.to_string())).await?;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    },
                     BrowserMessage::DocumentClosed { tab_id, document_id } => { bridge.close_document(&browser_id, &connection_id, tab_id, &document_id).await?; "document_closed" }
                     completion @ (BrowserMessage::ToolResult { .. } | BrowserMessage::ToolError { .. }) => {
                         let _matched = bridge.complete(&browser_id, &connection_id, completion)?;
@@ -558,6 +580,35 @@ fn authentication_failed(protocol_version: u32, request_id: Option<String>) -> B
     )
 }
 
+fn refused(protocol_version: u32, request_id: Option<String>, message: &str) -> BrowserEnvelope {
+    BrowserEnvelope::for_version(
+        protocol_version,
+        request_id,
+        BrowserMessage::Error {
+            kind: "invalid_request".to_string(),
+            message: message.to_string(),
+        },
+    )
+}
+
+/// The reply to a message whose payload cannot be decoded, or `None` when it is
+/// not an envelope of the negotiated protocol version at all.
+fn refuse_undecodable(text: &str, protocol_version: u32) -> Option<BrowserEnvelope> {
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        version: u32,
+        request_id: Option<String>,
+    }
+    let identity: Identity = serde_json::from_str(text).ok()?;
+    (identity.version == protocol_version).then(|| {
+        refused(
+            protocol_version,
+            identity.request_id,
+            "browser message could not be decoded",
+        )
+    })
+}
+
 async fn send_envelope(
     sink: &mut futures::stream::SplitSink<WebSocket, Message>,
     envelope: &BrowserEnvelope,
@@ -570,7 +621,10 @@ async fn send_envelope(
 }
 
 #[cfg(test)]
+#[path = "browser"]
 mod tests {
+    mod regressions;
+
     use super::*;
 
     #[test]

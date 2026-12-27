@@ -123,6 +123,55 @@ pub fn redact_home(path: &str) -> String {
     path.to_string()
 }
 
+/// The error for an option or environment variable that names a file or folder
+/// Labby cannot use. `input` is spelled as the caller writes it (`--bundle`).
+///
+/// A path that is missing, unreadable or refused by a check is the caller's to
+/// correct, so the error is `invalid_param`. Any other I/O failure, such as a
+/// failing disk, is no input mistake and stays unclassified. Use this only for
+/// checks that run before the operation changes anything.
+pub(crate) fn path_input_error(
+    input: &str,
+    path: &std::path::Path,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    use std::io::ErrorKind;
+
+    let named = format!("{input} {}", path.display());
+    let caller_can_correct = error.downcast_ref::<std::io::Error>().is_none_or(|error| {
+        // `Other` is what Labby's own file checks return; the operating system
+        // never does.
+        matches!(
+            error.kind(),
+            ErrorKind::NotFound
+                | ErrorKind::PermissionDenied
+                | ErrorKind::NotADirectory
+                | ErrorKind::IsADirectory
+                | ErrorKind::InvalidInput
+                | ErrorKind::InvalidData
+                | ErrorKind::Other
+        ) || is_symlink_refusal(error)
+    });
+    if caller_can_correct {
+        crate::config::cli::invalid(format!("{named}: {error:#}")).into()
+    } else {
+        error.context(named)
+    }
+}
+
+/// Whether a file was not opened because its path is a symbolic link.
+fn is_symlink_refusal(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(nix::libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// Read an environment variable, returning `None` if absent or empty.
 pub fn env_non_empty(name: &str) -> Option<String> {
     ENV_OVERRIDE
@@ -227,15 +276,68 @@ pub fn estimate_tokens_args(arguments: &serde_json::Map<String, Value>) -> usize
     serialized_json_bytes(arguments).div_ceil(4)
 }
 
+/// Check the `params` of an `action` + `params` request: an object, or absent
+/// (`null`). Param parsers read missing keys as defaults, so any other value
+/// would run the action as if nothing had been passed.
+pub fn require_params_object(params: &Value) -> Result<(), ToolError> {
+    if params.is_null() || params.is_object() {
+        return Ok(());
+    }
+    Err(ToolError::InvalidParam {
+        message: "params must be an object".to_string(),
+        param: "params".to_string(),
+    })
+}
+
 /// Extract a required string parameter from a JSON object.
 pub fn require_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::MissingParam {
+    match params.get(key) {
+        None => Err(ToolError::MissingParam {
             message: format!("missing required parameter `{key}`"),
             param: key.to_string(),
-        })
+        }),
+        Some(value) => value.as_str().ok_or_else(|| ToolError::InvalidParam {
+            message: format!("parameter `{key}` must be a string"),
+            param: key.to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn required_string_reports_absent_or_wrong_type() {
+    let missing = require_str(&serde_json::json!({}), "title").unwrap_err();
+    assert_eq!(missing.kind(), "missing_param");
+    assert_eq!(missing.user_message(), "missing required parameter `title`");
+
+    for value in [
+        serde_json::json!(null),
+        serde_json::json!(12),
+        serde_json::json!(false),
+        serde_json::json!([]),
+        serde_json::json!({}),
+    ] {
+        let params = serde_json::json!({"title": value});
+        let invalid = require_str(&params, "title").unwrap_err();
+        assert_eq!(invalid.kind(), "invalid_param");
+        assert_eq!(invalid.user_message(), "parameter `title` must be a string");
+    }
+    for value in ["example", ""] {
+        let params = serde_json::json!({"title": value});
+        assert_eq!(require_str(&params, "title").unwrap(), value);
+    }
+}
+
+/// Extract an optional boolean parameter; `null` counts as absent.
+pub fn optional_bool(params: &Value, key: &str) -> Result<Option<bool>, ToolError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(ToolError::InvalidParam {
+            message: format!("parameter `{key}` must be a boolean"),
+            param: key.to_string(),
+        }),
+    }
 }
 
 /// Extract an optional string parameter from a JSON object.
@@ -289,6 +391,35 @@ pub fn action_schema(actions: &[ActionSpec], action_name: &str) -> Result<Value,
     Ok(crate::catalog::ActionEntry::from(spec).dispatch_value("action"))
 }
 
+/// Refuse an action that `service` does not have.
+///
+/// For services that decide a caller's authority from the action's name: they
+/// ask this first, so that a mistyped action is reported as one and not as
+/// something the caller may not do. `help` and `schema` belong to every service.
+pub(crate) fn require_known_action(
+    service: &str,
+    actions: &[ActionSpec],
+    action: &str,
+) -> Result<(), ToolError> {
+    let bare = action
+        .strip_prefix(service)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or(action);
+    if matches!(bare, "help" | "schema") || actions.iter().any(|spec| spec.name == action) {
+        return Ok(());
+    }
+    Err(ToolError::UnknownAction {
+        message: format!("unknown action `{action}` for service `{service}`"),
+        valid: actions
+            .iter()
+            .map(|spec| spec.name)
+            .chain(["help", "schema"])
+            .map(str::to_owned)
+            .collect(),
+        hint: None,
+    })
+}
+
 /// Handle the `help` and `schema` built-in actions that every service dispatcher
 /// must respond to **before** resolving any service-specific client or manager.
 ///
@@ -333,6 +464,9 @@ pub fn create_db_file_0600(path: &std::path::PathBuf) {
 
 #[cfg(test)]
 mod test_home;
+
+#[cfg(test)]
+mod path_input_tests;
 
 #[cfg(test)]
 mod telemetry_count_tests {

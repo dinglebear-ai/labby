@@ -28,6 +28,8 @@ fn run() -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    labby::cli::serve::hold_reload_signal(std::env::args_os());
+    labby::restart_listener::receive();
     let runner = std::thread::Builder::new()
         .name("labby-main".into())
         .stack_size(CLI_STACK_SIZE)

@@ -2086,7 +2086,8 @@
     "applicable_surfaces": [
       "cli",
       "mcp",
-      "api"
+      "api",
+      "web_ui"
     ],
     "applicable_features": [
       "all",

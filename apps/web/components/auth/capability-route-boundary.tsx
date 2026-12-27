@@ -3,17 +3,14 @@
 import { usePathname } from 'next/navigation'
 
 import { AURORA_COMPACT_TITLE, AURORA_MUTED_LABEL } from '@/components/aurora/tokens'
-import { allowsProjectBoundSessionFallback, capabilityForPath } from '@/components/console/nav-model'
+import { mayOpenPage } from '@/components/auth/page-access'
 import { authorityIdentity, useBrowserSession } from '@/lib/auth/session'
 
 export function CapabilityRouteBoundary({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const session = useBrowserSession()
   if (session.status !== 'authenticated') return children
-  const required = capabilityForPath(pathname)
-  const projectBoundFallback = !session.authority && Boolean(session.projectId) && allowsProjectBoundSessionFallback(pathname)
-  const allowed = required === null || projectBoundFallback || (required !== undefined && session.authority?.capabilities.includes(required))
-  if (allowed) {
+  if (mayOpenPage(session, pathname)) {
     // Remounting on the shared authority/project identity discards page state
     // loaded under a previous workspace, principal, capability set, or
     // project-bound session. The backend remains the final authorization

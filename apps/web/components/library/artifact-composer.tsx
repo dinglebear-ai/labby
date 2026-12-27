@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import {
   Clipboard, Download, Save, CirclePlus,
   MoreHorizontal, RotateCcw, Settings2, CircleHelp, X, Code2, Eye,
@@ -15,6 +16,7 @@ import {
   composeArtifactSource, artifactPath, artifactFrontmatterFields, artifactFrontmatterValue,
   ARTIFACT_KINDS, type ArtifactKind, type ArtifactMetadata, validateArtifactDraft,
 } from '@/lib/editor/artifact-standards'
+import { isComposing } from '@/lib/composing'
 import { cn, getErrorMessage } from '@/lib/utils'
 import { toast } from 'sonner'
 import { gatewayApi } from '@/lib/api/gateway-client'
@@ -87,6 +89,12 @@ function HighlightedArtifactSource({ content }: { content: string }) {
   })}</>
 }
 const CREATE_DRAFT_SAVE_DELAY_MS = 120
+const CREATE_DRAFT_MAX_BYTES = 1_000_000
+
+function draftTooLarge(raw: string) {
+  return new TextEncoder().encode(raw).length > CREATE_DRAFT_MAX_BYTES
+}
+
 const USE_MOCK_DATA = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
 
 export function createDraftStorageKey(contextIdentity: string) {
@@ -120,7 +128,7 @@ export function createArtifactDownload(kind: ArtifactKind, name: string, source:
 }
 
 function parseStoredDraft(raw: string): StoredCreateDraft | null {
-  if (new TextEncoder().encode(raw).length > 1_000_000) return null
+  if (draftTooLarge(raw)) return null
   try {
     const value = JSON.parse(raw) as Partial<StoredCreateDraft>
     const metadata = value.metadata
@@ -248,6 +256,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
         setDraftStatus('credential')
         return
       }
+      if (draftTooLarge(serialized)) { setDraftStatus('error'); return }
       try {
         window.localStorage.setItem(draftStorageKey, serialized)
         setDraftStatus('saved')
@@ -473,7 +482,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
           <section className="min-w-0 overflow-hidden rounded-aurora-3 border border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-aurora-strong">
             <div aria-label="Document controls" className="flex flex-wrap items-center gap-2 border-b border-aurora-border-default/55 bg-[var(--gw0-0_38)] py-[9px] pl-3.5 pr-3">
               <ArtifactKindPicker value={kind} onChange={value => { markDraftDirty(); setKind(value) }} />
-              {renaming ? <input autoFocus aria-label="Artifact name" value={metadata.name} onChange={event => updateMetadata('name')(event.target.value)} onBlur={() => setRenaming(false)} onKeyDown={event => { if (event.key === 'Enter' || event.key === 'Escape') { event.preventDefault(); setRenaming(false) } }} className="h-8 min-w-0 flex-1 rounded-lg border border-aurora-accent-primary bg-aurora-control-surface px-2 font-display text-base font-bold text-aurora-text-primary outline-none shadow-[var(--aurora-focus-ring-strong)]" /> : <button type="button" aria-label="Show artifact metadata" title="Click for metadata · double-click to rename" onClick={() => setFrontmatterOpen(open => !open)} onDoubleClick={() => { setFrontmatterOpen(false); setRenaming(true) }} className="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left font-display text-base font-bold text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">{metadata.name || 'untitled-artifact'}</button>}
+              {renaming ? <input autoFocus aria-label="Artifact name" value={metadata.name} onChange={event => updateMetadata('name')(event.target.value)} onBlur={() => setRenaming(false)} onKeyDown={event => { if (!isComposing(event) && (event.key === 'Enter' || event.key === 'Escape')) { event.preventDefault(); setRenaming(false) } }} className="h-8 min-w-0 flex-1 rounded-lg border border-aurora-accent-primary bg-aurora-control-surface px-2 font-display text-base font-bold text-aurora-text-primary outline-none shadow-[0_0_0_2px_var(--aurora-focus-ring-strong)]" /> : <button type="button" aria-label="Show artifact metadata" title="Click for metadata · double-click to rename" onClick={() => setFrontmatterOpen(open => !open)} onDoubleClick={() => { setFrontmatterOpen(false); setRenaming(true) }} className="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left font-display text-base font-bold text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">{metadata.name || 'untitled-artifact'}</button>}
               <span aria-label="Draft save status" aria-live="polite" className={cn('ml-auto text-[11px]', draftStatus === 'error' || draftStatus === 'credential' ? 'text-aurora-warn' : 'text-aurora-text-muted')} title="Drafts are stored only in this browser and only for the current authenticated authority workspace.">{draftStatusText}</span>
             <div role="group" aria-label="Document view" className="flex w-fit shrink-0 gap-0.5 rounded-lg border border-aurora-border-default/55 bg-[var(--gw0-0_40)] p-0.5">
               {([['source', Code2], ['preview', Eye]] as const).map(([mode, Icon]) => <button key={mode} type="button" aria-label={mode === 'source' ? 'Source' : 'Preview'} title={mode === 'source' ? 'Source' : 'Preview'} aria-pressed={documentView === mode} onClick={() => setDocumentView(mode)} className={cn('grid size-7 place-items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary', documentView === mode ? 'bg-aurora-selected-bg text-aurora-accent-strong' : 'text-aurora-text-muted hover:text-aurora-text-primary')}><Icon className="size-3.5" /></button>)}
@@ -489,6 +498,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               <div className="flex h-6 min-w-0 items-center gap-1.5">
                 {metadata.tags.map(tag => <span key={tag} className="inline-flex h-6 shrink-0 items-center gap-[5px] rounded-full border border-aurora-accent-primary/25 bg-aurora-accent-primary/8 pl-[10px] pr-1.5 text-[11.5px] text-aurora-accent-strong"><span>#{tag}</span><button type="button" aria-label={`Remove tag ${tag}`} onClick={() => removeTag(tag)} className="grid size-[14px] place-items-center rounded-full text-aurora-text-muted hover:text-aurora-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary"><X className="size-2.5" /></button></span>)}
                 <input aria-label="Add a tag" value={tagInput} onChange={event => setTagInput(event.target.value)} onKeyDown={event => {
+                  if (isComposing(event)) return
                   if ((event.key === 'Enter' || event.key === ',' || event.key === ' ') && tagInput.trim()) { event.preventDefault(); addTag() }
                   else if (event.key === 'Backspace' && !tagInput && metadata.tags.length) removeTag(metadata.tags.at(-1)!)
                 }} onBlur={addTag} placeholder="add tag…" className="h-[18px] min-w-[80px] flex-1 bg-transparent px-0 py-0.5 text-[11.5px] text-aurora-text-primary outline-none placeholder:text-aurora-text-muted" />
@@ -498,7 +508,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               <legend className="px-1 text-xs font-semibold text-aurora-text-muted">Official frontmatter fields</legend>
               {artifactFrontmatterFields(kind).map(field => <label key={field.frontmatterKey} className="grid content-start gap-1.5 text-xs text-aurora-text-muted">
                 <span className="flex min-w-0 items-center gap-1.5"><span className="font-semibold text-aurora-text-primary">{field.label}</span><span className={cn('rounded-full border px-1.5 py-px text-[8.5px] font-bold uppercase tracking-[.08em]', field.ecosystem === 'Claude' ? 'border-aurora-accent-pink/35 text-aurora-accent-pink' : field.ecosystem === 'Codex' ? 'border-aurora-accent-primary/35 text-aurora-accent-primary' : 'border-aurora-success/35 text-aurora-success')}>{field.ecosystem}</span></span>
-                <input aria-label={field.label} title={field.description} placeholder={field.placeholder ?? field.frontmatterKey} value={artifactFrontmatterValue(metadata, field.frontmatterKey)} onChange={event => updateFrontmatter(field.frontmatterKey)(event.target.value)} className="h-8 min-w-0 rounded border border-aurora-border-default bg-aurora-page-bg px-2 font-mono text-[11px] text-aurora-text-primary placeholder:text-aurora-text-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary" />
+                <input aria-label={field.label} title={field.description} placeholder={field.placeholder ?? field.frontmatterKey} value={artifactFrontmatterValue(metadata, field.frontmatterKey)} onChange={event => updateFrontmatter(field.frontmatterKey)(event.target.value)} className="h-8 min-w-0 rounded border border-aurora-border-default bg-aurora-page-bg px-2 font-mono text-[11px] text-aurora-text-primary placeholder:text-aurora-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary" />
                 <span className="line-clamp-2 text-[9.5px] leading-[1.35] text-aurora-text-muted">{field.description}</span>
               </label>)}
             </fieldset> : <div className="mt-4 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-4 py-3 text-[11px] text-aurora-text-muted">{kind} is not a frontmatter-backed format. Its provider metadata lives in the artifact body.</div>}
@@ -516,13 +526,14 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-11 select-none overflow-hidden border-r border-aurora-border-subtle bg-aurora-page-bg text-right font-mono text-[12.5px] leading-[1.7] tabular-nums text-aurora-text-muted"><div ref={gutterRef} className="whitespace-pre py-3.5 pr-2.5 opacity-70">{Array.from({ length: content.split('\n').length }, (_, index) => index + 1).join('\n')}</div></div>
               <pre ref={highlightRef} aria-hidden="true" className="pointer-events-none absolute inset-0 ml-11 overflow-hidden whitespace-pre py-3.5 pl-3.5 pr-[18px] font-mono text-[12.5px] leading-[1.7] text-aurora-text-primary"><HighlightedArtifactSource content={content} /></pre>
               <textarea ref={contentRef} aria-label="Artifact content" wrap="off" spellCheck={false} placeholder="Write the instructions…" value={content} onScroll={event => { if (gutterRef.current) gutterRef.current.style.transform = `translateY(-${event.currentTarget.scrollTop}px)`; if (highlightRef.current) highlightRef.current.style.transform = `translate(${-event.currentTarget.scrollLeft}px, ${-event.currentTarget.scrollTop}px)` }} onKeyDown={event => {
-                if (event.key !== 'Tab') return
+                if (event.key !== 'Tab' || event.shiftKey || isComposing(event)) return
                 event.preventDefault()
-                const start = event.currentTarget.selectionStart
-                const end = event.currentTarget.selectionEnd
-                markDraftDirty()
-                setContent(`${content.slice(0, start)}  ${content.slice(end)}`)
-                requestAnimationFrame(() => { contentRef.current?.focus(); contentRef.current?.setSelectionRange(start + 2, start + 2) })
+                const editor = event.currentTarget
+                const start = editor.selectionStart
+                const end = editor.selectionEnd
+                // Render now: a caret set in a later frame would move under the next key, or pull focus back.
+                flushSync(() => { markDraftDirty(); setContent(`${content.slice(0, start)}  ${content.slice(end)}`) })
+                editor.setSelectionRange(start + 2, start + 2)
               }} onChange={(event)=>{ markDraftDirty(); setContent(event.target.value) }} className="aurora-scrollbar relative block min-h-[360px] w-full resize-y overflow-x-auto whitespace-pre bg-transparent pb-[18px] pl-3.5 pr-[18px] pt-3.5 font-mono text-[12.5px] leading-[1.7] text-transparent caret-aurora-text-primary outline-none [tab-size:2] selection:bg-aurora-accent-primary/30"/>
             </div>
             </div>
@@ -538,9 +549,11 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               requestAnimationFrame(() => contentRef.current?.focus())
               return
             }
-            const labels = { name: 'Artifact name', description: 'Artifact description', tags: 'Add a tag', content: 'Artifact content' }
-            if (field in labels) document.querySelector<HTMLElement>(`[aria-label="${labels[field as keyof typeof labels]}"]`)?.focus()
-            else setFrontmatterOpen(true)
+            // The name field takes focus when it appears; the others live in the metadata section, which may be closed.
+            if (field === 'name') { setRenaming(true); return }
+            setFrontmatterOpen(true)
+            const label = field === 'description' ? 'Artifact description' : field === 'tags' ? 'Add a tag' : null
+            if (label) requestAnimationFrame(() => document.querySelector<HTMLElement>(`#create-composer [aria-label="${label}"]`)?.focus())
           }} />
           </div>
         </div>

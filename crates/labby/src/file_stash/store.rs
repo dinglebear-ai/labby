@@ -1,5 +1,7 @@
 use super::schema;
+use hmac::{Hmac, KeyInit as _, Mac as _};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use sha2::Sha256;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -9,9 +11,13 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const ADMISSION_TIMEOUT: Duration = Duration::from_millis(100);
+/// Shortest wait for the writer when finishing or releasing an upload that was
+/// already admitted. Refusing that work as overload would leave its name and
+/// quota reserved until the pending TTL.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) type Result<T> = std::result::Result<T, FileStashStoreError>;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FileStashStoreError {
@@ -89,7 +95,50 @@ pub(crate) struct StashFile {
     pub(crate) created_at: i64,
     pub(crate) updated_at: i64,
     pub(crate) owned: bool,
+    pub(crate) owner_ref: String,
 }
+
+/// Signs the owner codes callers see. The key is this Stash's private snapshot
+/// marker: random per Stash, kept across restarts and matching backups, and
+/// never returned, so a caller who knows principal IDs cannot test one against
+/// a code.
+#[derive(Clone)]
+struct OwnerRefs(Arc<str>);
+
+impl OwnerRefs {
+    /// One owner's code as `viewer` sees it. It is the same on all of that
+    /// owner's files, and differs between viewers so codes cannot be compared
+    /// directly between them.
+    fn owner_ref(&self, viewer: &str, owner: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.0.as_bytes())
+            .expect("HMAC accepts keys of any length");
+        mac.update(b"labby-file-stash-owner-ref-v1\0");
+        // The length keeps (viewer, owner) pairs from running into each other.
+        mac.update(&(viewer.len() as u64).to_be_bytes());
+        mac.update(viewer.as_bytes());
+        mac.update(owner.as_bytes());
+        hex::encode(&mac.finalize().into_bytes()[..16])
+    }
+
+    /// Reads a row selected with `FILE_COLUMNS`, as `viewer` sees it.
+    fn file(&self, viewer: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<StashFile> {
+        let owner: String = row.get(6)?;
+        Ok(StashFile {
+            file_id: row.get(0)?,
+            display_name: row.get(1)?,
+            size_bytes: row.get::<_, i64>(2)? as u64,
+            blob_key: row.get(3)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+            owned: owner == viewer,
+            owner_ref: self.owner_ref(viewer, &owner),
+            folder: row.get(7)?,
+            content_type: row.get(8)?,
+        })
+    }
+}
+
+const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type";
 
 impl StashFile {
     pub(crate) fn uri(&self) -> String {
@@ -147,6 +196,7 @@ pub(crate) struct FileStashStore {
     queue: Arc<Semaphore>,
     admission_timeout: Duration,
     path: Arc<PathBuf>,
+    owner_refs: OwnerRefs,
 }
 impl FileStashStore {
     pub(crate) async fn begin_recovery(&self) -> Result<String> {
@@ -203,19 +253,24 @@ impl FileStashStore {
         .await
     }
     pub(super) async fn open(path: PathBuf, snapshot_id: String) -> Result<Self> {
-        Self::open_with_limits(path, snapshot_id, 64, ADMISSION_TIMEOUT).await
+        Self::open_with_limits(path, snapshot_id, true, 64, ADMISSION_TIMEOUT).await
     }
 
+    /// `may_initialize` says whether a database without a schema may become a
+    /// new, empty Stash.
     pub(super) async fn open_with_limits(
         path: PathBuf,
         snapshot_id: String,
+        may_initialize: bool,
         queue_capacity: usize,
         admission_timeout: Duration,
     ) -> Result<Self> {
         let p = path.clone();
-        let connection = tokio::task::spawn_blocking(move || open_connection(&p, &snapshot_id))
-            .await
-            .map_err(|_| FileStashStoreError::Unavailable)??;
+        let owner_refs = OwnerRefs(snapshot_id.as_str().into());
+        let connection =
+            tokio::task::spawn_blocking(move || open_connection(&p, &snapshot_id, may_initialize))
+                .await
+                .map_err(|_| FileStashStoreError::Unavailable)??;
         let reader_path = path.clone();
         let readers = tokio::task::spawn_blocking(move || {
             (0..4)
@@ -233,6 +288,7 @@ impl FileStashStore {
             queue: Arc::new(Semaphore::new(queue_capacity)),
             admission_timeout,
             path: Arc::new(path),
+            owner_refs,
         })
     }
     pub(super) async fn with_read_connection<T: Send + 'static>(
@@ -279,6 +335,32 @@ impl FileStashStore {
         .await
         .map_err(|_| FileStashStoreError::Busy)?
         .map_err(|_| FileStashStoreError::Unavailable)?;
+        self.run_writer(queued, permit, op).await
+    }
+    /// Like [`Self::with_connection`], for finishing or releasing an upload
+    /// that was already admitted: waits for its turn instead of being refused
+    /// while the writer is busy.
+    async fn with_settling_connection<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (queued, permit) =
+            tokio::time::timeout(self.admission_timeout.max(SETTLE_TIMEOUT), async {
+                let queued = Arc::clone(&self.queue).acquire_owned().await?;
+                let permit = Arc::clone(&self.admission).acquire_owned().await?;
+                Ok((queued, permit))
+            })
+            .await
+            .map_err(|_| FileStashStoreError::Busy)?
+            .map_err(|_: tokio::sync::AcquireError| FileStashStoreError::Unavailable)?;
+        self.run_writer(queued, permit, op).await
+    }
+    async fn run_writer<T: Send + 'static>(
+        &self,
+        queued: OwnedSemaphorePermit,
+        permit: OwnedSemaphorePermit,
+        op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let connection = Arc::clone(&self.connection);
         tokio::task::spawn_blocking(move || {
             let _queued = queued;
@@ -392,14 +474,14 @@ impl FileStashStore {
         folder: String,
         content_type: String,
     ) -> Result<()> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             let changed = connection.execute("UPDATE pending_uploads SET folder=?2,content_type=?3 WHERE upload_id=?1 AND state='pending'", params![upload_id,folder,content_type]).map_err(FileStashStoreError::sqlite)?;
             if changed == 1 { Ok(()) } else { Err(FileStashStoreError::Integrity) }
         }).await
     }
 
     pub(crate) async fn mark_blob_published(&self, upload_id: String) -> Result<()> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             let changed = connection.execute(
                 "UPDATE pending_uploads SET state='blob_published',updated_at=unixepoch() WHERE upload_id=?1 AND state='pending'",
                 [&upload_id],
@@ -409,7 +491,7 @@ impl FileStashStore {
     }
 
     pub(crate) async fn commit_upload(&self, upload_id: String) -> Result<String> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(FileStashStoreError::sqlite)?;
             let pending: Option<(String,String,String,i64,String,String,String)> = tx.query_row(
                 "SELECT owner_principal_id,display_name,collision_key,reserved_bytes,state,folder,content_type FROM pending_uploads WHERE upload_id=?1",
@@ -429,7 +511,9 @@ impl FileStashStore {
         }).await
     }
 
-    pub(crate) async fn cancel_upload(&self, upload_id: String) -> Result<()> {
+    /// Drop an unfinished upload's reservation. `false` means no reservation
+    /// was left, for example because the upload was committed.
+    pub(crate) async fn cancel_upload(&self, upload_id: String) -> Result<bool> {
         #[cfg(all(test, target_os = "linux"))]
         {
             let mut injected = FAIL_CANCEL_IDS
@@ -443,14 +527,14 @@ impl FileStashStore {
                 return Err(FileStashStoreError::Busy);
             }
         }
-        self.with_connection(move |connection| {
-            connection
+        self.with_settling_connection(move |connection| {
+            let deleted = connection
                 .execute(
                     "DELETE FROM pending_uploads WHERE upload_id=?1",
                     [&upload_id],
                 )
                 .map_err(FileStashStoreError::sqlite)?;
-            Ok(())
+            Ok(deleted == 1)
         })
         .await
     }
@@ -482,25 +566,21 @@ impl FileStashStore {
         limit: usize,
         folder: Option<String>,
     ) -> Result<Vec<StashFile>> {
+        let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
             let (after_created, after_id) = after
                 .map(|cursor| (cursor.created_at, cursor.id))
                 .unwrap_or((i64::MAX, String::new()));
-            let mut statement = connection.prepare(
-                "SELECT f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,\
-                 CASE WHEN f.owner_principal_id=?1 THEN 1 ELSE 0 END,f.folder,f.content_type \
+            let mut statement = connection.prepare(&format!(
+                "SELECT {FILE_COLUMNS} \
                  FROM files f WHERE f.ready=1 \
                  AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active')) \
                  AND (f.created_at<?2 OR (f.created_at=?2 AND (?3='' OR f.file_id<?3))) \
                  AND (?5 IS NULL OR f.folder=?5) ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4"
-            ).map_err(FileStashStoreError::sqlite)?;
+            )).map_err(FileStashStoreError::sqlite)?;
             let rows = statement.query_map(
                 params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),folder],
-                |row| Ok(StashFile {
-                    file_id: row.get(0)?, display_name: row.get(1)?,
-                    size_bytes: row.get::<_, i64>(2)? as u64, blob_key: row.get(3)?,
-                    created_at: row.get(4)?, updated_at: row.get(5)?, owned: row.get::<_, i64>(6)? != 0, folder: row.get(7)?, content_type: row.get(8)?,
-                }),
+                |row| owner_refs.file(&principal, row),
             ).map_err(FileStashStoreError::sqlite)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(FileStashStoreError::sqlite)
         }).await
@@ -511,11 +591,12 @@ impl FileStashStore {
         principal: String,
         file_id: String,
     ) -> Result<StashFile> {
+        let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
             connection.query_row(
-                "SELECT f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,CASE WHEN f.owner_principal_id=?1 THEN 1 ELSE 0 END,f.folder,f.content_type FROM files f WHERE f.file_id=?2 AND f.ready=1 AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))",
+                &format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.file_id=?2 AND f.ready=1 AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))"),
                 params![principal,file_id],
-                |row| Ok(StashFile { file_id:row.get(0)?,display_name:row.get(1)?,size_bytes:row.get::<_,i64>(2)? as u64,blob_key:row.get(3)?,created_at:row.get(4)?,updated_at:row.get(5)?,owned:row.get::<_,i64>(6)? != 0,folder:row.get(7)?,content_type:row.get(8)? }),
+                |row| owner_refs.file(&principal, row),
             ).optional().map_err(FileStashStoreError::sqlite)?.ok_or(FileStashStoreError::NotFound)
         }).await
     }
@@ -531,11 +612,12 @@ impl FileStashStore {
         mutation: MetadataMutation,
         check: impl FnOnce() -> std::result::Result<G, E> + Send + 'static,
     ) -> Result<std::result::Result<MetadataReceipt, E>> {
+        let owner_refs = self.owner_refs.clone();
         self.with_connection(move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(FileStashStoreError::sqlite)?;
-            let receipt = stage_metadata_mutation(&tx, &owner, &file_id, mutation)?;
+            let receipt = stage_metadata_mutation(&tx, &owner_refs, &owner, &file_id, mutation)?;
             let authority_guard = match check() {
                 Ok(guard) => guard,
                 Err(error) => return Ok(Err(error)),
@@ -727,19 +809,21 @@ impl FileStashStore {
         .await
     }
 
-    pub(crate) async fn committed_blob_membership(
-        &self,
-        keys: Vec<String>,
-    ) -> Result<HashSet<String>> {
+    /// Which of `keys` some metadata row still refers to. Unfinished uploads
+    /// count: restart recovery needs the blob of a published one.
+    pub(crate) async fn referenced_blob_keys(&self, keys: Vec<String>) -> Result<HashSet<String>> {
         self.with_read_connection(move |connection| {
             if keys.is_empty() {
                 return Ok(HashSet::new());
             }
-            let placeholders = std::iter::repeat_n("?", keys.len())
+            let placeholders = (1..=keys.len())
+                .map(|index| format!("?{index}"))
                 .collect::<Vec<_>>()
                 .join(",");
-            let sql =
-                format!("SELECT blob_key FROM files WHERE ready=1 AND blob_key IN({placeholders})");
+            let sql = format!(
+                "SELECT blob_key FROM files WHERE blob_key IN({placeholders}) \
+                 UNION SELECT upload_id FROM pending_uploads WHERE upload_id IN({placeholders})"
+            );
             let mut statement = connection
                 .prepare(&sql)
                 .map_err(FileStashStoreError::sqlite)?;
@@ -753,7 +837,7 @@ impl FileStashStore {
     }
 
     pub(crate) async fn expire_upload_now(&self, upload_id: String) -> Result<()> {
-        self.with_connection(move |connection| {
+        self.with_settling_connection(move |connection| {
             connection.execute("UPDATE pending_uploads SET expires_at=0,updated_at=unixepoch() WHERE upload_id=?1", [&upload_id]).map_err(FileStashStoreError::sqlite)?;
             Ok(())
         }).await
@@ -786,6 +870,7 @@ fn unix_now() -> i64 {
 
 fn stage_metadata_mutation(
     c: &Connection,
+    owner_refs: &OwnerRefs,
     owner: &str,
     file_id: &str,
     mutation: MetadataMutation,
@@ -839,7 +924,13 @@ fn stage_metadata_mutation(
             };
         }
     }
-    c.query_row("SELECT file_id,display_name,size_bytes,blob_key,created_at,updated_at,folder,content_type FROM files WHERE file_id=?1", [file_id], |row| Ok(MetadataReceipt::File(StashFile { file_id:row.get(0)?,display_name:row.get(1)?,size_bytes:row.get::<_,i64>(2)? as u64,blob_key:row.get(3)?,created_at:row.get(4)?,updated_at:row.get(5)?,owned:true,folder:row.get(6)?,content_type:row.get(7)? }))).map_err(FileStashStoreError::sqlite)
+    c.query_row(
+        &format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.file_id=?1"),
+        [file_id],
+        |row| owner_refs.file(owner, row),
+    )
+    .map(MetadataReceipt::File)
+    .map_err(FileStashStoreError::sqlite)
 }
 
 fn map_constraint(error: rusqlite::Error) -> FileStashStoreError {
@@ -850,7 +941,7 @@ fn map_constraint(error: rusqlite::Error) -> FileStashStoreError {
         _ => FileStashStoreError::sqlite(error),
     }
 }
-fn open_connection(path: &Path, snapshot_id: &str) -> Result<Connection> {
+fn open_connection(path: &Path, snapshot_id: &str, may_initialize: bool) -> Result<Connection> {
     // The Linux runtime supplies a path beneath `/proc/self/fd/<root-fd>` so
     // SQLite and its WAL sidecars remain anchored to the verified directory.
     // SQLITE_OPEN_NOFOLLOW rejects that required procfs descriptor link; the
@@ -865,6 +956,13 @@ fn open_connection(path: &Path, snapshot_id: &str) -> Result<Connection> {
     .map_err(FileStashStoreError::sqlite)?;
     c.busy_timeout(BUSY_TIMEOUT)
         .map_err(FileStashStoreError::sqlite)?;
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(FileStashStoreError::sqlite)?;
+    if version == 0 && !may_initialize {
+        // A database without a schema cannot describe the blobs beside it.
+        return Err(FileStashStoreError::Corrupt);
+    }
     c.pragma_update(None, "journal_mode", "WAL")
         .map_err(FileStashStoreError::sqlite)?;
     c.pragma_update(None, "synchronous", "FULL")
@@ -1306,6 +1404,19 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn owner_refs_depend_on_the_stash_key_and_never_contain_the_owner() {
+        let refs = OwnerRefs("01J00000000000000000000000".into());
+        let code = refs.owner_ref("viewer", "principal-owner");
+        assert_eq!(code, refs.owner_ref("viewer", "principal-owner"));
+        assert_eq!(code.len(), 32);
+        assert!(!code.contains("principal"));
+        let other_stash = OwnerRefs("01J00000000000000000000001".into());
+        assert_ne!(code, other_stash.owner_ref("viewer", "principal-owner"));
+        assert_ne!(code, refs.owner_ref("viewer", "principal-other"));
+        assert_ne!(refs.owner_ref("ab", "c"), refs.owner_ref("a", "bc"));
+    }
+
     #[tokio::test]
     async fn list_search_and_delete_preserve_principal_boundaries() {
         let (_temp, store) = store().await;
@@ -1341,6 +1452,40 @@ mod tests {
         let available = store.list_files("owner".into(), None, 10).await.unwrap();
         assert_eq!(available.len(), 3);
         assert_eq!(available.iter().filter(|file| file.owned).count(), 2);
+        let refs = |owned: bool| {
+            available
+                .iter()
+                .filter(|file| file.owned == owned)
+                .map(|file| file.owner_ref.as_str())
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(refs(true).len(), 1, "one owner, one code");
+        assert!(refs(true).is_disjoint(&refs(false)));
+        let shared = available.iter().find(|file| !file.owned).unwrap();
+        assert_eq!(
+            store
+                .authorized_file("owner".into(), ids[2].clone())
+                .await
+                .unwrap()
+                .owner_ref,
+            shared.owner_ref
+        );
+        // Another viewer gets another code for the same owner.
+        let own_view = store
+            .authorized_file("other".into(), ids[2].clone())
+            .await
+            .unwrap();
+        assert_ne!(own_view.owner_ref, shared.owner_ref);
+        let renamed = store
+            .rename_file(
+                "other".into(),
+                ids[2].clone(),
+                "Moved.txt".into(),
+                "moved.txt".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.owner_ref, own_view.owner_ref);
         assert!(matches!(
             store.delete_file("other".into(), ids[0].clone()).await,
             Err(FileStashStoreError::NotFound)

@@ -28,6 +28,10 @@ pub const AGENT_CLIENT_ID: &str = "labby-agent-host";
 /// The scope an agent token never carries.
 const ADMIN_SCOPE: &str = "lab:admin";
 
+/// The scope of an agent that only reads: Labby then serves it only tools that
+/// say they change nothing.
+const READ_SCOPE: &str = "lab:read";
+
 /// How long a token is signed for. Revocation ends it sooner; a session that
 /// runs longer gets a new one when its adapter next starts.
 const TOKEN_TTL_SECS: i64 = 7 * 24 * 60 * 60;
@@ -42,8 +46,16 @@ pub struct AgentMcpTokens {
 struct Tokens {
     /// Each owner's latest OAuth connection to the agent host.
     owners: HashMap<OwnerId, SignIn>,
-    /// The sign-in subject and id of each session's live token.
-    live: HashMap<SessionId, (String, String)>,
+    /// Each session's live token.
+    live: HashMap<SessionId, LiveToken>,
+}
+
+struct LiveToken {
+    /// The sign-in subject it was minted for.
+    subject: String,
+    jti: String,
+    /// Whether that sign-in was an administrator's.
+    administrator: bool,
 }
 
 /// What an agent's token takes over from its owner's.
@@ -53,6 +65,8 @@ struct SignIn {
     /// is not the subject their accounts are filed under.
     subject: String,
     scopes: Vec<String>,
+    /// Whether the sign-in carried `lab:admin`, which `scopes` leaves out.
+    administrator: bool,
 }
 
 impl std::fmt::Debug for AgentMcpTokens {
@@ -98,6 +112,7 @@ impl AgentMcpTokens {
             let sign_in = SignIn {
                 subject: subject.to_owned(),
                 scopes: agent_scopes(scopes),
+                administrator: scopes.iter().any(|scope| scope == ADMIN_SCOPE),
             };
             self.state
                 .lock()
@@ -112,10 +127,31 @@ impl AgentMcpTokens {
     pub fn forget_subject(&self, subject: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.owners.retain(|_, sign_in| sign_in.subject != subject);
-        state.live.retain(|_, (held, _)| held != subject);
+        state.live.retain(|_, token| token.subject != subject);
     }
 
-    fn mint(&self, sign_in: &SignIn) -> Result<(String, String, String), String> {
+    /// The session whose agent holds the token `jti` now.
+    pub fn session_of(&self, jti: &str) -> Option<SessionId> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut live = state.live.iter();
+        live.find(|(_, token)| token.jti == jti)
+            .map(|(session, _)| session.clone())
+    }
+
+    /// Whether an agent that an administrator started holds the token `jti` now.
+    pub fn is_administrators(&self, jti: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .live
+            .values()
+            .any(|token| token.jti == jti && token.administrator)
+    }
+
+    fn mint(
+        &self,
+        sign_in: &SignIn,
+        scopes: &[String],
+    ) -> Result<(String, String, String), String> {
         let config = &self.auth.config;
         let issuer = config
             .public_url
@@ -139,10 +175,11 @@ impl AgentMcpTokens {
                 nbf: None,
                 iat: as_usize(now)?,
                 jti: jti.clone(),
-                scope: sign_in.scopes.join(" "),
+                scope: scopes.join(" "),
                 azp: AGENT_CLIENT_ID.to_owned(),
                 identity_issuer: None,
                 identity_credential_id: None,
+                grant_family: None,
             })
             .map_err(|_| "Labby could not sign an agent token".to_owned())?;
         Ok((jti, token, audience))
@@ -165,7 +202,12 @@ fn agent_scopes(scopes: &[String]) -> Vec<String> {
 }
 
 impl McpTokens for AgentMcpTokens {
-    fn issue(&self, owner: &OwnerId, session: &SessionId) -> Result<McpEndpoint, String> {
+    fn issue(
+        &self,
+        owner: &OwnerId,
+        session: &SessionId,
+        read_only: bool,
+    ) -> Result<McpEndpoint, String> {
         // Held until the token is live, so `forget_subject` cannot miss it.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let sign_in =
@@ -175,8 +217,22 @@ impl McpTokens for AgentMcpTokens {
         if sign_in.scopes.is_empty() {
             return Err("your sign-in has no scope an agent may keep".to_owned());
         }
-        let (jti, token, url) = self.mint(&sign_in)?;
-        state.live.insert(session.clone(), (sign_in.subject, jti));
+        // Every scope an agent may keep includes reading.
+        let reading = [READ_SCOPE.to_owned()];
+        let scopes = if read_only {
+            &reading
+        } else {
+            &sign_in.scopes[..]
+        };
+        let (jti, token, url) = self.mint(&sign_in, scopes)?;
+        state.live.insert(
+            session.clone(),
+            LiveToken {
+                subject: sign_in.subject,
+                jti,
+                administrator: sign_in.administrator,
+            },
+        );
         Ok(McpEndpoint {
             name: LABBY_MCP_SERVER.to_owned(),
             url,
@@ -199,7 +255,7 @@ impl AccessTokenCheck for AgentMcpTokens {
             return true;
         }
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.live.values().any(|(_, jti)| jti == &claims.jti)
+        state.live.values().any(|token| token.jti == claims.jti)
             && !claims
                 .scope
                 .split_whitespace()
@@ -248,11 +304,11 @@ mod tests {
         let session = SessionId::new("s1");
 
         // No OAuth connection yet: no token, and a reason.
-        assert!(tokens.issue(&owner, &session).is_err());
+        assert!(tokens.issue(&owner, &session, false).is_err());
         // The subject differs from the owner once they moved to another login.
         let scopes = ["lab:admin".into(), "lab:read".into()];
         tokens.connected(&owner, "current-subject", true, &scopes);
-        let endpoint = tokens.issue(&owner, &session).unwrap();
+        let endpoint = tokens.issue(&owner, &session, false).unwrap();
         let audience = labby_auth::metadata::canonical_resource_url(&auth);
         let issuer = auth
             .config
@@ -274,9 +330,24 @@ mod tests {
         assert_eq!(claims.scope, "lab lab:read");
         assert_eq!(claims.azp, AGENT_CLIENT_ID);
         assert!(tokens.admits(&claims));
+        // The token leaves `lab:admin` out, but Labby knows whose agent it is.
+        assert!(tokens.is_administrators(&claims.jti));
+
+        // One that only reads can only read.
+        let reading = tokens.issue(&owner, &session, true).unwrap();
+        let reading = auth
+            .signing_keys
+            .validate_access_token_with_issuer(
+                reading.bearer.expose(),
+                audience.trim_end_matches('/'),
+                &issuer,
+            )
+            .unwrap();
+        assert_eq!(reading.scope, "lab:read");
+        assert!(tokens.admits(&reading));
 
         // A new start replaces the old token.
-        let again = tokens.issue(&owner, &session).unwrap();
+        let again = tokens.issue(&owner, &session, false).unwrap();
         assert!(!tokens.admits(&claims));
         let current = auth
             .signing_keys
@@ -298,7 +369,7 @@ mod tests {
         // A browser connection leaves the owner's OAuth client its tools, and
         // gives none to an owner who never used one.
         tokens.connected(&owner, "current-subject", false, &["lab:read".into()]);
-        assert!(tokens.issue(&owner, &session).is_ok());
+        assert!(tokens.issue(&owner, &session, false).is_ok());
         let browser_only = OwnerId::new("owner-browser");
         tokens.connected(
             &browser_only,
@@ -306,7 +377,11 @@ mod tests {
             false,
             &["lab:read".into()],
         );
-        assert!(tokens.issue(&browser_only, &SessionId::new("s2")).is_err());
+        assert!(
+            tokens
+                .issue(&browser_only, &SessionId::new("s2"), false)
+                .is_err()
+        );
 
         // Forgetting who an owner signs in as ends their tokens and no one
         // else's.
@@ -321,11 +396,11 @@ mod tests {
                 )
                 .unwrap()
         };
-        let mine = claims_of(tokens.issue(&owner, &session).unwrap());
-        let theirs = claims_of(tokens.issue(&other, &SessionId::new("s3")).unwrap());
+        let mine = claims_of(tokens.issue(&owner, &session, false).unwrap());
+        let theirs = claims_of(tokens.issue(&other, &SessionId::new("s3"), false).unwrap());
         tokens.forget_subject("current-subject");
         assert!(!tokens.admits(&mine));
-        assert!(tokens.issue(&owner, &session).is_err());
+        assert!(tokens.issue(&owner, &session, false).is_err());
         assert!(tokens.admits(&theirs));
     }
 

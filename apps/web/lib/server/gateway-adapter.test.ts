@@ -7,6 +7,7 @@ import {
   buildGatewayUpdatePayload,
   exposurePolicyFromConfig,
   gatewayInputToSpec,
+  humanizeProbeError,
   normalizeGateway,
   normalizeServerView,
   previewExposurePolicy,
@@ -801,6 +802,32 @@ test('normalizeGateway humanizes auth failures for operator-facing UI', () => {
     'Authentication is required by https://gateway.example.com/mcp. Configure `bearer_token_env` with a valid upstream token, then reload this gateway.'
   )
   assert.equal(gateway.warnings[0]?.code, 'auth_required')
+})
+
+const HTTP_TRANSPORT = 'rmcp::transport::worker::WorkerTransport<rmcp::transport::streamable_http_client::StreamableHttpClientWorker<reqwest::async_impl::client::Client>>'
+
+test('a request that never got through names the configured address', () => {
+  const failed = `Send message error Transport [${HTTP_TRANSPORT}] error: Client error: error sending request, when send discover request`
+  const config = { name: 'nas', url: 'http://nas:3100/mcp' }
+  const message = 'Could not connect to http://nas:3100/mcp. The upstream did not complete the MCP initialize request. Verify the server is running, reachable, and speaking MCP.'
+  assert.equal(humanizeProbeError(failed, config), message)
+  assert.equal(humanizeProbeError(`lazy upstream connect failed: ${failed}`, config), message)
+  assert.equal(humanizeProbeError(failed.replace('sending request', 'sending request for url (http://nas:3100/other)'), config), message.replace('/mcp.', '/other.'))
+  assert.match(humanizeProbeError(failed, { name: 'nas' }) ?? '', /^Could not connect to nas\./)
+})
+
+test('a transport failure keeps its cause without the internal type name', () => {
+  const failure = (cause: string) => `Send message error Transport [${HTTP_TRANSPORT}] error: ${cause}, when send discover request`
+  const config = { name: 'nas', url: 'http://nas:3100/mcp' }
+  assert.equal(humanizeProbeError(failure('unexpected server response: HTTP 429 Too Many Requests'), config), 'unexpected server response: HTTP 429 Too Many Requests, when send discover request')
+  assert.equal(humanizeProbeError(`first: ${failure('one')}; then: ${failure('two')}`, config), 'first: one, when send discover request; then: two, when send discover request')
+  assert.equal(humanizeProbeError(`Transport send error: Transport [${HTTP_TRANSPORT}] error: Transport channel closed`, config), 'Transport send error: Transport channel closed')
+})
+
+test('a message without a transport type name is shown as it came', () => {
+  for (const message of ['connection closed: discover response', 'Transport [cut off', 'Transport bus [A] error: 1', 'x'.repeat(100_000)]) {
+    assert.equal(humanizeProbeError(message, { name: 'nas', url: 'http://nas:3100/mcp' }), message)
+  }
 })
 
 test('normalizeGateway ignores resource discovery method-not-found for health and warnings', () => {

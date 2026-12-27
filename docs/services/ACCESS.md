@@ -1,7 +1,7 @@
 ---
 title: "Access Service"
 created: "2026-08-23"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Access Service
@@ -39,14 +39,16 @@ table here. In summary:
 | Team membership | `access.team.member.add`, `.remove`, `.role.set`, `.suspend`; `access.team.suspend`, `access.team.activate`; `access.team_invitation.create` | `membership.manage` |
 | Invitation accept | `access.team_invitation.accept` | `scope.operate` |
 | Team resources | `access.team_project.assign`, `access.gateway_credential.bind`, `access.gateway_credential.revoke` | `scope.manage` |
+| Caller identity | `access.whoami` | none: the caller's own account |
 | Reads | `access.team.list`, `access.project.effective.list`, `access.gateway_credential.list` | caller projection / `scope.read` |
 
 Surfaces: the `access` MCP tool and `POST /v1/access/admin`, both with the
-shared `action` plus `params` envelope. There is no CLI projection. Browser
+shared `action` plus `params` envelope. The web command palette runs these
+actions through the same endpoint. There is no CLI projection. Browser
 sessions must send `X-CSRF-Token` for every action except `help`, `schema`,
-`access.team.list`, and `access.project.effective.list`. Every action runs as
-the verified caller; `principal_id` and `team_id` parameters select a target
-and never establish authority.
+`access.whoami`, `access.team.list`, and `access.project.effective.list`. Every
+action runs as the verified caller; `principal_id` and `team_id` parameters
+select a target and never establish authority.
 
 ```http
 POST /v1/access/admin
@@ -60,9 +62,31 @@ X-CSRF-Token: <browser-session token>
 Over MCP, call the `access` tool with the same body:
 `{"action": "access.team.list", "params": {}}`.
 
+`access.whoami` tells a client who it is signed in as, without asking an
+upstream. The answer has the same shape for every login:
+
+```json
+{"account_id": "<principal>", "email": "person@example.com"}
+```
+
+`account_id` is the Labby account. It stays the same when the account moves to
+another login. `email` is the address that login verified, and `null` when none
+was verified, as with the static bearer token. Labby keeps no personal name from
+a login, so the answer has none.
+
 Team roles are `owner`, `admin`, and `member`. A Team role does not by itself
 grant Project authority; `access.team_project.assign` gives the Team an explicit
 Project role.
+
+Repeating a change that is already in place succeeds for an authorized caller
+and records nothing: no epoch, revision, or audit change. This covers
+`access.team.suspend`, `access.team.activate`, and
+`access.team.member.role.set`, `.suspend`, and `.remove`, so a retry after a lost
+response is safe. Suspending a Team also ends the Team-based authority of its
+own owners and admins, so only a platform administrator can repeat that
+suspension or activate the Team again. In the same way, someone who gave up
+their own Team authority (by removing, suspending, or demoting themselves) gets
+`forbidden` when they repeat that change.
 
 ### Error kinds
 
@@ -75,10 +99,13 @@ Access actions use the canonical agent error envelope
 - `invalid_param`: malformed Team, Project Loadout, or bootstrap input.
 - `not_found`: no Team Gateway credential binding for that upstream (only after
   Team authority is proven).
-- `conflict`: removing or demoting the last active Team owner, a different
+- `conflict`: creating a Team or a Gateway credential binding with an id that is
+  already in use, removing or demoting the last active Team owner, a different
   Project Loadout assignment, or conflicting owner bootstrap state.
-- `service_unavailable`: the access store is missing, uninitialized, locked,
-  read-only, corrupt, insecure, newer than this binary, or busy.
+- `access_setup_required`: the access store is missing or uninitialized, or it
+  is of an older schema. The message says which: owner setup, a pending
+  bootstrap, or `labby state access migrate` with the found and needed schema.
+- `service_unavailable`: the access store is locked, read-only, corrupt, insecure, newer than this binary, or busy.
 
 ## Onboard a teammate ("No access yet")
 
@@ -115,6 +142,13 @@ Access actions use the canonical agent error envelope
    blocks allowlist re-admission.
 3. **Later changes** use the `access` service: `access.team.member.role.set`,
    `access.platform_admin.grant` / `.revoke`, `access.team.member.remove`.
+   Suspending or removing the last active Team membership of somebody who was
+   in the Initial Team also sets their default-Project membership to `disabled`,
+   in the same transaction and with an audit row of its own (reason
+   `no_active_team`). A platform-administrator grant is separate and ends only
+   with `.revoke`. To move somebody to another Team, add them there first: a
+   later `.add` does not bring a disabled Project membership back, and access
+   then needs `access.team_project.assign` for the new Team.
 4. **Removing the entry** (`DELETE /v1/auth/allowed-emails/:email`) revokes
    sign-in and the durable access the entry granted, in that order of
    evidence: for every provider-verified identity of the email it sets the
@@ -134,12 +168,18 @@ Access actions use the canonical agent error envelope
    removal fails with `service_unavailable` and the entry stays, so a retry
    revokes everything together.
 
+A teammate with the **Member** role does not get every server that the
+administrator set up. A server that runs with the installation's own access, like
+a local command or a saved token, is for administrators until the administrator
+shares it or adds it to a protected route or Loadout for the teammate's Team.
+See [Who may use an upstream](./UPSTREAM.md#who-may-use-an-upstream).
+
 Until the owner has finished setup, accounts that are not listed in
 `LABBY_AUTH_ADMIN_EMAIL` see "No access yet" with a note that names that setting
 but not the addresses in it. To let another account finish setup, change the
 setting, restart Labby and reload the page. Where people sign in only with a
 token, the note says to run `labby doctor` on the host, finish an offline bootstrap
-if one is pending or else run `labby setup`, and restart Labby.
+if one is pending or else run `labby setup --role server`, and restart Labby.
 
 A listed administrator sees this page instead of the setup form while an
 [offline bootstrap](../guides/LOCAL_ACCESS_BOOTSTRAP.md) is pending, or when the
@@ -218,7 +258,7 @@ Success is intentionally redacted:
 
 The response never returns Principal IDs, provider subjects, identity fingerprints, policy rows, or database details. All handler responses use `Cache-Control: private, no-store` and the canonical agent error envelope; authentication and CSRF rejections retain the shared auth-middleware envelope. A missing or invalid browser session returns `401`; a missing or invalid CSRF token, malformed JSON, or invalid name returns `422`; authorization failures return `403` (kind `forbidden`; the message currently distinguishes "caller is not the configured admin" from other denials); conflicts return `409`; unavailable, busy, or integrity-failing storage returns `503`. When OAuth browser mode is absent, the route is not mounted and the ordinary router fallback returns `404` before request-body validation.
 
-Setup and doctor inspect access-store health read-only. They do not call this endpoint or silently bootstrap/repair authorization state.
+Doctor inspects access-store health read-only. Setup of a token-only server creates its owner from the static credential when there is none; it never replaces an owner, and leaves a pending bootstrap or a blocked store as it is. Neither calls this endpoint or repairs authorization state.
 
 ### Offline proof bootstrap
 
@@ -349,6 +389,14 @@ Situations and what to do:
 Do not delete `access.db` to "reset" access. The runtime then reports setup
 required and projects only transport authority, and every Team, membership,
 invitation, platform-admin grant, and product credential is lost.
+
+Labby notices when `access.db` is gone from an installation that had accounts:
+it logs one warning at startup, and `/ready` answers `degraded` with
+`access_setup_pending` until the store is back. Stop Labby and restore the file
+as above, or set up the owner again. The `first-use/` directory beside
+`access.db`, even when empty, records that there were accounts, so an
+installation that is to go on without them needs that directory removed too. An
+installation that never set up access stays `ready`.
 
 For a suspected privilege exposure, see the
 [privilege-exposure runbook](../runtime/PRIVILEGE_EXPOSURE_RUNBOOK.md).

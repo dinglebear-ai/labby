@@ -7,6 +7,7 @@ const http = require("node:http");
 const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
+const { pipeline } = require("node:stream");
 const { spawnSync } = require("node:child_process");
 const {
   binaryPath,
@@ -20,30 +21,77 @@ function log(message) {
   process.stderr.write(`labby: ${message}\n`);
 }
 
-function download(url, destination) {
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+const MAX_REDIRECTS = 5;
+// Covers name lookup, connection, response headers, and gaps between data.
+const IDLE_TIMEOUT_MS = 30_000;
+
+// Leave out credentials and signed query strings.
+function shown(url) {
+  return `${url.protocol}//${url.host}${url.pathname}`;
+}
+
+function parseUrl(address, base, problem) {
+  try {
+    return new URL(address, base);
+  } catch {
+    throw new Error(problem);
+  }
+}
+
+function download(url, destination, { idleTimeoutMs = IDLE_TIMEOUT_MS, redirects = 0 } = {}) {
   return new Promise((resolve, reject) => {
-    const client = url.startsWith("http:") ? http : https;
-    const request = client.get(url, (response) => {
-      if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
-        response.resume();
-        download(response.headers.location, destination).then(resolve, reject);
+    const target = new URL(url);
+    if (!["https:", "http:"].includes(target.protocol)) {
+      throw new Error(`unsupported download address ${shown(target)}`);
+    }
+    const client = target.protocol === "http:" ? http : https;
+    let answered = false;
+    const request = client.get(target, { timeout: idleTimeoutMs }, (response) => {
+      answered = true;
+      if (REDIRECT_STATUSES.includes(response.statusCode)) {
+        request.destroy();
+        try {
+          const next = redirectTarget(target, response.headers.location, redirects);
+          download(next, destination, { idleTimeoutMs, redirects: redirects + 1 }).then(resolve, reject);
+        } catch (error) {
+          reject(error);
+        }
         return;
       }
 
       if (response.statusCode !== 200) {
-        response.resume();
-        reject(new Error(`download failed (${response.statusCode}) from ${url}`));
+        request.destroy();
+        reject(new Error(`download failed (${response.statusCode}) from ${shown(target)}`));
         return;
       }
 
-      const file = fs.createWriteStream(destination, { mode: 0o600 });
-      response.pipe(file);
-      file.on("finish", () => file.close(resolve));
-      file.on("error", reject);
+      pipeline(response, fs.createWriteStream(destination, { mode: 0o600 }), (error) => {
+        if (error) reject(new Error(`download interrupted from ${shown(target)}: ${error.message}`));
+        else resolve();
+      });
     });
 
-    request.on("error", reject);
+    request.on("timeout", () => {
+      request.destroy(new Error(`no data for ${idleTimeoutMs / 1000} seconds`));
+    });
+    // After the response started, the pipeline reports the failure instead.
+    request.on("error", (error) => reject(new Error(`download failed from ${shown(target)}: ${error.message}`)));
+    // Node drops an unrequested protocol switch without a response or an error.
+    request.on("close", () => {
+      if (!answered) reject(new Error(`download failed from ${shown(target)}: no usable response`));
+    });
   });
+}
+
+function redirectTarget(current, location, redirects) {
+  if (redirects >= MAX_REDIRECTS) throw new Error(`too many redirects, last from ${shown(current)}`);
+  if (!location) throw new Error(`redirect without a location from ${shown(current)}`);
+  const next = parseUrl(location, current, `redirect to an invalid address from ${shown(current)}`);
+  if (current.protocol === "https:" && next.protocol !== "https:") {
+    throw new Error(`refusing a redirect from HTTPS to ${shown(next)}`);
+  }
+  return next;
 }
 
 function sha256(file) {
@@ -95,7 +143,7 @@ function run(command, args, failureMessage) {
   });
 
   if (result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || failureMessage).trim());
+    throw new Error((result.stderr || result.stdout || result.error?.message || failureMessage).trim());
   }
 }
 
@@ -165,19 +213,60 @@ async function main() {
     return;
   }
 
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "labby-mcp-install-"));
-  const archive = path.join(tempDir, target.asset);
-
+  for (const signal of SIGNALS) process.on(signal, interrupt);
+  let tempDir;
   try {
+    tempDir = makeTemporary(path.join(os.tmpdir(), "labby-mcp-install-"));
+    const archive = path.join(tempDir, target.asset);
     const url = downloadUrl(target);
-    log(`downloading ${url}`);
+    log(`downloading ${shown(parseUrl(url, undefined, "invalid download address, check LABBY_RELEASE_BASE_URL"))}`);
     await download(url, archive);
     await verifyChecksum(url, archive);
-    installArchive(archive, installRoot(), target, version);
+    await installArchive(archive, installRoot(), target, version);
     log(`installed ${destination}`);
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir) removeTemporary(tempDir);
+    await receiveSignals();
+    stopListening();
   }
+}
+
+// The launcher passes these on to the installer.
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
+// What an interrupted installation must not leave behind.
+const temporary = new Set();
+
+function makeTemporary(prefix) {
+  const directory = fs.mkdtempSync(prefix);
+  temporary.add(directory);
+  return directory;
+}
+
+function removeTemporary(directory) {
+  fs.rmSync(directory, { recursive: true, force: true });
+  temporary.delete(directory);
+}
+
+function stopListening() {
+  for (const signal of SIGNALS) process.removeListener(signal, interrupt);
+}
+
+// Clean up, then end by the same signal. The listeners stay until the end,
+// because Ctrl-C arrives twice: from the terminal and from the launcher.
+function interrupt(signal) {
+  try {
+    for (const directory of temporary) removeTemporary(directory);
+  } finally {
+    stopListening();
+    process.kill(process.pid, signal);
+  }
+}
+
+// Node holds a signal back while synchronous work runs, extraction included,
+// and drops it if the listener is gone by then. The second turn of the event
+// loop is the first one sure to have looked for signals.
+async function receiveSignals() {
+  for (let turn = 0; turn < 2; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
 const RELEASE_MARKER = ".labby-release-version";
@@ -199,12 +288,14 @@ function recoverInstallation(root) {
   if (!fs.existsSync(root) && fs.existsSync(backup)) fs.renameSync(backup, root);
 }
 
-function installArchive(archive, root, target, version) {
+async function installArchive(archive, root, target, version) {
   fs.mkdirSync(path.dirname(root), { recursive: true });
-  const stage = fs.mkdtempSync(path.join(path.dirname(root), ".labby-install-"));
+  const stage = makeTemporary(path.join(path.dirname(root), ".labby-install-"));
   const backup = root + ".previous";
   try {
     extract(archive, stage, target.archiveType);
+    // Last chance to stop before the existing installation is replaced.
+    await receiveSignals();
     requireReleaseBinary(stage, target);
     fs.chmodSync(path.join(stage, target.binary), 0o755);
     // Publish the selected channel with the verified binary directory, so a
@@ -218,21 +309,25 @@ function installArchive(archive, root, target, version) {
     try { fs.renameSync(stage, root); }
     catch (error) { recoverInstallation(root); throw error; }
     fs.rmSync(backup, { recursive: true, force: true });
-  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
+  } finally { removeTemporary(stage); }
 }
 
 if (require.main === module) {
-  main().catch((error) => {
-    log(error.message);
-    process.exitCode = 1;
-  });
+  // Success is reported, never assumed: Node exits 0 if a promise never settles.
+  process.exitCode = 1;
+  main().then(
+    () => { process.exitCode = 0; },
+    (error) => log(error.message),
+  );
 }
 
 module.exports = {
+  download,
   extract,
   installArchive,
   installationValid,
   recoverInstallation,
+  redirectTarget,
   powershellExpandArchiveCommand,
   powershellLiteral,
 };

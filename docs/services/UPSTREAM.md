@@ -1,7 +1,7 @@
 ---
 title: "Upstream MCP Proxy"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-27"
 ---
 
 # Upstream MCP Proxy
@@ -133,6 +133,12 @@ another upstream's temporary directory; only `/dev/null` is exposed from
 `/dev`. Other platforms fail closed when this required host-service sandbox is
 requested.
 
+Only the host service requires it. Started any other way, on Linux or elsewhere,
+Labby runs a stdio child without file isolation: the child can read what the
+account that runs Labby can, `LABBY_HOME` and its secrets file included. Run only
+servers you trust there. [Doctor](./DOCTOR.md) reports this as
+`stdio:file-isolation`.
+
 The default Linux backend is Landlock. A host without Landlock can explicitly
 set `LABBY_STDIO_SANDBOX_BACKEND=bubblewrap` in its service environment. This
 requires `/usr/bin/bwrap` and unprivileged user namespaces. Bubblewrap mounts
@@ -172,15 +178,23 @@ Grant only the narrow directory needed by that upstream; these values expand
 the child filesystem trust boundary and should be reviewed like executable or
 command changes.
 
+Labby stops the stdio upstreams it started when it stops itself, whether it runs
+as `labby serve` or as a standalone `labby mcp`. Each one first sees its input
+close; its process group then receives `SIGTERM` and `SIGKILL`, so a server that
+ignores both does not outlive Labby. This last step takes at most about eleven
+seconds, also when a tool call is still running. A Labby that is itself killed
+with `SIGKILL` cannot do this.
+
 ### Config Fields
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | yes | Stable identifier, used as the Code Mode tool namespace, skill origin label, OAuth state key, and route reference. Must be non-empty, unique, and URI-safe (ASCII letters, digits, `-`, `_`, `.`). With `proxy_skills` enabled it must also be lowercase letters, digits, and interior hyphens. |
 | `display_name` | string | no | Operator-facing label shown in the web UI instead of `name`. Presentation only: it never affects routing, tool names, auth, or exposure. 1-80 characters, single line. |
-| `lifecycle` | string | no | Handshake override. `auto` (default) tries `server/discover` and falls back to `initialize` when the peer proves it is legacy. `initialize` always opens with `initialize`, for legacy servers that exit on an unknown first request and so leave nothing to classify. |
+| `lifecycle` | string | no | Handshake override. `auto` (default) tries `server/discover` and falls back to `initialize` when the peer proves it is legacy, for example by answering with the JSON-RPC code `-32601` (method not found), whatever its message says. A peer that answers `initialize` with that code too is reported as knowing neither handshake method. `initialize` always opens with `initialize`, for legacy servers that exit on an unknown first request and so leave nothing to classify. |
 | `transport` | string | Unix socket only | Explicit `http`, `websocket`, `stdio`, or `unix_socket`. Legacy URL/command inference remains supported when omitted. |
 | `url` | string | HTTP/WebSocket/Unix | Network URL, or for `unix_socket`, the HTTP(S) request URI and `Host` authority. |
+| `agent_host_url` | string | no | HTTP only. Agent host address of a linked Labby whose `url` path neither ends in `/mcp` nor is under `/mcp/`. See [Linked Labbys](./AGENT_HOST.md#linked-labbys). |
 | `socket_path` | string | Unix socket | Filesystem socket path, or Linux abstract `@name` notation. |
 | `headers_env` | table | no | HTTP/Unix-socket header names mapped to environment variable names. Missing, empty, non-Unicode, or invalid values fail connection setup. Authorization is forbidden. |
 | `headers` | table | no | Custom headers for HTTP and Unix-socket requests. Inline `Authorization` is forbidden; use `bearer_token_env` or OAuth. |
@@ -193,10 +207,62 @@ command changes.
 | `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. |
 | `proxy_skills` | bool | no | Whether to aggregate this upstream's Agent Skills (SEP-2640). Default: **`false`**, unlike the other `proxy_*` flags — see below. |
 | `proxy_apps` | bool | no | Whether to pass this upstream's MCP App widgets (`ui://` resources) through to hosts. Newly added upstreams default to **`false`**; an entry saved before this flag existed (key absent) keeps its widgets (`true`). Labby always writes the key. Requires `proxy_resources`. See [MCP App trust](../surfaces/MCP.md#upstream-mcp-app-trust). |
+| `share_with_members` | bool | no | Whether people who are not administrators may use an upstream that runs with the installation's own access. Default: `false`. Refused on an upstream where each person signs in on their own. See [Who may use an upstream](#who-may-use-an-upstream). |
 | `expose_tools` | string[] | no | Optional allowlist of tool names/patterns to expose from this upstream. Supports exact names and `*` wildcards. An empty list exposes nothing; omit the key to expose all. |
 | `expose_resources` | string[] | no | Optional allowlist of bare upstream resource URIs/patterns to expose. Same matching rules as `expose_tools`. An empty list exposes nothing; omit the key to expose all. |
 | `expose_prompts` | string[] | no | Optional allowlist of prompt names/patterns to expose. Accepts the bare or `{upstream}/{name}` spelling. An empty list exposes nothing; omit the key to expose all. |
 | `expose_skills` | string[] | no | Optional allowlist of skill names/patterns to expose. An empty list exposes nothing; omit the key to expose all. |
+
+### Who may use an upstream
+
+Some upstreams act as the person who set Labby up, whoever makes the call:
+
+- a local command (stdio) or a Unix socket;
+- an HTTP or WebSocket upstream with `bearer_token_env`, `headers`,
+  `headers_env`, or a `url` that carries user info or a query;
+- an upstream with an unattended OAuth grant, or one that uses the central Google
+  sign-in (`oauth.credential.source = "google_provider"`), which is one account
+  for everybody.
+
+Only administrators (`lab:admin`) use these, until `share_with_members = true`
+shares one with everyone who may sign in to Labby:
+
+```toml
+[[upstream]]
+name = "house-notes"
+command = "house-notes-mcp"
+share_with_members = true
+```
+
+`labby server add` and `labby server set` take the same option as
+`--share-with-members true|false`, `gateway.add` and `gateway.update` as the
+`share_with_members` field, and the web console as **Share with everyone** in the
+server's settings. Gateway listings show it
+with `admin_only`, which is true for an upstream kept for administrators.
+
+The rule holds on the main MCP address for listing and for direct use: tools,
+resources, prompts, completions, tasks, subscriptions, and extension methods. It
+also holds for everything a Code Mode run or a snippet does, over MCP and HTTP.
+To anyone else such an upstream reads as unknown. A change counts from the next
+request.
+
+These need no sharing:
+
+- An upstream where each person signs in on their own
+  (`authorization_code_pkce` with its own credential), and a plain URL without a credential.
+- An upstream that a [protected route](./GATEWAY.md) or a Loadout names. Naming
+  it there shares it with the people that route admits. A Team administrator who
+  is not an administrator of the installation cannot newly name one that is not
+  shared; what a route or Loadout already names stays.
+- A palette token whose `gateway:<name>` scope names the upstream.
+- Local use without sign-in: the CLI, stdio, and an open loopback listener. The
+  operator's own token carries `lab:admin`, so a single-user installation sees no
+  difference.
+
+An agent that an administrator starts on the [agent host](./AGENT_HOST.md) uses
+what the administrator does. An MCP client keeps the scopes it was granted: an
+administrator's client that holds `lab` without `lab:admin` has to sign in again
+and ask for `lab:admin` to use upstreams that are not shared.
 
 When `transport` is omitted, an HTTP/WebSocket `url` or stdio `command` preserves legacy inference. `unix_socket` must be explicit and requires both `socket_path` and an HTTP(S) `url`; it cannot also configure `command`.
 
@@ -261,6 +327,7 @@ Validation runs before discovery. Invalid entries are skipped with a warning dur
 | Abstract `@name` socket on a non-Linux target | Skipped |
 | Custom header name/value is invalid, or attempts to set `Authorization` | Skipped |
 | Transport configures conflicting fields such as both `url` and `command` | Skipped |
+| `share_with_members` on an upstream where each person signs in on their own | Skipped |
 | No transport can be inferred | Skipped |
 
 ### Bearer Token
@@ -296,6 +363,12 @@ legacy evidence. Network discovery can still fall back on
 plain 400, 404, 405, 415, or 422 responses and recognized lifecycle errors;
 modern protocol-contract errors retain their failure classification. Stdio
 classification uses the transport's protocol error, not arbitrary child stderr.
+
+A live stdio server that answers `server/discover` with `-32601` triggers an
+informational `upstream.lifecycle.fallback`. A following
+`upstream.protocol.discovered` confirms negotiation. If the server only supports
+`initialize`, setting `lifecycle = "initialize"` on that upstream skips the probe
+at startup. Leave `auto` in place to discover future protocol upgrades.
 
 Malformed JSON returned for an HTTP request expecting a response is a terminal,
 sanitized transport error rather than an accepted response that waits for a
@@ -493,7 +566,8 @@ keyed on the pair. Lock entries are retained for the lifetime of the process.
 The client refreshes expiring tokens and reacts to upstream authorization challenges:
 
 - **Proactive:** rmcp refreshes an access token inside its 30-second expiry
-  buffer. Operator status refresh starts inside the five-minute window.
+  buffer. Operator status refresh starts inside the five-minute window. Neither
+  closes a connection: running calls finish and later requests carry the new token.
 - **Reactive (401):** the pinned rmcp HTTP auth client attempts one silent
   refresh after an authenticated request receives an authorization challenge.
   It retries the request only if a different access token was returned; a
@@ -550,7 +624,11 @@ code mode, exact tool execution, or Code Mode upstream call connects only the
 needed upstream. Background search-index refreshes use the same bounded
 discovery concurrency as bulk discovery paths.
 
-Live discovery uses the larger of the configured request timeout and the transport floor (15 seconds for network upstreams, 60 seconds for stdio). With the default 30-second request timeout, the effective limits are 30 and 60 seconds respectively. Failed upstreams are marked unhealthy. Healthy
+Live discovery uses the larger of the configured request timeout and the transport floor (15 seconds for network upstreams, 60 seconds for stdio). With the default 30-second request timeout, the effective limits are 30 and 60 seconds respectively. They bound every pooled
+connect, including heartbeat recovery, `gateway.mcp.restart`, and OAuth subject
+connections. A connect still in progress when a configuration change replaces,
+disables, or removes its upstream is given up at once, so the change never waits
+for a server that does not answer. Failed upstreams are marked unhealthy. Healthy
 upstreams continue operating. A single failed upstream does not prevent others
 from connecting later.
 
@@ -734,6 +812,8 @@ per capability, so failed prompt/resource discovery need not hide working tools.
   bounded exponential backoff after failures.
 - A failed heartbeat removes the stale connection and starts a fresh MCP
   transport. This covers stdio child-process restarts and HTTP reconnects.
+- A heartbeat is skipped while all of the upstream's call slots are in use: the
+  calls themselves show whether it answers.
 - The heartbeat itself never holds the upstream's connect gate; only the
   reconnect does, and the prompt/resource cache refresh after a reconnect or a
   `gateway.mcp.restart` runs once the gate is released, so callers waiting to
@@ -777,13 +857,26 @@ Skills support compiled; ordinary capabilities are still rejected at 10 MiB afte
 Isolating the pre-parse ceilings would require a dedicated Skills connection or
 request-aware transport framing.
 
-The upstream HTTP transport also applies a process-wide 80 MiB weighted
-admission budget: a response reserves its transport maximum while a JSON/error
-body is read or for the lifetime of an SSE stream. At the 24 MiB default
-transport ceiling, at most three responses can hold reservations concurrently
-(eight at the ordinary 10 MiB ceiling). Additional reads wait up to one second
-without allocating their bodies, then return `response_budget_exhausted` if
-capacity remains unavailable, even when long-lived SSE streams hold reservations.
+The upstream HTTP transport also applies process-wide admission budgets to the
+bytes of responses being read. A response reserves what it has delivered so far,
+not its maximum: a JSON or error body until it is parsed, an SSE stream its
+largest buffered event until the stream closes.
+
+| Budget | Total | Share of one upstream | Headroom in each |
+|--------|-------|-----------------------|------------------|
+| Calls, reads, and streams | 80 MiB | 56 MiB | 16 MiB |
+| Connection upkeep: `initialize`, `server/discover`, `ping`, notifications, relayed cancellations, and the `tools`, `resources`, `resources/templates`, `prompts`, and `skills` listings | 48 MiB | 24 MiB | 8 MiB |
+
+All connections of one upstream use its share together, so one upstream's large
+or slow answers cannot take the whole total, and call traffic cannot take what
+connects and heartbeats need. A share is raised to the configured
+response cap when that is larger, up to the total. The headroom is the part of a
+total or share that only one response at a time may use once the rest is taken,
+so large answers that arrive together finish one after another; endless streams
+(a GET stream, `subscriptions/listen`, `events/stream`) never use it. A response
+that still needs more than is free waits up to one second for it and then fails
+with `response_budget_exhausted`, even when long-lived SSE streams hold the
+reservations.
 
 The ordinary cap applies to `call_tool` and ordinary `read_resource`; the Skills
 cap applies to manifest-bound resource reads. `skills/list` and `skills/get`
@@ -1199,7 +1292,7 @@ printf '%s\n%s\n' "$KEY_A" "$KEY_B" | labby server set figma --env FIGMA_API_KEY
   spawn with `upstream_credential_missing`. A credential write reconnects every
   upstream that references the key and revokes its retained tasks.
 - **Redaction.** Reads return names only: `gateway.get`/`gateway.list` and
-  `labby server show|list` report `secret_env` as a list of child variable
+  `labby server get|list` report `secret_env` as a list of child variable
   names. The spawn log records variable names only. Dry-run previews show
   `[redacted]`, and Code Mode parameter traces redact `secret_env_values` and
   `bearer_token_value`.

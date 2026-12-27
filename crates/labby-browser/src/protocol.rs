@@ -158,12 +158,19 @@ pub struct CatalogObservation {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 pub struct ToolDescriptor {
     pub name: String,
+    /// Display title, as the page gives it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     #[serde(default)]
     pub description: String,
     #[serde(default = "default_object_schema")]
     pub input_schema: Value,
     #[serde(default)]
     pub annotations: Value,
+    /// Origin of the document that registered the tool, as the browser reports
+    /// it. It can differ from the page's own; empty when it was not reported.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 fn default_object_schema() -> Value {

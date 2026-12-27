@@ -13,7 +13,7 @@ import { gatewayAction } from '@/lib/api/gateway-client'
 import { selectedSshStdioHost, sshStdioCommand } from '@/lib/ssh-stdio-command'
 
 const inputClassName =
-  'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted/70 hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
+  'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
 
 type ConnectionKind = 'http' | 'stdio' | GatewayRegistrationAdapter['kind']
 
@@ -32,6 +32,7 @@ interface GatewayCustomConnectionFormProps {
   saving: boolean
   transport: TransportType
   name: string
+  lockedByRoute?: string
   onNameChange: (name: string) => void
   displayName: string
   onDisplayNameChange: (displayName: string) => void
@@ -150,8 +151,12 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
 
         <Field>
           <FieldLabel htmlFor="name">ID</FieldLabel>
-          <Input id="name" value={name} onChange={(event) => onNameChange(event.target.value)} placeholder="my-gateway" className={cn(inputClassName, errors.name && 'border-destructive')} />
-          {errors.name ? <p className="text-sm text-destructive">{errors.name}</p> : <FieldDescription>Stable identifier used in tool names and routes. Lowercase letters, digits, hyphens. Filled from the display name or host.</FieldDescription>}
+          <Input id="name" readOnly={Boolean(props.lockedByRoute)} value={name} onChange={(event) => onNameChange(event.target.value)} placeholder="my-gateway" className={cn(inputClassName, errors.name && 'border-destructive')} />
+          {errors.name ? <p className="text-sm text-destructive">{errors.name}</p> : <FieldDescription>
+            {props.lockedByRoute
+              ? `Protected route ${props.lockedByRoute} uses this ID. Change Display name to rename the server in Labby. To change the ID, update the route and restart Labby first.`
+              : 'Stable identifier used in tool names and routes. Lowercase letters, digits, hyphens. Filled from the display name or host.'}
+          </FieldDescription>}
         </Field>
 
         {adapterKind ? adapterFields : <>
@@ -207,7 +212,7 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
             <span className="text-[12px] font-medium text-aurora-text-muted">{envCount ? `${envCount} vars` : 'Optional'}</span>
           </summary>
           <div className="mt-3 space-y-2">
-            <textarea className={cn('min-h-[112px] w-full resize-none rounded-aurora-1 px-3 py-2 font-mono text-xs text-aurora-text-primary outline-none focus:border-aurora-accent-primary focus:ring-2 focus:ring-aurora-accent-primary/34', inputClassName)} placeholder={'GOOGLE_APPLICATION_CREDENTIALS=/path/to/creds.json\nMCP_LOG_LEVEL=info'} value={envText} onChange={(event) => onEnvTextChange(event.target.value)} />
+            <textarea aria-label="Environment variables" className={cn('min-h-[112px] w-full resize-none rounded-aurora-1 px-3 py-2 font-mono text-xs text-aurora-text-primary outline-none focus:border-aurora-accent-primary focus:ring-2 focus:ring-aurora-accent-primary/34', inputClassName)} placeholder={'GOOGLE_APPLICATION_CREDENTIALS=/path/to/creds.json\nMCP_LOG_LEVEL=info'} value={envText} onChange={(event) => onEnvTextChange(event.target.value)} />
             <p className="text-[12px] leading-5 text-aurora-text-muted">
               {sshHost === 'local'
                 ? <>One <code>KEY=VALUE</code> per line. Saved with this server config.</>

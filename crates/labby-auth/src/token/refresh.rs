@@ -736,6 +736,18 @@ async fn complete_claimed_refresh(
     })
     .await;
     let google = google?;
+    // Ends this token alone: the person and their Google credential are fine.
+    if !crate::authorize::may_still_hold_scope(state, &google.subject, &stored.scope).await? {
+        warn!(
+            refresh_token_id = %refresh_token_id,
+            subject_id = %fingerprint(&google.subject),
+            kind = "oauth_needs_reauth",
+            "oauth token rejected: the subject may no longer hold its administrative scope"
+        );
+        return Err(AuthError::OauthNeedsReauth(
+            "administrative scope is no longer permitted; sign in again without it".to_string(),
+        ));
+    }
 
     let now = now_unix();
     let refreshed_expires_at = expires_at(
@@ -766,6 +778,7 @@ async fn complete_claimed_refresh(
         stored_resource.clone(),
         refreshed_scope.clone(),
         Some(replacement_refresh_token),
+        state.store.refresh_grant_family(refresh_token).await?,
         TokenIdentity::ExternalIssuer(state.inbound_provider.issuer().to_string()),
     )?;
     let response_ttl = i64::try_from(response.expires_in).unwrap_or(i64::MAX);
@@ -942,6 +955,7 @@ async fn complete_local_policy_refresh(
         stored_resource,
         stored.scope,
         Some(replacement_refresh_token),
+        state.store.refresh_grant_family(refresh_token).await?,
         TokenIdentity::ExternalIssuer(provider_binding.identity_issuer.clone()),
     )?;
     let replay_expires_at = now.saturating_add(

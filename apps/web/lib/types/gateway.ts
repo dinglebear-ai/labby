@@ -13,6 +13,10 @@ export interface GatewayConfig {
   proxy_prompts?: boolean
   proxy_skills?: boolean
   proxy_apps?: boolean
+  /** Lets people who are not administrators use a server that runs with the installation's own access. */
+  share_with_members?: boolean
+  /** Kept for administrators, since it runs with the installation's own access and is not shared. */
+  admin_only?: boolean
   // All four are the same tri-state: absent/null = no filter (expose all),
   // [] = an allowlist matching nothing (expose none), values = allowlist.
   // `expose_tools` lacked `| null`, so `buildGatewayPatch` could not express
@@ -374,6 +378,8 @@ export interface ProtectedMcpRoute {
   scopes: string[]
   health_path?: string | null
   target?: ProtectedGatewaySubsetTarget | null
+  /** IDs pinned by an enabled subset in either the desired or running configuration. */
+  protected_upstream_ids?: string[]
   /** Desired config differs from the gateway-subset routes mounted by this process. */
   restart_required?: boolean
   pending_operation?: 'add' | 'update' | 'remove' | null
@@ -381,7 +387,7 @@ export interface ProtectedMcpRoute {
   desired_present?: boolean
 }
 
-export type ProtectedMcpRouteInput = Omit<ProtectedMcpRoute, 'restart_required' | 'pending_operation' | 'runtime_present' | 'desired_present'>
+export type ProtectedMcpRouteInput = Omit<ProtectedMcpRoute, 'protected_upstream_ids' | 'restart_required' | 'pending_operation' | 'runtime_present' | 'desired_present'>
 
 export interface ProtectedMcpRouteStageResult {
   route: ProtectedMcpRoute

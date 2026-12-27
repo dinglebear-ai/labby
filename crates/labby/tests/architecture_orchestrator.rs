@@ -127,6 +127,9 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     //   server_logs::oversized_log_files, which owns the log directory and
     //   file listing, so doctor and `server_logs.query` share one threshold.
     ("doctor", "server_logs"),
+    // agent_host → gateway: a linked Labby is a gateway upstream, so opening a
+    //   person's sessions there uses the GatewayManager's link and sign-ins.
+    ("agent_host", "gateway"),
     // setup → gateway: setup.settings.update refreshes the gateway's built-in
     //   service registry via current_gateway_manager after a config change.
     ("setup", "gateway"),

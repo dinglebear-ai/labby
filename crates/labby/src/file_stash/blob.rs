@@ -36,6 +36,63 @@ pub(crate) struct BlobStore {
 /// before the janitor takes over. See [`BlobStore::release_reserved_metadata`].
 const RELEASE_ATTEMPTS: u32 = 5;
 
+/// What became of an abandoned reservation's metadata row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Release {
+    /// The row was deleted, so nothing refers to the upload any more.
+    Released,
+    /// There was no row: the upload was committed or already released.
+    Absent,
+    /// The row could not be deleted and is left to the janitor.
+    Deferred,
+}
+
+/// Entries one hygiene pass had to skip. The pass goes on past them and reports
+/// them once: a count plus the first few names. Names here are opaque IDs or
+/// entries Labby did not create, never client filenames.
+#[derive(Debug, Default)]
+struct Skipped {
+    count: usize,
+    sample: Vec<String>,
+}
+
+impl Skipped {
+    const SAMPLE: usize = 20;
+
+    fn push(&mut self, name: &str) {
+        self.count += 1;
+        if self.sample.len() < Self::SAMPLE {
+            self.sample.push(name.to_owned());
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.count += other.count;
+        let room = Self::SAMPLE - self.sample.len();
+        self.sample.extend(other.sample.into_iter().take(room));
+    }
+
+    fn report(&self, stage: &'static str, message: &'static str) {
+        if self.count > 0 {
+            tracing::warn!(
+                surface = "file_stash",
+                cleanup_stage = stage,
+                count = self.count,
+                ids = ?self.sample,
+                "{message}"
+            );
+        }
+    }
+}
+
+/// Committed blobs one hygiene pass could not confirm.
+#[derive(Debug, Default)]
+struct Damaged {
+    entries: Skipped,
+    /// How many of them have no stored file at all.
+    missing: usize,
+}
+
 #[cfg(test)]
 type OrphanSnapshotPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
@@ -118,7 +175,7 @@ impl BlobStore {
     pub(crate) async fn write_reserved<R: AsyncRead + Unpin>(
         &self,
         reservation: UploadReservation,
-        _admission: UploadAdmission,
+        admission: UploadAdmission,
         mut reader: R,
         cancel: CancellationToken,
     ) -> Result<String> {
@@ -179,7 +236,7 @@ impl BlobStore {
             biased;
             () = cancel.cancelled() => Err(FileStashStoreError::Unavailable),
             result = tokio::time::timeout(Duration::from_secs(self.limits.upload_total_seconds), transfer) => {
-                result.map_err(|_| FileStashStoreError::Busy)?
+                result.unwrap_or(Err(FileStashStoreError::Busy))
             },
         };
         if let Err(error) = transfer_outcome {
@@ -187,9 +244,52 @@ impl BlobStore {
             return Err(error);
         }
         // SQLite work runs on spawn_blocking and cannot be cancelled safely.
-        // Once publication is durable, finish both short metadata transitions.
-        self.store.mark_blob_published(upload_id.clone()).await?;
-        self.store.commit_upload(upload_id).await
+        // Once publication is durable, an owned task finishes or rolls back the
+        // metadata even if the caller goes away. It keeps the upload's lease.
+        let blobs = self.clone();
+        tokio::spawn(async move {
+            let _admission = admission;
+            blobs.settle_published(upload_id).await
+        })
+        .await
+        .map_err(|_| FileStashStoreError::Unavailable)?
+    }
+
+    /// Commit an upload whose blob is durable, or undo it so that its name and
+    /// quota are free again when the caller sees the error.
+    async fn settle_published(&self, upload_id: String) -> Result<String> {
+        let committed = async {
+            self.store.mark_blob_published(upload_id.clone()).await?;
+            self.store.commit_upload(upload_id.clone()).await
+        }
+        .await;
+        let error = match committed {
+            Ok(file_id) => return Ok(file_id),
+            Err(error) => error,
+        };
+        // The row goes first: restart recovery refuses a published row whose
+        // blob is gone, while a blob without a row is ordinary orphan hygiene.
+        match self.release_reserved_metadata(&upload_id).await {
+            Release::Released => {
+                if let Err(error) = self.remove_blob(&upload_id) {
+                    tracing::warn!(error_kind = %error, cleanup_stage = "filesystem", "file stash upload cleanup deferred");
+                }
+                Err(error)
+            }
+            // The commit can land and still report a failure.
+            Release::Absent => {
+                let referenced = self
+                    .store
+                    .referenced_blob_keys(vec![upload_id.clone()])
+                    .await?;
+                if referenced.contains(&upload_id) {
+                    Ok(upload_id)
+                } else {
+                    Err(error)
+                }
+            }
+            Release::Deferred => Err(error),
+        }
     }
 
     pub(crate) async fn open_blob(
@@ -276,21 +376,21 @@ impl BlobStore {
             return Err(FileStashStoreError::Integrity);
         }
         let admission = DownloadAdmission::new(
+            tokio::fs::File::from_std(file),
             download_permit,
             principal_download,
             mcp_permit,
             mcp_bytes,
             Duration::from_secs(self.limits.download_total_seconds),
         );
-        let cancellation_wait = Box::pin(admission.cancel.clone().cancelled_owned());
+        let cancellation_wait = Box::pin(admission.0.cancel.clone().cancelled_owned());
         let idle_timeout = Duration::from_secs(self.limits.download_idle_seconds);
         Ok(OpenedBlob {
-            file: tokio::fs::File::from_std(file),
             size,
             admission,
             cancellation_wait,
             idle_timeout,
-            idle: Box::pin(tokio::time::sleep(idle_timeout)),
+            read_deadline: None,
         })
     }
 
@@ -332,47 +432,78 @@ impl BlobStore {
         self.store.complete_recovery().await
     }
 
+    /// Verify every committed blob, then reclaim unreferenced files. One bad
+    /// entry is reported and skipped, never a reason to stop the pass. A missing
+    /// blob keeps the unreferenced ones: metadata that lists files this Stash no
+    /// longer has can be older than the files beside it, and then a blob it does
+    /// not list is a user's file.
     pub(crate) async fn scrub_integrity(&self, cancel: CancellationToken) -> Result<()> {
         let page_size = self.limits.janitor_batch_size;
+        let damaged = self.damaged_blobs(page_size, &cancel).await?;
+        damaged.entries.report(
+            "verify",
+            "file stash committed blobs are missing, resized, or unreadable; their files cannot be read until the blobs are restored",
+        );
+        let tmp = remove_unreferenced_tmp(
+            &self.tmp,
+            page_size,
+            cancel.clone(),
+            Arc::clone(&self.active_uploads),
+        )
+        .await;
+        if damaged.missing > 0 {
+            tracing::warn!(
+                surface = "file_stash",
+                cleanup_stage = "orphan_blobs",
+                missing = damaged.missing,
+                "file stash keeps every unreferenced blob while committed blobs are missing; restore the missing blobs, or save a copy of the blobs folder and then delete their files"
+            );
+            return tmp;
+        }
+        let blobs = self.remove_orphan_blobs(page_size, cancel).await;
+        tmp.and(blobs)
+    }
+
+    /// Committed blobs whose stored file is missing or does not match.
+    async fn damaged_blobs(&self, page_size: usize, cancel: &CancellationToken) -> Result<Damaged> {
+        let mut damaged = Damaged::default();
         let mut after = String::new();
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(());
-            }
+        while !cancel.is_cancelled() {
             let page = self.store.committed_blob_keys(after, page_size).await?;
             if page.is_empty() {
                 break;
             }
             after = page.last().map(|item| item.0.clone()).unwrap_or_default();
             let blobs = Arc::clone(&self.blobs);
-            tokio::task::spawn_blocking(move || {
+            let found = tokio::task::spawn_blocking(move || {
+                let mut found = Damaged::default();
                 for (name, expected) in page {
-                    validate_blob_key(&name)?;
-                    if regular_size(&blobs, &name)? != Some(expected) {
-                        return Err(FileStashStoreError::Integrity);
+                    let size = validate_blob_key(&name).and_then(|()| regular_size(&blobs, &name));
+                    if matches!(size, Ok(None)) {
+                        found.missing += 1;
+                    }
+                    if !size.is_ok_and(|size| size == Some(expected)) {
+                        found.entries.push(&name);
                     }
                 }
-                Ok(())
+                found
             })
             .await
-            .map_err(|_| FileStashStoreError::Unavailable)??;
+            .map_err(|_| FileStashStoreError::Unavailable)?;
+            damaged.missing += found.missing;
+            damaged.entries.extend(found.entries);
         }
-        remove_unreferenced_tmp(
-            &self.tmp,
-            page_size,
-            cancel.clone(),
-            Arc::clone(&self.active_uploads),
-        )
-        .await?;
-        self.remove_orphan_blobs(page_size, cancel).await?;
-        Ok(())
+        Ok(damaged)
     }
 
+    /// Roll back expired uploads. One that fails does not stop the others; the
+    /// first error is returned after the batch.
     pub(crate) async fn cleanup_expired(&self) -> Result<usize> {
         let expired = self
             .store
             .expired_pending(unix_now(), self.limits.janitor_batch_size)
             .await?;
+        let mut outcome = Ok(expired.len());
         for pending in &expired {
             if self
                 .active_uploads
@@ -382,9 +513,16 @@ impl BlobStore {
             {
                 continue;
             }
-            self.rollback_pending(pending).await?;
+            if let Err(error) = self.rollback_pending(pending).await {
+                tracing::warn!(
+                    error_kind = %error,
+                    upload_id = %pending.upload_id,
+                    "file stash expired upload could not be rolled back"
+                );
+                outcome = outcome.and(Err(error));
+            }
         }
-        Ok(expired.len())
+        outcome
     }
 
     pub(super) fn close_store(&self) {
@@ -416,7 +554,11 @@ impl BlobStore {
         .await
         .map_err(|_| FileStashStoreError::Unavailable)??;
         match pending.state.as_str() {
-            "pending" => self.store.cancel_upload(pending.upload_id).await,
+            "pending" => self
+                .store
+                .cancel_upload(pending.upload_id)
+                .await
+                .map(|_| ()),
             "blob_published" => self
                 .store
                 .commit_upload(pending.upload_id)
@@ -427,6 +569,11 @@ impl BlobStore {
     }
 
     async fn rollback_pending(&self, pending: &PendingRecovery) -> Result<()> {
+        // The row goes first, as in `settle_published`: files left behind by an
+        // interruption are unreferenced and the hygiene pass reclaims them.
+        if !self.store.cancel_upload(pending.upload_id.clone()).await? {
+            return Ok(());
+        }
         let tmp = Arc::clone(&self.tmp);
         let blobs = Arc::clone(&self.blobs);
         let upload_id = pending.upload_id.clone();
@@ -436,8 +583,7 @@ impl BlobStore {
             remove_regular_if_exists(&blobs, &upload_id)
         })
         .await
-        .map_err(|_| FileStashStoreError::Unavailable)??;
-        self.store.cancel_upload(pending.upload_id.clone()).await
+        .map_err(|_| FileStashStoreError::Unavailable)?
     }
 
     async fn acquire_upload(&self, owner: &str) -> Result<UploadAdmission> {
@@ -480,12 +626,13 @@ impl BlobStore {
     /// transiently reject work, so a single rejection must not strand the row
     /// until the pending TTL; retry the release a bounded number of times
     /// before falling back to scheduling the janitor.
-    async fn release_reserved_metadata(&self, upload_id: &str) {
+    async fn release_reserved_metadata(&self, upload_id: &str) -> Release {
         const RELEASE_BACKOFF: Duration = Duration::from_millis(50);
         let mut last = None;
         for attempt in 0..RELEASE_ATTEMPTS {
             match self.store.cancel_upload(upload_id.to_owned()).await {
-                Ok(()) => return,
+                Ok(true) => return Release::Released,
+                Ok(false) => return Release::Absent,
                 // Only admission pressure is worth retrying; a durable failure
                 // repeats and belongs to the janitor.
                 Err(FileStashStoreError::Busy) => {
@@ -506,6 +653,7 @@ impl BlobStore {
         if let Err(schedule_error) = self.store.expire_upload_now(upload_id.to_owned()).await {
             tracing::warn!(error_kind = %schedule_error, cleanup_stage = "schedule_retry", "file stash upload cleanup retry scheduling failed");
         }
+        Release::Deferred
     }
 
     async fn cleanup_failed_upload(&self, temp_name: &str, upload_id: &str) {
@@ -533,18 +681,23 @@ impl BlobStore {
     ) -> Result<()> {
         let mut batches =
             stream_directory_names(Arc::clone(&self.blobs), true, batch_size, cancel.clone());
+        let mut skipped = Skipped::default();
         loop {
             let batch = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
                 batch = batches.recv() => batch,
             };
             let Some(batch) = batch else { break };
-            self.remove_orphan_batch(batch?).await?;
+            skipped.extend(self.remove_orphan_batch(batch?).await?);
         }
+        skipped.report(
+            "orphan_blobs",
+            "file stash unreferenced blobs could not be removed",
+        );
         Ok(())
     }
 
-    async fn remove_orphan_batch(&self, batch: Vec<String>) -> Result<()> {
+    async fn remove_orphan_batch(&self, batch: Vec<String>) -> Result<Skipped> {
         // Uploads commit metadata before releasing their active lease. Snapshot
         // leases first so a commit between these reads cannot disappear from both
         // reference sets and have its newly committed blob deleted by the scrub.
@@ -565,20 +718,23 @@ impl BlobStore {
                 resume.notified().await;
             }
         }
-        let committed = self.store.committed_blob_membership(batch.clone()).await?;
+        let referenced = self.store.referenced_blob_keys(batch.clone()).await?;
         let orphans = batch
             .into_iter()
-            .filter(|name| !committed.contains(name) && !active.contains(name))
+            .filter(|name| !referenced.contains(name) && !active.contains(name))
             .collect::<Vec<_>>();
         let directory = Arc::clone(&self.blobs);
         tokio::task::spawn_blocking(move || {
+            let mut skipped = Skipped::default();
             for name in orphans {
-                remove_regular_if_exists(&directory, &name)?;
+                if remove_regular_if_exists(&directory, &name).is_err() {
+                    skipped.push(&name);
+                }
             }
-            Ok(())
+            skipped
         })
         .await
-        .map_err(|_| FileStashStoreError::Unavailable)?
+        .map_err(|_| FileStashStoreError::Unavailable)
     }
 }
 
@@ -605,6 +761,7 @@ fn stream_directory_names(
             };
             let entries = rustix::fs::Dir::read_from(&directory).map_err(io_unavailable)?;
             let mut batch = Vec::with_capacity(batch_size);
+            let mut foreign = Skipped::default();
             for entry in entries {
                 if cancel.is_cancelled() {
                     return Ok(());
@@ -614,10 +771,14 @@ fn stream_directory_names(
                 if name == "." || name == ".." {
                     continue;
                 }
-                if blob_names {
-                    validate_blob_key(&name)?;
+                let named_by_labby = if blob_names {
+                    validate_blob_key(&name)
                 } else {
-                    validate_child_name(&name)?;
+                    validate_child_name(&name)
+                };
+                if named_by_labby.is_err() {
+                    foreign.push(&name);
+                    continue;
                 }
                 batch.push(name.into_owned());
                 if batch.len() == batch_size
@@ -631,6 +792,10 @@ fn stream_directory_names(
             if !batch.is_empty() {
                 let _unused = sender.blocking_send(Ok(batch));
             }
+            foreign.report(
+                if blob_names { "orphan_blobs" } else { "tmp" },
+                "file stash directory holds entries Labby did not create; they were left alone",
+            );
             Ok(())
         };
         if let Err(error) = produce() {
@@ -675,18 +840,21 @@ impl Drop for UploadAdmission {
     }
 }
 
+/// An admitted read of one blob. The file and its admission live and end
+/// together: at the last drop, or at a deadline while the reader still exists.
 pub(crate) struct OpenedBlob {
-    file: tokio::fs::File,
     pub(crate) size: u64,
     admission: DownloadAdmission,
     cancellation_wait: Pin<Box<dyn Future<Output = ()> + Send>>,
     pub(crate) idle_timeout: Duration,
-    idle: Pin<Box<tokio::time::Sleep>>,
+    /// Armed only while a disk read is pending. The pause between two reads is
+    /// the consumer's and is bounded by whoever feeds that consumer.
+    read_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl OpenedBlob {
-    pub(crate) fn cancellation(&self) -> CancellationToken {
-        self.admission.cancel.clone()
+    pub(crate) fn release_handle(&self) -> DownloadRelease {
+        self.admission.0.clone()
     }
 }
 
@@ -697,87 +865,106 @@ impl AsyncRead for OpenedBlob {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
-        if this.admission.cancel.is_cancelled()
-            || this.cancellation_wait.as_mut().poll(cx).is_ready()
-        {
+        let release = &this.admission.0;
+        let expired =
+            release.cancel.is_cancelled() || this.cancellation_wait.as_mut().poll(cx).is_ready();
+        let mut held = release.lock();
+        let Some(held) = held.as_mut().filter(|_| !expired) else {
             return Poll::Ready(Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                "File Stash download exceeded its total deadline",
+                "File Stash download exceeded its deadline",
             )));
+        };
+        let read = Pin::new(&mut held.file).poll_read(cx, buf);
+        if read.is_ready() {
+            this.read_deadline = None;
+            return read;
         }
-        let before = buf.filled().len();
-        match Pin::new(&mut this.file).poll_read(cx, buf) {
-            Poll::Ready(Ok(())) => {
-                if buf.filled().len() > before {
-                    this.idle
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + this.idle_timeout);
-                }
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Pending => match this.idle.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Err(std::io::Error::new(
+        let idle_timeout = this.idle_timeout;
+        this.read_deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(idle_timeout)))
+            .as_mut()
+            .poll(cx)
+            .map(|()| {
+                Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "File Stash download exceeded its idle deadline",
-                ))),
-                Poll::Pending => Poll::Pending,
-            },
-        }
+                ))
+            })
     }
 }
 
-struct DownloadAdmission {
-    permits: Arc<Mutex<Option<DownloadPermits>>>,
-    cancel: CancellationToken,
-}
-
-struct DownloadPermits {
+/// What a download occupies: its open file and its concurrency permits.
+struct HeldDownload {
+    file: tokio::fs::File,
     _instance: OwnedSemaphorePermit,
     _principal: OwnedSemaphorePermit,
     _mcp: Option<OwnedSemaphorePermit>,
     _mcp_bytes: Option<OwnedSemaphorePermit>,
 }
 
+/// Ends a download from outside its reader, which its consumer may never poll
+/// or drop again.
+#[derive(Clone)]
+pub(crate) struct DownloadRelease {
+    held: Arc<Mutex<Option<HeldDownload>>>,
+    cancel: CancellationToken,
+}
+
+impl DownloadRelease {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<HeldDownload>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Close the file and give the permits back. Later reads fail.
+    pub(crate) fn release(&self) {
+        self.cancel.cancel();
+        let held = self.lock().take();
+        drop(held);
+    }
+
+    pub(crate) async fn released(&self) {
+        self.cancel.cancelled().await;
+    }
+}
+
+struct DownloadAdmission(DownloadRelease);
+
 impl DownloadAdmission {
     fn new(
+        file: tokio::fs::File,
         instance: OwnedSemaphorePermit,
         principal: OwnedSemaphorePermit,
         mcp: Option<OwnedSemaphorePermit>,
         mcp_bytes: Option<OwnedSemaphorePermit>,
         total: Duration,
     ) -> Self {
-        let permits = Arc::new(Mutex::new(Some(DownloadPermits {
-            _instance: instance,
-            _principal: principal,
-            _mcp: mcp,
-            _mcp_bytes: mcp_bytes,
-        })));
-        let cancel = CancellationToken::new();
-        let watchdog_permits = Arc::downgrade(&permits);
-        let watchdog_cancel = cancel.clone();
+        let release = DownloadRelease {
+            held: Arc::new(Mutex::new(Some(HeldDownload {
+                file,
+                _instance: instance,
+                _principal: principal,
+                _mcp: mcp,
+                _mcp_bytes: mcp_bytes,
+            }))),
+            cancel: CancellationToken::new(),
+        };
+        let watchdog = release.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = tokio::time::sleep(total) => {
-                    watchdog_cancel.cancel();
-                    if let Some(permits) = watchdog_permits.upgrade() {
-                        permits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-                    }
-                }
-                () = watchdog_cancel.cancelled() => {}
+                () = tokio::time::sleep(total) => watchdog.release(),
+                () = watchdog.released() => {}
             }
         });
-        Self { permits, cancel }
+        Self(release)
     }
 }
 
 impl Drop for DownloadAdmission {
     fn drop(&mut self) {
-        self.cancel.cancel();
-        self.permits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        self.0.release();
     }
 }
 
@@ -923,6 +1110,7 @@ async fn remove_unreferenced_tmp(
     );
     let mut batches =
         stream_directory_names(Arc::clone(&directory), false, batch_size, cancel.clone());
+    let mut skipped = Skipped::default();
     loop {
         let batch = tokio::select! {
             () = cancel.cancelled() => return Ok(()),
@@ -936,10 +1124,11 @@ async fn remove_unreferenced_tmp(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        tokio::task::spawn_blocking(move || {
+        let left = tokio::task::spawn_blocking(move || {
+            let mut left = Skipped::default();
             for name in names {
                 if batch_cancel.is_cancelled() {
-                    return Ok(());
+                    break;
                 }
                 if name
                     .strip_suffix(".part")
@@ -947,13 +1136,20 @@ async fn remove_unreferenced_tmp(
                 {
                     continue;
                 }
-                remove_regular_if_exists(&directory, &name)?;
+                if remove_regular_if_exists(&directory, &name).is_err() {
+                    left.push(&name);
+                }
             }
-            Ok(())
+            left
         })
         .await
-        .map_err(|_| FileStashStoreError::Unavailable)??;
+        .map_err(|_| FileStashStoreError::Unavailable)?;
+        skipped.extend(left);
     }
+    skipped.report(
+        "tmp",
+        "file stash unreferenced temporary files could not be removed",
+    );
     Ok(())
 }
 
@@ -1024,6 +1220,7 @@ mod admission_tests {
         let principal = Arc::new(Semaphore::new(1));
         let mcp = Arc::new(Semaphore::new(1));
         let admission = DownloadAdmission::new(
+            tokio::fs::File::from_std(tempfile::tempfile().unwrap()),
             Arc::clone(&instance).acquire_owned().await.unwrap(),
             Arc::clone(&principal).acquire_owned().await.unwrap(),
             Some(Arc::clone(&mcp).acquire_owned().await.unwrap()),
@@ -1034,9 +1231,14 @@ mod admission_tests {
         assert_eq!(principal.available_permits(), 0);
         assert_eq!(mcp.available_permits(), 0);
 
-        tokio::time::timeout(Duration::from_secs(1), admission.cancel.cancelled())
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            // The deadline signals first, then closes the file and its permits.
+            while !admission.0.cancel.is_cancelled() || admission.0.lock().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(instance.available_permits(), 1);
         assert_eq!(principal.available_permits(), 1);
         assert_eq!(mcp.available_permits(), 1);
@@ -1044,7 +1246,10 @@ mod admission_tests {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "blob"]
 mod tests {
+    mod regressions;
+
     use super::*;
     use crate::file_stash::StashUsage;
     use std::io::Write as _;
@@ -1805,7 +2010,7 @@ mod tests {
         let blob_key = store.delete_file("owner".into(), file_id).await.unwrap();
         blobs.remove_blob(&blob_key).unwrap();
         let mut bytes = Vec::new();
-        already_open.file.read_to_end(&mut bytes).await.unwrap();
+        already_open.read_to_end(&mut bytes).await.unwrap();
         assert_eq!(bytes, b"abc");
     }
 }

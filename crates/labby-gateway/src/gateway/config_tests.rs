@@ -136,6 +136,7 @@ fn sample_config() -> GatewayConfig {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 bearer_token_env: None,
                 command: None,
                 args: Vec::new(),
@@ -147,6 +148,7 @@ fn sample_config() -> GatewayConfig {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -164,6 +166,7 @@ fn sample_config() -> GatewayConfig {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 bearer_token_env: None,
                 command: Some("node".to_string()),
                 args: vec!["server.js".to_string()],
@@ -175,6 +178,7 @@ fn sample_config() -> GatewayConfig {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -225,6 +229,44 @@ fn sample_import_source() -> labby_runtime::gateway_config::ImportSource {
         "2026-05-15T00:00:00Z",
     )
     .with_server_name("b")
+}
+
+#[test]
+fn load_gateway_config_errors_name_the_place_and_never_the_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    for (raw, place) in [
+        (
+            "[[upstream]]\nname = \"a\"\nheaders = { X-Api-Key = \"unique-secret }\n",
+            "line 3",
+        ),
+        (
+            "upstream_request_timeout_ms = \"unique-secret\"\n",
+            "`upstream_request_timeout_ms`",
+        ),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        let error = load_gateway_config(&path).unwrap_err().to_string();
+        assert!(!error.contains("unique-secret"), "{error}");
+        assert!(error.contains(place), "{error}");
+    }
+}
+
+#[test]
+fn load_gateway_config_refuses_a_file_a_failed_save_emptied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "").unwrap();
+    load_gateway_config(&path).expect("an empty first config is valid");
+    std::fs::write(
+        labby_runtime::gateway_config::last_good_config_path(&path),
+        "config_version = 1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        load_gateway_config(&path).unwrap_err().kind(),
+        "invalid_param"
+    );
 }
 
 #[test]
@@ -333,6 +375,42 @@ fn unsafe_code_mode_hint_is_not_model_visible() {
 }
 
 #[test]
+fn load_gateway_config_refuses_another_config_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let load = |version: &str| {
+        std::fs::write(
+            &path,
+            format!("{version}\n[[upstream]]\nname = \"a\"\nurl = \"https://a.example.com/mcp\"\n"),
+        )
+        .unwrap();
+        load_gateway_config(&path)
+    };
+    assert_eq!(load("").unwrap().upstream.len(), 1);
+    assert_eq!(load("config_version = 1").unwrap().upstream.len(), 1);
+    for (version, problem) in [
+        (
+            "config_version = 2",
+            "config_version 2 is unsupported; expected 1",
+        ),
+        (
+            "config_version = 0",
+            "config_version 0 is unsupported; expected 1",
+        ),
+        (
+            "config_version = \"1\"",
+            "config_version must be the integer 1",
+        ),
+    ] {
+        let error = load(version).unwrap_err();
+        assert_eq!(error.kind(), "invalid_param");
+        let message = error.user_message().to_string();
+        assert!(message.contains(problem), "{message}");
+        assert!(message.contains("config.toml"), "{message}");
+    }
+}
+
+#[test]
 fn load_gateway_config_reads_import_tombstones() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
@@ -396,6 +474,7 @@ url = "https://old.example.com/mcp"
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -407,6 +486,7 @@ url = "https://old.example.com/mcp"
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -471,6 +551,7 @@ fn insert_upstream_adds_new_gateway_entry() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: Some("C_TOKEN".to_string()),
             command: None,
             args: Vec::new(),
@@ -482,6 +563,7 @@ fn insert_upstream_adds_new_gateway_entry() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -523,6 +605,80 @@ fn update_upstream_replaces_named_upstream_only() {
     assert_eq!(a.url.as_deref(), Some("http://127.0.0.1:9001"));
     assert_eq!(b.command.as_deref(), Some("node"));
     assert!(b.proxy_resources);
+}
+
+#[test]
+fn update_upstream_sets_checks_and_clears_the_agent_host_url() {
+    let mut cfg = sample_config();
+    let mut patch = |patch: serde_json::Value| {
+        update_upstream(&mut cfg, "a", serde_json::from_value(patch).expect("patch"))?;
+        Ok::<_, ToolError>(cfg.upstream[0].agent_host_url.clone())
+    };
+    let address = "ws://127.0.0.1:9001/labby-b/v1/agent-host";
+    let set = serde_json::json!({
+        "url": "http://127.0.0.1:9001/labby-b/mcp/team",
+        "agent_host_url": address,
+    });
+    assert_eq!(patch(set.clone()).unwrap().as_deref(), Some(address));
+    // An unrelated edit, or another route on the same Labby, keeps it.
+    for keep in [
+        serde_json::json!({"enabled": false}),
+        serde_json::json!({"url": "http://127.0.0.1:9001/labby-b/mcp/other"}),
+    ] {
+        assert_eq!(patch(keep).unwrap().as_deref(), Some(address));
+    }
+    // A link moved to another Labby, host or transport drops it.
+    for drop in [
+        serde_json::json!({"url": "http://127.0.0.1:9001/labby-c/mcp/team"}),
+        serde_json::json!({"url": "http://127.0.0.1:9002/labby-b/mcp/team"}),
+        serde_json::json!({"url": null, "command": "node"}),
+    ] {
+        assert_eq!(patch(drop).unwrap(), None);
+        let mut again = set.clone();
+        again["command"] = serde_json::Value::Null;
+        assert_eq!(patch(again).unwrap().as_deref(), Some(address));
+    }
+    assert_eq!(
+        patch(serde_json::json!({"agent_host_url": null})).unwrap(),
+        None
+    );
+    let error = patch(serde_json::json!({
+        "agent_host_url": "ws://other.example/labby-b/v1/agent-host"
+    }))
+    .unwrap_err();
+    assert!(
+        matches!(&error, ToolError::InvalidParam { param, .. } if param == "agent_host_url"),
+        "{error}"
+    );
+}
+
+/// An address at a proxy's root also fits the links to the Labbys behind it.
+#[test]
+fn moving_a_link_below_the_old_prefix_drops_the_agent_host_url() {
+    for (url, address, moved) in [
+        (
+            "http://127.0.0.1:9001/mcp/team",
+            "ws://127.0.0.1:9001/v1/agent-host",
+            "http://127.0.0.1:9001/labby-c/mcp",
+        ),
+        (
+            "http://127.0.0.1:9001/a/mcp/team",
+            "ws://127.0.0.1:9001/a/v1/agent-host",
+            "http://127.0.0.1:9001/a/labby-c/mcp",
+        ),
+    ] {
+        let mut cfg = sample_config();
+        let mut patch = |patch: serde_json::Value| {
+            update_upstream(&mut cfg, "a", serde_json::from_value(patch).unwrap()).unwrap();
+            cfg.upstream[0].agent_host_url.clone()
+        };
+        let set = patch(serde_json::json!({"url": url, "agent_host_url": address}));
+        assert_eq!(set.as_deref(), Some(address));
+        // The same address again is no move.
+        let same = patch(serde_json::json!({"url": url}));
+        assert_eq!(same.as_deref(), Some(address));
+        assert_eq!(patch(serde_json::json!({"url": moved})), None);
+    }
 }
 
 #[test]
@@ -684,6 +840,51 @@ fn update_upstream_applies_proxy_skills_patch() {
         .expect("a upstream");
 
     assert!(a.proxy_skills);
+}
+
+#[test]
+fn update_upstream_shares_and_stops_sharing_an_upstream() {
+    let mut cfg = sample_config();
+    let shared_after = |cfg: &mut GatewayConfig, patch: &str| {
+        update_upstream(cfg, "a", serde_json::from_str(patch).unwrap())?;
+        let upstream = cfg.upstream.iter().find(|u| u.name == "a").unwrap();
+        Ok::<_, ToolError>(upstream.share_with_members)
+    };
+    assert!(shared_after(&mut cfg, r#"{"share_with_members": true}"#).unwrap());
+    assert!(
+        shared_after(&mut cfg, r#"{"proxy_resources": false}"#).unwrap(),
+        "a patch that does not name it leaves it alone"
+    );
+    assert!(!shared_after(&mut cfg, r#"{"share_with_members": false}"#).unwrap());
+}
+
+#[test]
+fn sharing_an_upstream_with_a_sign_in_per_person_is_refused() {
+    let mut cfg = sample_config();
+    let personal: labby_runtime::gateway_config::UpstreamConfig =
+        serde_json::from_value(serde_json::json!({
+            "name": "personal",
+            "url": "https://service.example.test/mcp",
+            "oauth": {
+                "mode": "authorization_code_pkce",
+                "registration": { "strategy": "preregistered", "client_id": "client" },
+            },
+        }))
+        .unwrap();
+    cfg.upstream.push(personal);
+    let error = update_upstream(
+        &mut cfg,
+        "personal",
+        GatewayUpdatePatch {
+            share_with_members: Some(true),
+            ..GatewayUpdatePatch::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, ToolError::InvalidParam { param, .. } if param == "share_with_members"),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -1077,6 +1278,7 @@ fn insert_upstream_clears_matching_import_tombstone() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1088,6 +1290,7 @@ fn insert_upstream_clears_matching_import_tombstone() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1131,6 +1334,7 @@ fn insert_upstream_clears_import_tombstone_by_source_identity_after_rename() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1142,6 +1346,7 @@ fn insert_upstream_clears_import_tombstone_by_source_identity_after_rename() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1176,6 +1381,7 @@ fn insert_upstream_keeps_same_name_tombstone_from_different_source() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1187,6 +1393,7 @@ fn insert_upstream_keeps_same_name_tombstone_from_different_source() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1352,6 +1559,13 @@ fn insert_protected_route_rejects_unsafe_backend_targets() {
         "http://localhost:3100",
         "http://127.0.0.1:3100",
         "http://169.254.169.254",
+        "http://localhost.:3100",
+        "http://service.localhost:3100",
+        "http://127.0.0.1.:3100",
+        "http://[::1]:3100",
+        "http://[::ffff:127.0.0.1]:3100",
+        "http://[::ffff:169.254.169.254]/mcp",
+        "http://[::ffff:0.0.0.0]:3100",
         "http://100.64.0.10:3100/mcp?token=secret",
     ] {
         let mut cfg = GatewayConfig::default();
@@ -1360,6 +1574,14 @@ fn insert_protected_route_rejects_unsafe_backend_targets() {
         let err =
             insert_protected_mcp_route(&mut cfg, route).expect_err("backend should be rejected");
         assert_eq!(err.kind(), "invalid_param", "{backend}");
+    }
+    for backend in [
+        "http://[::ffff:100.64.0.10]:3100",
+        "http://backend.lan.:3100",
+    ] {
+        let mut route = sample_protected_route("good");
+        route.backend_url = backend.to_string();
+        insert_protected_mcp_route(&mut GatewayConfig::default(), route).expect(backend);
     }
 }
 
@@ -1379,6 +1601,7 @@ fn insert_upstream_rejects_duplicate_names() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1390,6 +1613,7 @@ fn insert_upstream_rejects_duplicate_names() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1418,6 +1642,7 @@ fn write_gateway_config_rejects_both_url_and_command() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: Some("node".to_string()),
             args: Vec::new(),
@@ -1429,6 +1654,7 @@ fn write_gateway_config_rejects_both_url_and_command() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1458,6 +1684,7 @@ fn write_gateway_config_rejects_missing_transport_selector() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1469,6 +1696,7 @@ fn write_gateway_config_rejects_missing_transport_selector() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1499,6 +1727,7 @@ fn write_gateway_config_reports_socket_path_for_invalid_unix_transport() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1510,6 +1739,7 @@ fn write_gateway_config_reports_socket_path_for_invalid_unix_transport() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1544,6 +1774,7 @@ fn write_gateway_config_reports_headers_for_invalid_authorization_header() {
             socket_path: None,
             headers,
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1555,6 +1786,7 @@ fn write_gateway_config_reports_headers_for_invalid_authorization_header() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1586,6 +1818,7 @@ fn insert_upstream_rejects_non_http_scheme() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1597,6 +1830,7 @@ fn insert_upstream_rejects_non_http_scheme() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1624,6 +1858,7 @@ fn insert_upstream_rejects_bind_all_address() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1635,6 +1870,7 @@ fn insert_upstream_rejects_bind_all_address() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1662,6 +1898,7 @@ fn insert_upstream_rejects_raw_bearer_token_values_in_bearer_token_env() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: Some("Bearer ghp_secret".to_string()),
             command: None,
             args: Vec::new(),
@@ -1673,6 +1910,7 @@ fn insert_upstream_rejects_raw_bearer_token_values_in_bearer_token_env() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1701,6 +1939,7 @@ fn insert_upstream_rejects_name_over_128_chars() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1712,6 +1951,7 @@ fn insert_upstream_rejects_name_over_128_chars() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1739,6 +1979,7 @@ fn insert_upstream_rejects_invalid_chars_in_name() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1750,6 +1991,7 @@ fn insert_upstream_rejects_invalid_chars_in_name() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1778,6 +2020,7 @@ fn insert_upstream_rejects_bidi_override_in_name() {
             socket_path: None,
             headers: Default::default(),
             headers_env: Default::default(),
+            agent_host_url: None,
             bearer_token_env: None,
             command: None,
             args: Vec::new(),
@@ -1789,6 +2032,7 @@ fn insert_upstream_rejects_bidi_override_in_name() {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,
@@ -1825,6 +2069,7 @@ fn insert_upstream_accepts_valid_names() {
                 socket_path: None,
                 headers: Default::default(),
                 headers_env: Default::default(),
+                agent_host_url: None,
                 bearer_token_env: None,
                 command: None,
                 args: Vec::new(),
@@ -1836,6 +2081,7 @@ fn insert_upstream_accepts_valid_names() {
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
@@ -1875,6 +2121,27 @@ fn validate_gateway_url_allows_loopback() {
     assert!(validate_gateway_url("http://127.0.0.1:9222/mcp").is_ok());
     assert!(validate_gateway_url("http://localhost:9222/mcp").is_ok());
     assert!(validate_gateway_url("https://[::1]/mcp").is_ok());
+}
+
+#[test]
+fn a_refused_gateway_url_is_shown_without_its_credentials() {
+    for url in [
+        "ws://user:unique-pass@h.example/mcp?token=unique-token",
+        "http://user:unique-pass@0.0.0.0/mcp?token=unique-token",
+        "http://user:unique-pass@h.example:port/mcp",
+        "user:unique-pass@h.example:8080/mcp",
+        "user:/unique-pass@h.example/mcp",
+        "user:unique-pass%40h.example/mcp",
+        "ws://user:12/unique-pass@h.example/mcp",
+        "user:unique-pass?word@h.example/mcp",
+        "user:unique-pass#word@h.example/mcp",
+        "ws://user:12/unique-pass?rest@h.example/mcp",
+        "ws://h.example/mcp?%74oken=unique-token&accessToken=unique-token",
+    ] {
+        let error = validate_gateway_url(url).unwrap_err().to_string();
+        assert!(!error.contains("unique-"), "{error}");
+        assert!(error.contains("URL"), "{error}");
+    }
 }
 
 #[test]
@@ -1933,6 +2200,7 @@ fn stdio_upstream(command: &str, args: &[&str], env_pairs: &[(&str, &str)]) -> U
         socket_path: None,
         headers: Default::default(),
         headers_env: Default::default(),
+        agent_host_url: None,
         bearer_token_env: None,
         command: Some(command.to_string()),
         args: args.iter().map(|s| (*s).to_string()).collect(),
@@ -1944,6 +2212,7 @@ fn stdio_upstream(command: &str, args: &[&str], env_pairs: &[(&str, &str)]) -> U
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,

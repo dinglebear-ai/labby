@@ -39,7 +39,11 @@ Where the ceiling comes from depends on the caller kind:
 
 - **Static bearer** (`LABBY_MCP_HTTP_TOKEN`): the configured static-token scopes
   (default `lab:read lab:admin`).
-- **OAuth JWT** (MCP clients): the scopes granted in the token.
+- **OAuth JWT** (MCP clients): the scopes granted in the token. An
+  `<prefix>:admin` scope is granted, and renewed, only for a configured
+  administrator or, with Google or Authelia, a Principal that holds durable
+  `platform.manage`; see
+  [Admin scope of OAuth clients](../runtime/OAUTH.md#admin-scope-of-oauth-clients).
 - **Browser session**: the admission kind. The session whose verified email
   equals `LABBY_AUTH_ADMIN_EMAIL` receives the configured static-token scopes.
   Every other allowlisted identity receives them with each `<prefix>:admin`
@@ -199,6 +203,11 @@ expiry. It is not transferable between actions or resources. Catalogs,
 cursors, confirmations, Stash handles, credentials, and retained Code Mode results validate the lease at their next
 safe boundary. Long operations define safe boundaries explicitly
 and stop before acquiring new external effects after revocation.
+
+A lease covers starting work. After a Gateway action has run, its outcome is
+disclosed on a fresh decision for the same Principal, action, and resource, not
+on the old lease: an expired lease or an unrelated epoch change withholds
+nothing, and a lost right withholds the outcome as `authority_changed`.
 
 ## Command authority
 

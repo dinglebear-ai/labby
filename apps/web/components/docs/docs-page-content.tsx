@@ -5,15 +5,18 @@ import { BookOpenText, FileText, Search } from 'lucide-react'
 import { useRouter, useSearchParams } from 'next/navigation'
 
 import { AppHeader } from '@/components/app-header'
+import { PageTitle } from '@/components/console/page-title'
 import { OrbitPageHead } from '@/components/orbit/orbit-page'
 import { AURORA_DISPLAY_2, AURORA_MUTED_LABEL } from '@/components/aurora/tokens'
 import { SafeMarkdown } from '@/components/markdown/safe-markdown'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   encodeDocAssetPath,
+  fenceFrontMatter,
   parseDocsManifest,
   resolveDocHref,
   type EmbeddedDoc,
@@ -172,10 +175,7 @@ export function DocsPageContent() {
 
   const selectedDoc = useMemo(() => {
     if (!manifest || manifest.documents.length === 0) return null
-    if (requestedPath) {
-      const requested = manifest.documents.find((doc) => doc.path === requestedPath)
-      if (requested) return requested
-    }
+    if (requestedPath) return manifest.documents.find((doc) => doc.path === requestedPath) ?? null
     return manifest.documents.find((doc) => doc.path === 'README.md') ?? manifest.documents[0]
   }, [manifest, requestedPath])
 
@@ -221,6 +221,7 @@ export function DocsPageContent() {
 
   return (
     <div className="orbit-page" data-docs-page>
+      {selectedDoc ? <PageTitle name={selectedDoc.title} /> : null}
       <AppHeader breadcrumbs={[{ label: 'Documentation' }]} />
       <OrbitPageHead
         eyebrow="Docs"
@@ -246,7 +247,7 @@ export function DocsPageContent() {
             onSelect={selectDocument}
           />
 
-          <main className="min-w-0 rounded-aurora-2 border border-aurora-border-default bg-aurora-panel-strong">
+          <section aria-label="Document" className="min-w-0 rounded-aurora-2 border border-aurora-border-default bg-aurora-panel-strong">
             {selectedDoc ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-aurora-border-subtle px-5 py-3 sm:px-7">
@@ -288,19 +289,35 @@ export function DocsPageContent() {
                     </div>
                   ) : (
                     <SafeMarkdown
-                      text={markdown}
+                      text={fenceFrontMatter(markdown)}
                       transformUrl={transformDocUrl}
+                      sectionLinks
                       className="text-[14px] leading-[1.7] [&_h1]:mb-5 [&_h1]:text-[30px] [&_h1]:font-semibold [&_h1]:tracking-[-0.03em] [&_h2]:mb-3 [&_h2]:mt-8 [&_h2]:text-[22px] [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-6 [&_h3]:text-[17px] [&_p]:my-3 [&_pre]:my-4 [&_table]:my-4"
                     />
                   )}
                 </div>
               </>
+            ) : requestedPath && manifest.documents.length > 0 ? (
+              <div className="space-y-4 p-5 sm:p-8">
+                <Alert variant="error">
+                  <AlertTitle>Document not found</AlertTitle>
+                  <AlertDescription>
+                    <p>
+                      This build has no document at <code className="break-all">{requestedPath}</code>. Pick one
+                      from the list, or open the overview.
+                    </p>
+                  </AlertDescription>
+                </Alert>
+                <Button type="button" variant="outline" size="sm" onClick={() => router.push('/docs')}>
+                  Open the overview
+                </Button>
+              </div>
             ) : (
               <div className="p-8 text-[14px] text-aurora-text-muted">
                 No embedded documentation was found in this build.
               </div>
             )}
-          </main>
+          </section>
         </div>
       )}
     </div>

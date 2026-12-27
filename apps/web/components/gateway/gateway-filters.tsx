@@ -66,6 +66,10 @@ const TRANSPORT_OPTIONS: Array<{ value: GatewayTransportFacet; label: string }> 
   { value: 'http', label: 'HTTP' },
 ]
 
+export function gatewayFacetLabel(group: 'status' | 'transport', value: string): string {
+  return (group === 'status' ? GATEWAY_STATUS_OPTIONS : TRANSPORT_OPTIONS).find(option => option.value === value)?.label ?? value
+}
+
 const EXPOSURE_OPTIONS: Array<{ value: ToolsExposureFilter; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'exposed', label: 'Exposed only' },
@@ -136,12 +140,12 @@ export function GatewayFilters({
   const activeChips = [
     ...(search ? [{ id: 'search', label: `Search: ${search}`, remove: () => onSearchChange('') }] : []),
     ...(mode === 'gateways' ? [
-      ...gatewayFilters.status.map(value => ({ id: `status:${value}`, label: GATEWAY_STATUS_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onGatewayFilterToggle('status', value) })),
-      ...gatewayFilters.transport.map(value => ({ id: `transport:${value}`, label: TRANSPORT_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onGatewayFilterToggle('transport', value) })),
+      ...gatewayFilters.status.map(value => ({ id: `status:${value}`, label: gatewayFacetLabel('status', value), remove: () => onGatewayFilterToggle('status', value) })),
+      ...gatewayFilters.transport.map(value => ({ id: `transport:${value}`, label: gatewayFacetLabel('transport', value), remove: () => onGatewayFilterToggle('transport', value) })),
     ] : [
       ...toolFilters.gatewayIds.map(value => ({ id: `gateway:${value}`, label: gatewayOptions.find(option => option.value === value)?.label ?? value, remove: () => onToolFilterToggle('gatewayIds', value) })),
       ...(toolFilters.exposure === 'all' ? [] : [{ id: 'exposure', label: EXPOSURE_OPTIONS.find(option => option.value === toolFilters.exposure)?.label ?? toolFilters.exposure, remove: () => onExposureChange('all') }]),
-      ...toolFilters.transport.map(value => ({ id: `transport:${value}`, label: TRANSPORT_OPTIONS.find(option => option.value === value)?.label ?? value, remove: () => onToolFilterToggle('transport', value) })),
+      ...toolFilters.transport.map(value => ({ id: `transport:${value}`, label: gatewayFacetLabel('transport', value), remove: () => onToolFilterToggle('transport', value) })),
     ]),
   ]
   const activeFilterCount = activeChips.length
@@ -293,7 +297,7 @@ export function GatewayFilters({
         ) : null}
       </div>
 
-      <div className={cn(AURORA_MEDIUM_PANEL, 'hidden rounded-aurora-1 bg-[linear-gradient(180deg,rgba(18,40,56,0.86),rgba(12,27,38,0.96))] p-2.5 lg:block')}>
+      <div className={cn(AURORA_MEDIUM_PANEL, 'hidden rounded-aurora-1 bg-(image:--aurora-fill-toolbar) p-2.5 lg:block')}>
         <div
           className={cn(
             AURORA_CONTROL_SURFACE,

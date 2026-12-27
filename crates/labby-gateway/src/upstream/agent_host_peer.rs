@@ -3,9 +3,9 @@
 //! Labbys link to each other as ordinary HTTP MCP upstreams. The product's
 //! `/v1/agent-host/peers/{name}` route relays an AHP client to the linked
 //! Labby's `/v1/agent-host` WebSocket; this module builds and dials that
-//! connection from the upstream's own config, so the relay uses the same
-//! bearer credential and custom headers (`headers` and `headers_env`) as the
-//! gateway's MCP connection to that upstream.
+//! connection from the upstream's own config: its address, its custom headers
+//! (`headers` and `headers_env`), and either one person's own sign-in to that
+//! Labby or the link's bearer token. The product decides which.
 
 use std::time::Duration;
 
@@ -18,6 +18,19 @@ use super::pool::configured_custom_headers;
 
 /// How long the peer has to accept the WebSocket upgrade.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The largest message of another agent host that is relayed: one chat can
+/// come with all its attachments.
+const MAX_PEER_MESSAGE: usize = 64 << 20;
+
+/// What the relay reads from another agent host. A host sends each message as
+/// one frame, so a frame can be as large as a message.
+#[must_use]
+pub fn peer_limits() -> tungstenite::protocol::WebSocketConfig {
+    tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_PEER_MESSAGE))
+        .max_frame_size(Some(MAX_PEER_MESSAGE))
+}
 
 /// The WebSocket the relay opens to the peer.
 pub type PeerSocket =
@@ -36,8 +49,11 @@ fn invalid(message: String) -> ToolError {
 /// The peer's agent host address for an upstream's MCP address, `ws` or
 /// `wss` by the upstream's scheme. A path ending in `/mcp` keeps what comes
 /// before it, a reverse-proxy prefix (`/labby-a/mcp` → `/labby-a/v1/agent-host`).
-/// Any other path is a protected route (`/mcp/team-skills`), and the peer's
-/// agent host is at its origin root.
+/// A path under `/mcp/` is a protected route (`/mcp/team-skills`), and the
+/// peer's agent host is at its origin root, as it is for a URL with no path. Any
+/// other path does not say where a proxy prefix ends, and is refused: the
+/// origin root can be another Labby, which must not get this link's token.
+/// Such a link sets `agent_host_url`.
 pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     let mut url = url::Url::parse(mcp_url).map_err(|error| {
         invalid(format!(
@@ -56,7 +72,15 @@ pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
     url.set_scheme(scheme)
         .map_err(|()| invalid("the linked Labby's address cannot carry a WebSocket".to_string()))?;
     let path = url.path().trim_end_matches('/');
-    let prefix = path.strip_suffix("/mcp").unwrap_or_default();
+    let prefix = if let Some(prefix) = path.strip_suffix("/mcp") {
+        prefix
+    } else if path.starts_with("/mcp/") || path.is_empty() {
+        ""
+    } else {
+        return Err(invalid(format!(
+            "the path `{path}` does not say where the linked Labby's agent host is: set this upstream's agent_host_url to its address, PREFIX/v1/agent-host"
+        )));
+    };
     url.set_path(&format!("{prefix}/v1/agent-host"));
     url.set_query(None);
     url.set_fragment(None);
@@ -66,13 +90,35 @@ pub fn agent_host_url(mcp_url: &str) -> Result<url::Url, ToolError> {
 /// The upgrade request for upstream CONFIG's agent host, with the link's
 /// bearer token and the upstream's configured custom headers. The caller
 /// checks first that the upstream is a Labby.
-pub fn peer_request(config: &UpstreamConfig) -> Result<PeerRequest, ToolError> {
-    peer_request_with(config, required_bearer_token, configured_custom_headers)
+pub fn peer_request_with_link_token(config: &UpstreamConfig) -> Result<PeerRequest, ToolError> {
+    let token = link_token(config, required_bearer_token)?;
+    peer_request(config, &token, configured_custom_headers)
 }
 
-fn peer_request_with(
+/// The same request with TOKEN, one person's own sign-in to that Labby.
+pub fn peer_request_with_sign_in(
+    config: &UpstreamConfig,
+    token: &str,
+) -> Result<PeerRequest, ToolError> {
+    peer_request(config, token, configured_custom_headers)
+}
+
+fn link_token(
     config: &UpstreamConfig,
     bearer: impl Fn(&str) -> Result<String, ToolError>,
+) -> Result<String, ToolError> {
+    let name = &config.name;
+    let env_name = config.bearer_token_env.as_deref().ok_or_else(|| {
+        invalid(format!(
+            "upstream `{name}` has no bearer token: the relay needs a link token with lab:admin on that Labby"
+        ))
+    })?;
+    bearer(env_name)
+}
+
+fn peer_request(
+    config: &UpstreamConfig,
+    token: &str,
     custom_headers: impl Fn(
         &UpstreamConfig,
     ) -> anyhow::Result<
@@ -94,14 +140,17 @@ fn peer_request_with(
                 "upstream `{name}` is not reached over HTTP, so its agent host cannot be relayed"
             ))
         })?;
-    let Some(env_name) = config.bearer_token_env.as_deref() else {
-        return Err(invalid(format!(
-            "upstream `{name}` has no bearer token: the relay needs a link token with lab:admin on that Labby"
-        )));
-    };
-    let token = bearer(env_name)?;
     let headers = custom_headers(config).map_err(|error| invalid(error.to_string()))?;
-    let mut request = agent_host_url(mcp_url)?
+    // Checked again here, and dialled as parsed: this request carries a
+    // bearer token.
+    let address = match config
+        .configured_agent_host()
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        Some(configured) => configured,
+        None => agent_host_url(mcp_url)?,
+    };
+    let mut request = address
         .as_str()
         .into_client_request()
         .map_err(|error| ToolError::Sdk {
@@ -127,22 +176,26 @@ fn peer_request_with(
 
 /// Open the peer's agent host, refusing with what the peer said.
 ///
-/// The peer side keeps tungstenite's default limits (64 MiB a message, 16
-/// MiB a frame), not the relay route's client limit: the peer's own socket
-/// sends snapshots larger than that (a chat carries its turns' attachments),
-/// and a direct client of the peer receives them.
+/// The peer side has [`peer_limits`], not the relay route's client limit: the
+/// peer's own socket sends snapshots larger than that (a chat carries its
+/// turns' attachments), and a direct client of the peer receives them.
 pub async fn open_peer(name: &str, request: PeerRequest) -> Result<PeerSocket, ToolError> {
-    let connecting = tokio_tungstenite::connect_async_with_config(
-        request,
-        Some(tungstenite::protocol::WebSocketConfig::default()),
-        false,
-    );
+    let connecting =
+        tokio_tungstenite::connect_async_with_config(request, Some(peer_limits()), false);
     match tokio::time::timeout(OPEN_TIMEOUT, connecting).await {
         Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(tungstenite::Error::Http(response))) if response.status().as_u16() == 401 => {
+            Err(ToolError::Sdk {
+                sdk_kind: "agent_host_peer_refused".to_string(),
+                message: format!(
+                    "the linked Labby `{name}` does not accept this sign-in any more (HTTP 401): sign in to it again with `agent_host.peers.sign_in`, or replace the token of a link that has one"
+                ),
+            })
+        }
         Ok(Err(tungstenite::Error::Http(response))) => Err(ToolError::Sdk {
             sdk_kind: "agent_host_peer_refused".to_string(),
             message: format!(
-                "the linked Labby `{name}` refused its agent host (HTTP {}): check that it has the agent host and that the link token has lab:admin there",
+                "the linked Labby `{name}` refused its agent host (HTTP {}): check that it has the agent host and that the sign-in or link token has lab:admin there",
                 response.status().as_u16()
             ),
         }),
@@ -159,6 +212,9 @@ pub async fn open_peer(name: &str, request: PeerRequest) -> Result<PeerSocket, T
         }),
     }
 }
+
+#[cfg(test)]
+mod limit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -194,6 +250,19 @@ mod tests {
                 .as_str(),
             "wss://labby.example/v1/agent-host"
         );
+        assert_eq!(
+            agent_host_url("https://labby.example").unwrap().as_str(),
+            "wss://labby.example/v1/agent-host"
+        );
+        // The proxy's own root may be another Labby.
+        for unclear in [
+            "https://proxy.example/labby-b/mcp/team-skills",
+            "https://proxy.example/labby-b/svc",
+            "https://proxy.example/labby-b",
+        ] {
+            let error = agent_host_url(unclear).unwrap_err();
+            assert!(error.to_string().contains("agent_host_url"), "{error}");
+        }
         assert!(agent_host_url("file:///tmp/labby.sock").is_err());
         assert!(agent_host_url("not a url").is_err());
     }
@@ -218,15 +287,11 @@ mod tests {
     #[test]
     fn peer_request_carries_the_upstreams_custom_headers_and_bearer() {
         let config = linked(&[("X-Route", "den")], &[("X-Proxy-Key", "DEN_PROXY_KEY")]);
-        let request = peer_request_with(
-            &config,
-            |_| Ok("made-up-link-token".to_string()),
-            |config| {
-                super::super::pool::configured_custom_headers_with_env(config, |name| {
-                    (name == "DEN_PROXY_KEY").then(|| "made-up-proxy-key".to_string())
-                })
-            },
-        )
+        let request = peer_request(&config, "made-up-link-token", |config| {
+            super::super::pool::configured_custom_headers_with_env(config, |name| {
+                (name == "DEN_PROXY_KEY").then(|| "made-up-proxy-key".to_string())
+            })
+        })
         .unwrap();
         assert_eq!(request.uri().to_string(), "wss://den.example/v1/agent-host");
         let headers = request.headers();
@@ -237,13 +302,48 @@ mod tests {
     }
 
     #[test]
+    fn peer_request_uses_the_configured_address_behind_a_proxy_prefix() {
+        let mut config = linked(&[], &[]);
+        config.url = Some("https://proxy.example/labby-b/mcp/team-skills".to_string());
+        let address = |config: &UpstreamConfig| {
+            peer_request(config, "made-up-link-token", |_| Ok(HashMap::new()))
+                .unwrap()
+                .uri()
+                .to_string()
+        };
+        for configured in [
+            "wss://proxy.example/labby-b/v1/agent-host",
+            "WSS://Proxy.example:443/labby-b/v1/agent-host",
+        ] {
+            config.agent_host_url = Some(configured.to_string());
+            assert_eq!(
+                address(&config),
+                "wss://proxy.example/labby-b/v1/agent-host"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_request_never_sends_the_token_to_another_host_or_prefix() {
+        let mut config = linked(&[], &[]);
+        config.url = Some("https://proxy.example/labby-b/mcp/team-skills".to_string());
+        for configured in [
+            "wss://other.example/labby-b/v1/agent-host",
+            "wss://proxy.example/labby-c/v1/agent-host",
+        ] {
+            config.agent_host_url = Some(configured.to_string());
+            let error =
+                peer_request(&config, "made-up-link-token", |_| Ok(HashMap::new())).unwrap_err();
+            assert!(error.to_string().contains("agent_host_url"), "{error}");
+        }
+    }
+
+    #[test]
     fn peer_request_refuses_a_missing_header_env_value_instead_of_dropping_it() {
         let config = linked(&[], &[("X-Proxy-Key", "DEN_PROXY_KEY")]);
-        let error = peer_request_with(
-            &config,
-            |_| Ok("made-up-link-token".to_string()),
-            |config| super::super::pool::configured_custom_headers_with_env(config, |_| None),
-        )
+        let error = peer_request(&config, "made-up-link-token", |config| {
+            super::super::pool::configured_custom_headers_with_env(config, |_| None)
+        })
         .unwrap_err();
         assert!(
             error.to_string().to_lowercase().contains("x-proxy-key"),
@@ -255,11 +355,10 @@ mod tests {
     fn peer_request_refuses_a_stdio_upstream_and_a_link_without_a_token() {
         let mut stdio = linked(&[], &[]);
         stdio.transport = Some(UpstreamTransport::Stdio);
-        assert!(peer_request_with(&stdio, |_| Ok(String::new()), |_| Ok(HashMap::new())).is_err());
+        assert!(peer_request(&stdio, "", |_| Ok(HashMap::new())).is_err());
         let mut tokenless = linked(&[], &[]);
         tokenless.bearer_token_env = None;
-        let error = peer_request_with(&tokenless, |_| Ok(String::new()), |_| Ok(HashMap::new()))
-            .unwrap_err();
+        let error = link_token(&tokenless, |_| Ok(String::new())).unwrap_err();
         assert!(error.to_string().contains("no bearer token"), "{error}");
     }
 

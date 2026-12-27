@@ -93,8 +93,8 @@ pub fn effective_storage_limits() -> serde_json::Value {
         "artifact_max_store_bytes": artifacts::artifact_max_store_bytes(),
     })
 }
-pub use broker::CodeModeBroker;
 pub(crate) use broker::lab_action_unknown_tool_hint;
+pub use broker::{ArtifactSaved, CodeModeBroker};
 pub use config::{MAX_SOURCE_BYTES, SERVICE, install_call_budget_config_defaults};
 pub use discovery::{
     CodeModeDescribeResponse, CodeModeSearchHit, CodeModeSearchResponse,

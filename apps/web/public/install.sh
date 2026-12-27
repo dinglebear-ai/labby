@@ -34,6 +34,9 @@
 #   LABBY_SETUP_AUTH      bearer|oauth|both
 #   LABBY_SETUP_OAUTH     none|google|authelia
 #   LABBY_SETUP_NO_BROWSER 1 avoid opening a browser
+#
+# Exit status: 0 done, 3 the binary to install does not run on this system.
+# First-run setup returns its own status; any other failure is 1.
 
 set -eu
 
@@ -66,20 +69,39 @@ RECEIPT_PATH="$INSTALL_METADATA_DIR/receipt"
 PREVIOUS_RECEIPT_PATH="$INSTALL_METADATA_DIR/previous-receipt"
 ACTIVATION_JOURNAL="$INSTALL_METADATA_DIR/activation-journal"
 CHANNEL_PATH="$INSTALL_DIR/.labby-update-channel"
-TMP_DIRS=""
+TMP_ROOT=""
 CREATED_TMP_DIR=""
+UNCOMMITTED_ARTIFACT_DIR=""
+TRANSACTION_LOCK_HELD=0
+# The verifier comes from PATH or the pinned bootstrap below, never from an
+# inherited variable of the same name.
+unset GH_VERIFIER
 
 cleanup() {
-    for dir in $TMP_DIRS; do
-        rm -rf "$dir"
-    done
-    release_transaction_lock
+    # Another Ctrl-C must not cut the removal short.
+    trap '' HUP INT PIPE TERM
+    [ -z "$TMP_ROOT" ] || rm -rf "$TMP_ROOT" || :
+    if [ "$TRANSACTION_LOCK_HELD" = 1 ]; then
+        # Staging that never reached the prepared state changed nothing live.
+        [ -e "$ACTIVATION_JOURNAL/state" ] || rm -rf "$ACTIVATION_JOURNAL" || :
+        [ -z "$UNCOMMITTED_ARTIFACT_DIR" ] || rm -rf "$UNCOMMITTED_ARTIFACT_DIR" || :
+    fi
+    release_transaction_lock || :
 }
-trap cleanup EXIT
+# Some shells (dash) skip the EXIT trap when a signal ends them.
+stop_on_signal() {
+    trap - EXIT
+    cleanup
+    trap - "$1"
+    kill -s "$1" "$$"
+}
 
 make_tmp_dir() {
-    CREATED_TMP_DIR="$(mktemp -d)"
-    TMP_DIRS="${TMP_DIRS} ${CREATED_TMP_DIR}"
+    # Every directory lives under one root, so cleanup never splits a path.
+    # Without a template, mktemp on macOS ignores TMPDIR.
+    tmp_parent=${TMPDIR:-/tmp}
+    [ -n "$TMP_ROOT" ] || TMP_ROOT=$(mktemp -d "${tmp_parent%/}/labby.XXXXXX") || fail "cannot create a private temporary directory"
+    CREATED_TMP_DIR=$(mktemp -d "$TMP_ROOT/XXXXXX") || fail "cannot create a private temporary directory"
 }
 
 say() { printf '%s\n' "$*" >&2; }
@@ -171,26 +193,95 @@ print_banner() {
 durability_barrier() { sync || fail "cannot durably flush installer transaction"; }
 
 release_transaction_lock() {
-    [ -d "$TRANSACTION_LOCK" ] || return 0
-    [ "$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)" = "$$" ] || return 0
-    rm -rf "$TRANSACTION_LOCK"
+    [ "$TRANSACTION_LOCK_HELD" != 0 ] || return 0
+    # From here on the staging may be another installer's. Cleanup only finishes
+    # an interrupted removal of our own lock.
+    TRANSACTION_LOCK_HELD=released
+    (
+        # A signal must not leave a lock that has lost its owner.
+        trap '' HUP INT PIPE TERM
+        [ "$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)" != "$$" ] || rm -rf "$TRANSACTION_LOCK"
+    )
 }
+
+process_started() {
+    # Print when process $1 started, or nothing. The value stays the same while
+    # the process lives, so it tells a later process with the same pid apart.
+    if [ -r "/proc/$1/stat" ]; then
+        sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{ print $20 }'
+    else
+        TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || :
+    fi
+}
+
+lock_owner() {
+    # Print the published pid, or nothing.
+    published_owner=$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)
+    case "$published_owner" in *[!0-9]*) ;; *) printf '%s' "$published_owner" ;; esac
+}
+
+lock_is_abandoned() {
+    owner=$(lock_owner)
+    # A lock without an owner is a starting installer until it is ten minutes old.
+    [ -n "$owner" ] || { older_than_ten_minutes "$TRANSACTION_LOCK"; return; }
+    # This installer has no lock yet, so its pid was used before.
+    [ "$owner" != "$$" ] || return 0
+    owner_started=$(process_started "$owner")
+    # kill also fails for a live process of another user.
+    kill -0 "$owner" 2>/dev/null || [ -n "$owner_started" ] || return 0
+    # The file repeats the pid, so it never describes a newer lock's owner.
+    recorded=$(cat "$TRANSACTION_LOCK/started" 2>/dev/null || true)
+    case "$recorded" in
+        "$owner "?*) [ -n "$owner_started" ] && [ "$recorded" != "$owner $owner_started" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+older_than_ten_minutes() { [ -n "$(find "$1" -prune -mmin +10 2>/dev/null)" ]; }
+
+replace_abandoned_lock() {
+    # Only the holder of this guard removes a lock, and it checks the lock again
+    # first. A lock that another installer just created is never removed.
+    guard="$TRANSACTION_LOCK.takeover"
+    ! older_than_ten_minutes "$guard" || rmdir "$guard" 2>/dev/null || :
+    mkdir "$guard" 2>/dev/null || return 1
+    if lock_is_abandoned; then
+        stale="$TRANSACTION_LOCK.stale.$$"
+        mv "$TRANSACTION_LOCK" "$stale" 2>/dev/null && rm -rf "$stale" || :
+    fi
+    replaced=0
+    mkdir "$TRANSACTION_LOCK" 2>/dev/null || replaced=1
+    rmdir "$guard"
+    return "$replaced"
+}
+
+take_transaction_lock() (
+    # A signal waits until the lock names its owner, so that cleanup can remove it.
+    trap '' HUP INT PIPE TERM
+    lock_hint="If no Labby installation is running, remove $TRANSACTION_LOCK and retry."
+    if mkdir "$TRANSACTION_LOCK" 2>/dev/null; then
+        :
+    elif [ ! -d "$TRANSACTION_LOCK" ]; then
+        mkdir "$TRANSACTION_LOCK" || fail "cannot create the installer lock at $TRANSACTION_LOCK"
+    elif lock_is_abandoned; then
+        replace_abandoned_lock || fail "another Labby installation is starting. $lock_hint"
+    else
+        owner=$(lock_owner)
+        [ -n "$owner" ] || fail "another Labby installation is starting. $lock_hint"
+        fail "another Labby installation is running (pid $owner). $lock_hint"
+    fi
+    if ! { printf '%s\n' "$$ $(process_started "$$")" >"$TRANSACTION_LOCK/started" &&
+        printf '%s\n' "$$" >"$TRANSACTION_LOCK/pid"; }; then
+        rm -rf "$TRANSACTION_LOCK"
+        fail "cannot record the installer lock at $TRANSACTION_LOCK"
+    fi
+)
 
 acquire_transaction_lock() {
     mkdir -p "$INSTALL_METADATA_DIR"
-    if ! mkdir "$TRANSACTION_LOCK" 2>/dev/null; then
-        owner=$(cat "$TRANSACTION_LOCK/pid" 2>/dev/null || true)
-        case "$owner" in *[!0-9]*|'') owner= ;; esac
-        [ -n "$owner" ] || fail "another Labby installation is starting"
-        if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-            fail "another Labby installation is running (pid $owner)"
-        fi
-        stale="$TRANSACTION_LOCK.stale.$$"
-        mv "$TRANSACTION_LOCK" "$stale" 2>/dev/null || fail "another Labby installation is starting"
-        rm -rf "$stale"
-        mkdir "$TRANSACTION_LOCK" 2>/dev/null || fail "another Labby installation is starting"
-    fi
-    printf '%s\n' "$$" >"$TRANSACTION_LOCK/pid"
+    TRANSACTION_LOCK_HELD=starting
+    take_transaction_lock || { TRANSACTION_LOCK_HELD=0; exit 1; }
+    TRANSACTION_LOCK_HELD=1
     durability_barrier
 }
 
@@ -343,7 +434,7 @@ latest_release_with_asset() {
         fetch_release_page >"$discovery_dir/page" || return 1
         discovery_count=$(sed -n '1p' "$discovery_dir/page")
         case "$discovery_count" in ''|*[!0-9]*) return 1 ;; esac
-        sed '1d' "$discovery_dir/page" >>"$discovery_dir/tags"
+        sed '1d' "$discovery_dir/page" >>"$discovery_dir/tags" || return 1
         [ "$discovery_count" -ge 100 ] || break
         [ "$discovery_page" -lt 5 ] || return 1
         discovery_page=$((discovery_page + 1))
@@ -391,30 +482,42 @@ receipt_value() {
 write_receipt() {
     # $1 = destination, $2 = source, $3 = requested version,
     # $4 = resolved version, $5 = binary digest.
+    # The destination is inside the activation journal, which is not live until
+    # it is prepared, so a partial receipt never outlives a failed write.
     destination=$1
-    receipt_source=$(receipt_value "$2")
-    receipt_requested=$(receipt_value "$3")
-    receipt_resolved=$(receipt_value "$4")
-    receipt_digest=$(receipt_value "$5")
-    receipt_installed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-    receipt_tmp=$(mktemp "$INSTALL_METADATA_DIR/.receipt.XXXXXX")
-    chmod 600 "$receipt_tmp"
-    {
-        printf 'format=1\n'
-        printf 'source=%s\n' "$receipt_source"
-        printf 'requested_version=%s\n' "$receipt_requested"
-        printf 'resolved_version=%s\n' "$receipt_resolved"
-        printf 'sha256=%s\n' "$receipt_digest"
-        printf 'artifact_sha256=%s\n' "$artifact_identity"
-        printf 'installed_at=%s\n' "$receipt_installed_at"
-    } >"$receipt_tmp"
-    mv -f "$receipt_tmp" "$destination"
+    receipt_source=$(receipt_value "$2") || return 1
+    receipt_requested=$(receipt_value "$3") || return 1
+    receipt_resolved=$(receipt_value "$4") || return 1
+    receipt_digest=$(receipt_value "$5") || return 1
+    receipt_installed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ') || return 1
+    printf 'format=1\nsource=%s\nrequested_version=%s\nresolved_version=%s\nsha256=%s\nartifact_sha256=%s\ninstalled_at=%s\n' \
+        "$receipt_source" "$receipt_requested" "$receipt_resolved" "$receipt_digest" \
+        "$artifact_identity" "$receipt_installed_at" >"$destination" || return 1
+    chmod 600 "$destination"
 }
 
 receipt_field() {
     key=$1
     receipt=$2
     sed -n "s/^${key}=//p" "$receipt" | head -n 1
+}
+
+restore_backup() {
+    # $1 = backup, $2 = live file, $3 = mode.
+    # Prepare the file beside the backup, so a failure never leaves a partial
+    # live file. A link needs no free space. The backup itself stays until every
+    # file is restored.
+    # An interrupted recovery may already have linked it into place.
+    # shellcheck disable=SC3013 # Without -ef support, the steps below still run.
+    if [ "$1" -ef "$2" ] 2>/dev/null; then return 0; fi
+    restored="$ACTIVATION_JOURNAL/restore"
+    rm -f "$restored"
+    if { { chmod "$3" "$1" && ln "$1" "$restored"; } 2>/dev/null || install -m "$3" "$1" "$restored"; } &&
+        mv -f "$restored" "$2"; then
+        return 0
+    fi
+    rm -f "$restored"
+    return 1
 }
 
 recover_activation() {
@@ -438,7 +541,7 @@ recover_activation() {
         esac
         if [ -f "$ACTIVATION_JOURNAL/old-${recovery_name}.present" ]; then
             if [ ! -f "$ACTIVATION_JOURNAL/old-${recovery_name}" ] ||
-                ! install -m "$recovery_mode" "$ACTIVATION_JOURNAL/old-${recovery_name}" "$recovery_target"; then
+                ! restore_backup "$ACTIVATION_JOURNAL/old-${recovery_name}" "$recovery_target" "$recovery_mode"; then
                 say "activation recovery FAILED restoring $recovery_name"
                 recovery_failed=1
             fi
@@ -465,9 +568,9 @@ recover_activation() {
 
 write_activation_state() {
     state_tmp="$ACTIVATION_JOURNAL/.state.$$"
-    printf '%s\n' "$1" >"$state_tmp"
-    chmod 600 "$state_tmp"
-    mv -f "$state_tmp" "$ACTIVATION_JOURNAL/state"
+    printf '%s\n' "$1" >"$state_tmp" || return 1
+    chmod 600 "$state_tmp" || return 1
+    mv -f "$state_tmp" "$ACTIVATION_JOURNAL/state" || return 1
     durability_barrier
 }
 
@@ -482,6 +585,8 @@ prune_unreferenced_artifacts() {
     current=$(receipt_digest "$RECEIPT_PATH")
     previous=$(receipt_digest "$PREVIOUS_RECEIPT_PATH")
     [ -d "$ARTIFACTS_DIR" ] || return 0
+    # Without a readable current identity nothing can be called unreferenced.
+    [ -n "$current" ] && [ -f "$ARTIFACTS_DIR/$current/labby" ] || return 0
     for directory in "$ARTIFACTS_DIR"/*; do
         [ -d "$directory" ] || continue
         digest=${directory##*/}
@@ -498,51 +603,88 @@ remove_retired_companions() {
     rm -rf "$retired_companions" || say "could not remove unused files at $retired_companions"
 }
 
+require_runnable_binary() {
+    # $1 = staged binary, $2 = release tag it must report, or empty.
+    # Run from the install directory: a temporary directory may forbid execution.
+    if ! reported_version=$("$1" --version </dev/null); then
+        say "install.sh: labby ${resolved_version} does not run on this system; the installed version was not changed.
+Prebuilt Linux binaries need glibc 2.39 or newer. On an older system, build Labby from source."
+        # A source build may still run here.
+        [ "$install_source:$ALLOW_SOURCE_FALLBACK" != release:1 ] || return 1
+        exit 3
+    fi
+    [ -z "$2" ] || [ "${reported_version##* }" = "${2#v}" ] ||
+        fail "release $2 contains a binary that reports '$reported_version'; the installed version was not changed"
+}
+
+back_up_live_file() {
+    # $1 = live file, $2 = name in the activation journal.
+    [ -f "$1" ] || return 0
+    cp "$1" "$activation_dir/old-$2" || return 1
+    # Not ":": a failed redirection of a special builtin ends the whole shell.
+    true >"$activation_dir/old-$2.present"
+}
+
+# Every step checks its own status: callers may run this as a condition, where
+# the shell ignores set -e. Nothing live changes before the prepared state.
 install_binary_atomic() {
-    # $1 = source binary, $2 = provenance, $3 = resolved version.
+    # $1 = source binary, $2 = provenance, $3 = resolved version, $4 = artifact
+    # identity (default: binary digest), $5 = tag the binary must report.
     source_binary=$1
     install_source=$2
     resolved_version=$3
-    mkdir -p "$INSTALL_DIR" "$ARTIFACTS_DIR"
-    chmod 700 "$INSTALL_METADATA_DIR" "$ARTIFACTS_DIR"
+    expected_release=${5:-}
+    mkdir -p "$INSTALL_DIR" "$ARTIFACTS_DIR" || fail "cannot create $ARTIFACTS_DIR"
+    chmod 700 "$INSTALL_METADATA_DIR" "$ARTIFACTS_DIR" || fail "cannot protect $INSTALL_METADATA_DIR"
     recover_activation || fail "activation recovery FAILED; journal retained at $ACTIVATION_JOURNAL"
-    digest=$(binary_sha256 "$source_binary")
+    # mv would put the new binary inside a directory of that name.
+    [ ! -d "$INSTALL_DIR/labby" ] || fail "$INSTALL_DIR/labby is a directory; move it or set LABBY_INSTALL_DIR"
+    digest=$(binary_sha256 "$source_binary") || fail "cannot read the new binary at $source_binary"
     artifact_identity=${4:-$digest}
     [ "${#artifact_identity}" -eq 64 ] || fail "invalid artifact identity"
     case "$artifact_identity" in *[!0-9a-f]*) fail "invalid artifact identity" ;; esac
     artifact_dir="$ARTIFACTS_DIR/$artifact_identity"
     artifact="$artifact_dir/labby"
     if [ ! -f "$artifact" ]; then
-        mkdir -p "$artifact_dir"
-        chmod 700 "$artifact_dir"
-        artifact_tmp=$(mktemp "$artifact_dir/.labby.XXXXXX")
-        install -m 755 "$source_binary" "$artifact_tmp"
-        mv -f "$artifact_tmp" "$artifact"
+        UNCOMMITTED_ARTIFACT_DIR=$artifact_dir
+        mkdir -p "$artifact_dir" || fail "cannot create $artifact_dir"
+        chmod 700 "$artifact_dir" || fail "cannot protect $artifact_dir"
+        artifact_tmp=$(mktemp "$artifact_dir/.labby.XXXXXX") || fail "cannot stage the new binary in $artifact_dir"
+        install -m 755 "$source_binary" "$artifact_tmp" || fail "cannot store the new binary in $artifact_dir"
+        mv -f "$artifact_tmp" "$artifact" || fail "cannot store the new binary in $artifact_dir"
         durability_barrier
     elif [ "$(binary_sha256 "$artifact")" != "$digest" ]; then
         fail "cached artifact digest does not match its content: $digest"
     fi
     activation_dir="$ACTIVATION_JOURNAL"
-    mkdir "$activation_dir"
-    chmod 700 "$activation_dir"
-    install -m 755 "$artifact" "$activation_dir/new-binary"
-    write_receipt "$activation_dir/receipt" "$install_source" "$VERSION" "$resolved_version" "$digest"
-    if [ -f "$RECEIPT_PATH" ]; then
-        cp "$RECEIPT_PATH" "$activation_dir/new-previous"
-        chmod 600 "$activation_dir/new-previous"
+    mkdir "$activation_dir" || fail "cannot create $activation_dir"
+    chmod 700 "$activation_dir" || fail "cannot protect $activation_dir"
+    install -m 755 "$artifact" "$activation_dir/new-binary" || fail "cannot stage the new binary in $activation_dir"
+    require_runnable_binary "$activation_dir/new-binary" "$expected_release" || {
+        [ -z "$UNCOMMITTED_ARTIFACT_DIR" ] || rm -rf "$UNCOMMITTED_ARTIFACT_DIR"
+        return 1
+    }
+    write_receipt "$activation_dir/receipt" "$install_source" "$VERSION" "$resolved_version" "$digest" ||
+        fail "cannot write the installation receipt"
+    # The older rollback version stays when the active binary is reinstalled, or
+    # when the current receipt names no stored artifact that could be restored.
+    if [ -f "$RECEIPT_PATH" ] && [ "$(receipt_field sha256 "$RECEIPT_PATH")" != "$digest" ] &&
+        [ -f "$ARTIFACTS_DIR/$(receipt_digest "$RECEIPT_PATH")/labby" ]; then
+        cp "$RECEIPT_PATH" "$activation_dir/new-previous" && chmod 600 "$activation_dir/new-previous" ||
+            fail "cannot stage the previous installation receipt"
     fi
-    if [ -f "$INSTALL_DIR/labby" ]; then cp "$INSTALL_DIR/labby" "$activation_dir/old-binary"; : >"$activation_dir/old-binary.present"; fi
-    if [ -f "$RECEIPT_PATH" ]; then cp "$RECEIPT_PATH" "$activation_dir/old-receipt"; : >"$activation_dir/old-receipt.present"; fi
-    if [ -f "$PREVIOUS_RECEIPT_PATH" ]; then cp "$PREVIOUS_RECEIPT_PATH" "$activation_dir/old-previous"; : >"$activation_dir/old-previous.present"; fi
-    : >"$activation_dir/channel-managed"
+    back_up_live_file "$INSTALL_DIR/labby" binary || fail "cannot back up the installed binary"
+    back_up_live_file "$RECEIPT_PATH" receipt || fail "cannot back up the installation receipt"
+    back_up_live_file "$PREVIOUS_RECEIPT_PATH" previous || fail "cannot back up the previous installation receipt"
+    true >"$activation_dir/channel-managed" || fail "cannot stage the update channel marker"
     if [ -e "$CHANNEL_PATH" ] || [ -L "$CHANNEL_PATH" ]; then
         [ -f "$CHANNEL_PATH" ] && [ ! -L "$CHANNEL_PATH" ] || fail "update channel marker must be a regular file"
-        cp "$CHANNEL_PATH" "$activation_dir/old-channel"
-        : >"$activation_dir/old-channel.present"
+        back_up_live_file "$CHANNEL_PATH" channel || fail "cannot back up the update channel marker"
     fi
-    printf '%s\n' "$CHANNEL" >"$activation_dir/new-channel"
-    chmod 600 "$activation_dir/new-channel"
-    write_activation_state prepared
+    printf '%s\n' "$CHANNEL" >"$activation_dir/new-channel" && chmod 600 "$activation_dir/new-channel" ||
+        fail "cannot stage the update channel marker"
+    write_activation_state prepared || fail "cannot record the prepared installation"
+    UNCOMMITTED_ARTIFACT_DIR=""
 
     if ! (
         mv -f "$activation_dir/new-binary" "$INSTALL_DIR/labby" &&
@@ -551,13 +693,13 @@ install_binary_atomic() {
         write_activation_state previous-receipt-activated &&
         mv -f "$activation_dir/new-channel" "$CHANNEL_PATH" &&
         write_activation_state channel-activated &&
-        mv -f "$activation_dir/receipt" "$RECEIPT_PATH"
+        mv -f "$activation_dir/receipt" "$RECEIPT_PATH" &&
+        write_activation_state receipt-activated
     ); then
         say "activation failed; restoring the complete prior installation transaction"
         recover_activation || fail "activation recovery FAILED; journal retained at $ACTIVATION_JOURNAL"
         return 1
     fi
-    write_activation_state receipt-activated
     rm -f "$ACTIVATION_JOURNAL/state" || fail "cannot retire activation journal; backups retained at $ACTIVATION_JOURNAL"
     durability_barrier
     rm -rf "$ACTIVATION_JOURNAL"
@@ -589,6 +731,11 @@ rollback_offline() {
     prior_identity=$(receipt_digest "$PREVIOUS_RECEIPT_PATH")
     [ "${#prior_identity}" -eq 64 ] || fail "invalid previous artifact identity"
     case "$prior_identity" in *[!0-9a-f]*) fail "invalid previous artifact identity" ;; esac
+    # A changed binary or receipt is still repaired from the stored artifact.
+    if [ -f "$RECEIPT_PATH" ] && [ "$(receipt_field sha256 "$RECEIPT_PATH")" = "$prior_digest" ] &&
+        [ -f "$INSTALL_DIR/labby" ] && [ "$(binary_sha256 "$INSTALL_DIR/labby")" = "$prior_digest" ]; then
+        fail "the only version kept for rollback, ${prior_resolved}, is already installed; set LABBY_INSTALL_VERSION to install another release"
+    fi
     prior_artifact="$ARTIFACTS_DIR/$prior_identity/labby"
     [ -f "$prior_artifact" ] || fail "previous verified artifact is unavailable: $prior_digest"
     actual_digest=$(binary_sha256 "$prior_artifact")
@@ -600,7 +747,10 @@ rollback_offline() {
     # An older binary with Tailcat enabled will not start without the files cached with it.
     prior_companions="$ARTIFACTS_DIR/$prior_identity/tailcat"
     if [ -d "$prior_companions" ] && [ ! -e "$INSTALL_DIR/tailcat" ]; then
-        cp -Rp "$prior_companions" "$INSTALL_DIR/tailcat" || fail "cannot restore the companion files of ${prior_resolved}"
+        cp -Rp "$prior_companions" "$INSTALL_DIR/tailcat" || {
+            rm -rf "$INSTALL_DIR/tailcat"
+            fail "cannot restore the companion files of ${prior_resolved}"
+        }
     fi
     say "restored verified installation ${prior_resolved} (${prior_digest}) without network access"
 }
@@ -620,6 +770,7 @@ install_from_release() {
             return 1
         fi
     else
+        resolved_version=$VERSION
         base="https://github.com/${REPO}/releases/download/${VERSION}"
     fi
 
@@ -656,13 +807,14 @@ install_from_release() {
         fail "no .sha256 asset published for $asset; release installs require checksum verification"
     fi
 
-    verify_release_provenance "$tmp/$asset" "${resolved_version:-$VERSION}" "$provenance_bundle"
+    verify_release_provenance "$tmp/$asset" "$resolved_version" "$provenance_bundle"
 
-    tar -xzf "$tmp/$asset" -C "$tmp"
+    tar -xzf "$tmp/$asset" -C "$tmp" || fail "cannot unpack $asset"
     bin="$tmp/labby"
     [ -f "$bin" ] && [ ! -L "$bin" ] || fail "archive $asset did not contain a 'labby' binary"
 
-    install_binary_atomic "$bin" release "${resolved_version:-$VERSION}" "$(binary_sha256 "$tmp/$asset")"
+    archive_digest=$(binary_sha256 "$tmp/$asset") || fail "cannot read $asset"
+    install_binary_atomic "$bin" release "$resolved_version" "$archive_digest" "$resolved_version"
 }
 
 run_first_run_setup() {
@@ -710,7 +862,7 @@ run_first_run_setup() {
 install_from_source() {
     [ "$CHANNEL" != dev ] || [ "$VERSION" != latest ] || fail "dev source fallback requires an explicit immutable dev tag"
     command -v cargo >/dev/null 2>&1 || return 1
-    say "no release asset available — building from source (this takes a while) ..."
+    say "release install failed — building from source (this takes a while) ..."
     make_tmp_dir
     cargo_root="$CREATED_TMP_DIR"
     if [ "$VERSION" = "latest" ]; then
@@ -722,13 +874,16 @@ install_from_source() {
         esac
         [ "${#source_revision}" -eq 40 ] || [ "${#source_revision}" -eq 64 ] \
             || fail "source repository returned an invalid revision"
-        cargo install --git "https://github.com/${REPO}" --rev "$source_revision" labby --bin labby --all-features --root "$cargo_root"
+        cargo install --git "https://github.com/${REPO}" --rev "$source_revision" labby --bin labby --all-features --root "$cargo_root" ||
+            fail "source build failed"
         source_identity="rev:${source_revision}"
     else
-        cargo install --git "https://github.com/${REPO}" --tag "$VERSION" labby --bin labby --all-features --root "$cargo_root"
+        cargo install --git "https://github.com/${REPO}" --tag "$VERSION" labby --bin labby --all-features --root "$cargo_root" ||
+            fail "source build failed"
         source_identity="$VERSION"
     fi
-    install_binary_atomic "$cargo_root/bin/labby" source "$source_identity"
+    install_binary_atomic "$cargo_root/bin/labby" source "$source_identity" ||
+        fail "could not activate the source build"
 }
 
 check_expected_installation() {
@@ -749,6 +904,23 @@ check_expected_installation() {
         fail "installed version or channel changed before update; retry from current installation"
 }
 
+note_labby_on_path() {
+    found_labby=$(command -v labby 2>/dev/null || true)
+    # The same bytes under another name or link are this version.
+    if [ -n "$found_labby" ] &&
+        [ "$(binary_sha256 "$found_labby" 2>/dev/null)" = "$(binary_sha256 "$INSTALL_DIR/labby")" ]; then
+        return 0
+    fi
+    say ""
+    if [ -z "$found_labby" ]; then
+        say "NOTE: $INSTALL_DIR is not on your PATH. Add it, e.g.:"
+    else
+        say "NOTE: running labby starts $found_labby, not $INSTALL_DIR/labby."
+        say "Remove that copy, or put $INSTALL_DIR first on your PATH, e.g.:"
+    fi
+    say "  export PATH=\"$INSTALL_DIR:\$PATH\""
+}
+
 main() {
     validate_release_channel
     print_banner
@@ -763,6 +935,7 @@ main() {
     fi
     if [ "$ROLLBACK" = "1" ]; then
         rollback_offline
+        note_labby_on_path
         say ""
         say "labby restored: $("$INSTALL_DIR/labby" --version 2>/dev/null || echo "$INSTALL_DIR/labby")"
         return 0
@@ -784,11 +957,7 @@ Install a Rust toolchain (https://rustup.rs) and re-run, or build from a clone:
   git clone https://github.com/${REPO} && cd labby && cargo install --path crates/labby --bin labby --all-features"
     fi
 
-    if ! command -v labby >/dev/null 2>&1; then
-        say ""
-        say "NOTE: $INSTALL_DIR is not on your PATH. Add it, e.g.:"
-        say "  export PATH=\"$INSTALL_DIR:\$PATH\""
-    fi
+    note_labby_on_path
 
     say ""
     say "labby installed: $("$INSTALL_DIR/labby" --version 2>/dev/null || echo "$INSTALL_DIR/labby")"
@@ -799,4 +968,10 @@ Install a Rust toolchain (https://rustup.rs) and re-run, or build from a clone:
     run_first_run_setup
 }
 
+# Everything that cleanup calls is defined by now.
+trap cleanup EXIT
+trap 'stop_on_signal HUP' HUP
+trap 'stop_on_signal INT' INT
+trap 'stop_on_signal PIPE' PIPE
+trap 'stop_on_signal TERM' TERM
 main "$@"

@@ -2,8 +2,8 @@
 
 tools/verification/conformance/acp/client-requirements.json lists every client
 and both-role requirement of the pinned ACP Java SDK roster. A requirement is
-`tested` exactly when a test in conformance_tests.rs names it in its doc
-comment, and every other status carries a reason.
+`tested` exactly when a test in conformance_tests.rs or session_tests.rs names it
+in its doc comment, and every other status carries a reason.
 """
 import json
 from pathlib import Path
@@ -12,7 +12,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 DISPOSITIONS = ROOT / "tools/verification/conformance/acp/client-requirements.json"
-TESTS = ROOT / "crates/labby-agent-host/src/provider/conformance_tests.rs"
+PROVIDER = ROOT / "crates/labby-agent-host/src/provider"
+TESTS = [PROVIDER / "conformance_tests.rs", PROVIDER / "session_tests.rs"]
 STATUSES = {"tested", "not_applicable", "client_application", "permission", "untested"}
 TEST_BLOCK = re.compile(r"((?:\n///[^\n]*)+)\n#\[tokio::test\]\nasync fn (\w+)")
 REQUIREMENT = re.compile(r"ACP-V1-[A-Z0-9-]+")
@@ -20,9 +21,10 @@ REQUIREMENT = re.compile(r"ACP-V1-[A-Z0-9-]+")
 
 def cited_requirements() -> dict[str, set[str]]:
     cited: dict[str, set[str]] = {}
-    for docs, test in TEST_BLOCK.findall(TESTS.read_text()):
-        for requirement in REQUIREMENT.findall(docs):
-            cited.setdefault(requirement, set()).add(test)
+    for tests in TESTS:
+        for docs, test in TEST_BLOCK.findall(tests.read_text()):
+            for requirement in REQUIREMENT.findall(docs):
+                cited.setdefault(requirement, set()).add(test)
     return cited
 
 

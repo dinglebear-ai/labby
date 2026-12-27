@@ -4,6 +4,7 @@
 //! dedupe window in `host/clients.go`.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::BuildHasher as _;
 
 /// The most recent accepted action envelopes, encoded, bounded by count and
 /// by bytes. `floor` is the serverSeq at or below which the ring no longer
@@ -79,7 +80,10 @@ impl ReplayRing {
 pub(super) struct DedupeWindow {
     limit: usize,
     order: VecDeque<i64>,
-    entries: HashMap<i64, (String, u64)>,
+    /// The content's hash and the serverSeq. Not the content: it can be long,
+    /// or a password typed into a terminal.
+    entries: HashMap<i64, (u64, u64)>,
+    hasher: std::hash::RandomState,
 }
 
 impl DedupeWindow {
@@ -88,19 +92,22 @@ impl DedupeWindow {
             limit,
             order: VecDeque::new(),
             entries: HashMap::new(),
+            hasher: std::hash::RandomState::new(),
         }
     }
 
     /// The serverSeq of an accepted action with the same `clientSeq` and
     /// the same channel and content (`key`).
     pub(super) fn lookup(&self, client_seq: i64, key: &str) -> Option<u64> {
+        let key = self.hasher.hash_one(key);
         self.entries
             .get(&client_seq)
-            .filter(|(seen, _)| seen == key)
+            .filter(|(seen, _)| *seen == key)
             .map(|(_, seq)| *seq)
     }
 
-    pub(super) fn add(&mut self, client_seq: i64, key: String, seq: u64) {
+    pub(super) fn add(&mut self, client_seq: i64, key: &str, seq: u64) {
+        let key = self.hasher.hash_one(key);
         if self.entries.insert(client_seq, (key, seq)).is_none() {
             self.order.push_back(client_seq);
         }
@@ -141,11 +148,11 @@ mod tests {
     #[test]
     fn dedupe_matches_only_same_content() {
         let mut window = DedupeWindow::new(2);
-        window.add(1, "x".into(), 10);
+        window.add(1, "x", 10);
         assert_eq!(window.lookup(1, "x"), Some(10));
         assert_eq!(window.lookup(1, "y"), None);
-        window.add(2, "y".into(), 11);
-        window.add(3, "z".into(), 12);
+        window.add(2, "y", 11);
+        window.add(3, "z", 12);
         assert_eq!(window.lookup(1, "x"), None);
         assert_eq!(window.lookup(3, "z"), Some(12));
     }

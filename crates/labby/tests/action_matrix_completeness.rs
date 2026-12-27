@@ -810,8 +810,10 @@ fn retired_products_are_absent_from_authoritative_projections() {
 }
 
 #[test]
-fn retired_services_are_rejected_as_configured_gateway_subset_targets() {
-    for service in ["acp", "deploy", "fleet", "marketplace", "nodes", "registry"] {
+fn services_no_release_offered_are_rejected_as_configured_gateway_subset_targets() {
+    // Names of built-in services that a release had are ignored instead, see
+    // RETIRED_SERVICES in config.rs.
+    for service in ["fleet", "nodes", "registry"] {
         let source = format!(
             r#"
 [[protected_mcp_routes]]
@@ -828,7 +830,7 @@ services = ["{service}"]
         let config: labby::config::LabConfig = toml::from_str(&source).expect("config syntax");
         let error = config
             .validate()
-            .expect_err("retired service target must be rejected");
+            .expect_err("unknown service target must be rejected");
         assert!(
             error.to_string().contains("unknown gateway_subset service"),
             "{service}: unexpected config rejection: {error}"

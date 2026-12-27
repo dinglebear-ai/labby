@@ -7,6 +7,8 @@ export interface PhoenixStatus {
   available: boolean
   /** Why Phoenix is not available, and what the operator can do about it. */
   reason?: string
+  /** An agent account of the caller's own is what is missing. */
+  needsAccount?: true
   capabilities?: {
     session_lifecycle: string[]
     turn_lifecycle: string[]
@@ -20,6 +22,10 @@ export interface PhoenixMessage {
   role: 'user' | 'assistant'
   text: string
   created_at_ms?: number
+  /** `created_at_ms` only keeps the message in its place; nobody knows when it was sent. */
+  time_unknown?: true
+  /** The time to show, when the message needs another `created_at_ms` to keep its place. */
+  sent_at_ms?: number
   turn_id?: string | null
 }
 
@@ -31,8 +37,12 @@ export interface PhoenixSession {
   /** Tool calls and questions that wait for the operator. */
   approvals?: PhoenixPendingApproval[]
   inputs?: PhoenixPendingInput[]
+  /** The agent the session runs. */
+  provider?: string
   /** A turn is running, whether or not this page started it. */
   running?: boolean
+  /** Says that the chat has earlier messages which are not in `messages`, and why when the host knows. */
+  unread?: string
 }
 
 export interface PhoenixSessionSummary {

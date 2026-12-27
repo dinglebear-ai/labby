@@ -491,12 +491,14 @@ printf() {{
 helper_registry=$1; mode=$2; cleanup=0
 ps() {{
   case "$*" in
-    '-axo pid=,pgid=')
+    '-axo pid=,pgid='*)
       if [ ! -f "$helper_registry/inventory-seen" ]; then
         touch "$helper_registry/inventory-seen"
         printf '2147483646 2147483646\n'
       elif [ "$mode" = live ]; then
-        printf '2147483647 2147483646\n'
+        printf '2147483647 2147483646 S\n'
+      elif [ "$mode" = zombie ]; then
+        printf '2147483647 2147483646 Z\n'
       elif [ "$mode" = failed ]; then
         return 1
       fi ;;
@@ -510,7 +512,8 @@ adopt_cleanup_helpers
 exit "$cleanup"
 "#
         );
-        for (mode, expected) in [("absent", 0), ("live", 1), ("failed", 1)] {
+        // A zombie has already exited and only waits for init to collect it.
+        for (mode, expected) in [("absent", 0), ("zombie", 0), ("live", 1), ("failed", 1)] {
             let status = Command::new("/bin/bash")
                 .args(["-c", &script, "exited-admission"])
                 .arg(registry.path())

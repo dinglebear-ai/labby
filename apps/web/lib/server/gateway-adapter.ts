@@ -77,6 +77,8 @@ export interface BackendGatewayConfigView {
   proxy_prompts?: boolean
   proxy_skills?: boolean
   proxy_apps?: boolean
+  share_with_members?: boolean
+  admin_only?: boolean
   expose_tools?: string[] | null
   expose_resources?: string[] | null
   expose_prompts?: string[] | null
@@ -312,6 +314,10 @@ function extractReqwestUrl(error: string): string | undefined {
   return error.match(/url \(([^)]+)\)/)?.[1]
 }
 
+/** The Rust type the MCP transport puts in front of the cause of a failure. */
+const TRANSPORT_TYPE_NAME = /(?:Send message error )?Transport \[[^[\]]*\] error: /g
+
+/** Product copy for a probe or connect error: never a Rust type name. */
 export function humanizeProbeError(lastError: string | undefined, config: BackendGatewayConfigView): string | undefined {
   if (!lastError) {
     return undefined
@@ -327,7 +333,9 @@ export function humanizeProbeError(lastError: string | undefined, config: Backen
     return `Authentication is required by ${target}. Configure \`bearer_token_env\` with a valid upstream token, then reload this gateway.`
   }
 
+  // The gateway leaves the address out of a failed request, so name the configured one.
   const url = extractReqwestUrl(lastError)
+    ?? (lastError.includes('Client error: error sending request') ? target : undefined)
   if (url) {
     return `Could not connect to ${url}. The upstream did not complete the MCP initialize request. Verify the server is running, reachable, and speaking MCP.`
   }
@@ -340,7 +348,25 @@ export function humanizeProbeError(lastError: string | undefined, config: Backen
     return `The gateway timed out while waiting for ${target} to respond during MCP initialization.`
   }
 
-  return lastError
+  return lastError.replace(TRANSPORT_TYPE_NAME, '')
+}
+
+/** One capability family's error: a transport failure as product copy, any other text as the backend classified it. */
+export function humanizeCapabilityError(error: string, config: BackendGatewayConfigView): string {
+  return error.search(TRANSPORT_TYPE_NAME) < 0 ? error : humanizeProbeError(error, config) ?? error.replace(TRANSPORT_TYPE_NAME, '')
+}
+
+export function humanizeCapabilityObservation(
+  observation: CapabilityObservation | undefined,
+  config: BackendGatewayConfigView,
+): CapabilityObservation | undefined {
+  if (!observation) return undefined
+  const described = { ...observation }
+  for (const kind of ['tools', 'resources', 'prompts', 'skills'] as const) {
+    const error = observation[kind]?.error
+    if (error) described[kind] = { ...observation[kind], error: humanizeCapabilityError(error, config) }
+  }
+  return described
 }
 
 function buildWarnings(probe: GatewayProbeStatus): GatewayWarning[] {
@@ -436,7 +462,7 @@ export function normalizeServerView(
       connected: view.connected ?? false,
       catalog_warming: catalogWarming,
       ...(lastError ? { last_error: lastError } : {}),
-      capability_observation: runtime?.capability_observation ?? view.capability_observation,
+      capability_observation: humanizeCapabilityObservation(runtime?.capability_observation ?? view.capability_observation, config),
       discovered_tool_count: view.discovered_tool_count ?? 0,
       exposed_tool_count: view.exposed_tool_count ?? 0,
       discovered_resource_count: view.discovered_resource_count ?? 0,
@@ -522,6 +548,8 @@ export function normalizeGateway(
       proxy_prompts: config.proxy_prompts ?? true,
       ...(config.proxy_skills !== undefined ? { proxy_skills: config.proxy_skills } : {}),
       proxy_apps: config.proxy_apps ?? false,
+      ...(config.share_with_members ? { share_with_members: true } : {}),
+      ...(config.admin_only ? { admin_only: true } : {}),
       expose_tools: exposePatterns ?? undefined,
       expose_resources: config.expose_resources ?? undefined,
       expose_prompts: config.expose_prompts ?? undefined,
@@ -532,7 +560,7 @@ export function normalizeGateway(
       healthy: (config.enabled ?? true) && probe.healthy,
       connected: (config.enabled ?? true) && probe.connected,
       ...(humanizedError ? { last_error: humanizedError } : {}),
-      capability_observation: view.runtime.capability_observation,
+      capability_observation: humanizeCapabilityObservation(view.runtime.capability_observation, config),
       discovered_tool_count: view.runtime.tool_count,
       exposed_tool_count: view.runtime.exposed_tool_count ?? tools.filter((tool) => tool.exposed).length,
       discovered_resource_count: view.runtime.resource_count,
@@ -642,6 +670,7 @@ export function gatewayInputToSpec(input: CreateGatewayInput) {
     proxy_prompts: input.config.proxy_prompts ?? true,
     ...(input.config.proxy_skills !== undefined ? { proxy_skills: input.config.proxy_skills } : {}),
     proxy_apps: input.config.proxy_apps ?? false,
+    ...(input.config.share_with_members ? { share_with_members: true } : {}),
     expose_tools: input.config.expose_tools ?? null,
     expose_resources: input.config.expose_resources ?? null,
     expose_prompts: input.config.expose_prompts ?? null,
@@ -734,6 +763,10 @@ export function buildGatewayPatch(input: UpdateGatewayInput & { name?: string; t
 
   if (config.proxy_apps !== undefined) {
     patch.proxy_apps = config.proxy_apps
+  }
+
+  if (config.share_with_members !== undefined) {
+    patch.share_with_members = config.share_with_members
   }
 
   if (config.proxy_skills !== undefined) {

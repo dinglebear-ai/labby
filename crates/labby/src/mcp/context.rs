@@ -81,6 +81,18 @@ pub(crate) fn authorized_client_id_from_extensions(
         .map(|client| client.0.as_ref())
 }
 
+/// The id of the access token that a request came with, if it had one.
+#[cfg(feature = "gateway")]
+pub(crate) fn access_token_id_from_extensions(
+    extensions: &rmcp::model::Extensions,
+) -> Option<&str> {
+    let parts = extensions.get::<Parts>()?;
+    let id = parts
+        .extensions
+        .get::<labby_auth::auth_context::AccessTokenId>()?;
+    Some(id.0.as_ref())
+}
+
 pub(crate) fn redact_actor_key_for_logging(actor_key: &str) -> String {
     let suffix = actor_key
         .chars()
@@ -112,7 +124,76 @@ pub(crate) fn request_openai_session_fingerprint(
     openai_session_fingerprint(Some(&context.meta))
 }
 
+/// Whether this caller may use the upstreams that run with the installation's
+/// own access (`UpstreamConfig::is_admin_only`) on the root route.
+///
+/// Administrators may, and so does a caller without an `AuthContext`: only a
+/// local stdio session or a listener without authentication has none, and Labby
+/// binds such a listener to loopback alone. An agent that an administrator
+/// started may too, although its token carries `lab` instead of `lab:admin`.
+#[cfg(feature = "gateway")]
+pub(crate) fn admin_only_upstreams_allowed(
+    auth: Option<&AuthContext>,
+    access_token_id: Option<&str>,
+) -> bool {
+    auth.is_none_or(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"))
+        || access_token_id.is_some_and(crate::dispatch::agent_host::is_administrators_agent)
+}
+
+/// Upstreams that this caller cannot share by naming them in a Team's route or
+/// Loadout, because only administrators may use them.
+#[cfg(feature = "gateway")]
+pub(crate) async fn upstreams_not_shareable_by(
+    manager: &crate::dispatch::gateway::manager::GatewayManager,
+    auth: Option<&AuthContext>,
+    access_token_id: Option<&str>,
+) -> std::collections::BTreeSet<String> {
+    if admin_only_upstreams_allowed(auth, access_token_id) {
+        return std::collections::BTreeSet::new();
+    }
+    manager.upstreams_by_audience().await.1
+}
+
 impl LabMcpServer {
+    /// This handler as the caller of one request sees it.
+    ///
+    /// On the root route, anybody but an administrator goes without the
+    /// upstreams that run with the installation's access and are not shared.
+    /// Every request handler starts from this view, so listing, direct use,
+    /// Code Mode, completions, tasks and subscriptions follow one rule. A
+    /// protected route is an administrator's explicit choice of upstreams and
+    /// stays as it is.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn for_caller(
+        &self,
+        extensions: &rmcp::model::Extensions,
+    ) -> std::borrow::Cow<'_, Self> {
+        use crate::mcp::route_scope::McpRouteScope;
+        let Some(manager) = &self.gateway_manager else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        if self.route_scope != McpRouteScope::Root
+            || admin_only_upstreams_allowed(
+                auth_context_from_extensions(extensions),
+                access_token_id_from_extensions(extensions),
+            )
+        {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut view = self.clone();
+        view.route_scope = McpRouteScope::member_root(manager).await;
+        std::borrow::Cow::Owned(view)
+    }
+
+    #[cfg(not(feature = "gateway"))]
+    #[allow(clippy::unused_async)] // same call shape in both builds
+    pub(crate) async fn for_caller(
+        &self,
+        _extensions: &rmcp::model::Extensions,
+    ) -> std::borrow::Cow<'_, Self> {
+        std::borrow::Cow::Borrowed(self)
+    }
+
     pub(crate) fn request_usage_attribution(
         &self,
         context: &RequestContext<RoleServer>,

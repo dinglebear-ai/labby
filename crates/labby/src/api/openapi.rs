@@ -165,6 +165,9 @@ pub struct StashFileDoc {
     pub created_at: i64,
     pub updated_at: i64,
     pub owned: bool,
+    /// Same code on every file of one owner, as this caller sees them. It
+    /// never says who the owner is.
+    pub owner_ref: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -2114,14 +2117,11 @@ fn inject_browser_auth_paths(spec: &mut serde_json::Value) {
                 "type": "object", "required": ["linked", "projectId"],
                 "properties": {"linked": {"type": "boolean", "enum": [true]}, "projectId": {"type": "string"}}
             })),
-            "400": {"description": "Malformed JSON (Axum text rejection)", "content": {"text/plain": {"schema": {"type": "string"}}}},
             "401": error("Authentication middleware rejected credentials"),
             "403": json_response("Browser authority, CSRF, approval, target, or access-store denial", simple_error),
-            "413": {"description": "Request body exceeds the extraction limit"},
-            "415": {"description": "JSON Content-Type required (Axum text rejection)", "content": {"text/plain": {"schema": {"type": "string"}}}},
-            "422": {"description": "CSRF middleware rejection (JSON), or invalid/unknown request fields (Axum text rejection)", "content": {
-                "application/json": {"schema": {"type": "object", "required": ["kind", "message"], "properties": {"kind": {"type": "string"}, "message": {"type": "string"}}}},
-                "text/plain": {"schema": {"type": "string"}}
+            "413": error("Request body exceeds the extraction limit"),
+            "422": {"description": "CSRF middleware rejection, or a body that is not JSON, has no JSON Content-Type, or has invalid or unknown fields", "content": {
+                "application/json": {"schema": {"type": "object", "required": ["kind", "message"], "properties": {"kind": {"type": "string"}, "message": {"type": "string"}}}}
             }}
         }
     }});
@@ -2605,7 +2605,7 @@ mod tests {
             success["properties"]["linked"]["enum"],
             serde_json::json!([true])
         );
-        for status in ["400", "401", "403", "413", "415", "422"] {
+        for status in ["401", "403", "413", "422"] {
             assert!(operation["responses"][status].is_object());
         }
         let denied = &operation["responses"]["403"]["content"]["application/json"]["schema"];

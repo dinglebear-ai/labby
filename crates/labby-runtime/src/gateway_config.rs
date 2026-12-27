@@ -670,11 +670,44 @@ const TOP_LEVEL_ONLY_KEYS: &[&str] = &[
     "gateway_import_mode",
 ];
 
+/// Former Labby sections that can still be present in an upgraded config. A
+/// name Labby reads again must leave this list.
+const RETIRED_TOP_LEVEL_KEYS: &[&str] = &[
+    "dev_containers",
+    "phoenix",
+    "quarantined_virtual_servers",
+    "tailcat",
+    "virtual_servers",
+    "workspace",
+];
+
+/// The `config.toml` schema version that this build reads and writes.
+pub const CONFIG_VERSION: u32 = 1;
+
+/// Why this build must not apply `raw`, the text of a `config.toml`, because of
+/// its `config_version`. `None` when the version is supported or missing, and
+/// for text that is not TOML: the loader owns that error.
+#[must_use]
+pub fn unsupported_config_version(raw: &str) -> Option<String> {
+    let table = raw.parse::<toml::Table>().ok()?;
+    match table.get("config_version")? {
+        toml::Value::Integer(version) if *version == i64::from(CONFIG_VERSION) => None,
+        toml::Value::Integer(version) => Some(format!(
+            "config_version {version} is unsupported; expected {CONFIG_VERSION}"
+        )),
+        _ => Some(format!(
+            "config_version must be the integer {CONFIG_VERSION}"
+        )),
+    }
+}
+
 /// Dotted paths of keys in a `config.toml` document that `T` does not read.
 ///
-/// Only keys under a top-level name in `owned` are reported, so foreign
-/// extension tables stay quiet. Unparseable input yields nothing; the loader
-/// owns that error.
+/// Reports keys under a top-level name in `owned`, and retired top-level
+/// sections. Foreign extension tables stay quiet, and so does an empty retired
+/// array: older releases wrote `virtual_servers = []` on every gateway write, so
+/// it holds no setting that stopped applying. Unparseable input yields nothing;
+/// the loader owns that error.
 #[must_use]
 pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     raw: &str,
@@ -691,14 +724,39 @@ pub fn ignored_config_keys<T: serde::de::DeserializeOwned>(
     if parsed.is_err() {
         return Vec::new();
     }
-    ignored.retain(|path| owned.contains(&path.split('.').next().unwrap_or_default()));
+    let table = raw.parse::<toml::Table>().unwrap_or_default();
+    let is_empty_array = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
+    ignored.retain(|path| {
+        (RETIRED_TOP_LEVEL_KEYS.contains(&path.as_str()) && !is_empty_array(path))
+            || owned.contains(&path.split('.').next().unwrap_or_default())
+    });
     ignored
 }
 
-/// Operator-facing explanation for one path [`ignored_config_keys`] returned,
-/// naming the fix when a top-level setting was written inside a table.
+/// Operator-facing explanation for one path [`ignored_config_keys`] returned.
+/// Identifies retired sections and names the fix for misplaced settings.
 #[must_use]
 pub fn ignored_config_key_message(key: &str) -> String {
+    if RETIRED_TOP_LEVEL_KEYS.contains(&key) {
+        return format!("config.toml section `{key}` was removed and is ignored");
+    }
+    if matches!(
+        key,
+        "depot.public_enabled"
+            | "depot.public_read_binding"
+            | "depot.publish"
+            | "depot.read_project_id"
+    ) {
+        return format!(
+            "config.toml setting `{key}` belonged to the retired Depot client and is ignored. \
+             Back up the file and remove this setting. For Depot access, configure its /mcp URL as an upstream."
+        );
+    }
     let leaf = key.rsplit('.').next().unwrap_or(key);
     if key.contains('.') && TOP_LEVEL_ONLY_KEYS.contains(&leaf) {
         format!(
@@ -779,6 +837,36 @@ pub fn describe_config_parse_error<T: serde::de::DeserializeOwned>(raw: &str) ->
     })
 }
 
+/// The copy of `config.toml` that last applied cleanly, kept beside it.
+#[must_use]
+pub fn last_good_config_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension("toml.last-good")
+}
+
+/// Why `raw`, just read from the existing file `path`, must not be used: it is
+/// blank while the last good copy beside it is not.
+///
+/// That is what an interrupted or failed save leaves behind, for example on a
+/// full disk. Reading it as "no configuration" would drop every setting, so
+/// each reader treats it like an unparseable file. A file that only holds a
+/// comment is not blank and does start from defaults.
+#[must_use]
+pub fn emptied_config_problem(path: &std::path::Path, raw: &str) -> Option<String> {
+    if !raw.trim().is_empty() {
+        return None;
+    }
+    let last_good = last_good_config_path(path);
+    let saved = std::fs::read(&last_good).ok()?;
+    if saved.trim_ascii().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} is empty, which looks like a failed save; restore it from {}, or put a comment line in it to start from defaults",
+        path.display(),
+        last_good.display()
+    ))
+}
+
 /// Keep the schema half of a serde message and drop any echoed value.
 fn redacted_deserialize_reason(message: &str) -> String {
     let message = message.trim();
@@ -847,6 +935,14 @@ pub struct UpstreamConfig {
     /// resolve at connection time and are never persisted in configuration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers_env: BTreeMap<String, String>,
+    /// Agent host WebSocket of the Labby this upstream links to, when it
+    /// cannot be worked out from `url`, whose path neither ends in `/mcp` nor
+    /// is under `/mcp/`, such as a protected route behind a proxy prefix
+    /// (`https://proxy/labby-b/mcp/team-skills` needs
+    /// `wss://proxy/labby-b/v1/agent-host`). The relay sends the link's bearer
+    /// token there, so it must share `url`'s origin and proxy prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_host_url: Option<String>,
     /// Name of an env var holding the bearer token (not the token itself).
     #[serde(default)]
     pub bearer_token_env: Option<String>,
@@ -910,6 +1006,17 @@ pub struct UpstreamConfig {
     /// CLI, Gateway Admin) default to **false** unless the operator opts in.
     #[serde(default = "default_true")]
     pub proxy_apps: bool,
+    /// Whether people who are not administrators may use this upstream with
+    /// the installation's own access.
+    ///
+    /// Matters only where [`UpstreamConfig::uses_installation_access`] holds:
+    /// a local command, a Unix socket, or a saved credential. Such an upstream
+    /// acts as the person who set Labby up, whoever calls it, so on the main
+    /// MCP address, in Code Mode, and in snippets only administrators reach it
+    /// until this is true. A protected route or Loadout that names the
+    /// upstream is a share of its own and does not need it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_with_members: bool,
     /// Optional allowlist of skill names/patterns to expose from this upstream.
     #[serde(default)]
     pub expose_skills: Option<Vec<String>>,
@@ -927,6 +1034,28 @@ pub struct UpstreamConfig {
     /// external MCP config rather than added manually. Omitted for manual entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<ImportSource>,
+}
+
+/// `address`, parsed, when it is the agent host of the Labby behind the
+/// HTTP(S) `url`: a WebSocket on the same origin whose path is
+/// `{prefix}/v1/agent-host`, for a prefix that `url` is or is under.
+fn agent_host_for(address: &str, url: &str) -> Option<url::Url> {
+    let (address, url) = (url::Url::parse(address).ok()?, url::Url::parse(url).ok()?);
+    let prefix = address.path().strip_suffix("/v1/agent-host")?;
+    let fits = matches!(
+        (address.scheme(), url.scheme()),
+        ("wss", "https") | ("ws", "http")
+    ) && address.host() == url.host()
+        && address.port_or_known_default() == url.port_or_known_default()
+        && url
+            .path()
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        && address.username().is_empty()
+        && address.password().is_none()
+        && address.query().is_none()
+        && address.fragment().is_none();
+    fits.then_some(address)
 }
 
 /// Normalize an operator-approved Code Mode upstream capability hint.
@@ -1126,6 +1255,53 @@ impl UpstreamConfig {
         self.enabled && self.proxy_resources
     }
 
+    /// Whether a call to this upstream runs with the installation's access
+    /// instead of the caller's own: a local command, a Unix socket, a saved
+    /// token or header, a URL that carries user info or a query (either may
+    /// hold a key), an unattended OAuth grant, or the central Google sign-in,
+    /// which is one account for every caller.
+    ///
+    /// An upstream where each person signs in on their own does not, and
+    /// neither does a plain URL that anybody could call.
+    #[must_use]
+    pub fn uses_installation_access(&self) -> bool {
+        if self.oauth.is_some() {
+            return !self.signs_in_each_person();
+        }
+        match self.effective_transport() {
+            Some(UpstreamTransport::Http | UpstreamTransport::Websocket) => {
+                self.bearer_token_env.is_some()
+                    || !self.headers.is_empty()
+                    || !self.headers_env.is_empty()
+                    || self
+                        .url
+                        .as_deref()
+                        .and_then(|raw| url::Url::parse(raw.trim()).ok())
+                        .is_none_or(|url| {
+                            url.query().is_some()
+                                || !url.username().is_empty()
+                                || url.password().is_some()
+                        })
+            }
+            Some(UpstreamTransport::Stdio | UpstreamTransport::UnixSocket) | None => true,
+        }
+    }
+
+    /// Whether each person signs in to this upstream on their own.
+    fn signs_in_each_person(&self) -> bool {
+        self.oauth.as_ref().is_some_and(|oauth| {
+            matches!(oauth.mode, UpstreamOauthMode::AuthorizationCodePkce)
+                && !oauth.credential.is_google_provider()
+        })
+    }
+
+    /// Whether only administrators may use this upstream outside a protected
+    /// route that names it.
+    #[must_use]
+    pub fn is_admin_only(&self) -> bool {
+        self.uses_installation_access() && !self.share_with_members
+    }
+
     /// Validate the upstream name and mutually-exclusive auth shapes.
     /// `bearer_token_env` and `oauth` both configured is a config error.
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -1230,6 +1406,11 @@ impl UpstreamConfig {
             });
         }
         self.validate_transport()?;
+        if self.share_with_members && self.signs_in_each_person() {
+            return Err(ConfigError::NothingToShare {
+                name: self.name.clone(),
+            });
+        }
         if self.oauth.is_some() && self.url.is_none() {
             return Err(ConfigError::MissingOauthUrl {
                 name: self.name.clone(),
@@ -1422,7 +1603,7 @@ impl UpstreamConfig {
             let canonical =
                 canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: crate::redact::redact_url(raw),
+                    url: crate::redact::redact_refused_url(raw),
                 })?;
             // Only HTTP(S) and WebSocket upstream URLs are allowed.
             // Other schemes (file://, ftp://, etc.) are rejected at validation time
@@ -1431,7 +1612,7 @@ impl UpstreamConfig {
             if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
                 return Err(ConfigError::InvalidUrl {
                     name: self.name.clone(),
-                    url: crate::redact::redact_url(raw),
+                    url: crate::redact::redact_refused_url(raw),
                 });
             }
         }
@@ -1456,6 +1637,48 @@ impl UpstreamConfig {
                 None
             }
         })
+    }
+
+    /// The configured agent host address, or `None` when the relay works it
+    /// out from `url`.
+    ///
+    /// # Errors
+    ///
+    /// When the address is not the agent host of the Labby `url` reaches. The
+    /// relay sends that link's bearer token to this address.
+    pub fn configured_agent_host(&self) -> Result<Option<url::Url>, ConfigError> {
+        let Some(address) = self.agent_host_url.as_deref() else {
+            return Ok(None);
+        };
+        self.url
+            .as_deref()
+            .filter(|_| self.effective_transport() == Some(UpstreamTransport::Http))
+            .and_then(|url| agent_host_for(address, url))
+            .map(Some)
+            .ok_or_else(|| ConfigError::InvalidTransport {
+                name: self.name.clone(),
+                reason: "agent_host_url must be the ws:// or wss:// address of the Labby this http(s) url reaches: the same host, port and security, and a path of PREFIX/v1/agent-host where url is PREFIX or under PREFIX/".to_string(),
+            })
+    }
+
+    /// Whether `url` names the MCP endpoint, or a protected route under it, of
+    /// the Labby whose agent host is configured. Being valid is less: an
+    /// address at a proxy's root is on the way to every Labby behind it.
+    #[must_use]
+    pub fn agent_host_is_beside_mcp(&self) -> bool {
+        let Ok(Some(address)) = self.configured_agent_host() else {
+            return false;
+        };
+        let url = self
+            .url
+            .as_deref()
+            .and_then(|url| url::Url::parse(url).ok());
+        address
+            .path()
+            .strip_suffix("/v1/agent-host")
+            .zip(url.as_ref())
+            .and_then(|(prefix, url)| url.path().strip_prefix(prefix))
+            .is_some_and(|rest| rest == "/mcp" || rest.starts_with("/mcp/"))
     }
 
     fn validate_transport(&self) -> Result<(), ConfigError> {
@@ -1502,6 +1725,7 @@ impl UpstreamConfig {
                 ));
             }
         }
+        self.configured_agent_host()?;
         if self.transport.is_none() && self.socket_path.is_some() {
             return Err(invalid("socket_path requires transport = \"unix_socket\""));
         }
@@ -1601,7 +1825,7 @@ impl UpstreamConfig {
         self.url.as_deref().map(|raw| {
             canonicalize_upstream_url(raw).map_err(|_| ConfigError::InvalidUrl {
                 name: self.name.clone(),
-                url: crate::redact::redact_url(raw),
+                url: crate::redact::redact_refused_url(raw),
             })
         })
     }
@@ -1976,6 +2200,14 @@ pub enum ConfigError {
         /// Upstream missing the required URL.
         name: String,
     },
+    #[error(
+        "upstream '{name}' sets share_with_members, but each person signs in to it on their own, so there is no access to share; remove share_with_members"
+    )]
+    /// Sharing was requested for an upstream with per-person sign-in.
+    NothingToShare {
+        /// Upstream name that failed validation.
+        name: String,
+    },
     #[error("upstream '{name}' has invalid oauth configuration: {reason}")]
     /// Outbound OAuth settings failed validation.
     InvalidOauth {
@@ -2088,6 +2320,22 @@ pub enum ConfigError {
         /// Rejected notification timeout in milliseconds.
         value: u64,
     },
+    #[error("{}", unsupported_config_version_message(*found, *supported))]
+    /// The file declares a schema version this build does not read.
+    UnsupportedConfigVersion {
+        /// `config_version` in the file.
+        found: u32,
+        /// The one version this build reads.
+        supported: u32,
+    },
+    #[error("invalid [{section}] configuration: {reason}")]
+    /// A `config.toml` section without a variant of its own failed validation.
+    InvalidSection {
+        /// Table name, without brackets.
+        section: &'static str,
+        /// Explanation of the validation failure.
+        reason: String,
+    },
     #[error("invalid proxy configuration: {reason}")]
     /// Proxy preferences failed cross-field validation.
     InvalidProxyConfig {
@@ -2164,6 +2412,15 @@ pub enum ConfigError {
         /// Provider label with the invalid OAuth upstream reference.
         label: String,
     },
+}
+
+fn unsupported_config_version_message(found: u32, supported: u32) -> String {
+    let problem = if found > supported {
+        "was written by a newer Labby"
+    } else {
+        "is unsupported"
+    };
+    format!("config_version {found} {problem}; this version reads {supported}")
 }
 
 // ─── Outbound OAuth ──────────────────────────────────────────────────────────
@@ -2646,7 +2903,7 @@ impl GatewayConfig {
                         .map_err(|_| ConfigError::InvalidProtectedRoute {
                             name: route.name.clone(),
                             field: "backend_url",
-                            value: route.backend_url.clone(),
+                            value: crate::redact::redact_refused_url(&route.backend_url),
                         })?;
             }
             route.backend_mcp_path = default_mcp_path();
@@ -2674,7 +2931,14 @@ fn normalize_string_list(
 }
 
 #[cfg(test)]
+#[path = "gateway_config/sharing_tests.rs"]
+mod sharing_tests;
+
+#[cfg(test)]
+#[path = "gateway_config"]
 mod tests {
+    mod regressions;
+
     #[test]
     fn public_host_port_normalizes_host_and_keeps_non_default_ports() {
         use super::normalize_public_host_port as norm;
@@ -2761,6 +3025,74 @@ anything = "goes"
         assert_eq!(
             ignored_config_keys::<GatewayConfig>("not = [toml", owned),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn retired_config_sections_are_reported_once_by_name() {
+        let raw = r#"
+[phoenix.provider]
+enabled = true
+
+[workspace]
+enabled = true
+
+[tailcat]
+enabled = true
+
+[dev_containers]
+
+[[virtual_servers]]
+id = "retired"
+
+[[virtual_servers]]
+id = "also-retired"
+
+[[quarantined_virtual_servers]]
+id = "quarantined"
+
+[vendor.phoenix]
+enabled = true
+
+["phoenix.extension"]
+enabled = true
+"#;
+        let mut ignored = ignored_config_keys::<GatewayConfig>(raw, &[]);
+        ignored.sort_unstable();
+        assert_eq!(
+            ignored,
+            [
+                "dev_containers",
+                "phoenix",
+                "quarantined_virtual_servers",
+                "tailcat",
+                "virtual_servers",
+                "workspace",
+            ],
+            "each retired section should be warned about once and extension tables should stay quiet"
+        );
+        assert_eq!(
+            ignored_config_key_message("virtual_servers"),
+            "config.toml section `virtual_servers` was removed and is ignored"
+        );
+        assert_eq!(
+            ignored_config_key_message("gateway.workspace"),
+            "config.toml key `gateway.workspace` is not a Labby setting and is ignored"
+        );
+    }
+
+    /// Older releases wrote both arrays on every gateway write, so an upgraded
+    /// config holds them even when nobody configured a virtual server.
+    #[test]
+    fn empty_retired_arrays_are_not_reported() {
+        let ignored = |raw: &str| ignored_config_keys::<GatewayConfig>(raw, &[]);
+        assert_eq!(
+            ignored("virtual_servers = []\nquarantined_virtual_servers = []\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ignored("virtual_servers = []\n\n[[quarantined_virtual_servers]]\nid = \"radarr\"\n"),
+            ["quarantined_virtual_servers"]
         );
     }
 
@@ -3180,6 +3512,67 @@ CF-Access-Client-Secret="CF_CLIENT_SECRET"
             .unwrap();
             assert!(config.validate().is_err());
         }
+    }
+
+    #[test]
+    fn agent_host_url_stays_on_the_links_origin() {
+        let link = |url: &str, address: &str| -> UpstreamConfig {
+            toml::from_str(&format!(
+                "name='den'\nurl='{url}'\nagent_host_url='{address}'"
+            ))
+            .unwrap()
+        };
+        let mcp = "https://proxy.example/labby-b/mcp/team-skills";
+        for (url, address) in [
+            (mcp, "wss://proxy.example/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example:443/labby-b/v1/agent-host"),
+            (
+                "https://proxy.example/labby-b",
+                "wss://proxy.example/labby-b/v1/agent-host",
+            ),
+            (
+                "http://10.0.0.5:8765/b/mcp/x",
+                "ws://10.0.0.5:8765/b/v1/agent-host",
+            ),
+        ] {
+            let config = link(url, address);
+            config.validate().unwrap();
+            let written = toml::to_string(&config).unwrap();
+            let restored: UpstreamConfig = toml::from_str(&written).unwrap();
+            assert_eq!(restored.agent_host_url.as_deref(), Some(address));
+        }
+        for (url, address) in [
+            (mcp, "wss://other.example/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example:8443/labby-b/v1/agent-host"),
+            (mcp, "ws://proxy.example/labby-b/v1/agent-host"),
+            (mcp, "https://proxy.example/labby-b/v1/agent-host"),
+            (mcp, "wss://user:pass@proxy.example/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example/labby-b/v1/agent-host?token=x"),
+            (mcp, "wss://proxy.example/labby-b/v1/agent-host#x"),
+            (mcp, "/labby-b/v1/agent-host"),
+            (mcp, "wss://proxy.example"),
+            (mcp, "wss://proxy.example/labby-b/mcp"),
+            // Another Labby behind the same proxy.
+            (mcp, "wss://proxy.example/labby-c/v1/agent-host"),
+            (mcp, "wss://proxy.example/labby/v1/agent-host"),
+            (
+                "wss://proxy.example/mcp",
+                "wss://proxy.example/v1/agent-host",
+            ),
+        ] {
+            let error = link(url, address).validate().unwrap_err();
+            assert!(error.to_string().contains("agent_host_url"), "{error}");
+        }
+        let stdio: UpstreamConfig = toml::from_str(
+            "name='den'\ncommand='server'\nagent_host_url='wss://proxy.example/v1/agent-host'",
+        )
+        .unwrap();
+        assert!(stdio.validate().is_err());
+        let socket: UpstreamConfig = toml::from_str(
+            "name='den'\ntransport='unix_socket'\nsocket_path='/run/den.sock'\nurl='http://den/mcp'\nagent_host_url='ws://den/v1/agent-host'",
+        )
+        .unwrap();
+        assert!(socket.configured_agent_host().is_err());
     }
 
     #[test]

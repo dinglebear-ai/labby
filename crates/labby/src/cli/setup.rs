@@ -19,8 +19,9 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::config::cli::invalid;
 use crate::output::theme::CliTheme;
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 mod browser_handoff;
 #[cfg(feature = "gateway")]
@@ -58,7 +59,7 @@ pub struct SetupArgs {
     #[arg(long)]
     pub advanced: bool,
 
-    /// Prepare server authentication in LABBY_HOME without installing or starting a service.
+    /// Prepare server authentication, and a token-only server's owner, in LABBY_HOME without installing or starting a service.
     #[arg(long, requires = "role", conflicts_with_all = ["provision", "deployment", "apply_plan", "bootstrap_static_owner"])]
     pub config_only: bool,
 
@@ -316,7 +317,7 @@ pub enum HostServiceCommand {
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
-    /// Stop, disable, and remove labby.service.
+    /// Stop, disable, and remove labby.service and its optional watchdog units.
     Uninstall {
         /// Confirm service removal.
         #[arg(short = 'y', long, alias = "no-confirm")]
@@ -415,9 +416,23 @@ fn install_self() -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// Repair has no preview implementation; never ignore an explicit dry-run.
+fn unsupported_repair_dry_run(dry_run: bool, command: Option<&SetupCommand>) -> bool {
+    dry_run && matches!(command, Some(SetupCommand::Repair))
+}
+
+#[cfg(test)]
+#[path = "setup/repair_dry_run_tests.rs"]
+mod repair_dry_run_tests;
+
 pub async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> {
     if (args.config_only || args.chatgpt) && args.command.is_some() {
-        anyhow::bail!("--config-only and --chatgpt cannot be combined with a setup subcommand");
+        anyhow::bail!(invalid(
+            "--config-only and --chatgpt cannot be combined with a setup subcommand"
+        ));
+    }
+    if unsupported_repair_dry_run(args.dry_run, args.command.as_ref()) {
+        anyhow::bail!("setup repair does not support --dry-run; no repair was run");
     }
     if args.bootstrap_static_owner {
         let paths = crate::installation::InstallationPaths::resolve()?;
@@ -444,7 +459,9 @@ pub async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> 
         return Ok(ExitCode::SUCCESS);
     }
     if args.skip_deps && !args.chatgpt && args.role.is_some() {
-        anyhow::bail!("--skip-deps is only valid with --provision or ChatGPT sandbox setup");
+        anyhow::bail!(invalid(
+            "--skip-deps is only valid with --provision or --chatgpt"
+        ));
     }
 
     onboarding::run(args, format).await
@@ -452,12 +469,17 @@ pub async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<ExitCode> 
 
 async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode> {
     if args.command.is_some() {
-        anyhow::bail!("--provision cannot be combined with a setup subcommand");
+        anyhow::bail!(invalid(
+            "--provision cannot be combined with a setup subcommand"
+        ));
     }
     let mut yes = args.yes;
     let plan = crate::dispatch::setup::provision::provision_plan_text(args.skip_deps);
     if !format.is_json() {
-        println!("{plan}");
+        write_line(plan)?;
+    }
+    if !args.dry_run {
+        crate::dispatch::setup::provision::ensure_supported_host(args.skip_deps)?;
     }
     if !args.dry_run && !yes {
         if !crate::cli::helpers::interactive_allowed() {
@@ -472,7 +494,7 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
         io::stdin().read_line(&mut answer)?;
         yes = matches!(answer.trim(), "y" | "Y" | "yes" | "YES");
         if !yes {
-            anyhow::bail!("setup --provision cancelled");
+            return Err(crate::cli::helpers::cancelled_by_user("`setup --provision`").into());
         }
     }
     let outcome = crate::dispatch::setup::provision::provision(
@@ -486,13 +508,16 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
     if format.is_json() {
         print(&serde_json::to_value(outcome)?, format)?;
     } else if outcome.dry_run {
-        println!("dry-run complete; no changes made");
+        for problem in &outcome.problems {
+            write_line(format_args!("cannot provision this machine: {problem}"))?;
+        }
+        write_line("dry-run complete; no changes made")?;
     } else {
-        println!(
+        write_line(format_args!(
             "provision complete: executed={}, skipped={}",
             outcome.executed.len(),
             outcome.skipped.len()
-        );
+        ))?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -586,7 +611,7 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
             }
         },
         SetupCommand::HostService(args) => {
-            run_host_service_command(args, format).await?;
+            return run_host_service_command(args, format).await;
         }
         SetupCommand::Check => {
             let value = crate::dispatch::setup::dispatch("check", json!({})).await?;
@@ -601,7 +626,11 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
         }
         SetupCommand::Install => {
             let dest = install_self()?;
-            println!("installed -> {}", dest.display());
+            if format.is_json() {
+                print(&json!({ "path": dest.to_string_lossy() }), format)?;
+            } else {
+                write_line(format_args!("installed -> {}", dest.display()))?;
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -631,7 +660,7 @@ async fn run_setup_proxy(args: SetupProxyArgs, format: OutputFormat) -> Result<(
         io::stdin().read_line(&mut token)?;
         let token = token.trim().to_string();
         if token.is_empty() {
-            anyhow::bail!("--bearer-token-stdin received an empty token");
+            anyhow::bail!(invalid("--bearer-token-stdin received an empty token"));
         }
         Some(token)
     } else {
@@ -684,7 +713,28 @@ fn apply_proxy_setup_overrides(
     if let Some(grace) = args.shutdown_grace_ms {
         preferences.shutdown_grace_ms = grace;
     }
-    preferences.validate().map_err(anyhow::Error::from)
+    preferences.validate().map_err(invalid_proxy_setting)
+}
+
+/// Name the option behind a refused proxy setting. Nothing is saved before the
+/// settings are valid.
+fn invalid_proxy_setting(error: crate::proxy::config::ProxyConfigError) -> anyhow::Error {
+    use crate::proxy::config::ProxyConfigError as Refused;
+
+    let options = match &error {
+        Refused::InvalidPath { .. } => "--path",
+        Refused::InvalidPortRange { .. } => "--port-range-start and --port-range-end",
+        Refused::PrivilegedPortRange { .. } => "--port-range-start",
+        Refused::InvalidFixedPort | Refused::InvalidFunnelPort { .. } => "--port",
+        Refused::TailnetAuthRequiresTailscale | Refused::FunnelRequiresOauth => {
+            "--exposure and --auth"
+        }
+        Refused::EmptyBearerTokenEnv => "--bearer-token-env",
+        Refused::InvalidEnvName { .. } => "--bearer-token-env and --inherit-env",
+        Refused::MissingOauthScopes | Refused::InvalidOauthScope => "--oauth-scope",
+        Refused::InvalidShutdownGrace { .. } => "--shutdown-grace",
+    };
+    invalid(format!("{error}. Check {options}.")).into()
 }
 
 fn parse_proxy_setup_port(value: &str) -> Result<crate::proxy::config::ProxyPortPreference> {
@@ -693,10 +743,9 @@ fn parse_proxy_setup_port(value: &str) -> Result<crate::proxy::config::ProxyPort
     }
     let port = value
         .parse::<u16>()
-        .map_err(|_| anyhow::anyhow!("--port must be `random` or an integer from 1 to 65535"))?;
-    if port == 0 {
-        anyhow::bail!("--port must not be zero");
-    }
+        .ok()
+        .filter(|port| *port > 0)
+        .ok_or_else(|| invalid("--port must be `random` or an integer from 1 to 65535"))?;
     Ok(crate::proxy::config::ProxyPortPreference::Fixed(port))
 }
 
@@ -721,7 +770,9 @@ fn prompt_proxy_preferences(
         "tailscale" => ProxyExposure::Tailscale,
         "funnel" => ProxyExposure::Funnel,
         "local" => ProxyExposure::Local,
-        _ => anyhow::bail!("exposure must be `tailscale`, `funnel`, or `local`"),
+        _ => anyhow::bail!(invalid(
+            "exposure must be `tailscale`, `funnel`, or `local`"
+        )),
     };
     let auth = prompt_value(
         input,
@@ -739,7 +790,9 @@ fn prompt_proxy_preferences(
         "bearer" => ProxyAuthMode::Bearer,
         "oauth" => ProxyAuthMode::Oauth,
         "none" => ProxyAuthMode::None,
-        _ => anyhow::bail!("auth must be `tailnet`, `bearer`, `oauth`, or `none`"),
+        _ => anyhow::bail!(invalid(
+            "auth must be `tailnet`, `bearer`, `oauth`, or `none`"
+        )),
     };
     preferences.path = prompt_value(input, output, "MCP path", &preferences.path)?;
     let default_port = preferences
@@ -753,27 +806,36 @@ fn prompt_proxy_preferences(
         &default_port,
     )?)?;
     if preferences.port.fixed().is_none() {
-        preferences.port_range_start = prompt_value(
+        preferences.port_range_start = prompt_port(
             input,
             output,
             "Random port range start",
-            &preferences.port_range_start.to_string(),
-        )?
-        .parse()?;
-        preferences.port_range_end = prompt_value(
+            preferences.port_range_start,
+        )?;
+        preferences.port_range_end = prompt_port(
             input,
             output,
             "Random port range end",
-            &preferences.port_range_end.to_string(),
-        )?
-        .parse()?;
+            preferences.port_range_end,
+        )?;
     }
-    preferences.validate().map_err(anyhow::Error::from)?;
+    preferences.validate().map_err(invalid_proxy_setting)?;
     writeln!(
         output,
         "Proxy defaults selected; secrets will not be displayed."
     )?;
     Ok(preferences)
+}
+
+fn prompt_port(
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+    label: &str,
+    default: u16,
+) -> Result<u16> {
+    prompt_value(input, output, label, &default.to_string())?
+        .parse()
+        .map_err(|_| invalid(format!("{label} must be an integer from 1024 to 65535")).into())
 }
 
 fn prompt_value(
@@ -787,7 +849,9 @@ fn prompt_value(
     let mut answer = String::new();
     let read = input.read_line(&mut answer)?;
     if read == 0 {
-        anyhow::bail!("config proxy set input ended before configuration was complete");
+        anyhow::bail!(invalid(
+            "config proxy set input ended before configuration was complete"
+        ));
     }
     let answer = answer.trim();
     Ok(if answer.is_empty() {
@@ -801,7 +865,7 @@ fn setup_skip_requested() -> bool {
     std::env::var("LABBY_SKIP_SETUP").as_deref() == Ok("1")
 }
 
-async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -> Result<()> {
+async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -> Result<ExitCode> {
     match args.command {
         HostServiceCommand::Unit => {
             run_host_service_logged(
@@ -822,7 +886,7 @@ async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -
                     crate::dispatch::setup::host_service::install_self_transaction(&source).await
                 })
                 .await?;
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             run_host_service_logged(
                 "host_service.install",
@@ -832,12 +896,15 @@ async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -
             .await?;
         }
         HostServiceCommand::Status => {
-            run_host_service_logged(
-                "host_service.status",
-                format,
-                crate::dispatch::setup::host_service::status,
-            )
+            let mut exit = ExitCode::FAILURE;
+            let report_exit = &mut exit;
+            run_host_service_logged("host_service.status", format, move || async move {
+                let status = crate::dispatch::setup::host_service::status().await?;
+                *report_exit = host_service_status_exit(status.installed, status.local_ready);
+                Ok(status)
+            })
             .await?;
+            return Ok(exit);
         }
         HostServiceCommand::Restart {
             install_self: install_self_flag,
@@ -850,7 +917,7 @@ async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -
                     crate::dispatch::setup::host_service::install_self_transaction(&source).await
                 })
                 .await?;
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             run_host_service_logged(
                 "host_service.restart",
@@ -878,8 +945,21 @@ async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -
             .await?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
+
+/// A status command succeeds only when the reported installation is ready.
+fn host_service_status_exit(installed: bool, ready: Option<bool>) -> ExitCode {
+    if installed && ready == Some(true) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+#[path = "setup/host_service_status_tests.rs"]
+mod host_service_status_tests;
 
 fn require_host_service_confirmation(action: &str, yes: bool) -> Result<()> {
     if yes {

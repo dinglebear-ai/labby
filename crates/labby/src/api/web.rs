@@ -22,6 +22,15 @@ pub fn embedded_web_assets_available() -> bool {
     false
 }
 
+/// Content Security Policy for every HTML page of the operator console.
+///
+/// `srcdoc` and `blob:` frames inherit the policy of the page that opens them,
+/// and the static export starts from inline scripts that differ on every page.
+/// Keep directives that limit scripts, styles, connections, images, frames,
+/// forms or the base URL out of it, or MCP Apps shown in the console stop
+/// working. `frame-ancestors` does not apply to those frames.
+pub(super) const PAGE_CONTENT_SECURITY_POLICY: &str = "frame-ancestors 'none'; object-src 'none'";
+
 /// Turn a resolved asset into an axum response, honoring `HEAD` (headers only).
 #[cfg(feature = "web-ui")]
 fn web_asset_response(asset: labby_web::AssetResponse, method: &Method) -> Response {
@@ -46,6 +55,16 @@ fn web_asset_response(asset: labby_web::AssetResponse, method: &Method) -> Respo
         header::CACHE_CONTROL,
         header::HeaderValue::from_static(cache_control),
     );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    if content_type.starts_with("text/html") {
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static(PAGE_CONTENT_SECURITY_POLICY),
+        );
+    }
     response
 }
 
@@ -54,17 +73,6 @@ pub async fn serve_web_request(State(state): State<AppState>, request: Request) 
     use labby_web::{AssetSource, serve_asset};
 
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
-    // The web router is the product's final fallback, so an extensionless miss
-    // is not automatically a browser navigation. Keep the asset crate's SPA
-    // resolution reusable, but only opt product-owned UI routes into its
-    // index.html fallback. Otherwise absent API/protocol routes (including a
-    // configured protected-MCP host whose route is currently absent) would be
-    // converted into successful HTML responses.
-    let path = request.uri().path();
-    if !is_web_navigation(path) && std::path::Path::new(path).extension().is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
 
@@ -80,49 +88,120 @@ pub async fn serve_web_request(State(state): State<AppState>, request: Request) 
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    match serve_asset(request.uri().path(), &source).await {
-        Ok(asset) => web_asset_response(asset, request.method()),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    // The web router is the product's final fallback, so an extensionless miss
+    // is not automatically a browser navigation. Keep the asset crate's SPA
+    // resolution reusable, but only opt product-owned UI routes into its
+    // index.html fallback. Otherwise absent API/protocol routes (including a
+    // configured protected-MCP host whose route is currently absent) would be
+    // converted into successful HTML responses.
+    let path = request.uri().path();
+    if (is_web_navigation(path) || std::path::Path::new(path).extension().is_some())
+        && let Ok(asset) = serve_asset(path, &source).await
+    {
+        return web_asset_response(asset, request.method());
     }
+
+    // Every miss is a 404. Only a client that asks for HTML gets a page with
+    // it; API and protocol clients keep the empty body. `Vary` keeps a shared
+    // cache from giving one client the answer of the other.
+    let vary = [(axum::http::header::VARY, "accept")];
+    if accepts_html(request.headers())
+        && let Ok(page) = serve_asset("/404.html", &source).await
+    {
+        let mut response = web_asset_response(page, request.method());
+        *response.status_mut() = StatusCode::NOT_FOUND;
+        // The asset's own policy lets browsers keep it for a year, which would
+        // hide a page that a later version adds at this address.
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        return (vary, response).into_response();
+    }
+    (StatusCode::NOT_FOUND, vary).into_response()
 }
+
+/// Whether `Accept` names `text/html`, as a browser opening a page does.
+/// Wildcards do not count: scripts, images and API clients send those. Neither
+/// does `text/html;q=0`, which refuses it.
+#[cfg(feature = "web-ui")]
+fn accepts_html(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(axum::http::header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|range| {
+            let mut parts = range.split(';').map(str::trim);
+            parts
+                .next()
+                .is_some_and(|media_type| media_type.eq_ignore_ascii_case("text/html"))
+                && !parts.any(|parameter| {
+                    parameter
+                        .split_once('=')
+                        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                        .and_then(|(_, weight)| weight.trim().parse::<f32>().ok())
+                        == Some(0.0)
+                })
+        })
+}
+
+/// Address of every page of the console, without a trailing slash. A page that is
+/// added, moved or removed under `apps/web/app` changes this list with it.
+#[cfg(feature = "web-ui")]
+const WEB_PAGES: &[&str] = &[
+    "/",
+    "/agent-usage",
+    "/agents",
+    "/attention",
+    "/browsers",
+    "/clients",
+    "/code-mode",
+    "/create",
+    "/design-system",
+    "/devices",
+    "/docs",
+    "/gateway",
+    "/gateways",
+    "/host",
+    "/imports",
+    "/library",
+    "/loadouts",
+    "/logs",
+    "/mcp/code-mode",
+    "/requests",
+    "/routes",
+    "/settings",
+    "/settings/accounts",
+    "/settings/advanced",
+    "/settings/authentication",
+    "/settings/backup",
+    "/settings/core",
+    "/settings/credentials",
+    "/settings/design-system",
+    "/settings/devices",
+    "/settings/doctor",
+    "/settings/extract",
+    "/settings/features",
+    "/settings/notifications",
+    "/settings/relay",
+    "/settings/service",
+    "/settings/services",
+    "/settings/setup",
+    "/settings/sign-in",
+    "/settings/surfaces",
+    "/settings/teams",
+    "/skill-sources",
+    "/skills",
+    "/snippets",
+    "/stash",
+    "/tools",
+    "/traces",
+    "/usage",
+];
 
 #[cfg(feature = "web-ui")]
 fn is_web_navigation(path: &str) -> bool {
-    const EXACT: &[&str] = &[
-        "/",
-        "/404",
-        "/agents",
-        "/attention",
-        "/browsers",
-        "/clients",
-        "/code-mode",
-        "/create",
-        "/definitions",
-        "/design-system",
-        "/devices",
-        "/docs",
-        "/gateway",
-        "/gateways",
-        "/host",
-        "/imports",
-        "/library",
-        "/loadouts",
-        "/logs",
-        "/mcp/code-mode",
-        "/projects",
-        "/requests",
-        "/routes",
-        "/settings",
-        "/skill-sources",
-        "/skills",
-        "/snippets",
-        "/stash",
-        "/tasks",
-        "/tools",
-        "/traces",
-        "/usage",
-    ];
-
     // Preserve the root route: stripping its only slash would turn it into an
     // empty string and incorrectly disable the embedded index page.
     let normalized = if path == "/" {
@@ -130,7 +209,7 @@ fn is_web_navigation(path: &str) -> bool {
     } else {
         path.strip_suffix('/').unwrap_or(path)
     };
-    EXACT.contains(&normalized) || normalized.starts_with("/settings/")
+    WEB_PAGES.contains(&normalized)
 }
 
 /// No asset bundle is compiled in without `web-ui` — the SPA fallback route
@@ -140,4 +219,210 @@ fn is_web_navigation(path: &str) -> bool {
 #[cfg(not(feature = "web-ui"))]
 pub async fn serve_web_request(State(_state): State<AppState>, _request: Request) -> Response {
     StatusCode::NOT_FOUND.into_response()
+}
+
+#[cfg(all(test, feature = "web-ui"))]
+#[path = "web"]
+mod tests {
+    mod regressions;
+
+    use std::{collections::BTreeSet, fs};
+
+    use axum::{
+        body::Body,
+        http::{HeaderMap, Method, Request, StatusCode, header},
+    };
+    use tower::ServiceExt;
+
+    use crate::api::{router::build_router_with_bearer, state::AppState};
+
+    async fn headers(app: &axum::Router, method: Method, path: &str) -> HeaderMap {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "path: {path}");
+        response.headers().clone()
+    }
+
+    fn policy(headers: &HeaderMap) -> Option<&str> {
+        headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .map(|value| value.to_str().unwrap())
+    }
+
+    fn nosniff(headers: &HeaderMap) -> bool {
+        headers
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .is_some_and(|value| value == "nosniff")
+    }
+
+    /// The source list a browser applies for `directive`, following the
+    /// `default-src` fallback. `None` means the policy leaves it alone.
+    fn sources<'a>(policy: &'a str, directive: &str) -> Option<&'a str> {
+        let find = |name: &str| {
+            policy.split(';').find_map(|part| {
+                let (key, value) = part.trim().split_once(' ')?;
+                (key == name).then_some(value)
+            })
+        };
+        let falls_back = directive.ends_with("-src");
+        find(directive).or_else(|| falls_back.then(|| find("default-src")).flatten())
+    }
+
+    fn console_from_directory() -> (tempfile::TempDir, axum::Router) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("index.html", "<html>Labby</html>"),
+            ("404.html", "<html>Missing</html>"),
+            ("app.js", "void 0"),
+            ("worker.mjs", "void 0"),
+            ("app.css", "a{}"),
+            ("icon.svg", "<svg/>"),
+            ("index.txt", "payload"),
+            ("guide.md", "# Guide"),
+        ] {
+            fs::write(dir.path().join(name), body).unwrap();
+        }
+        let state = AppState::new().with_web_assets_dir(dir.path().to_path_buf());
+        (dir, build_router_with_bearer(state, None, None))
+    }
+
+    #[tokio::test]
+    async fn console_assets_keep_their_declared_type_and_carry_no_page_policy() {
+        let (_dir, app) = console_from_directory();
+        for (path, content_type) in [
+            ("/app.js", "application/javascript; charset=utf-8"),
+            ("/worker.mjs", "application/javascript; charset=utf-8"),
+            ("/app.css", "text/css; charset=utf-8"),
+            ("/icon.svg", "image/svg+xml"),
+            ("/index.txt", "text/plain; charset=utf-8"),
+            ("/guide.md", "application/octet-stream"),
+        ] {
+            let headers = headers(&app, Method::GET, path).await;
+            assert!(nosniff(&headers), "{path} can be sniffed");
+            assert_eq!(headers[header::CONTENT_TYPE], content_type, "{path}");
+            assert_eq!(policy(&headers), None, "{path}");
+        }
+    }
+
+    /// `srcdoc` and `blob:` frames inherit the policy of the page that opens
+    /// them, so a limit here also binds every MCP App shown in the console.
+    #[tokio::test]
+    async fn console_page_policy_leaves_page_and_app_frame_resources_alone() {
+        let (_dir, app) = console_from_directory();
+        let headers = headers(&app, Method::GET, "/mcp/code-mode/").await;
+        let policy = policy(&headers).expect("console page policy");
+        for directive in [
+            "script-src",
+            "style-src",
+            "connect-src",
+            "img-src",
+            "font-src",
+            "media-src",
+            "frame-src",
+            "worker-src",
+            "manifest-src",
+            "base-uri",
+            "form-action",
+        ] {
+            assert_eq!(sources(policy, directive), None, "{directive}: {policy}");
+        }
+        for word in ["sandbox", "require-trusted-types-for", "trusted-types"] {
+            assert!(!policy.contains(word), "{word}: {policy}");
+        }
+    }
+
+    const BROWSER_ACCEPT: &str =
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8";
+
+    async fn answer(
+        app: &axum::Router,
+        method: Method,
+        path: &str,
+        accept: Option<&str>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(accept) = accept {
+            request = request.header(header::ACCEPT, accept);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        (parts.status, parts.headers, body)
+    }
+
+    #[tokio::test]
+    async fn every_page_of_the_built_export_works_under_its_policy() {
+        if !super::embedded_web_assets_available() {
+            eprintln!(
+                "skipping: apps/web/out/index.html missing — \
+                 run `pnpm --filter gateway-admin build` to populate"
+            );
+            return;
+        }
+        let app = build_router_with_bearer(AppState::new().with_embedded_web_assets(), None, None);
+        let mut inline_scripts = 0;
+        let mut pages = 0;
+        for path in labby_web::embedded_asset_paths() {
+            // Extensionless files are not routes of their own.
+            if std::path::Path::new(path).extension().is_none() {
+                continue;
+            }
+            let headers = headers(&app, Method::HEAD, &format!("/{path}")).await;
+            assert!(nosniff(&headers), "{path} can be sniffed");
+            // With sniffing off, a script or style sheet loads only under its own type.
+            let content_type = headers[header::CONTENT_TYPE].to_str().unwrap();
+            if path.ends_with(".js") {
+                assert!(content_type.starts_with("application/javascript"), "{path}");
+            } else if path.ends_with(".css") {
+                assert!(content_type.starts_with("text/css"), "{path}");
+            }
+            if !path.ends_with(".html") {
+                continue;
+            }
+            pages += 1;
+            let policy = policy(&headers).unwrap_or_else(|| panic!("{path} has no policy"));
+            let html = std::str::from_utf8(labby_web::embedded_asset(path).unwrap()).unwrap();
+            for blocked in ["<object", "<embed"] {
+                assert!(!html.contains(blocked), "{path} uses {blocked}: {policy}");
+            }
+            inline_scripts += html.matches("<script>").count();
+            assert_eq!(sources(policy, "script-src"), None, "{path}: {policy}");
+        }
+        assert!(pages > 20, "expected the console's pages, found {pages}");
+        assert!(
+            inline_scripts >= pages,
+            "found {inline_scripts} inline scripts"
+        );
+
+        let (status, _, body) = answer(&app, Method::GET, "/nope", Some(BROWSER_ACCEPT)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("Page not found"), "the export's own page");
+    }
+
+    #[tokio::test]
+    async fn standalone_app_pages_carry_the_console_page_policy() {
+        let (_dir, app) = console_from_directory();
+        let console = headers(&app, Method::GET, "/").await;
+        for path in ["/apps", "/apps/", "/apps/server-logs", "/apps/server-logs/"] {
+            let headers = headers(&app, Method::GET, path).await;
+            assert!(policy(&headers).is_some(), "{path} has no policy");
+            assert_eq!(policy(&headers), policy(&console), "{path}");
+            assert!(nosniff(&headers), "{path} can be sniffed");
+            assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        }
+    }
 }

@@ -18,7 +18,7 @@ Commands:
   route        Manage public protected MCP routes. Use replace for full configuration replacement
   loadout      Manage reusable capability loadouts. set patches supplied fields only
   code         Execute Code Mode and manage its settings, UI, and upstream hints
-  snippet      Manage saved executable snippets in the local installation
+  snippet      Manage saved executable snippets: on the configured Labby server, or else in the local installation
   skill        Read locally visible skills and manage daemon-backed upstream skill policy
   doctor       Audit configuration and dependencies without automatically repairing them
   logs         Query bounded local process logs, or explicitly select the deployment journal
@@ -485,6 +485,7 @@ Commands:
   owner      Approve an existing owner identity link while the gateway is stopped
   identity   Move people to another login while the gateway is stopped
   relay      Operate OAuth callback relays and their registry
+  account    Manage your Claude and Codex accounts for agent sessions on the selected server
   provider   Manage credentials shared across upstreams and dependent grants
 
 Options:
@@ -1519,6 +1520,1187 @@ Options:
           Print help
 ```
 
+## `labby auth account`
+
+```text
+Manage your Claude and Codex accounts for agent sessions on the selected server
+
+Usage: labby auth account [OPTIONS] <COMMAND>
+
+Commands:
+  list      List your accounts, defaults first. Tokens are never shown
+  add       Add a Claude or Codex account by signing in to it in your browser
+  login     Sign in again to an account you have, such as after its login expired
+  remove    Remove an account with its stored token or Codex login
+  default   Use an account for its provider's sessions that name none
+  check     Check whether a session can start under an account
+  usage     Show how much of its plan an account has used and when each limit resets
+  tokens    Show who used how many tokens in agent chats, by model, account, chat and more
+  activity  Show how agent chats went: turns, failures, times, tool calls and agent problems, or what runs now
+  pool      Group accounts of one provider, and pick the one new sessions run under
+  relay     Use the accounts of one Labby on your other machines
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account list`
+
+```text
+List your accounts, defaults first. Tokens are never shown
+
+Usage: labby auth account list [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account add`
+
+```text
+Add a Claude or Codex account by signing in to it in your browser.
+
+Prints a link to open on any device. Claude's page ends with a code to paste here; Codex shows a one-time code to type on its page. The server runs the agent program's own login (`claude setup-token`, `codex login`), so that program must be installed there.
+
+With `--machine-login` there is no sign-in: the account is the login the server's machine already has.
+
+Accounts belong to whoever is signed in, so use the same sign-in here (`labby auth login`) as in the client that starts the sessions.
+
+Usage: labby auth account add [OPTIONS] <PROVIDER> <LABEL>
+
+Arguments:
+  <PROVIDER>
+          Which agent the account signs in to
+
+          [possible values: claude, codex]
+
+  <LABEL>
+          Your name for the account, unique per provider
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --no-browser
+          Skip the browser sign-in. Claude: give a token from `claude setup-token` or an op://vault/item/field reference, typed into a hidden prompt or piped to standard input. Codex: prints the command to run on the server
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --machine-login
+          Use the login the server's machine already has (`~/.claude`, `~/.codex`) instead of a new one. Its config.toml must name you under `[agent_host]` `machine_login_owners`
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account login`
+
+```text
+Sign in again to an account you have, such as after its login expired
+
+Usage: labby auth account login [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account remove`
+
+```text
+Remove an account with its stored token or Codex login.
+
+Chats that are running go on with the login until their agent stops. After that none of the account's chats can go on. The history in a Codex account's folder goes with it. Claude keeps it, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again.
+
+Usage: labby auth account remove [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -y, --yes
+          Skip the confirmation prompt
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account default`
+
+```text
+Use an account for its provider's sessions that name none
+
+Usage: labby auth account default [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account check`
+
+```text
+Check whether a session can start under an account
+
+Usage: labby auth account check [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account usage`
+
+```text
+Show how much of its plan an account has used and when each limit resets.
+
+Codex is asked now, but not on the machine's own login. Claude reports its limits only while a chat runs, so for Claude these are the last ones reported.
+
+Usage: labby auth account usage [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The account's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex account with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account tokens`
+
+```text
+Show who used how many tokens in agent chats, by model, account, chat and more.
+
+Counts are what the agents report. A turn whose agent did not say is listed as unknown and not as zero.
+
+Usage: labby auth account tokens [OPTIONS]
+
+Options:
+      --by <BY>
+          What to split the tokens by
+
+          [default: model]
+          [possible values: person, machine, account, pool, agent, model, chat]
+
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --since <TIME>
+          Count turns that started since this time or day, such as 2026-12-25; the last 7 days when left out
+
+      --until <TIME>
+          Count turns that started before this time or day; now when left out
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --everyone
+          Show everyone's use, not only yours. Needs an administrator
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --only <WHAT=VALUE>
+          Count only turns with this value, such as agent=codex or account=work; "none" is a turn without one. Repeat for more
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --limit <LIMIT>
+          How many lines to list, the largest first
+
+          [default: 50]
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account activity`
+
+```text
+Show how agent chats went: turns, failures, times, tool calls and agent problems, or what runs now
+
+Usage: labby auth account activity [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --now
+          Show what runs now, those that wait for you first, and not the past
+
+      --by <BY>
+          What to split the turns by
+
+          [default: agent]
+          [possible values: agent, account, model, person]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --since <TIME>
+          Count turns that started since this time or day, such as 2026-12-25; the last 7 days when left out
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --until <TIME>
+          Count turns that started before this time or day; now when left out
+
+      --everyone
+          Show everyone's chats, not only yours. Needs an administrator
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --linked
+          Add your chats on the linked Labbys and devices you are signed in to
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account pool`
+
+```text
+Group accounts of one provider, and pick the one new sessions run under
+
+Usage: labby auth account pool [OPTIONS] <COMMAND>
+
+Commands:
+  list    List your pools with their accounts and the active one
+  create  Group accounts in a pool. The first is the active one
+  set     Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit
+  remove  Remove a pool. Its accounts stay
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account pool list`
+
+```text
+List your pools with their accounts and the active one
+
+Usage: labby auth account pool list [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account pool create`
+
+```text
+Group accounts in a pool. The first is the active one
+
+Usage: labby auth account pool create [OPTIONS] <LABEL> <ACCOUNTS>...
+
+Arguments:
+  <LABEL>
+          Your name for the pool, unique per provider
+
+  <ACCOUNTS>...
+          The names or ids of its accounts, in order. An account is in one pool at most
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart Claude and Codex accounts with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account pool set`
+
+```text
+Rename a pool, change its accounts, pick its active one, or have its chats move on at a limit.
+
+Otherwise sessions that already run stay on their account.
+
+Usage: labby auth account pool set [OPTIONS] <--active <ACTIVE>|--account <ACCOUNTS>|--label <LABEL>|--switch-at-limit <BOOL>> <POOL>
+
+Arguments:
+  <POOL>
+          The pool's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex pool with the same name
+
+          [possible values: claude, codex]
+
+      --active <ACTIVE>
+          The account new sessions run under, by name or id
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --account <ACCOUNTS>
+          All of its accounts, in order: repeat this for each
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --label <LABEL>
+          A new name
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --switch-at-limit <BOOL>
+          Whether a chat whose account reaches its limit moves to another account of the pool that has some left. Off in a new pool
+
+          [possible values: true, false]
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account pool remove`
+
+```text
+Remove a pool. Its accounts stay
+
+Usage: labby auth account pool remove [OPTIONS] <POOL>
+
+Arguments:
+  <POOL>
+          The pool's name or id
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex pool with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account relay`
+
+```text
+Use the accounts of one Labby on your other machines
+
+Usage: labby auth account relay [OPTIONS] <COMMAND>
+
+Commands:
+  status   Show the machines that joined this server, and the Labby it joined
+  invite   On the main Labby: make a one-time code for another machine to join with
+  share    On the main Labby: let your joined machines use an account or pool
+  unshare  On the main Labby: stop sharing an account or pool
+  remove   On the main Labby: remove a machine. Its key stops working at once
+  join     On the other machine: join the main Labby with a code from `invite`
+  leave    On the other machine: leave the main Labby
+  retry    On the other machine: try the connection again at once
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account relay status`
+
+```text
+Show the machines that joined this server, and the Labby it joined
+
+Usage: labby auth account relay status [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account relay invite`
+
+```text
+On the main Labby: make a one-time code for another machine to join with.
+
+The code works for 10 minutes. The machine can then use the accounts you share.
+
+Usage: labby auth account relay invite [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>
+          Your name for the machine
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --open-chats
+          Also let the machine open chats on this Labby and on your other machines. A chat there can run any command, and so reach every account this Labby holds, shared or not
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account relay share`
+
+```text
+On the main Labby: let your joined machines use an account or pool
+
+Usage: labby auth account relay share [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The name or id of the account or pool
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex one with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --pool
+          It is a pool's name, where an account has the same one
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account relay unshare`
+
+```text
+On the main Labby: stop sharing an account or pool
+
+Usage: labby auth account relay unshare [OPTIONS] <ACCOUNT>
+
+Arguments:
+  <ACCOUNT>
+          The name or id of the account or pool
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --provider <PROVIDER>
+          Tell apart a Claude and a Codex one with the same name
+
+          [possible values: claude, codex]
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --pool
+          It is a pool's name, where an account has the same one
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account relay remove`
+
+```text
+On the main Labby: remove a machine. Its key stops working at once
+
+Usage: labby auth account relay remove [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>
+          The machine's name
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+  -y, --yes
+          Skip the confirmation prompt
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account relay join`
+
+```text
+On the other machine: join the main Labby with a code from `invite`.
+
+The code is typed into a hidden prompt or piped to standard input.
+
+Usage: labby auth account relay join [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --url <URL>
+          The main Labby's address, when the code does not hold it
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --open-chats
+          Also let the main Labby, and the machines it lets do so, open chats on this machine. A chat can run any command here
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account relay leave`
+
+```text
+On the other machine: leave the main Labby
+
+Usage: labby auth account relay leave [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+  -y, --yes
+          Skip the confirmation prompt
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth account relay retry`
+
+```text
+On the other machine: try the connection again at once
+
+Usage: labby auth account relay retry [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
 ## `labby auth provider`
 
 ```text
@@ -2319,6 +3501,14 @@ Options:
           [default: false]
           [possible values: true, false]
 
+      --share-with-members <SHARE_WITH_MEMBERS>
+          Let people who are not administrators use this upstream.
+
+          Defaults to false. A local command, a Unix socket or a saved credential acts with this installation's own access for everybody who calls it, so only administrators can use such an upstream until it is shared.
+
+          [default: false]
+          [possible values: true, false]
+
       --expose-skill <EXPOSE_SKILLS>
           Initial skill-name exposure allowlist. Repeat for multiple patterns
 
@@ -2416,6 +3606,11 @@ Options:
 
           [possible values: true, false]
 
+      --share-with-members <SHARE_WITH_MEMBERS>
+          Let people who are not administrators use this upstream, or stop that
+
+          [possible values: true, false]
+
       --expose-skill <EXPOSE_SKILLS>
           Replace the skill-name exposure allowlist. Repeat for multiple patterns
 
@@ -2441,11 +3636,17 @@ Options:
       --json
           Emit machine-readable JSON. Diagnostics never enter stdout
 
+  -y, --yes
+          Skip the destructive-action confirmation prompt
+
       --color <COLOR>
           Control human-readable CLI styling
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --dry-run
+          Print what would be done without executing
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -2585,7 +3786,7 @@ Options:
           Include diagnostic events on stderr. Repeat for trace-level detail
 
       --aggressive
-          Use broader process cleanup matching; requires --cleanup
+          Also stop processes that a leftover runtime started outside its own process group; requires --cleanup
 
   -q, --quiet
           Suppress console logs, but always report command errors
@@ -2640,7 +3841,7 @@ Options:
           Include diagnostic events on stderr. Repeat for trace-level detail
 
       --aggressive
-          Use broader process cleanup matching; requires --cleanup
+          Also stop processes that a leftover runtime started outside its own process group; requires --cleanup
 
   -q, --quiet
           Suppress console logs, but always report command errors
@@ -2703,7 +3904,7 @@ Options:
           Suppress console logs, but always report command errors
 
       --aggressive
-          Use broader host-wide matching when cleaning up the old runtime
+          Also stop processes that a leftover runtime started outside its own process group
 
       --no-input
           Never prompt for missing input or confirmation
@@ -4914,7 +6115,7 @@ Options:
 ## `labby snippet`
 
 ```text
-Manage saved executable snippets in the local installation
+Manage saved executable snippets: on the configured Labby server, or else in the local installation
 
 Usage: labby snippet [OPTIONS] <COMMAND>
 
@@ -5330,7 +6531,7 @@ Options:
           [possible values: auto, plain, color]
 
       --schemas <SCHEMAS>
-          Saved schema map keyed by upstream::tool; uses no gateway when supplied
+          Saved schema map keyed by upstream::tool, used instead of the gateway's live schemas
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -6296,7 +7497,7 @@ Options:
           Explicit Labby server URL; uses credentials bound to that destination
 
       --config-only
-          Prepare server authentication in LABBY_HOME without installing or starting a service
+          Prepare server authentication, and a token-only server's owner, in LABBY_HOME without installing or starting a service
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
@@ -6842,7 +8043,7 @@ Commands:
 
 Options:
       --channel <CHANNEL>
-          Release channel; stable by default. Automatic checks retain the saved selection
+          Release channel. Defaults to the one saved with the installation, or stable for a new one
 
           [possible values: stable, dev]
 
@@ -6884,7 +8085,7 @@ Options:
           Select a saved destination for a daemon-backed command. Never falls back locally
 
       --dry-run
-          Print what would happen without installing
+          Look up the release and print what would be installed, without installing
 
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
@@ -7093,7 +8294,7 @@ Commands:
   status     Read labby.service status
   restart    Restart labby.service
   rollback   Restore the verified release retained by the last --install-self upgrade
-  uninstall  Stop, disable, and remove labby.service
+  uninstall  Stop, disable, and remove labby.service and its optional watchdog units
 
 Options:
       --json
@@ -7340,7 +8541,7 @@ Options:
 ## `labby host service uninstall`
 
 ```text
-Stop, disable, and remove labby.service
+Stop, disable, and remove labby.service and its optional watchdog units
 
 Usage: labby host service uninstall [OPTIONS]
 
@@ -7926,7 +9127,9 @@ Options:
 ## `labby state restore`
 
 ```text
-Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH
+Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH.
+
+Destructive: replaces the installation's files with the backup's and removes files the backup does not hold. Export the current state first if you may need it. Requires `-y` / `--yes` when stdin is not a TTY; otherwise shows what will be removed and prompts for confirmation.
 
 Usage: labby state restore [OPTIONS] --bundle <BUNDLE>
 
@@ -7942,6 +9145,9 @@ Options:
 
           [default: auto]
           [possible values: auto, plain, color]
+
+  -y, --yes
+          Skip confirmation for this destructive action
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -7962,7 +9168,7 @@ Options:
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby serve`

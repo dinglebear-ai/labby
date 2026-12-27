@@ -44,6 +44,7 @@ pub mod durable_state;
 mod entrypoint;
 #[allow(dead_code)]
 pub(crate) mod file_stash;
+pub(crate) mod http_connections;
 pub mod installation;
 pub(crate) mod integration_identity;
 #[cfg(feature = "gateway")]
@@ -68,11 +69,14 @@ pub mod process;
 pub mod proxy;
 #[allow(unreachable_pub)]
 pub mod registry;
+#[doc(hidden)]
+pub mod restart_listener;
 pub(crate) mod runtime_health;
 mod self_update;
 #[cfg(feature = "skills")]
 pub(crate) mod skills;
 mod stdio_sandbox;
+pub(crate) mod storage_health;
 #[cfg(test)]
 pub mod test_support;
 #[doc(hidden)]

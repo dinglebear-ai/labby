@@ -1,6 +1,17 @@
 use super::{namespace_segment, tool_name_to_snake};
 use crate::types::{CatalogDescriptor, CodeModeCatalogKind};
 
+/// Adds the raw-name alias of an existing key. Raw names are chosen upstream,
+/// so the alias is defined, not assigned: every name, `__proto__` included,
+/// becomes an ordinary own property and the target keeps its prototype.
+const RAW_ALIAS_JS: &str = "function __codemodeRawAlias(target, raw, key) {
+  if (Object.prototype.hasOwnProperty.call(target, raw)) return;
+  Object.defineProperty(target, raw, {
+    value: target[key], enumerable: true, writable: true, configurable: true
+  });
+}
+";
+
 /// Generate a JavaScript preamble string that defines the `codemode` proxy
 /// namespace for use inside the sandbox.
 ///
@@ -81,7 +92,7 @@ pub(crate) fn generate_js_proxy_from_catalog(
                     .unwrap_or_else(|_| "\"unknown\"".to_string());
                 let _ = writeln!(
                     raw_aliases,
-                    "if (!Object.prototype.hasOwnProperty.call(codemode[{namespace_json}], {raw_tool_json})) codemode[{namespace_json}][{raw_tool_json}] = codemode[{namespace_json}][{snake_json}];"
+                    "__codemodeRawAlias(codemode[{namespace_json}], {raw_tool_json}, {snake_json});"
                 );
             }
         }
@@ -94,7 +105,7 @@ pub(crate) fn generate_js_proxy_from_catalog(
                 .unwrap_or_else(|_| "\"unknown\"".to_string());
             let _ = writeln!(
                 raw_aliases,
-                "if (!Object.prototype.hasOwnProperty.call(codemode, {raw_json})) codemode[{raw_json}] = codemode[{snake_json}];"
+                "__codemodeRawAlias(codemode, {raw_json}, {snake_json});"
             );
         }
     }
@@ -113,6 +124,6 @@ pub(crate) fn generate_js_proxy_from_catalog(
         "// Code Mode proxy — auto-generated\n\
          globalThis.codemode = globalThis.codemode || {{}};\n\
          var codemode = globalThis.codemode;\n\
-         {parts}{raw_aliases}"
+         {RAW_ALIAS_JS}{parts}{raw_aliases}"
     ))
 }

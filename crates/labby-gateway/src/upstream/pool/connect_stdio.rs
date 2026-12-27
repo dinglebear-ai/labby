@@ -26,8 +26,8 @@ use super::connect::{
 use super::helpers::STDIO_DISCOVERY_TIMEOUT;
 use super::legacy_client::VersionedClientHandler;
 use super::lifecycle_compat::{
-    LifecycleAttempt, LifecycleTransport, compatibility_retry, legacy_protocol_version,
-    log_fallback,
+    LifecycleAttempt, LifecycleTransport, compatibility_retry, explain_failed_fallback,
+    handshake_method_not_found, legacy_protocol_version, log_fallback,
 };
 use super::stdio_stderr::{
     StdioConnectError, StdioDiagnostics, forward_upstream_stderr, upstream_stderr_log_level,
@@ -108,6 +108,16 @@ fn remember_legacy_stdio_lifecycle(key: String) {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(key);
+}
+
+/// Probe with `server/discover` again next time: the server does not know
+/// `initialize`, for example after an in-place upgrade.
+fn forget_legacy_stdio_lifecycle(key: &str) {
+    LEGACY_STDIO_LIFECYCLE
+        .get_or_init(|| RwLock::new(HashSet::new()))
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(key);
 }
 
 /// Connect to a stdio upstream MCP server (child process).
@@ -299,23 +309,15 @@ async fn connect_stdio_command<H: ClientHandler + Clone>(
         &command,
         handler.clone(),
         initial_attempt,
+        true,
         notification_interceptor.clone(),
     )
     .await
     {
         Ok(ok) => Ok(ok),
         Err(first_error) => {
-            // Classify the MCP failure alone. The child's stderr is its own log
-            // output, so it must not reach `compatibility_retry`; a server that
-            // merely logs "Method not found" is not rejecting `server/discover`.
-            // A child that exited before answering proved nothing about its
-            // lifecycle; only a live peer's rejection justifies a respawn.
-            if initial_attempt == LifecycleAttempt::Modern
-                && !first_error.child_exited()
-                && let Some(attempt) =
-                    compatibility_retry(first_error.protocol_error(), LifecycleTransport::Stdio)
-            {
-                remember_legacy_stdio_lifecycle(lifecycle_key);
+            if let Some(attempt) = stdio_compatibility_retry(initial_attempt, &first_error) {
+                remember_legacy_stdio_lifecycle(lifecycle_key.clone());
                 log_fallback(
                     &command.name,
                     "stdio",
@@ -326,10 +328,21 @@ async fn connect_stdio_command<H: ClientHandler + Clone>(
                     &command,
                     handler,
                     attempt,
+                    false,
                     notification_interceptor.clone(),
                 )
                 .await
-                .map_err(StdioConnectError::into_anyhow);
+                .map_err(|error| {
+                    if handshake_method_not_found(error.protocol_error()) {
+                        forget_legacy_stdio_lifecycle(&lifecycle_key);
+                    }
+                    error.map_error(explain_failed_fallback).into_anyhow()
+                });
+            }
+            if initial_attempt == LifecycleAttempt::LegacyInitialize
+                && handshake_method_not_found(first_error.protocol_error())
+            {
+                forget_legacy_stdio_lifecycle(&lifecycle_key);
             }
             let diagnostics = first_error.diagnostics_with_error();
             if !allow_cache_repair {
@@ -367,6 +380,7 @@ async fn connect_stdio_command<H: ClientHandler + Clone>(
                 &command,
                 handler,
                 initial_attempt,
+                false,
                 notification_interceptor,
             )
             .await
@@ -713,10 +727,23 @@ async fn run_stdio_negotiation<T: Send + 'static>(
         .map_err(|error| StdioLifecycleError::Protocol(Box::new(error)))
 }
 
+// Only a live peer's protocol rejection justifies a respawn. Neither stderr
+// text nor an exit before the handshake is evidence of a legacy lifecycle.
+fn stdio_compatibility_retry(
+    lifecycle: LifecycleAttempt,
+    error: &StdioConnectError,
+) -> Option<LifecycleAttempt> {
+    if lifecycle != LifecycleAttempt::Modern || error.child_exited() {
+        return None;
+    }
+    compatibility_retry(error.protocol_error(), LifecycleTransport::Stdio)
+}
+
 async fn connect_stdio_upstream_once<H: ClientHandler>(
     command: &StdioCommandSpec,
     handler: H,
     lifecycle: LifecycleAttempt,
+    allow_lifecycle_retry: bool,
     notification_interceptor: Option<RelayNotificationInterceptor>,
 ) -> Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>), StdioConnectError> {
     use process_wrap::tokio::CommandWrap;
@@ -848,76 +875,46 @@ async fn connect_stdio_upstream_once<H: ClientHandler>(
     let process = OrderedRelayNotificationTransport::new(process, notification_interceptor);
     // Construct the SDK future inside each owned async task below; constructing
     // it before the task boundary would retain its serving-stack temporaries.
-    let service = match lifecycle {
-        LifecycleAttempt::Modern => {
-            let service = match run_stdio_negotiation(async move {
-                handler
-                    .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(
-                        process,
-                        lifecycle.mode(),
-                    )
-                    .await
-            })
-            .await
-            {
-                Ok(service) => service,
-                Err(error) => {
-                    let log_error = redact_secret_like_segments(&error.to_string());
-                    tracing::warn!(
-                        surface = "dispatch",
-                        service = "upstream.pool",
-                        upstream = %command.name,
-                        transport = "stdio",
-                        action = "upstream.protocol.discovery_failed",
-                        pid = ?pid,
-                        generation,
-                        error = %log_error,
-                        "stdio upstream MCP lifecycle negotiation failed"
-                    );
-                    return Err(StdioConnectError::with_diagnostics(
-                        error,
-                        &stderr_capture,
-                        child_exit.child_exited(),
-                    )
-                    .await);
-                }
-            };
-            UpstreamClientService::Direct(service)
-        }
-        LifecycleAttempt::LegacyInitialize => {
-            let service = match run_stdio_negotiation(async move {
-                VersionedClientHandler::new(handler, legacy_protocol_version())
-                    .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(
-                        process,
-                        lifecycle.mode(),
-                    )
-                    .await
-            })
-            .await
-            {
-                Ok(service) => service,
-                Err(error) => {
-                    let log_error = redact_secret_like_segments(&error.to_string());
-                    tracing::warn!(
-                        surface = "dispatch",
-                        service = "upstream.pool",
-                        upstream = %command.name,
-                        transport = "stdio",
-                        action = "upstream.protocol.discovery_failed",
-                        pid = ?pid,
-                        generation,
-                        error = %log_error,
-                        "stdio upstream MCP lifecycle negotiation failed"
-                    );
-                    return Err(StdioConnectError::with_diagnostics(
-                        error,
-                        &stderr_capture,
-                        child_exit.child_exited(),
-                    )
-                    .await);
-                }
-            };
-            UpstreamClientService::Versioned(service)
+    let negotiation = match lifecycle {
+        LifecycleAttempt::Modern => run_stdio_negotiation(async move {
+            handler
+                .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(process, lifecycle.mode())
+                .await
+        })
+        .await
+        .map(UpstreamClientService::Direct),
+        LifecycleAttempt::LegacyInitialize => run_stdio_negotiation(async move {
+            VersionedClientHandler::new(handler, legacy_protocol_version())
+                .serve_with_lifecycle::<_, _, TransportAdapterIdentity>(process, lifecycle.mode())
+                .await
+        })
+        .await
+        .map(UpstreamClientService::Versioned),
+    };
+    let service = match negotiation {
+        Ok(service) => service,
+        Err(error) => {
+            let error = StdioConnectError::with_diagnostics(
+                error,
+                &stderr_capture,
+                child_exit.child_exited(),
+            )
+            .await;
+            // The caller logs a compatibility retry separately.
+            if !allow_lifecycle_retry || stdio_compatibility_retry(lifecycle, &error).is_none() {
+                tracing::warn!(
+                    surface = "dispatch",
+                    service = "upstream.pool",
+                    upstream = %command.name,
+                    transport = "stdio",
+                    action = "upstream.protocol.discovery_failed",
+                    pid = ?pid,
+                    generation,
+                    error = %redact_secret_like_segments(&error.protocol_error().to_string()),
+                    "stdio upstream MCP lifecycle negotiation failed"
+                );
+            }
+            return Err(error);
         }
     };
     let peer = service.peer().clone();

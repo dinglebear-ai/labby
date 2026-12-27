@@ -1457,8 +1457,8 @@ jobs:
   test:
     name: Test (${{ matrix.shard }})
     # Runs on GitHub-hosted runners. Every shard is required by ci-gate so
-    # release-please cannot tag while the workspace suite is red. Fork pull
-    # requests run the same credentialless shards.
+    # no release can be published from a main commit whose workspace suite is
+    # red. Fork pull requests run the same credentialless shards.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

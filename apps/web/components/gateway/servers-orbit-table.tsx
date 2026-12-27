@@ -7,6 +7,7 @@ import { Eye, FileText, MoreHorizontal, Pencil, Play, RefreshCw, Search, Server,
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { OrbitBadge, OrbitCellName, OrbitMeter, OrbitTable, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { connectionAge } from '@/components/dashboard/runtime-panels'
 import { gatewayDetailHref } from '@/lib/api/gateway-config'
@@ -36,8 +37,9 @@ type CleanupSummary = { preview?: { label: string; occurredAt: string }; cleanup
 /**
  * The Servers table from the Orbit prototype: name, transport, status, tools
  * exposed of discovered, calls over the last hour, median latency and process
- * age. Rows open the server; the trailing menu keeps every row action of the
- * detailed table, with the same disable and remove confirmations.
+ * age. Rows open the server, or only select it when the session may not open
+ * its page; the trailing menu keeps every row action of the detailed table,
+ * with the same disable and remove confirmations.
  */
 export function ServersOrbitTable({
   gateways,
@@ -60,6 +62,8 @@ export function ServersOrbitTable({
   onToggleEnabled: (gateway: Gateway) => void
   onDelete: (gateway: Gateway) => void
 }) {
+  // The access rule is per page, not per server.
+  const canOpenDetails = useMayOpenPage()(gatewayDetailHref(''))
   const metrics = useDashboardMetrics('1h')
   const usage = React.useMemo(() => new Map((metrics.data?.upstreams ?? []).map((row) => [row.name, row])), [metrics.data?.upstreams])
   const rows: ServerRow[] = gateways.map((gateway) => ({ gateway, usage: usage.get(gateway.name), status: serverStatus(gateway) }))
@@ -93,8 +97,8 @@ export function ServersOrbitTable({
         columns={columns}
         rows={rows}
         rowKey={(row) => row.gateway.id}
-        rowLabel={(row) => `Open ${serverName(row.gateway)}, ${row.status.label}`}
-        rowHref={(row) => gatewayDetailHref(row.gateway.id)}
+        rowLabel={(row) => `${canOpenDetails ? 'Open ' : ''}${serverName(row.gateway)}, ${row.status.label}`}
+        {...(canOpenDetails ? { rowHref: (row: ServerRow) => gatewayDetailHref(row.gateway.id) } : { onOpen: () => {}, canOpen: () => false })}
         trailingWidth="90px"
         inspect={(row, close) => <ServerInspector id={row.gateway.id} onClose={close} />}
         trailing={(row) => {
@@ -102,9 +106,11 @@ export function ServersOrbitTable({
           const cleanupSummary = cleanupSummaryByGatewayId[gateway.id]
           return (
             <span style={{ display: 'inline-flex', gap: 2 }}>
-              <Link href={`${gatewayDetailHref(gateway.id)}&tab=logs`} className="orbit-icon-btn" title="View server logs" aria-label={`View logs for ${gateway.name}`}>
-                <FileText size={14} aria-hidden="true" />
-              </Link>
+              {canOpenDetails ? (
+                <Link href={`${gatewayDetailHref(gateway.id)}&tab=logs`} className="orbit-icon-btn" title="View server logs" aria-label={`View logs for ${gateway.name}`}>
+                  <FileText size={14} aria-hidden="true" />
+                </Link>
+              ) : null}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button type="button" data-visible-label className="orbit-icon-btn" title={`More actions for ${gateway.name}`}>
@@ -113,7 +119,7 @@ export function ServersOrbitTable({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem asChild><Link href={gatewayDetailHref(gateway.id)}><Eye className="mr-2 size-4" />View details</Link></DropdownMenuItem>
+                  {canOpenDetails ? <DropdownMenuItem asChild><Link href={gatewayDetailHref(gateway.id)}><Eye className="mr-2 size-4" />View details</Link></DropdownMenuItem> : null}
                   <DropdownMenuItem onClick={() => onEdit(gateway)}><Pencil className="mr-2 size-4" />Edit server</DropdownMenuItem>
                   <DropdownMenuItem onClick={() => requestToggleEnabled(gateway)}>
                     {gateway.enabled ?? true ? <><Trash2 className="mr-2 size-4" />Disable server</> : <><Play className="mr-2 size-4" />Enable server</>}

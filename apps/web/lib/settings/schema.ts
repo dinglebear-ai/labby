@@ -8,7 +8,7 @@ export interface InvalidFieldInput {
   readonly message: string
 }
 
-function invalidFieldInput(raw: string, message: string): InvalidFieldInput {
+export function invalidFieldInput(raw: string, message: string): InvalidFieldInput {
   return { kind: INVALID_FIELD_INPUT, raw, message }
 }
 
@@ -158,7 +158,7 @@ export function buildDirtyEntries(
       const previous = initialValues[field.key] ?? null
       const unset = field.backend === 'config_toml'
         && !field.required
-        && (value === null || value === '' || (Array.isArray(value) && value.length === 0))
+        && (value === null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && value.length === 0))
       return unset ? { key: field.key, value: null, previous, unset: true } : { key: field.key, value, previous }
     })
 }
