@@ -108,9 +108,8 @@ test('duplicate steps coalesce automatic schemas and keep separate edited mappin
         target: { value: 'renamed' },
       })
     })
-    assert.equal(
-      view.container.querySelector('#step-name-0'),
-      field,
+    assert.ok(
+      view.container.querySelector('#step-name-0') === field,
       'typing must not remount focused input',
     )
     assert.equal(current.steps[0].id, 'first', 'rename commits on blur')

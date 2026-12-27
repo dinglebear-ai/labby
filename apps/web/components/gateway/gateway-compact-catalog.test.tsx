@@ -12,7 +12,7 @@ test('compact catalog filters exposure and saves a precise per-tool allowlist', 
   const view = await renderClient(<GatewayCompactCatalog gateway={gateway} onSave={async (config) => { writes.push(config) }} onAdvanced={() => {}} />)
   const hidden = [...view.container.querySelectorAll('button')].find((button) => button.textContent === 'hidden')!
   await act(async () => hidden.click())
-  assert.equal(view.container.querySelector('[aria-label="Hide search"]'), null)
+  assert.ok(view.container.querySelector('[aria-label="Hide search"]') === null)
   const expose = view.container.querySelector<HTMLButtonElement>('[aria-label="Expose save"]')!
   assert.ok(expose)
   await act(async () => expose.click())

@@ -255,8 +255,8 @@ test('outside the console shell the palette leaves out the shell-owned commands'
   try {
     await type(input(), '>')
     await waitFor(() => assert.ok(row('command:theme')))
-    assert.equal(row('command:logs'), null)
-    assert.equal(row('command:shortcuts'), null)
+    assert.ok(row('command:logs') === null)
+    assert.ok(row('command:shortcuts') === null)
   } finally {
     await view.unmount()
   }
@@ -326,7 +326,7 @@ test('a non-destructive action runs from its form without a confirmation', async
       document.querySelector('[data-palette-action-form]')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
     })
     await waitFor(() => assert.equal(writes.length, 1))
-    assert.equal(document.querySelector('[role="alertdialog"]'), null)
+    assert.ok(document.querySelector('[role="alertdialog"]') === null)
     assert.deepEqual(writes[0].body, { action: 'gateway.reload', params: {} })
   } finally {
     await view.unmount()
@@ -416,7 +416,7 @@ test('the search box is a combobox that names the row Enter will run', async () 
     await key(input(), 'End')
     await inStep()
     await type(input(), 'nothing matches this')
-    await waitFor(() => assert.equal(selected(), null))
+    await waitFor(() => assert.ok(selected() === null))
     assert.equal(input()?.getAttribute('aria-activedescendant') ?? '', '')
   } finally { await view.unmount() }
 })
@@ -471,7 +471,7 @@ test('an action that answers with data shows it, and one that answers with nothi
     assert.equal(result()?.contains(document.activeElement), true, 'focus moves to the result')
     await click(labelled('Back'))
     await waitFor(() => assert.ok(input()))
-    assert.equal(result(), null)
+    assert.ok(result() === null)
   } finally { await view.unmount() }
 
   for (const empty of [{}, null]) {
@@ -495,7 +495,7 @@ test('a confirmed destructive action shows its answer once the confirmation clos
     await type(dialog()!.querySelector('input'), 'github-server')
     await click([...dialog()!.querySelectorAll('button')].find((button) => button.textContent === 'Remove server') ?? null)
     await waitFor(() => assert.match(document.querySelector('[data-palette-result]')?.textContent ?? '', /"removed"/))
-    assert.equal(dialog(), null)
+    assert.ok(dialog() === null)
     assert.equal(document.activeElement?.getAttribute('aria-label'), 'Result of gateway.remove')
   } finally { await view.unmount() }
 })
@@ -732,7 +732,7 @@ test('a failed request keeps its form open for another try, and after Back only 
     await act(async () => { finish(failure()) })
     await waitFor(() => assert.deepEqual(notices.splice(0), ['The action is still running.', 'snippets snippets.list failed']))
     assert.ok(input(), 'the list stays open')
-    assert.equal(form(), null)
+    assert.ok(form() === null)
 
     hold = false
     await type(input(), 'add server')

@@ -189,7 +189,7 @@ test('hidden and direction-changing characters show by their code', async () => 
 test('markup in a call stays text', async () => {
   const markup = '<img src=x onerror=alert(1)><a href="javascript:alert(1)">x</a>'
   const card = await show({ confirmationTitle: markup, invocationMessage: `${markup}!`, toolInput: JSON.stringify({ [markup]: markup }) })
-  assert.equal(card.container.querySelector('img, a'), null)
+  assert.ok(card.container.querySelector('img, a') === null)
   assert.deepEqual(card.fields(), { [markup]: markup })
   await card.close()
 })
@@ -206,10 +206,10 @@ test('a long input scrolls with the keyboard, says so and keeps its place while 
     const box = card.box()!
     assert.equal(box.tabIndex, 0)
     assert.equal(box.getAttribute('aria-label'), 'Input of this call')
-    assert.equal(box.querySelector('button'), null, 'the answers stay outside the part that scrolls')
+    assert.ok(box.querySelector('button') === null, 'the answers stay outside the part that scrolls')
     box.scrollTop = 40
     await card.render(ready)
-    assert.equal(card.box(), box)
+    assert.ok(card.box() === box, 'the approval card keeps the same element')
     assert.equal(box.scrollTop, 40)
     await card.close()
   }
@@ -264,7 +264,7 @@ test('a file change shows the text that would be written', async () => {
 
 test('a call that came without input says that it cannot be shown', async () => {
   const card = await show({ confirmationTitle: 'Edit database.yml' })
-  assert.equal(card.box(), null)
+  assert.ok(card.box() === null)
   assert.match(card.said(), /no input came with this call/i)
   await card.close()
 })

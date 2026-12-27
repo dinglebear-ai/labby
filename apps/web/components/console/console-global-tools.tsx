@@ -380,7 +380,8 @@ export function PhoenixAvailability() {
         setThreadHistory((current) => current.some((thread) => thread.session_id === started.session_id) ? current : [{ session_id: started.session_id, title: displayText.slice(0, 54), preview: displayText, model: model || null, message_count: 1, turn_status: 'in_progress' }, ...current])
       }
       Object.assign(pending, { sessionId: activeSessionId, starting: false })
-      const updated = await agentHost.send(activeSessionId, text, outgoingAttachments)
+      // The panel reports connection loss separately. Only restore the draft once the host can check the turn.
+      const updated = await agentHost.send(activeSessionId, text, outgoingAttachments, true)
       if (requestGeneration !== requestGenerationRef.current) return
       showSession(updated)
     } catch (reason) {

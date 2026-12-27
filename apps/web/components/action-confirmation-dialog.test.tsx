@@ -45,7 +45,7 @@ test('a confirm phrase keeps the action disabled until it is typed exactly', asy
 
 test('without a confirm phrase the action is enabled at once', async () => {
   const { view, confirm } = await mount()
-  assert.equal(document.querySelector('input'), null)
+  assert.ok(document.querySelector('input') === null)
   assert.equal(confirm().disabled, false)
   await view.unmount()
 })

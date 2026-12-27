@@ -131,13 +131,13 @@ test('writing tips toggle reclaims editor width without resetting the draft', as
     assert.ok(chrome.querySelector('[aria-label="Document view"]'))
     const title = chrome.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')!
     assert.ok(title)
-    assert.equal(view.container.querySelector('[aria-label="Artifact metadata"]'), null)
+    assert.ok(view.container.querySelector('[aria-label="Artifact metadata"]') === null)
     await act(async () => title.click())
     assert.ok(view.container.querySelector('[aria-label="Artifact metadata"]'))
     await act(async () => title.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event))
     assert.ok(chrome.querySelector<HTMLInputElement>('[aria-label="Artifact name"]'))
     assert.match(chrome.textContent!, /authenticated workspace required/)
-    assert.equal(chrome.parentElement, editor.closest('section'))
+    assert.ok(chrome.parentElement === editor.closest('section'), 'the document controls share the editor section')
     const draft = editor.value
     const editorViewport = editor.parentElement!
     const gutter = editorViewport.querySelector<HTMLElement>('[aria-hidden="true"] > div')!
@@ -171,7 +171,7 @@ test('writing tips toggle reclaims editor width without resetting the draft', as
     await act(async () => source.dispatchEvent((new window.MouseEvent('click', { bubbles: true }) as unknown as Event)))
     assert.equal(editor.closest<HTMLElement>('[data-artifact-source]')!.hidden, false)
     assert.equal(editor.value, draft)
-    assert.equal(view.container.querySelector('[aria-label="Artifact preview"]'), null)
+    assert.ok(view.container.querySelector('[aria-label="Artifact preview"]') === null)
     assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Save skill to library"]')?.disabled, true)
 
     const configureDraft = registeredTools.get('configure_create_draft')!.tool
@@ -367,7 +367,7 @@ test('a validation row opens the part of the draft it is about and focuses the f
       assert.ok(button, `${row} is listed`)
       await act(async () => { button.focus(); button.click(); await new Promise(resolve => requestAnimationFrame(resolve)) })
     }
-    assert.equal(find('Artifact metadata'), null)
+    assert.ok(find('Artifact metadata') === null)
     for (const [row, field] of [['Description is loadable', 'Artifact description'], ['At least two tags', 'Add a tag'], ['Name is a slug', 'Artifact name'], ['Body has sections', 'Artifact content'], ['Description is loadable', 'Artifact description']]) {
       await press(row)
       assert.ok(find(field), `${row} shows ${field}`)

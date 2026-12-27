@@ -126,7 +126,7 @@ for (const label of ['Account menu', 'Switch workspace']) {
       }
       assert.ok(chrome < Number(css.match(/--z-modal: (\d+);/)?.[1]), 'a modal dialog stays above the menu')
       await toggle(label)
-      assert.equal(container.querySelector('[role="menu"]'), null)
+      assert.ok(container.querySelector('[role="menu"]') === null)
       assert.equal(layer('.orbit-chrome'), dock, 'a closed menu leaves the layers as they were')
     }
   })

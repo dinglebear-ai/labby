@@ -84,7 +84,7 @@ test('a delayed revision read cannot open against a newly selected Artifact', as
       text: 'alpha contents',
     }))
 
-    assert.equal(view.container.querySelector('textarea'), null)
+    assert.ok(view.container.querySelector('textarea') === null)
     assert.match(view.container.textContent ?? '', /bravo/)
     assert.doesNotMatch(view.container.textContent ?? '', /alpha contents/)
     assert.equal(button('Edit latest').disabled, false)

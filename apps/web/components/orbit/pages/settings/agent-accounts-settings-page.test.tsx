@@ -179,7 +179,7 @@ test('a dropped wait keeps the sign-in and its code on the page', async () => {
     await page.click('Sign in to Codex work again')
     await pass()
     assert.match(page.container.textContent ?? '', /WXYZ-98765/)
-    assert.equal(page.container.querySelector('[role=alert]'), null)
+    assert.ok(page.container.querySelector('[role=alert]') === null)
     await pass()
     await pass()
     assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
@@ -217,13 +217,13 @@ test('a sign-in that ends says why, and a cancelled one is stopped on the server
     await page.click('Sign in to Claude personal again')
     await page.click('Cancel')
     assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in_cancel')?.params, { sign_in_id: 's-1' })
-    assert.equal(document.getElementById('agent-sign-in-code'), null)
+    assert.ok(document.getElementById('agent-sign-in-code') === null)
 
     await page.click('Sign in to Claude personal again')
     await page.type('agent-sign-in-code', 'whole#code')
     await page.submit()
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /Claude refused the sign-in/)
-    assert.equal(document.getElementById('agent-sign-in-code'), null)
+    assert.ok(document.getElementById('agent-sign-in-code') === null)
   } finally { await page.unmount() }
 })
 
@@ -239,7 +239,7 @@ test('removing an account asks first', async () => {
     assert.equal(page.calls.some((call) => call.action === 'agent_host.accounts.remove'), false)
     await page.click('Remove account')
     assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.remove')?.params, { account_id: 'id-2' })
-    assert.equal(page.button('Remove Codex work'), undefined)
+    assert.ok(page.button('Remove Codex work') === undefined)
     assert.ok(page.button('Remove Claude personal'))
   } finally { await page.unmount() }
 })
@@ -251,7 +251,7 @@ test('checking and choosing a default act on that account', async () => {
     return Response.json({ ...codex, is_default: true })
   })
   try {
-    assert.equal(page.button('Make Claude personal the default'), undefined)
+    assert.ok(page.button('Make Claude personal the default') === undefined)
     await page.click('Check Codex work')
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /not signed in/)
     await page.click('Make Codex work the default')
@@ -263,7 +263,7 @@ test('a gateway without agent sessions says so and offers no form', async () => 
   const page = await open(() => new Response('', { status: 404 }))
   try {
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /does not run agent sessions/)
-    assert.equal(document.querySelector('form'), null)
+    assert.ok(document.querySelector('form') === null)
   } finally { await page.unmount() }
 })
 
@@ -345,12 +345,12 @@ test('the machine’s own login is added by name, without a token or a sign-in',
   })
   try {
     await page.click('Use the machine’s login')
-    assert.equal(page.token(), null)
+    assert.ok(page.token() === null)
     await page.type('agent-account-label', 'this mac')
     await page.submit()
     assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.add')?.params, { provider: 'claude', label: 'this mac', machine_login: true })
     assert.match(page.container.textContent ?? '', /the machine’s own login/)
-    assert.equal(page.button('Sign in to Codex this mac again'), undefined)
+    assert.ok(page.button('Sign in to Codex this mac again') === undefined)
     await page.click('Remove Codex this mac')
     assert.match(document.body.textContent ?? '', /machine itself stays signed in/)
   } finally { await page.unmount() }
@@ -370,7 +370,7 @@ test('accounts of one agent are grouped, and one is picked', async () => {
   try {
     await page.click('New pool')
     // Only the agent's own accounts are offered.
-    assert.equal(box('id-2'), null)
+    assert.ok(box('id-2') === null)
     await page.type('agent-pool-label', ' main ')
     assert.equal(page.button('Create pool')?.disabled, true)
     await check('id-3')
@@ -402,7 +402,7 @@ test('accounts of one agent are grouped, and one is picked', async () => {
     assert.deepEqual(sent('remove'), [])
     await page.click('Remove pool')
     assert.deepEqual(sent('remove'), [{ pool_id: 'p-1' }])
-    assert.equal(page.button('Edit Claude pool main'), undefined)
+    assert.ok(page.button('Edit Claude pool main') === undefined)
   } finally { await page.unmount() }
 })
 
@@ -461,7 +461,7 @@ test('an open pool form keeps up with what happens around it', async () => {
     await page.click('Remove account')
     await page.click('Save pool')
     assert.deepEqual(sent()[1], { pool_id: 'p-1', label: 'new name', account_ids: ['id-3'] })
-    assert.equal(document.getElementById('agent-pool-label'), null)
+    assert.ok(document.getElementById('agent-pool-label') === null)
   } finally { await page.unmount() }
 })
 
@@ -470,7 +470,7 @@ test('a pool list that loads after a failure takes the message away', async () =
   try {
     assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /no pools now/)
     await page.click('Make Codex work the default')
-    assert.equal(document.querySelector('[role=alert]'), null)
+    assert.ok(document.querySelector('[role=alert]') === null)
     assert.ok(page.button('New pool'))
   } finally { await page.unmount() }
 })
@@ -494,9 +494,9 @@ test('an own account is shared or not, and a borrowed one is changed where it be
     const text = page.container.textContent ?? ''
     assert.match(text, /borrowed from tower/)
     assert.match(text, /no longer shared by tower/)
-    assert.equal(page.button('Remove Claude team'), undefined)
-    assert.equal(page.button('Sign in to Claude team again'), undefined)
-    assert.equal(page.button('Share Claude team with your machines'), undefined)
+    assert.ok(page.button('Remove Claude team') === undefined)
+    assert.ok(page.button('Sign in to Claude team again') === undefined)
+    assert.ok(page.button('Share Claude team with your machines') === undefined)
     assert.ok(page.button('Remove Claude old'))
   } finally { await page.unmount() }
 })
@@ -550,7 +550,7 @@ test('a pool without accounts can still be renamed and removed', async () => {
   pools = [{ id: 'p-1', provider: 'claude', label: 'main', accounts: [], active: null, switch_at_limit: false }]
   const page = await open((call) => call.action === 'agent_host.accounts.list' ? Response.json([]) : Response.json(pools[0]))
   try {
-    assert.equal(page.button('New pool'), undefined)
+    assert.ok(page.button('New pool') === undefined)
     await page.click('Edit Claude pool main')
     await page.type('agent-pool-label', 'renamed')
     await page.click('Save pool')
@@ -568,7 +568,7 @@ test('the pool form takes the focus and gives it back', async () => {
       await page.click(name)
       assert.equal(document.activeElement?.id, 'agent-pool-label')
       await page.click('Cancel')
-      assert.equal(document.activeElement, page.button(name))
+      assert.ok(document.activeElement === page.button(name), `Cancel returns focus to ${name}`)
     }
   } finally { await page.unmount() }
 })

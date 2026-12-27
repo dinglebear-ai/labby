@@ -91,15 +91,15 @@ test('a person sees their own use, and a click narrows it', async () => {
   const page = await open((call) => Response.json(call.params.by === 'model' ? report('model', [group('opus')]) : report('chat', [group('Fix it', 'chat-1')])))
   try {
     assert.deepEqual([page.reports()[0].by, page.reports()[0].everyone, page.reports()[0].only], ['model', false, {}])
-    assert.equal(page.button('Everyone'), undefined)
-    assert.equal(page.button('People'), undefined)
+    assert.ok(page.button('Everyone') === undefined)
+    assert.ok(page.button('People') === undefined)
     assert.equal(page.calls.some((call) => call.action.startsWith('agent_host.accounts')), false, 'accounts need an administrator')
     assert.match(page.text(), /opus/)
     await page.click(document.querySelector('.orbit-tr'))
     assert.deepEqual(page.reports().at(-1)?.only, { model: 'opus' })
     assert.equal(page.reports().at(-1)?.by, 'chat')
     assert.match(page.text(), /Fix it/)
-    assert.equal(page.button('Models'), undefined, 'one model is shown already')
+    assert.ok(page.button('Models') === undefined, 'one model is shown already')
     await page.click(page.button('Stop showing only model opus'))
     assert.deepEqual(page.reports().at(-1)?.only, {})
   } finally {
@@ -145,7 +145,7 @@ test('a failure says so, keeps the old numbers and can be tried again', async ()
     fails = false
     await page.click(page.button('Try again'))
     assert.match(page.text(), /opus/)
-    assert.equal(document.querySelector('[role="alert"]'), null)
+    assert.ok(document.querySelector('[role="alert"]') === null)
     fails = true
     await page.click(page.button('30 days'))
     assert.match(page.text(), /numbers below are from before/)
