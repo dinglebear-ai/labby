@@ -30,7 +30,7 @@ function worker({
     executionAllowed: () => true,
     chrome: {
       runtime: {onInstalled: listener, onStartup: listener, onMessage: listener},
-      tabs: {onUpdated: listener, onActivated: listener, onRemoved: listener, get: async () => ({id: 7})},
+      tabs: {onUpdated: listener, onActivated: listener, onRemoved: {addListener(fn) { context.removeTab = fn; }}, get: async () => ({id: 7})},
       alarms: {onAlarm: listener, create: async () => {}}, permissions: {onAdded: listener, onRemoved: listener, contains: async () => true},
       storage: {onChanged: listener, local: {
         get: getSettings,
@@ -43,7 +43,7 @@ function worker({
   });
   const source = readFileSync(new URL("../src/service_worker.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace(/\ninitialize\(\);\s*$/, "");
-  vm.runInContext(`${source}\n globalThis.handlers = {initialize, scanTab, executeToolCall, cancelDisconnectedCalls, resumeAndScan, reportBridgeFailure, handleUiMessage, handleServerEvent, schedulePairingPoll, pendingCalls, observations, setChannel(value) { channel = value; }, pairingGeneration() { return pairingGeneration; }, advancePairingGeneration() { pairingGeneration += 1; }, pairingPollActive() { return pairingPollTimer !== undefined; }, pairingPollHandle() { return pairingPollTimer; }, clearPairingPoll() { clearTimeout(pairingPollTimer); pairingPollTimer = undefined; }};`, context);
+  vm.runInContext(`${source}\n globalThis.handlers = {initialize, scanTab, scanGenerations, pendingClosures, removeTab, executeToolCall, cancelDisconnectedCalls, resumeAndScan, reportBridgeFailure, handleUiMessage, handleServerEvent, schedulePairingPoll, pendingCalls, observations, setChannel(value) { channel = value; }, pairingGeneration() { return pairingGeneration; }, advancePairingGeneration() { pairingGeneration += 1; }, pairingPollActive() { return pairingPollTimer !== undefined; }, pairingPollHandle() { return pairingPollTimer; }, clearPairingPoll() { clearTimeout(pairingPollTimer); pairingPollTimer = undefined; }};`, context);
   context.handlers.observations.set(7, {tab_id: 7, document_id: "doc", tools: []});
   context.handlers.storageWrites = storageWrites;
   return context.handlers;
@@ -393,4 +393,29 @@ test("a call for a different catalog is refused as stale", async () => {
   assert.equal(sent[0][0], "tool.error");
   assert.equal(sent[0][1].error.kind, "stale_document");
   assert.equal(handlers.pendingCalls.size, 0);
+});
+
+test("tab removal releases scan generations and fences outstanding publication even if closure fails", async () => {
+  const handlers = worker({discover: async () => ({document_id: "late"})});
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  let started;
+  const publishing = new Promise(resolve => { started = resolve; });
+  handlers.setChannel({browserId: "paired", message: async type => {
+    if (type === "session.closed") throw new Error("offline");
+    started();
+    return pending;
+  }});
+  const scan = handlers.scanTab({id: 7, url: "https://page.example/"});
+  await publishing;
+  await assert.rejects(handlers.removeTab(7), /offline/);
+  for (let id = 8; id < 100; id++) await handlers.removeTab(id);
+  assert.equal(handlers.scanGenerations.size, 0);
+  const reused = handlers.scanTab({id: 7, url: "https://other.example/"});
+  // Refuse the new observation so a stale commit from the old tab stays visible.
+  handlers.setChannel({browserId: "paired", message: async () => ({payload: {rejected: [{tab_id: 7, document_id: "new"}]}})});
+  release({});
+  await Promise.all([scan, reused]);
+  assert.equal(handlers.observations.get(7).document_id, "doc");
+  assert.equal(handlers.pendingClosures.get(7), "doc");
 });

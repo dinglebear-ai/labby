@@ -32,7 +32,8 @@ const MAX_TOOL_DESCRIPTION_UNITS: usize = 8_192;
 const MAX_OBSERVATION_BYTES: usize = MAX_CATALOG_BYTES + 16 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
 const MAX_SESSIONS_PER_BROWSER: i64 = 256;
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+const CURRENT_SCHEMA_VERSION: i64 = 5;
+const RECOVER_INVOCATIONS: &str = "UPDATE invocation_audits SET outcome='abandoned',error_kind='process_restarted' WHERE outcome='started'";
 const DEFAULT_SESSION_PAGE_SIZE: usize = 50;
 const MAX_SESSION_PAGE_SIZE: usize = 100;
 // The facade owns one mutex-protected SQLite connection. Admit only one blocking
@@ -1367,15 +1368,17 @@ fn migrate(connection: &Connection) -> Result<()> {
                  CREATE UNIQUE INDEX IF NOT EXISTS browsers_active_public_key ON browsers(public_key) WHERE revoked_at IS NULL;
                  CREATE UNIQUE INDEX IF NOT EXISTS browser_pairing_active_public_key ON browser_pairing_requests(public_key) WHERE status='pending';",
             )?;
+        }
+        if version <= 4 {
+            connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS invocation_audits_started ON invocation_audits(outcome) WHERE outcome='started';",
+            )?;
             connection.execute(
                 "UPDATE browser_meta SET value=?1 WHERE key='schema_version'",
                 [CURRENT_SCHEMA_VERSION],
             )?;
         }
-        connection.execute(
-        "UPDATE invocation_audits SET outcome='abandoned',error_kind='process_restarted' WHERE outcome='started'",
-        [],
-    )?;
+        connection.execute(RECOVER_INVOCATIONS, [])?;
         Ok(())
     })();
     match result {
