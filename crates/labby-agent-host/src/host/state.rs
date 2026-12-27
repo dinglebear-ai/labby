@@ -117,6 +117,9 @@ struct ConnEntry {
     /// `None` once the host stopped sending to it; the connection's task
     /// then ends it with the usual cleanup.
     tx: Option<mpsc::Sender<Out>>,
+    /// What came for it since it was subscribed, while the answer that says so
+    /// is not queued yet.
+    held: Option<Vec<Out>>,
     /// Why the host ended it, for its transport to say.
     dropped: Arc<OnceLock<String>>,
     /// What waits to go out on its windowed subscriptions.
@@ -518,6 +521,7 @@ impl Core {
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
+                held: None,
                 dropped,
                 windows,
                 incoming: HashMap::new(),
@@ -631,14 +635,43 @@ impl Core {
     }
 
     fn queue(&mut self, conn: ConnId, out: Out) {
-        let Some(entry) = self.conns.get(&conn) else {
+        let Some(entry) = self.conns.get_mut(&conn) else {
             return;
         };
         let Some(tx) = &entry.tx else {
             return;
         };
-        if tx.try_send(out).is_err() {
+        let sent = match &mut entry.held {
+            Some(held) if held.len() < tx.max_capacity() => {
+                held.push(out);
+                true
+            }
+            Some(_) => false,
+            None => tx.try_send(out).is_ok(),
+        };
+        if !sent {
             self.fell_behind(conn);
+        }
+    }
+
+    /// Keep what comes for a connection until [`Self::answer`]. A snapshot is
+    /// made under one lock and sent under the next, and a client has no use for
+    /// an action it gets before the snapshot that the action goes on from.
+    pub(super) fn hold_for_answer(&mut self, conn: ConnId) {
+        if let Some(entry) = self.conns.get_mut(&conn) {
+            entry.held.get_or_insert_default();
+        }
+    }
+
+    /// Send the answer to a request, then what was held for it.
+    pub(super) fn answer(&mut self, conn: ConnId, message: String) {
+        let held = self
+            .conns
+            .get_mut(&conn)
+            .and_then(|entry| entry.held.take());
+        self.send(conn, message);
+        for out in held.into_iter().flatten() {
+            self.queue(conn, out);
         }
     }
 
@@ -4694,20 +4727,23 @@ fn chat_summary(chat: &ChatState) -> Value {
         "status": chat.status,
         "modifiedAt": chat.modified_at,
     });
-    let full = to_value(chat);
-    for key in [
-        "activity",
-        "changes",
-        "origin",
-        "movable",
-        "interactivity",
-        "provider",
-        "workingDirectories",
-    ] {
-        if let Some(value) = full.get(key) {
-            summary[key] = value.clone();
+    // Field by field: this runs for each piece an agent streams, and the whole
+    // chat, with all its turns, is not to be copied for that.
+    let mut set = |key: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            summary[key] = value;
         }
-    }
+    };
+    set("activity", chat.activity.as_ref().map(to_value));
+    set("changes", chat.changes.as_ref().map(to_value));
+    set("origin", chat.origin.as_ref().map(to_value));
+    set("movable", chat.movable.as_ref().map(to_value));
+    set("interactivity", chat.interactivity.as_ref().map(to_value));
+    set("provider", chat.provider.as_ref().map(to_value));
+    set(
+        "workingDirectories",
+        chat.working_directories.as_ref().map(to_value),
+    );
     summary
 }
 
@@ -4729,6 +4765,16 @@ fn input_requests(chat_uri: &str, chat: &ChatState) -> Vec<Value> {
                 let Some(id) = tool_call_id_of(&call.tool_call) else {
                     continue;
                 };
+                // Nothing waits on most calls, and a turn can hold thousands.
+                if !matches!(
+                    &call.tool_call,
+                    ToolCallState::PendingConfirmation(_)
+                        | ToolCallState::PendingResultConfirmation(_)
+                        | ToolCallState::Running(_)
+                        | ToolCallState::AuthRequired(_)
+                ) {
+                    continue;
+                }
                 let id = format!("{chat_uri}#tool:{id}");
                 let tool_call = to_value(&call.tool_call);
                 let request = match &call.tool_call {
