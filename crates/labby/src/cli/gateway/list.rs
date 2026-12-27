@@ -33,13 +33,13 @@ pub(super) async fn run_gateway_list(
     let (servers, live) = fetch_servers(manager, config).await?;
 
     if format.is_json() {
+        write_line(serde_json::to_string_pretty(&servers).unwrap_or_else(|_| "[]".to_string()))?;
         if !live {
             #[allow(clippy::print_stderr)]
             {
                 eprintln!("{LOCAL_LIST_NOTICE}");
             }
         }
-        write_line(serde_json::to_string_pretty(&servers).unwrap_or_else(|_| "[]".to_string()))?;
         return Ok(ExitCode::SUCCESS);
     }
 
