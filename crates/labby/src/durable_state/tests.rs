@@ -1061,6 +1061,10 @@ fn caches_that_labby_recreates_are_left_out_of_export_and_kept_by_restore() {
     symlink("/bin/true", account.join("tmp/arg0-linux/applypatch")).unwrap();
     write_private(&checkout.join("AGENTS.md"), b"skill").unwrap();
     symlink("AGENTS.md", checkout.join("CLAUDE.md")).unwrap();
+    let plugins = account.join(".tmp/plugins");
+    private_dir(&plugins).unwrap();
+    write_private(&plugins.join("README.md"), b"plugins").unwrap();
+    symlink("README.md", plugins.join("AGENTS.md")).unwrap();
     let paths = InstallationPaths::from_root(&root).unwrap();
     let bundle = temp.path().join("bundle");
     private_dir(&bundle.join("payload")).unwrap();
@@ -1074,6 +1078,7 @@ fn caches_that_labby_recreates_are_left_out_of_export_and_kept_by_restore() {
     assert_eq!(fs::read(account.join("auth.json")).unwrap(), b"login");
     assert!(checkout.join("CLAUDE.md").is_file());
     assert!(account.join("tmp/arg0-linux/applypatch").is_file());
+    assert!(plugins.join("AGENTS.md").is_file());
 
     // A link anywhere else in an account's home is still refused.
     symlink("/etc/passwd", account.join("link")).unwrap();

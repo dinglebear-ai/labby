@@ -726,10 +726,14 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
 fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
         || relative == Path::new(SKILL_SOURCES)
-        // Each Codex account's home has a `tmp` with links to helper programs.
+        // Each Codex account's home has a `tmp` with links to helper programs,
+        // and a `.tmp` with a checkout of the plugins Codex offers.
         || relative
             .strip_prefix("agent-host/codex")
-            .is_ok_and(|home| home.components().count() == 2 && home.ends_with("tmp"))
+            .is_ok_and(|home| {
+                let folder = home.file_name().and_then(std::ffi::OsStr::to_str);
+                home.components().count() == 2 && matches!(folder, Some("tmp" | ".tmp"))
+            })
 }
 
 fn validate_regular_source(path: &Path) -> Result<()> {
