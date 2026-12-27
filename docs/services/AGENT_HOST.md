@@ -621,7 +621,7 @@ a message again by itself, because the agent may already have acted on it.
 | The session index cannot be read | listing fails with the reason instead of showing no sessions, and so does `reconnect` for a session Labby does not hold (use `initialize`); running sessions go on, and the next listing reads it again |
 | A client does not keep up | its connection closes with WebSocket code 1013 and the reason; it can connect again |
 | Labby stops or is killed | running replies end, and [what waited](#messages-that-wait) in a chat still waits after the restart |
-| A client is gone without closing its connection, as when a phone loses its network | after [60 seconds of silence](#limits-and-files) its connection closes, with code 1013 should it still be there. It then counts as disconnected: it leaves the active clients after their 30 seconds, and no longer keeps an idle agent running |
+| A client is gone without closing its connection, as when a phone loses its network | after [60 seconds of silence](#files-and-limits) its connection closes, with code 1013 should it still be there. It then counts as disconnected: it leaves the active clients after their 30 seconds, and no longer keeps an idle agent running |
 | One session's row is damaged | that session is left out, and the log names it |
 | The machine runs out of memory | Linux stops an agent before Labby, and Labby's service goes on |
 

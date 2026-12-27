@@ -65,10 +65,8 @@ check. Damage inside a table is not detected.
 ## Readiness codes
 
 The public `/ready` probe reports only codes, without detail, in its `degraded`
-list. These are all the codes for a degraded process. Each one except
-`access_setup_pending` and `access_blocked` is recorded once at startup, stays
-until the process restarts, and has a `capability:<code>` finding in the serving
-process. `file_stash_unavailable` also appears when recovery blocks the store
+list. These are all the codes for a degraded process. The serving process records startup failures as `capability:<code>` findings.
+Log and state storage checks can recover while the process runs. `file_stash_unavailable` also appears when recovery blocks the store
 later; doctor then has no finding and the cause is in the server log. The two
 access codes show the state of the access store that the process holds: it
 is read at startup and again only when owner setup runs in that process, so a
@@ -81,11 +79,14 @@ store that is repaired or damaged later changes `/ready` only after a restart.
 | `access_setup_pending` | The access store exists but is uninitialized, or a prepared owner bootstrap or migration has not completed, or the store is gone after accounts were set up. See `access.check`. |
 | `access_unavailable` | The access store was blocked, or its path could not be resolved, at startup. |
 | `actor_key_unavailable` | The actor-key secret could not be loaded, so activity records carry no actor key. |
+| `agent_notifications_unavailable` | The durable agent inbox failed to open, so agent notifications are off. |
 | `artifacts_unavailable` | Skill Library startup failed; Artifact services answer `service_unavailable`. |
 | `bootstrap_env_reload_degraded` | First-run setup could not reload the environment file it generated. |
+| `browser_sessions_unavailable` | The auth store is unavailable in bearer mode, so browser sign-in is off. |
 | `codemode_journal_unavailable` | Code Mode journaling is enabled but its store did not open. |
 | `file_stash_unavailable` | [File Stash](./STASH.md) is enabled but its store is blocked. |
 | `gateway_feature_unavailable` | Upstreams are configured but this build has no gateway feature. |
+| `log_file_unavailable` | Labby cannot write records to the log directory. |
 | `gateway_import_degraded` | Discovery or auto-import of external MCP configurations failed. |
 | `host_allowlist_wildcard_ignored` | The allowed MCP hosts contain `*`, which Labby ignores. |
 | `host_validation_disabled` | `LABBY_HOST_VALIDATION_DISABLED=1` turns off DNS-rebinding protection. |
@@ -94,6 +95,7 @@ store that is repaired or damaged later changes `/ready` only after a restart.
 | `remote_host_not_allowed` | Labby binds a non-loopback address but no non-loopback host is allowed. |
 | `stdio_upstream_runtime_suppressed` | A nested stdio process does not start upstreams. Such a process has no `/ready`; doctor inside it reports the code. |
 | `task_routes_unavailable` | The task route store did not open, so MCP task creation is refused. |
+| `state_storage_unwritable` | The installation root cannot accept writes. |
 | `usage_telemetry_unavailable` | Usage telemetry is enabled but its store did not open. |
 
 ## Configuration codes

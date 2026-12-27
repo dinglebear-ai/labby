@@ -18,7 +18,7 @@ Commands:
   route        Manage public protected MCP routes. Use replace for full configuration replacement
   loadout      Manage reusable capability loadouts. set patches supplied fields only
   code         Execute Code Mode and manage its settings, UI, and upstream hints
-  snippet      Manage saved executable snippets in the local installation
+  snippet      Manage saved executable snippets: on the configured Labby server, or else in the local installation
   skill        Read locally visible skills and manage daemon-backed upstream skill policy
   doctor       Audit configuration and dependencies without automatically repairing them
   logs         Query bounded local process logs, or explicitly select the deployment journal
@@ -1531,7 +1531,7 @@ Commands:
   list      List your accounts, defaults first. Tokens are never shown
   add       Add a Claude or Codex account by signing in to it in your browser
   login     Sign in again to an account you have, such as after its login expired
-  remove    Remove an account with its stored token or Codex login. Its chats can no longer go on
+  remove    Remove an account with its stored token or Codex login
   default   Use an account for its provider's sessions that name none
   check     Check whether a session can start under an account
   usage     Show how much of its plan an account has used and when each limit resets
@@ -1722,9 +1722,9 @@ Options:
 ## `labby auth account remove`
 
 ```text
-Remove an account with its stored token or Codex login. Its chats can no longer go on.
+Remove an account with its stored token or Codex login.
 
-The history in a Codex account's folder goes with it. Claude keeps it, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again.
+Chats that are running go on with the login until their agent stops. After that none of the account's chats can go on. The history in a Codex account's folder goes with it. Claude keeps it, and Labby can no longer delete it there. The machine's own login stays signed in, and gets its chats back when it is added again.
 
 Usage: labby auth account remove [OPTIONS] <ACCOUNT>
 
@@ -3636,11 +3636,17 @@ Options:
       --json
           Emit machine-readable JSON. Diagnostics never enter stdout
 
+  -y, --yes
+          Skip the destructive-action confirmation prompt
+
       --color <COLOR>
           Control human-readable CLI styling
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --dry-run
+          Print what would be done without executing
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -6109,7 +6115,7 @@ Options:
 ## `labby snippet`
 
 ```text
-Manage saved executable snippets in the local installation
+Manage saved executable snippets: on the configured Labby server, or else in the local installation
 
 Usage: labby snippet [OPTIONS] <COMMAND>
 
@@ -6525,7 +6531,7 @@ Options:
           [possible values: auto, plain, color]
 
       --schemas <SCHEMAS>
-          Saved schema map keyed by upstream::tool; uses no gateway when supplied
+          Saved schema map keyed by upstream::tool, used instead of the gateway's live schemas
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -8037,7 +8043,7 @@ Commands:
 
 Options:
       --channel <CHANNEL>
-          Release channel; stable by default. Automatic checks retain the saved selection
+          Release channel. Defaults to the one saved with the installation, or stable for a new one
 
           [possible values: stable, dev]
 
@@ -8288,7 +8294,7 @@ Commands:
   status     Read labby.service status
   restart    Restart labby.service
   rollback   Restore the verified release retained by the last --install-self upgrade
-  uninstall  Stop, disable, and remove labby.service
+  uninstall  Stop, disable, and remove labby.service and its optional watchdog units
 
 Options:
       --json
@@ -8535,7 +8541,7 @@ Options:
 ## `labby host service uninstall`
 
 ```text
-Stop, disable, and remove labby.service
+Stop, disable, and remove labby.service and its optional watchdog units
 
 Usage: labby host service uninstall [OPTIONS]
 
@@ -9121,7 +9127,9 @@ Options:
 ## `labby state restore`
 
 ```text
-Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH
+Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH.
+
+Destructive: replaces the installation's files with the backup's and removes files the backup does not hold. Export the current state first if you may need it. Requires `-y` / `--yes` when stdin is not a TTY; otherwise shows what will be removed and prompts for confirmation.
 
 Usage: labby state restore [OPTIONS] --bundle <BUNDLE>
 
@@ -9137,6 +9145,9 @@ Options:
 
           [default: auto]
           [possible values: auto, plain, color]
+
+  -y, --yes
+          Skip confirmation for this destructive action
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -9157,7 +9168,7 @@ Options:
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby serve`
