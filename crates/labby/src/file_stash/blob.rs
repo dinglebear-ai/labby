@@ -85,6 +85,14 @@ impl Skipped {
     }
 }
 
+/// Committed blobs one hygiene pass could not confirm.
+#[derive(Debug, Default)]
+struct Damaged {
+    entries: Skipped,
+    /// How many of them have no stored file at all.
+    missing: usize,
+}
+
 #[cfg(test)]
 type OrphanSnapshotPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
@@ -425,10 +433,14 @@ impl BlobStore {
     }
 
     /// Verify every committed blob, then reclaim unreferenced files. One bad
-    /// entry is reported and skipped, never a reason to stop the pass.
+    /// entry is reported and skipped, never a reason to stop the pass. A missing
+    /// blob keeps the unreferenced ones: metadata that lists files this Stash no
+    /// longer has can be older than the files beside it, and then a blob it does
+    /// not list is a user's file.
     pub(crate) async fn scrub_integrity(&self, cancel: CancellationToken) -> Result<()> {
         let page_size = self.limits.janitor_batch_size;
-        self.damaged_blobs(page_size, &cancel).await?.report(
+        let damaged = self.damaged_blobs(page_size, &cancel).await?;
+        damaged.entries.report(
             "verify",
             "file stash committed blobs are missing, resized, or unreadable; their files cannot be read until the blobs are restored",
         );
@@ -439,13 +451,22 @@ impl BlobStore {
             Arc::clone(&self.active_uploads),
         )
         .await;
+        if damaged.missing > 0 {
+            tracing::warn!(
+                surface = "file_stash",
+                cleanup_stage = "orphan_blobs",
+                missing = damaged.missing,
+                "file stash keeps every unreferenced blob while committed blobs are missing; restore the missing blobs or delete their files"
+            );
+            return tmp;
+        }
         let blobs = self.remove_orphan_blobs(page_size, cancel).await;
         tmp.and(blobs)
     }
 
     /// Committed blobs whose stored file is missing or does not match.
-    async fn damaged_blobs(&self, page_size: usize, cancel: &CancellationToken) -> Result<Skipped> {
-        let mut damaged = Skipped::default();
+    async fn damaged_blobs(&self, page_size: usize, cancel: &CancellationToken) -> Result<Damaged> {
+        let mut damaged = Damaged::default();
         let mut after = String::new();
         while !cancel.is_cancelled() {
             let page = self.store.committed_blob_keys(after, page_size).await?;
@@ -455,20 +476,22 @@ impl BlobStore {
             after = page.last().map(|item| item.0.clone()).unwrap_or_default();
             let blobs = Arc::clone(&self.blobs);
             let found = tokio::task::spawn_blocking(move || {
-                let mut found = Skipped::default();
+                let mut found = Damaged::default();
                 for (name, expected) in page {
-                    let intact = validate_blob_key(&name)
-                        .and_then(|()| regular_size(&blobs, &name))
-                        .is_ok_and(|size| size == Some(expected));
-                    if !intact {
-                        found.push(&name);
+                    let size = validate_blob_key(&name).and_then(|()| regular_size(&blobs, &name));
+                    if matches!(size, Ok(None)) {
+                        found.missing += 1;
+                    }
+                    if !size.is_ok_and(|size| size == Some(expected)) {
+                        found.entries.push(&name);
                     }
                 }
                 found
             })
             .await
             .map_err(|_| FileStashStoreError::Unavailable)?;
-            damaged.extend(found);
+            damaged.missing += found.missing;
+            damaged.entries.extend(found.entries);
         }
         Ok(damaged)
     }
@@ -1612,12 +1635,30 @@ mod tests {
             .damaged_blobs(2, &CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(damaged.count, 2);
-        assert!(damaged.sample.contains(&ids[0]) && damaged.sample.contains(&ids[2]));
+        assert_eq!((damaged.entries.count, damaged.missing), (2, 1));
+        let sample = damaged.entries.sample;
+        assert!(sample.contains(&ids[0]) && sample.contains(&ids[2]));
         blobs
             .scrub_integrity(CancellationToken::new())
             .await
             .expect("damage in one blob must not fail the whole pass");
+        // While a listed blob is missing, the metadata may not describe the
+        // blobs beside it, so only temporary files are reclaimed.
+        assert!(!tmp_dir.join("left.part").exists());
+        assert!(orphans[..5].iter().all(|orphan| orphan.exists()));
+        // Deleting the file that lost its blob settles that. A resized blob
+        // alone holds nothing back.
+        runtime
+            .store()
+            .await
+            .unwrap()
+            .delete_file("owner".into(), ids[0].clone())
+            .await
+            .unwrap();
+        blobs
+            .scrub_integrity(CancellationToken::new())
+            .await
+            .unwrap();
         for orphan in &orphans {
             assert!(!orphan.exists(), "{} was not reclaimed", orphan.display());
         }

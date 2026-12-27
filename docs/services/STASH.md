@@ -364,7 +364,10 @@ pending rows, releases orphaned reservations, and fails closed on ambiguous stat
 After readiness, a cancellation-aware background scrub checks committed blobs and
 removes unreferenced temp/blob files in bounded batches. A missing, resized, or
 unreadable blob, an unremovable file, or an entry Labby did not create is logged
-by its ID or name and skipped; it does not stop the pass. Reads independently verify
+by its ID or name and skipped; it does not stop the pass. While a committed blob
+is missing, unreferenced blobs are kept and a warning is logged: the metadata may
+then be older than the files beside it. Restoring the missing blob, or deleting
+the file that lost it, ends that. Reads independently verify
 the selected blob before opening it, so a database/blob mismatch remains an
 `integrity_error`, never an empty or missing file, while the scrub is in progress.
 
@@ -426,8 +429,9 @@ files are still in `blobs/`. Keep them there until the Stash is ready again:
    the unmodified file, so it can be identified by content and uploaded again.
 
 Restoring only `metadata.sqlite3` and `snapshot-id` beside the current blobs also
-works, but Labby cannot tell older metadata from current metadata: it removes
-every blob the restored database does not list. Without any backup, the files can
+works, but Labby cannot reliably tell older metadata from current metadata: unless
+the restored database lists a blob that is gone, Labby removes every blob it does
+not list. Without any backup, the files can
 still be read from the copy by content; names, owners, and folders were only in the
 metadata. To start empty, move the whole Stash root aside, never only the
 database.

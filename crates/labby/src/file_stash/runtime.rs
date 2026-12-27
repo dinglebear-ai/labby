@@ -735,13 +735,20 @@ mod tests {
     #[cfg(target_os = "linux")]
     async fn populated(root: &Path) -> String {
         let runtime = FileStashRuntime::initialize(root.to_path_buf()).await;
+        let id = store_file(&runtime, "a.txt").await;
+        runtime.shutdown().await;
+        id
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn store_file(runtime: &FileStashRuntime, name: &str) -> String {
         let blobs = runtime.blob_store().await.unwrap();
         let owner = super::super::PrincipalId::for_test("owner");
         let (reservation, admission) = blobs
-            .reserve(&owner, "a.txt".into(), "a.txt".into(), 4)
+            .reserve(&owner, name.into(), name.into(), 4)
             .await
             .unwrap();
-        let id = blobs
+        blobs
             .write_reserved(
                 reservation,
                 admission,
@@ -749,9 +756,7 @@ mod tests {
                 tokio_util::sync::CancellationToken::new(),
             )
             .await
-            .unwrap();
-        runtime.shutdown().await;
-        id
+            .unwrap()
     }
 
     #[cfg(target_os = "linux")]
@@ -879,6 +884,77 @@ mod tests {
                 .unwrap();
             restored.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn an_unclean_stop_keeps_stored_files_with_or_without_the_wal() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let live = root(&temp, "stash");
+        let runtime = FileStashRuntime::initialize(live.clone()).await;
+        let id = store_file(&runtime, "a.txt").await;
+        for with_wal in [true, false] {
+            // What a killed process leaves: nothing was checkpointed yet.
+            let stopped = root(&temp, if with_wal { "with-wal" } else { "without-wal" });
+            let copied = std::process::Command::new("cp")
+                .arg("-a")
+                .args([&live, &stopped])
+                .status()
+                .unwrap();
+            assert!(copied.success());
+            assert!(stopped.join("metadata.sqlite3-wal").exists());
+            if !with_wal {
+                std::fs::remove_file(stopped.join("metadata.sqlite3-wal")).unwrap();
+                std::fs::remove_file(stopped.join("metadata.sqlite3-shm")).unwrap();
+            }
+            let (restarted, status) = settled(&stopped).await;
+            if with_wal {
+                assert_eq!(status, FileStashStatus::Ready);
+            } else {
+                assert_eq!(
+                    status,
+                    FileStashStatus::Blocked(FileStashBlockedReason::Corrupt)
+                );
+            }
+            assert!(stopped.join("blobs").join(&id).exists(), "{with_wal}");
+            restarted.shutdown().await;
+        }
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn metadata_that_lists_a_missing_blob_never_costs_an_unlisted_one() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = root(&temp, "stash");
+        let old = populated(&root).await;
+        let metadata = root.join("metadata.sqlite3");
+        let backup = std::fs::read(&metadata).unwrap();
+        // After the backup one file is deleted and another one is stored.
+        let runtime = FileStashRuntime::initialize(root.clone()).await;
+        let deleted = runtime
+            .store()
+            .await
+            .unwrap()
+            .delete_file("owner".into(), old)
+            .await
+            .unwrap();
+        runtime
+            .blob_store()
+            .await
+            .unwrap()
+            .remove_blob(&deleted)
+            .unwrap();
+        let new = store_file(&runtime, "b.txt").await;
+        runtime.shutdown().await;
+        std::fs::write(&metadata, &backup).unwrap();
+        private(&metadata);
+
+        let (restarted, status) = settled(&root).await;
+        assert_eq!(status, FileStashStatus::Ready);
+        tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+        assert!(root.join("blobs").join(&new).exists());
+        restarted.shutdown().await;
     }
 
     #[tokio::test]
