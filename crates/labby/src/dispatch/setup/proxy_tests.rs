@@ -35,6 +35,7 @@ fn a_dry_run_lists_the_changes_that_the_write_then_makes() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 
     let preview = configure_at(&config, &env, request(true, Some("new-secret"))).unwrap();
@@ -67,6 +68,7 @@ fn a_dry_run_lists_the_changes_that_the_write_then_makes() {
             [
                 (root.clone(), "0755".to_string(), "0700".to_string()),
                 (env.clone(), "0644".to_string(), "0600".to_string()),
+                (config.clone(), "0644".to_string(), "0600".to_string()),
             ]
         );
     }

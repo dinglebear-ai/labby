@@ -346,6 +346,8 @@ fn apply_at(
         ensure_mode(env_path, PRIVATE_FILE)?;
     }
 
+    // Saving the file gives it its private mode.
+    let config_mode = mode_change(config_path, PRIVATE_FILE)?;
     crate::config::patch_config_scalars(config_path, &preference_patches(&request.preferences))
         .map_err(|error| {
             invalid_proxy_config(format!("failed to persist proxy config: {error:#}"))
@@ -359,6 +361,9 @@ fn apply_at(
         before_config.as_deref(),
         after_config.as_deref(),
     );
+    if config_changed {
+        changes.extend(config_mode);
+    }
     changes.extend(secret_changes);
     Ok(ProxySetupOutcome {
         dry_run: false,
@@ -424,8 +429,11 @@ fn secret_parent(path: &Path) -> &Path {
 }
 
 fn ensure_secret_parent_permissions(path: &Path) -> Result<Option<ProxySetupChange>, ToolError> {
-    std::fs::create_dir_all(secret_parent(path)).map_err(io_error)?;
-    ensure_mode(secret_parent(path), PRIVATE_DIRECTORY)
+    let parent = secret_parent(path);
+    let existed = parent.is_dir();
+    std::fs::create_dir_all(parent).map_err(io_error)?;
+    // The mode of a folder that this creates is no change to report.
+    Ok(ensure_mode(parent, PRIVATE_DIRECTORY)?.filter(|_| existed))
 }
 
 fn ensure_mode(path: &Path, mode: u32) -> Result<Option<ProxySetupChange>, ToolError> {
