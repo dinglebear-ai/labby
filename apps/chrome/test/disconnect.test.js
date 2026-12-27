@@ -163,6 +163,43 @@ test("disconnect during permission wait cancels exact document and prevents page
   assert.equal(replies.length, 0);
 });
 
+test("a server cancellation aborts the running page tool and sends no late reply", async () => {
+  const page = deferred();
+  const entered = deferred();
+  const catalog = '[{"annotations":{"consequential_hint":false,"read_only_hint":false,"untrusted_content_hint":false},"description":"","input_schema":{},"name":"tool","origin":"","title":""}]';
+  /** @type {AbortSignal | undefined} */
+  let signal;
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {configurable: true, value: {modelContext: {
+    async getTools() { return [{name: "tool", description: "", inputSchema: {}}]; },
+    async executeTool(_tool, _input, options) {
+      signal = options.signal;
+      entered.resolve();
+      return page.promise;
+    }
+  }}});
+  try {
+    const handlers = worker({execute: async (request) => {
+      const args = Array.from(request.args);
+      if (request.func === invokeWebMcp) args[3] = catalog;
+      return [{result: await request.func(...args)}];
+    }});
+    const replies = [];
+    const connection = {isCurrent: () => true, messageNow: async (...args) => replies.push(args)};
+    const running = handlers.handleServerEvent({type: "tool.call", payload}, connection);
+    await entered.promise;
+    await handlers.handleServerEvent({type: "tool.cancel", payload: {call_id: "call"}}, connection);
+    assert.equal(signal?.aborted, true);
+    page.resolve("late");
+    await running;
+    assert.equal(replies.length, 0);
+  } finally {
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else delete globalThis.document;
+    delete globalThis.__webbyToolCalls;
+  }
+});
+
 test("late old execution cannot deliver to or delete a replacement generation call", async () => {
   const execution = deferred();
   const entered = deferred();
