@@ -4765,6 +4765,16 @@ fn input_requests(chat_uri: &str, chat: &ChatState) -> Vec<Value> {
                 let Some(id) = tool_call_id_of(&call.tool_call) else {
                     continue;
                 };
+                // Nothing waits on most calls, and a turn can hold thousands.
+                if !matches!(
+                    &call.tool_call,
+                    ToolCallState::PendingConfirmation(_)
+                        | ToolCallState::PendingResultConfirmation(_)
+                        | ToolCallState::Running(_)
+                        | ToolCallState::AuthRequired(_)
+                ) {
+                    continue;
+                }
                 let id = format!("{chat_uri}#tool:{id}");
                 let tool_call = to_value(&call.tool_call);
                 let request = match &call.tool_call {
