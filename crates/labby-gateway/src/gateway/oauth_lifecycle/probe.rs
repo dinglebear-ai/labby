@@ -333,6 +333,7 @@ fn register_transient_manager(
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: Some(UpstreamOauthConfig {

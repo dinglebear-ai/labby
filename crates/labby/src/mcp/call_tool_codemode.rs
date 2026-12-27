@@ -686,10 +686,11 @@ impl LabMcpServer {
                 return Ok(error_result_from_envelope(env));
             }
         };
-        let available_upstreams = manager.upstream_names().await;
+        let mut available_upstreams = manager.upstream_names().await;
+        available_upstreams.retain(|name| self.route_scope.allows_upstream(name));
         let capability_filter = match route_scoped_capability_filter(
             args,
-            self.route_scope.allowed_upstreams(),
+            self.route_scope.protected_upstreams(),
             &available_upstreams,
         ) {
             Ok(filter) => filter,
@@ -698,8 +699,10 @@ impl LabMcpServer {
                 return Ok(error_result_from_envelope(env));
             }
         };
-        let capability_filter =
-            capability_filter.with_resources_visible(self.route_scope.exposes_resources());
+        let capability_filter = self
+            .route_scope
+            .limit_tool_scope(capability_filter)
+            .with_resources_visible(self.route_scope.exposes_resources());
         let capability_filter = if read_only {
             capability_filter.read_only()
         } else {
@@ -781,6 +784,8 @@ impl LabMcpServer {
             &code_hash,
             &caller,
         ) + &response_budget::dedup_suffix(response_budget)
+            // One person can call with and without an administrator's reach.
+            + if capability_filter.omits_admin_namespaces() { "|member" } else { "" }
             // A run that can ask the caller for input must not be shared
             // with a caller that cannot answer, or the other way around.
             + if input_handle.is_some() { "|input" } else { "" }

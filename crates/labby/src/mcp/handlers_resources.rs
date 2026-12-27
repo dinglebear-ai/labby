@@ -4227,6 +4227,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
                         expose_prompts: None,
                         proxy_skills: false,
                         proxy_apps: false,
+                        share_with_members: true,
                         expose_skills: None,
                         code_mode_hint: None,
                         oauth: None,

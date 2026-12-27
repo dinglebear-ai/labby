@@ -77,6 +77,7 @@ export interface BackendGatewayConfigView {
   proxy_prompts?: boolean
   proxy_skills?: boolean
   proxy_apps?: boolean
+  share_with_members?: boolean
   expose_tools?: string[] | null
   expose_resources?: string[] | null
   expose_prompts?: string[] | null
@@ -546,6 +547,7 @@ export function normalizeGateway(
       proxy_prompts: config.proxy_prompts ?? true,
       ...(config.proxy_skills !== undefined ? { proxy_skills: config.proxy_skills } : {}),
       proxy_apps: config.proxy_apps ?? false,
+      ...(config.share_with_members ? { share_with_members: true } : {}),
       expose_tools: exposePatterns ?? undefined,
       expose_resources: config.expose_resources ?? undefined,
       expose_prompts: config.expose_prompts ?? undefined,
@@ -666,6 +668,7 @@ export function gatewayInputToSpec(input: CreateGatewayInput) {
     proxy_prompts: input.config.proxy_prompts ?? true,
     ...(input.config.proxy_skills !== undefined ? { proxy_skills: input.config.proxy_skills } : {}),
     proxy_apps: input.config.proxy_apps ?? false,
+    ...(input.config.share_with_members ? { share_with_members: true } : {}),
     expose_tools: input.config.expose_tools ?? null,
     expose_resources: input.config.expose_resources ?? null,
     expose_prompts: input.config.expose_prompts ?? null,
@@ -758,6 +761,10 @@ export function buildGatewayPatch(input: UpdateGatewayInput & { name?: string; t
 
   if (config.proxy_apps !== undefined) {
     patch.proxy_apps = config.proxy_apps
+  }
+
+  if (config.share_with_members !== undefined) {
+    patch.share_with_members = config.share_with_members
   }
 
   if (config.proxy_skills !== undefined) {

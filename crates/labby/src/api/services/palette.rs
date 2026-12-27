@@ -583,9 +583,15 @@ async fn execute_labby_action(
         // These two decide by who is asking, which registry dispatch is not told:
         // it takes a request without a caller as the local owner's.
         "snippets" => {
-            let Json(result) =
-                super::snippets::handle(State(state.clone()), peer, headers, auth, Json(forwarded))
-                    .await?;
+            let Json(result) = super::snippets::handle(
+                State(state.clone()),
+                peer,
+                headers,
+                auth,
+                None,
+                Json(forwarded),
+            )
+            .await?;
             result
         }
         #[cfg(feature = "skills")]
@@ -981,6 +987,7 @@ mod tests {
             expose_prompts: None,
             proxy_skills: false,
             proxy_apps: false,
+            share_with_members: false,
             expose_skills: None,
             code_mode_hint: None,
             oauth: None,

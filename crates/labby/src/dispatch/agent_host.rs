@@ -1332,6 +1332,15 @@ pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::Artifac
     Some((session, Arc::new(saved)))
 }
 
+/// Whether the access token `token` is held by an agent that an administrator
+/// started. Such a token carries no `lab:admin`, yet its agent works with the
+/// servers that the administrator set up.
+pub fn is_administrators_agent(token: &str) -> bool {
+    HOST.get()
+        .and_then(|(_, tokens, ..)| tokens.as_ref())
+        .is_some_and(|tokens| tokens.is_administrators(token))
+}
+
 /// Let clients turn ACP v2 on and off, for the agents that start from then on,
 /// and keep it in `config.toml`. Every client has `lab:admin`, as that needs.
 fn offer_settings(

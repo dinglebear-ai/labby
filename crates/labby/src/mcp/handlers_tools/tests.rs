@@ -466,6 +466,7 @@ fn fixture_upstream_config(name: &str) -> crate::config::UpstreamConfig {
         expose_prompts: None,
         proxy_skills: false,
         proxy_apps: true,
+        share_with_members: false,
         expose_skills: None,
         code_mode_hint: None,
         oauth: None,
@@ -7801,6 +7802,7 @@ async fn code_mode_stash_exception_does_not_admit_in_process_peers() {
 }
 
 mod codemode_notices;
+mod member_access;
 mod snippet_authority;
 
 #[tokio::test]

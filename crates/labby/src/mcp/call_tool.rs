@@ -2239,11 +2239,18 @@ impl LabMcpServer {
                             .into());
                         }
                     };
+                    let reserved = crate::mcp::context::upstreams_not_shareable_by(
+                        manager,
+                        auth,
+                        crate::mcp::context::access_token_id_from_extensions(&context.extensions),
+                    )
+                    .await;
                     let params = match crate::access::prepare_gateway_action_params(
                         gateway_authority.as_ref(),
                         &action,
                         team_id.as_deref(),
                         params,
+                        &reserved,
                     )
                     .await
                     {

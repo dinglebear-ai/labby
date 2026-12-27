@@ -150,6 +150,7 @@ async fn add_with_bearer_token_value_writes_env_and_references_generated_env_var
                 expose_prompts: None,
                 proxy_skills: false,
                 proxy_apps: false,
+                share_with_members: false,
                 expose_skills: None,
                 code_mode_hint: None,
                 oauth: None,
