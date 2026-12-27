@@ -55,7 +55,7 @@ snippet before opting into live execution. The Unraid triage example is read-onl
 
 `snippet fixture` creates a deterministic, editable draft without executing the
 snippet or invoking its tools. By default it reads caller-visible tool schemas
-over the selected gateway's authenticated MCP connection for the snippet's exact tool declarations. The snippet body and fixture generation remain local. Supply
+over the selected gateway's authenticated MCP connection for the snippet's exact tool declarations. With a configured Labby server the snippet comes from that server's store, and the server generates the fixture; otherwise the snippet body and fixture generation remain local. Supply
 `--schemas` to use saved contracts entirely offline. Legacy snippets without
 tool declarations require `--tool upstream::tool` (repeat as needed) or an explicit saved schema map; dynamic JavaScript calls are not inferred. MCP operator schema resources require unscoped admin access. Remote discovery failures never fall back to local schemas.
 

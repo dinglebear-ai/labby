@@ -163,8 +163,10 @@ Supported code may emit additional stable kinds, including:
   unreachable; retry after it recovers), `protocol_error` (a dependency
   returned bytes Labby cannot interpret as the expected contract; inspect
   before retrying), `authority_changed` (membership, policy, or credentials
-  moved under a running call; effects may already have happened, so confirm
-  current authority and check partial work before starting a fresh run);
+  moved under a running call and the caller no longer holds the authority it
+  started with; effects may already have happened, so confirm current authority
+  and check partial work before starting a fresh run. A call that merely runs
+  long, or runs while others change policy, returns its own result or error);
 - concurrency/state: `rate_limited`, `queue_saturated`, `budget_exceeded`,
   `quota_exceeded`, `restart_required`, `stale_suggestion`,
   `merge_write_conflict`;
@@ -180,7 +182,9 @@ Supported code may emit additional stable kinds, including:
   re-observes access setup at startup. A prepared-but-unconsumed owner
   bootstrap reports the same kind and is finished with
   `labby auth bootstrap consume` or removed with
-  `labby auth bootstrap cleanup` while Labby is stopped. A blocked store
+  `labby auth bootstrap cleanup` while Labby is stopped. A store of an older
+  schema reports the same kind too, and its message names
+  `labby state access migrate` in place of owner setup. A blocked store
   (locked, corrupt, insecure, newer schema, read-only, unavailable) is a real
   outage and stays `service_unavailable`);
 - internal failures: `internal_error`, `server_error`, `decode_error`.

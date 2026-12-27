@@ -25,7 +25,6 @@ pub async fn browser_login(
     Query(query): Query<BrowserLoginQuery>,
 ) -> Result<axum::response::Response, AuthError> {
     state.check_authorize_rate_limit(remote_ip(addr)).await?;
-    state.ensure_pending_oauth_state_capacity().await?;
     let return_to = sanitize_return_to(&state, query.return_to.as_deref());
     let provider_code_verifier = random_token(32)?;
     let provider_code_challenge =
@@ -43,6 +42,7 @@ pub async fn browser_login(
                 expires_at: now_unix() + AUTH_REQUEST_TTL_SECS,
             },
             state.inbound_provider_binding(),
+            state.pending_admission(remote_ip(addr)),
         )
         .await?;
     let location = state
@@ -63,6 +63,9 @@ pub async fn browser_login(
     )
         .into_response())
 }
+
+/// How much one registration may store: all its redirect URIs together.
+const MAX_REDIRECT_URI_BYTES: usize = 8 * 1024;
 
 async fn register_client_inner(
     state: AuthState,
@@ -86,6 +89,15 @@ async fn register_client_inner(
         return Err(RegistrationError::InvalidMetadata(
             "at least one redirect URI is required".to_string(),
         ));
+    }
+    if request.redirect_uris.iter().map(String::len).sum::<usize>() > MAX_REDIRECT_URI_BYTES {
+        warn!(
+            redirect_uri_count = request.redirect_uris.len(),
+            "oauth register rejected: redirect URIs are too long"
+        );
+        return Err(RegistrationError::InvalidMetadata(format!(
+            "redirect URIs may take {MAX_REDIRECT_URI_BYTES} bytes together"
+        )));
     }
     let native_callback_endpoint = crate::metadata::native_callback_endpoint(&state);
     let mut rejected = false;

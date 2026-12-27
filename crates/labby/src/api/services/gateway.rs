@@ -118,7 +118,7 @@ async fn search_tools(
         .await
         .map_err(|error| private_tool_error(error, "tools.search", started, &headers))?;
     authority
-        .validate_before_external_effect()
+        .confirm_current_authority()
         .await
         .map_err(|error| private_tool_error(error, "tools.search", started, &headers))?;
     tracing::info!(
@@ -181,7 +181,7 @@ async fn describe_tool(
         .await
         .map_err(|error| private_tool_error(error, "tools.describe", started, &headers))?;
     authority
-        .validate_before_external_effect()
+        .confirm_current_authority()
         .await
         .map_err(|error| private_tool_error(error, "tools.describe", started, &headers))?;
     tracing::info!(
