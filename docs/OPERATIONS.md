@@ -1,7 +1,7 @@
 ---
 title: "Operations"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Operations
@@ -35,7 +35,9 @@ Rules:
 - `LABBY_AUTH_ADMIN_EMAIL` must name one or more administrators' verified email addresses; OAuth selects exactly one login (Google, Authelia, Linear or another OpenID Connect login) and fails closed without this admission configuration
 - both files must use restrictive permissions; on Unix, Labby requires they are not group- or world-readable
 - new files are created with `0600` permissions on Unix
+- if the first start is interrupted and leaves an empty `auth.db` readable by others, the next start replaces it; an `auth.db` with content and open permissions is always refused until you check it and run `chmod 600`
 - the SQLite store is opened in WAL mode with a non-zero busy timeout
+- an auth store change that reads before it writes takes the write lock first, so it waits up to that timeout for another writer instead of failing at once
 - the current auth store opens a small local SQLite pool, so login/code/token traffic is no longer funneled through one in-process mutex lane
 - Provider tokens stay server-side. Google renewable grants require a reusable Google refresh credential; Authelia renews Labby refresh grants through local policy without an IdP refresh token
 
@@ -184,6 +186,29 @@ are 0 for success, 1 for warnings, and 2 for failures.
 `labby gateway status` reports authoritative daemon reachability and upstream
 runtime state. `labby server status` reports upstream discovery and process
 state through the shared gateway lifecycle operation.
+
+### Gateway runtime state file
+
+The gateway records the processes of its stdio upstreams in
+`config.runtime.json`, next to `config.toml`. The file is generated; do not edit
+it. When its content is damaged, whether invalid JSON or not text at all, the
+next command that needs it (for example `labby server add` or
+`labby gateway reload`) fails once with `is corrupt and was quarantined at`,
+followed by the path of the untouched copy,
+`config.runtime.corrupt-<timestamp>.json`. Run the command again: the gateway
+starts from an empty record and writes a new file. The copy is only kept for
+inspection and can be deleted.
+
+The failed command changes nothing: an added or updated server is rolled back,
+so running it again does not create a duplicate.
+
+Two messages mean that nothing was moved and that every retry fails until you
+fix the cause:
+
+- `failed to read gateway runtime state`: the file could not be read, for
+  example because of its permissions.
+- `could not be quarantined`: the content is damaged and the file could not be
+  renamed, for example because the directory is read-only.
 
 ## Operator notifications
 

@@ -533,6 +533,116 @@ async fn http_upstream_falls_back_when_discover_method_not_found_arrives_over_ss
     assert_eq!(responder.initialize_requests.load(Ordering::SeqCst), 1);
 }
 
+/// Answers `server/discover` with a JSON-RPC error over plain JSON and speaks
+/// only the `initialize` lifecycle.
+#[derive(Clone)]
+struct JsonDiscoverRejectionResponder {
+    status: u16,
+    code: i32,
+    message: &'static str,
+    initialize_requests: Arc<AtomicUsize>,
+}
+
+impl Respond for JsonDiscoverRejectionResponder {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).expect("valid JSON-RPC request");
+        let id = body.get("id").cloned().unwrap_or(Value::Null);
+        match body["method"].as_str().expect("JSON-RPC method") {
+            "server/discover" => ResponseTemplate::new(self.status).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": self.code, "message": self.message}
+            })),
+            "initialize" => {
+                self.initialize_requests.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "json-legacy", "version": "1.0.0"}
+                    }
+                }))
+            }
+            "notifications/initialized" => ResponseTemplate::new(202),
+            "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+            })),
+            other => ResponseTemplate::new(500)
+                .set_body_string(format!("unexpected MCP method: {other}")),
+        }
+    }
+}
+
+/// Connects to a server that rejects discovery as given and returns the tool
+/// count (or the connect error) and how many `initialize` requests it received.
+async fn connect_after_discover_rejection(
+    status: u16,
+    code: i32,
+    message: &'static str,
+) -> (Result<usize, String>, usize) {
+    let server = MockServer::start().await;
+    let responder = JsonDiscoverRejectionResponder {
+        status,
+        code,
+        message,
+        initialize_requests: Arc::default(),
+    };
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/mcp"))
+        .respond_with(responder.clone())
+        .mount(&server)
+        .await;
+
+    let mut config = test_upstream_config();
+    config.name = "json-legacy-http".to_string();
+    config.url = Some(format!("{}/mcp", server.uri()));
+    let result = connect_http_upstream(
+        config.url.as_deref().expect("url"),
+        &config,
+        None,
+        None,
+        None,
+        (),
+    )
+    .await
+    .map(|(_connection, tools)| tools.len())
+    .map_err(|error| format!("{error:#}"));
+    (result, responder.initialize_requests.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn http_upstream_falls_back_on_the_method_not_found_code_whatever_its_message() {
+    for status in [200, 404] {
+        for message in ["no", "Not found", "Method not found"] {
+            assert_eq!(
+                connect_after_discover_rejection(status, -32601, message).await,
+                (Ok(1), 1),
+                "HTTP {status} with message {message:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_upstream_does_not_fall_back_on_other_codes_or_refused_credentials() {
+    for (status, code, message) in [
+        (200, -32603, "backend answered -32601: Not found"),
+        (200, -32001, "Unauthorized"),
+        (401, -32601, "Not found"),
+        (403, -32601, "Not found"),
+        (500, -32601, "Not found"),
+    ] {
+        let (result, initialize_requests) =
+            connect_after_discover_rejection(status, code, message).await;
+        assert!(result.is_err(), "HTTP {status}, {code}: {result:?}");
+        assert_eq!(initialize_requests, 0, "HTTP {status}, {code}: {result:?}");
+    }
+}
+
 #[derive(Clone, Default)]
 struct SessionRequiredResponder {
     initialize_requests: Arc<AtomicUsize>,

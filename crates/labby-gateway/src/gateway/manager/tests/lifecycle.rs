@@ -733,6 +733,69 @@ async fn transactional_selective_runtime_state_failure_restores_live_pool_and_co
     assert_eq!(persisted.upstream[0].name, "alpha");
 }
 
+/// Damaged runtime state fails one operation, which names the copy it moved
+/// aside and commits nothing. The same operation then succeeds.
+#[tokio::test]
+async fn add_and_reload_succeed_on_the_attempt_after_damaged_runtime_state() {
+    fn names(cfg: &GatewayConfig) -> Vec<&str> {
+        cfg.upstream.iter().map(|u| u.name.as_str()).collect()
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let state_path = path.with_file_name("config.runtime.json");
+    let damage = || std::fs::write(&state_path, [0xff, 0xfe, 0x00, 0x9c]).expect("damage state");
+    write_gateway_config(
+        &path,
+        &GatewayConfig {
+            upstream: vec![fixture_http_upstream("alpha")],
+            ..GatewayConfig::default()
+        },
+    )
+    .expect("write initial config");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+
+    // Startup shape: no pool is published yet. Afterwards: a live pool.
+    for _ in 0..2 {
+        damage();
+        let error = manager
+            .reload_with_origin(None, None)
+            .await
+            .expect_err("damaged state is reported once");
+        assert!(
+            error.user_message().contains("was quarantined at"),
+            "{}",
+            error.user_message()
+        );
+        manager
+            .reload_with_origin(None, None)
+            .await
+            .expect("next reload succeeds");
+    }
+
+    damage();
+    let error = manager
+        .add(fixture_http_upstream("charlie"), None, Some("test"), None)
+        .await
+        .expect_err("damaged state is reported once");
+    assert!(
+        error.user_message().contains("was quarantined at"),
+        "{}",
+        error.user_message()
+    );
+    assert_eq!(names(&manager.current_config().await), ["alpha"]);
+    let on_disk = load_gateway_config(&path).expect("config after failed add");
+    assert_eq!(names(&on_disk), ["alpha"]);
+
+    manager
+        .add(fixture_http_upstream("charlie"), None, Some("test"), None)
+        .await
+        .expect("next add succeeds");
+    let on_disk = load_gateway_config(&path).expect("config after add");
+    assert_eq!(names(&on_disk), ["alpha", "charlie"]);
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(&state_path).expect("new state"))
+        .expect("new state file is valid JSON");
+}
+
 #[tokio::test]
 async fn reload_changed_upstream_rebuilds_pool_instead_of_reusing_stale_runtime() {
     let dir = tempfile::tempdir().expect("tempdir");

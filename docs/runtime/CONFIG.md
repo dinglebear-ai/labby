@@ -127,11 +127,31 @@ A key supplied by the external process environment
 before startup dotenv loading remains authoritative until process restart;
 gateway mutations do not overwrite that environment authority.
 
-Supported settings mutations create a mode-`0600` recovery copy beside
-`config.toml` before replacing it. Labby retains at most 10 copies, 30 days,
-and 64 MiB, while always preserving the newest recovery point. A successful
-mutation can therefore return `maintenance_warning` when the new configuration
-was durably committed but backup pruning or directory synchronization failed;
+Settings mutations and gateway edits (adding, updating or removing a server,
+Loadout, protected route or Code Mode setting) create a mode-`0600` recovery
+copy, `config.toml.bak.<nanos>.<pid>.<counter>`, beside `config.toml` before
+replacing it. Both share one retention: at most 10 copies, 30 days, and 64 MiB,
+while always preserving the newest recovery point. An edit that starts from the
+same text as the newest copy reuses that copy. Keep a hand-written original
+that must outlive ten edits under another name, outside `config.toml.bak.*`. A
+single `config.toml.bak` left by an earlier release is no longer written or
+pruned.
+
+A gateway edit writes only the values it changes. The file header (the leading
+comments up to their last blank line), other comments, unset defaults and
+unknown keys stay as written. A removed entry takes the comments that touch it,
+above or below, with it; comments between blank lines stay. If a changed
+section is spelled in a way Labby cannot edit in place, such as
+`upstream = [{ ... }]`, or its entries change order, that section alone is
+rewritten without its comments and unknown keys. If the running gateway cannot
+apply an edit, Labby puts the previous text back, or, when something else saved
+the file in the meantime, the previous gateway values only.
+
+A removed server's settings stay in the numbered copies until retention drops
+them. Delete those copies yourself if they hold a secret that must go at once.
+
+A successful settings mutation can return `maintenance_warning` when the new
+configuration was durably committed but backup pruning or directory synchronization failed;
 do not retry the mutation as though it were unapplied. Verify the active file,
 run `labby doctor system --json`, preserve the newest
 `config.toml.bak.*`, then correct directory permissions/capacity and remove only
@@ -143,6 +163,28 @@ Each editable field says which file it saves to. **Save changes** writes one
 file at a time: with edits for both, it writes nothing and names the edits that
 belong to each file. Put the edits for one file back, or press **Reset**, save,
 and then change the others.
+
+### Temporary files
+
+Labby writes `config.toml`, its last-good and recovery copies, `.env` and the
+gateway runtime state to a temporary file named `.labby-tmp-XXXXXX` beside the
+target, then renames it into place. A process killed in between leaves that
+file behind, with mode `0600`. The next `labby serve` or standalone `labby mcp`
+that starts on the same `LABBY_HOME` removes it and logs how many it removed.
+
+On Linux and macOS a writer holds a lock on its temporary file, so a write that
+another Labby process has in progress is never touched. Where no lock can show
+that the writer has ended, the file is kept until it is 24 hours old: on
+Windows, for an empty file, and for leftovers of the signing key, the restore
+journal, `codemode-catalog.json` and `execution-loadouts.json`. The cleanup
+looks only at regular files directly in `LABBY_HOME` that belong to its owner,
+and never follows a link.
+
+Earlier versions named these files `.tmpXXXXXX`, which other programs use too.
+Labby cannot tell whose they are, so it keeps them and logs a warning with
+their number at startup. They can hold an old copy of `config.toml` or `.env`:
+list them with `ls -la "$LABBY_HOME"/.tmp*` and delete the ones you do not need
+while no older Labby version is running.
 
 ## Live reload
 

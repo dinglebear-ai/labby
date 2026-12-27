@@ -46,9 +46,19 @@ use crate::mcp::trace_context::request_trace_context;
 
 type SharedCodeModeResult = Result<CodeModeExecutionResponse, Box<CodeModeExecutionError>>;
 
+/// How a leader's turn ended, as its followers see it.
+#[derive(Clone)]
+enum InflightCodeModeOutcome {
+    /// The run ended by itself; its result, success or error, is everyone's.
+    Finished(SharedCodeModeResult),
+    /// The leader's own request went away first. That says nothing about the
+    /// followers' requests, so one of them runs the code next.
+    Abandoned,
+}
+
 struct InflightCodeModeExecution {
     leader_execution_id: String,
-    result: Mutex<Option<SharedCodeModeResult>>,
+    outcome: Mutex<Option<InflightCodeModeOutcome>>,
     notify: Notify,
 }
 
@@ -60,11 +70,43 @@ fn code_mode_inflight() -> &'static Mutex<HashMap<String, Arc<InflightCodeModeEx
 }
 
 enum InflightCodeModeRole {
+    /// Executes for itself only: the run may write, so nobody may join it.
+    Solo,
+    /// Executes, and publishes its result to every follower.
     Leader(CodeModeInflightLeader),
+    /// Waits for the leader's result instead of executing.
     Follower(Arc<InflightCodeModeExecution>),
 }
 
-/// Key under which identical concurrent Code Mode runs share one execution.
+/// What one request does once it stops waiting for identical runs.
+enum CodeModeTurn {
+    /// Executes, publishing to followers when it leads.
+    Execute(Option<CodeModeInflightLeader>),
+    /// Takes the result of the leader with this execution id.
+    Joined(String, SharedCodeModeResult),
+}
+
+/// Decide whether this run may share one execution with identical concurrent
+/// runs.
+///
+/// Only a run confined to verified read-only tools may. A run that can write
+/// must execute once per request: five identical "add one" calls mean five
+/// additions. The decision rests on what `scope` lets the run do, never on
+/// what its source looks like.
+fn code_mode_execution_role(
+    scope: &ToolScope,
+    key: String,
+    execution_id: &str,
+) -> InflightCodeModeRole {
+    if scope.is_read_only() {
+        begin_code_mode_execution(key, execution_id.to_string())
+    } else {
+        InflightCodeModeRole::Solo
+    }
+}
+
+/// Key under which identical concurrent read-only Code Mode runs share one
+/// execution. See [`code_mode_execution_role`] for which runs may share.
 ///
 /// Everything that can change what the run is allowed to do or whose
 /// authority it runs under must be part of the key. That includes the
@@ -111,7 +153,7 @@ fn begin_code_mode_execution(key: String, execution_id: String) -> InflightCodeM
     }
     let entry = Arc::new(InflightCodeModeExecution {
         leader_execution_id: execution_id,
-        result: Mutex::new(None),
+        outcome: Mutex::new(None),
         notify: Notify::new(),
     });
     inflight.insert(key.clone(), Arc::clone(&entry));
@@ -122,23 +164,25 @@ fn begin_code_mode_execution(key: String, execution_id: String) -> InflightCodeM
     })
 }
 
-async fn await_code_mode_execution(entry: Arc<InflightCodeModeExecution>) -> SharedCodeModeResult {
+async fn await_code_mode_execution(entry: &InflightCodeModeExecution) -> InflightCodeModeOutcome {
     loop {
-        // Register before checking the result so a completion between the check
-        // and await cannot be missed.
+        // Register before checking the outcome so a completion between the
+        // check and await cannot be missed.
         let notified = entry.notify.notified();
-        if let Some(result) = entry
-            .result
+        if let Some(outcome) = entry
+            .outcome
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
         {
-            return result;
+            return outcome;
         }
         notified.await;
     }
 }
 
+/// The leading run of one in-flight entry. Dropping it without
+/// [`Self::complete`] hands the turn to a follower.
 struct CodeModeInflightLeader {
     key: String,
     entry: Arc<InflightCodeModeExecution>,
@@ -147,39 +191,31 @@ struct CodeModeInflightLeader {
 
 impl CodeModeInflightLeader {
     fn complete(mut self, result: &SharedCodeModeResult) {
-        *self
-            .entry
-            .result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
+        self.publish(InflightCodeModeOutcome::Finished(result.clone()));
+        self.completed = true;
+    }
+
+    fn publish(&self, outcome: InflightCodeModeOutcome) {
+        // Remove the entry before waking anyone: a follower that takes the
+        // next turn must not find this finished entry and join it again.
         code_mode_inflight()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
+        *self
+            .entry
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
         self.entry.notify.notify_waiters();
-        self.completed = true;
     }
 }
 
 impl Drop for CodeModeInflightLeader {
     fn drop(&mut self) {
-        if self.completed {
-            return;
+        if !self.completed {
+            self.publish(InflightCodeModeOutcome::Abandoned);
         }
-        let error = CodeModeExecutionError::from(CodeModeToolError::Sdk {
-            sdk_kind: "service_unavailable".to_string(),
-            message: "leading duplicate Code Mode execution was cancelled".to_string(),
-        });
-        *self
-            .entry
-            .result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Err(error.into()));
-        code_mode_inflight()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
-        self.entry.notify.notify_waiters();
     }
 }
 
@@ -794,12 +830,6 @@ impl LabMcpServer {
             + if input_handle.is_some() { "|input" } else { "" }
             // Nor with another session, whose chat shows what the run saves.
             + &hosted.map_or_else(String::new, |(session, _)| format!("|{session}"));
-        let role = begin_code_mode_execution(dedup_key, execution_id.clone());
-        let is_leader = matches!(&role, InflightCodeModeRole::Leader(_));
-        let execution_id = match &role {
-            InflightCodeModeRole::Follower(entry) => entry.leader_execution_id.clone(),
-            InflightCodeModeRole::Leader(_) => execution_id,
-        };
         let cancellation_error = || {
             CodeModeExecutionError::from(CodeModeToolError::contract(
                 "cancelled",
@@ -810,28 +840,47 @@ impl LabMcpServer {
                 Some(labby_runtime::agent_error::AgentSideEffectRisk::Possible),
             ))
         };
-        let broker_result = match role {
-            InflightCodeModeRole::Follower(entry) => {
-                tracing::info!(
-                    surface = "mcp",
-                    service = CODE_MODE_SERVICE,
-                    code_mode_tool = %service,
-                    action = "call_tool.deduplicate",
-                    subject,
-                    actor_key,
-                    actor_label = subject,
-                    agent_kind = "agent",
-                    code_hash = %code_hash,
-                    leader_execution_id = %entry.leader_execution_id,
-                    "joining identical in-flight Code Mode execution"
-                );
-                tokio::select! {
-                    biased;
-                    () = context.ct.cancelled() => Err(Box::new(cancellation_error())),
-                    result = await_code_mode_execution(entry) => result,
+        // Wait on an identical run, or take the turn to execute. A follower
+        // whose leader's request went away comes back for the next turn.
+        let turn = loop {
+            let entry = match code_mode_execution_role(
+                &capability_filter,
+                dedup_key.clone(),
+                &execution_id,
+            ) {
+                InflightCodeModeRole::Solo => break CodeModeTurn::Execute(None),
+                InflightCodeModeRole::Leader(leader) => break CodeModeTurn::Execute(Some(leader)),
+                InflightCodeModeRole::Follower(entry) => entry,
+            };
+            tracing::info!(
+                surface = "mcp",
+                service = CODE_MODE_SERVICE,
+                code_mode_tool = %service,
+                action = "call_tool.deduplicate",
+                subject,
+                actor_key,
+                actor_label = subject,
+                agent_kind = "agent",
+                code_hash = %code_hash,
+                leader_execution_id = %entry.leader_execution_id,
+                "joining identical in-flight read-only Code Mode execution"
+            );
+            let outcome = tokio::select! {
+                biased;
+                () = context.ct.cancelled() => {
+                    InflightCodeModeOutcome::Finished(Err(Box::new(cancellation_error())))
                 }
+                outcome = await_code_mode_execution(&entry) => outcome,
+            };
+            if let InflightCodeModeOutcome::Finished(result) = outcome {
+                break CodeModeTurn::Joined(entry.leader_execution_id.clone(), result);
             }
-            InflightCodeModeRole::Leader(leader) => {
+        };
+        // A joined run is persisted by the leader that executed it.
+        let executes = matches!(&turn, CodeModeTurn::Execute(_));
+        let (execution_id, broker_result) = match turn {
+            CodeModeTurn::Joined(leader_execution_id, result) => (leader_execution_id, result),
+            CodeModeTurn::Execute(leader) => {
                 // Keep runner state out of the enclosing MCP dispatch future.
                 // The runner's catalog lookups share the same Tokio worker.
                 let execution = Box::pin(broker.execute_with_trace_context(
@@ -845,14 +894,22 @@ impl LabMcpServer {
                 ));
                 let result = tokio::select! {
                     biased;
-                    () = context.ct.cancelled() => Err(cancellation_error()),
-                    result = execution => result,
+                    () = context.ct.cancelled() => {
+                        // Only this request was cancelled: a follower goes on.
+                        drop(leader);
+                        Err(Box::new(cancellation_error()))
+                    }
+                    result = execution => {
+                        // Box before publishing: complete() shares the aliased
+                        // SharedCodeModeResult with every waiter.
+                        let result = result.map_err(Box::new);
+                        if let Some(leader) = leader {
+                            leader.complete(&result);
+                        }
+                        result
+                    }
                 };
-                // Box before publishing: complete() shares the aliased
-                // SharedCodeModeResult with every waiter.
-                let result = result.map_err(Box::new);
-                leader.complete(&result);
-                result
+                (execution_id, result)
             }
         };
         self.notify_possible_tool_change(SOURCE_MCP_CALL_CODEMODE)
@@ -883,7 +940,7 @@ impl LabMcpServer {
                     "gateway codemode failed"
                 );
                 let call_error = err.into_call_error();
-                if is_leader {
+                if executes {
                     spawn_code_mode_persistence(
                         manager,
                         execution_id.clone(),
@@ -963,7 +1020,7 @@ impl LabMcpServer {
         let output = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
         let output_tokens = estimate_tokens(&output);
         let is_admin = auth.is_none_or(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"));
-        if is_leader {
+        if executes {
             let source = if is_admin && code.len() <= max_source_bytes {
                 Some(CodeModeExecutionSource {
                     execution_id: execution_id.clone(),

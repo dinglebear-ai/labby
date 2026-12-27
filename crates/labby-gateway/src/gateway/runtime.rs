@@ -10,7 +10,6 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
 
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::projection::{
@@ -219,7 +218,9 @@ impl GatewayManager {
 
     async fn load_runtime_state(&self) -> Result<PersistedGatewayRuntimeState, ToolError> {
         let path = self.runtime_state_path();
-        let raw = match tokio::fs::read_to_string(&path).await {
+        // Read bytes, not text: content that is not UTF-8 is corrupt content and
+        // belongs in the quarantine branch below, not among the I/O errors.
+        let raw = match tokio::fs::read(&path).await {
             Ok(raw) => raw,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(PersistedGatewayRuntimeState::default());
@@ -231,7 +232,7 @@ impl GatewayManager {
                 )));
             }
         };
-        match serde_json::from_str(&raw) {
+        match serde_json::from_slice(&raw) {
             Ok(state) => Ok(state),
             Err(error) => {
                 let quarantine_suffix = std::time::SystemTime::now()
@@ -239,12 +240,20 @@ impl GatewayManager {
                     .unwrap_or_default()
                     .as_nanos();
                 let quarantine = path.with_extension(format!("corrupt-{quarantine_suffix}.json"));
-                tokio::fs::rename(&path, &quarantine).await.map_err(|rename_error| {
-                    ToolError::internal_message(format!(
-                        "gateway runtime state {} is corrupt ({error}) and could not be quarantined: {rename_error}",
-                        path.display()
-                    ))
-                })?;
+                match tokio::fs::rename(&path, &quarantine).await {
+                    Ok(()) => {}
+                    // A concurrent load moved the same content aside and reports
+                    // it. The file is now missing, which is an empty state.
+                    Err(rename_error) if rename_error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(PersistedGatewayRuntimeState::default());
+                    }
+                    Err(rename_error) => {
+                        return Err(ToolError::internal_message(format!(
+                            "gateway runtime state {} is corrupt ({error}) and could not be quarantined: {rename_error}",
+                            path.display()
+                        )));
+                    }
+                }
                 Err(ToolError::internal_message(format!(
                     "gateway runtime state {} is corrupt and was quarantined at {}: {error}",
                     path.display(),
@@ -272,10 +281,10 @@ impl GatewayManager {
         let body = serde_json::to_vec_pretty(state).map_err(|error| {
             ToolError::internal_message(format!("failed to serialize runtime state: {error}"))
         })?;
-        // O-M3: atomic write — NamedTempFile + sync_all + persist to avoid a
+        // O-M3: atomic write — temporary file + sync_all + persist to avoid a
         // corrupt runtime.json if the process crashes mid-write.
         tokio::task::spawn_blocking(move || {
-            let mut tmp = NamedTempFile::new_in(&parent).map_err(|error| {
+            let mut tmp = labby_runtime::private_temp::new_in(&parent).map_err(|error| {
                 ToolError::internal_message(format!(
                     "failed to create temp file in {}: {error}",
                     parent.display()
@@ -1287,6 +1296,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn non_utf8_runtime_state_is_quarantined_and_the_next_load_recovers() {
+        let not_text: &[u8] = &[0xff, 0xfe, 0x00, 0x9c, 0x80];
+        // Damage inside an otherwise well-formed document.
+        let damaged_string: &[u8] = b"{\"entries\":[{\"upstream\":\"\xff\xfe\",\"pid\":1}]}";
+        let utf16 = "\u{feff}{\"entries\":[]}"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        for content in [
+            not_text,
+            damaged_string,
+            &utf16,
+            b"",
+            &[0; 4096],
+            b"{\"entries\":[",
+            b"{\"entries\":{}}",
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let manager = GatewayManager::new(
+                dir.path().join("config.toml"),
+                GatewayRuntimeHandle::default(),
+            );
+            let state_path = manager.runtime_state_path();
+            std::fs::write(&state_path, content).expect("write corrupt state");
+
+            let error = manager
+                .load_runtime_state()
+                .await
+                .expect_err("corrupt state must be visible");
+            assert!(
+                error.user_message().contains("was quarantined at"),
+                "{}",
+                error.user_message()
+            );
+            assert!(!state_path.exists(), "corrupt source must be moved aside");
+            let copies = std::fs::read_dir(dir.path())
+                .expect("read state dir")
+                .map(|entry| entry.expect("dir entry").path())
+                .collect::<Vec<_>>();
+            assert_eq!(copies.len(), 1, "{copies:?}");
+            assert_eq!(
+                std::fs::read(&copies[0]).expect("read forensic copy"),
+                content,
+                "forensic copy must keep the original bytes"
+            );
+
+            assert_eq!(
+                manager
+                    .load_runtime_state()
+                    .await
+                    .expect("next load starts from an empty state"),
+                PersistedGatewayRuntimeState::default()
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_loads_of_corrupt_runtime_state_quarantine_it_once() {
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let manager = GatewayManager::new(
+                dir.path().join("config.toml"),
+                GatewayRuntimeHandle::default(),
+            );
+            std::fs::write(manager.runtime_state_path(), b"\xff").expect("write corrupt state");
+
+            let start = Arc::new(tokio::sync::Barrier::new(8));
+            let loads = (0..8).map(|_| {
+                let (manager, start) = (manager.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    manager.load_runtime_state().await
+                })
+            });
+            let mut reported = 0;
+            for load in futures::future::join_all(loads).await {
+                match load.expect("load task") {
+                    Ok(state) => assert_eq!(state, PersistedGatewayRuntimeState::default()),
+                    Err(error) => {
+                        let message = error.user_message();
+                        assert!(message.contains("was quarantined at"), "{message}");
+                        reported += 1;
+                    }
+                }
+            }
+            assert_eq!(reported, 1, "exactly one load moves and reports the file");
+        }
+    }
+
+    #[tokio::test]
     async fn missing_runtime_state_defaults_but_other_io_failures_do_not() {
         let dir = tempfile::tempdir().expect("tempdir");
         let manager = GatewayManager::new(
@@ -1302,7 +1401,21 @@ mod tests {
         );
 
         std::fs::create_dir(manager.runtime_state_path()).expect("directory at state path");
-        assert!(manager.load_runtime_state().await.is_err());
+        let error = manager
+            .load_runtime_state()
+            .await
+            .expect_err("a directory is an I/O failure");
+        assert!(
+            error
+                .user_message()
+                .contains("failed to read gateway runtime state"),
+            "{}",
+            error.user_message()
+        );
+        assert!(
+            manager.runtime_state_path().is_dir(),
+            "an I/O failure must not move the path aside"
+        );
     }
 
     #[tokio::test]

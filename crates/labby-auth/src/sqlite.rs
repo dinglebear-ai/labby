@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
@@ -22,6 +22,9 @@ mod migrations;
 mod oauth;
 mod rows;
 mod tokens;
+#[cfg(test)]
+#[path = "sqlite/write_lock_tests.rs"]
+mod write_lock_tests;
 use migrations::run_migrations;
 use rows::*;
 
@@ -39,7 +42,10 @@ const VERIFIED_IDENTITY_ORPHAN_GRACE_SECS: i64 = 600;
 const MAX_UNUSED_CLIENTS: i64 = 4_096;
 /// Schema version for the `PRAGMA user_version` migration guard.
 /// Increment this whenever a migration step is added to `run_migrations`.
-use crate::util::{ensure_restrictive_permissions, now_unix, set_restrictive_permissions};
+use crate::util::{
+    create_owner_only_file, discard_unfinished_owner_only_file, ensure_restrictive_permissions,
+    now_unix, set_restrictive_permissions,
+};
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const SQLITE_POOL_SIZE: usize = 4;
@@ -1224,6 +1230,8 @@ fn open_connections(path: &Path, count: usize) -> Result<Vec<Connection>, AuthEr
     init_lock
         .lock()
         .map_err(|error| AuthError::Storage(format!("lock auth database: {error}")))?;
+    // Under the lock no other first open is between creating and filling it.
+    discard_unfinished_owner_only_file(path)?;
     (0..count).map(|_| open_connection(path)).collect()
 }
 
@@ -1238,10 +1246,13 @@ fn open_connection(path: &Path) -> Result<Connection, AuthError> {
         })?;
     }
 
-    let existed = path.exists();
-    if existed {
-        ensure_restrictive_permissions(path)?;
+    if !path.exists() {
+        // SQLite would create the file with the umask's mode. Its sidecars
+        // copy the mode of the database.
+        create_owner_only_file(path)?;
     }
+    // Before SQLite writes anything, also to a file that appeared meanwhile.
+    ensure_restrictive_permissions(path)?;
 
     let conn = Connection::open(path).map_err(sqlite_error)?;
     let current_schema: i64 = conn
@@ -1432,9 +1443,6 @@ fn open_connection(path: &Path) -> Result<Connection, AuthError> {
         "TEXT NOT NULL DEFAULT 'member'",
     )?;
 
-    if !existed {
-        set_restrictive_permissions(path)?;
-    }
     ensure_restrictive_permissions(path)?;
     for suffix in ["-wal", "-shm"] {
         let sidecar = PathBuf::from(format!("{}{suffix}", path.display()));
@@ -1477,6 +1485,19 @@ fn validate_or_reopen_connection(conn: &mut Connection, path: &Path) -> Result<(
     conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
         .map(|_| ())
         .map_err(sqlite_error)
+}
+
+/// Begin a transaction that holds the write lock from the start.
+///
+/// Use it for any transaction that reads before it writes, and for schema steps:
+/// `CREATE ... IF NOT EXISTS` only reads when the object exists. A deferred one takes
+/// its snapshot at the read, and SQLite then refuses the first write at once,
+/// without `busy_timeout`, if another connection holds the write lock or has
+/// committed since. Taking the lock up front waits for its turn instead.
+///
+/// The connections here never nest transactions, so a shared reference is enough.
+fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, AuthError> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sqlite_error)
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -1629,7 +1650,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let path = temp_db_path();
-        std::fs::write(&path, []).unwrap();
+        std::fs::write(&path, b"content").unwrap();
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
         let err = SqliteStore::open(path).await.unwrap_err();
         assert!(err.to_string().contains("permissions"));

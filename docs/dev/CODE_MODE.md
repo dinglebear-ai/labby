@@ -152,6 +152,35 @@ Inside the sandbox:
   entry, and `await codemode.readSkill("skill://...")` reads its verified
   manifest-bound content.
 
+### Identical runs at the same time
+
+Every `codemode` and `codemode_ui` call executes on its own. Those entry points
+may write, so five identical "add one" calls sent together make five additions
+and return five different `execution_id` values. The decision follows from what
+the entry point is allowed to do, not from the script: a script that only reads
+still gets its own run when it is sent to `codemode`.
+
+Identical `codemode_read` calls that overlap in time share one execution. The
+first one runs; the others wait and receive its result with the same
+`execution_id`. Cancelling one request never ends another: when the request
+whose run is shared is cancelled or its client goes away, one of the waiting
+calls runs the code next, under its own `execution_id` and with its own full
+time limit, and the rest wait for that one. Sharing spares runners and upstreams a retry storm, and it is
+safe because the run can only reach verified read-only tools. Two calls are
+identical only when the code, `upstreams`/`tools` filters, route, caller,
+response budget, and ability to answer input requests all match, and only when
+neither carries a grant issued for that one request. An authenticated HTTP
+request on a route that exposes Skills carries such a grant, and
+unauthenticated HTTP requests have no common caller, so those runs are always
+separate. In practice sharing applies to one stdio session of a standalone
+`labby mcp` and to authenticated HTTP callers on a route that hides Skills.
+
+Separate runs do not remove the limits that protect upstreams. Each upstream
+serves at most 8 calls at once across all runs (`LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`,
+1 through 128); further calls queue within their request timeout. The number of
+live runner processes is bounded by `LABBY_CODE_MODE_POOL_SIZE` plus
+`LABBY_CODE_MODE_POOL_MAX_OVERFLOW`.
+
 ### Tool descriptions
 
 MCP clients commonly display only the first ~2 KB of a tool description, so
@@ -286,6 +315,19 @@ V1 git methods:
 - `git.commit({ message, authorName, authorEmail, cwd })`
 - `git.log({ limit, cwd })`
 - `git.diff({ path, cwd })`
+
+When Git exits unsuccessfully, the call fails with kind `git_failed` and Git's
+own explanation in `message`. That is its stderr when stderr holds a `fatal:` or
+`error:` line. Otherwise it is stderr followed by stdout, because Git reports
+some failures on stdout only: `git.commit` with nothing staged gives, for
+example, `nothing to commit, working tree clean`. Credentials are redacted,
+stdout lines naming reserved workspace metadata are left out, and an explanation
+taken from both streams keeps only its last 16 KiB. If that leaves nothing,
+`message` gives Git's exit status.
+
+A git call whose output exceeds 64 KiB of stdout or 16 KiB of stderr fails with
+kind `response_too_large` instead. Git may have finished its work by then, so
+check with `git.log` or `git.status` before repeating a commit.
 
 V2 state methods add:
 
@@ -928,7 +970,8 @@ Rules:
   detect support and fall back.
 - A result larger than the granted budget is still truncated to a marker with
   an automatic artifact receipt, exactly as for agents.
-- Identical concurrent runs are shared only when they request the same budget.
+- Identical concurrent `codemode_read` runs are shared only when they request the
+  same budget.
 - The stdio bridge forwards request `_meta` unchanged, so the daemon's
   configuration decides the maximum when `labby mcp` bridges to it.
 

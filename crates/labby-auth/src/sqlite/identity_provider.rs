@@ -1,6 +1,6 @@
 use rusqlite::{OptionalExtension, params};
 
-use super::{SqliteStore, sqlite_error};
+use super::{SqliteStore, sqlite_error, write_transaction};
 use crate::error::AuthError;
 use crate::types::{InboundProviderState, KnownInboundIdentity, ProviderSwitchRevocation};
 
@@ -321,7 +321,7 @@ impl SqliteStore {
         let config_fingerprint = config_fingerprint.to_string();
         let provider_client_id = provider_client_id.map(str::to_string);
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let transaction = write_transaction(conn)?;
             let current = transaction
                 .query_row(
                     "SELECT provider, issuer, config_fingerprint, generation
