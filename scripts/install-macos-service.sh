@@ -169,7 +169,13 @@ stop_loaded_service() {
 }
 
 wait_for_health() {
-    local health_url="http://${service_host}:${service_port}/health"
+    local host=$service_host
+    case "$host" in
+        :: | "[::]") host=127.0.0.1 ;;
+        "["*) ;;
+        *:*) host="[${host}]" ;;
+    esac
+    local health_url="http://${host}:${service_port}/health"
     local attempts="${LABBY_TEST_HEALTH_ATTEMPTS:-30}"
     local _
     for ((_=0; _<attempts; _++)); do
