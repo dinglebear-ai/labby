@@ -938,9 +938,10 @@ impl Runtime {
             state.last_attempt_at = Some(now());
         });
         let mut result = fetch_source(&self.home, &source).await;
-        if matches!(result, Ok(SyncOutcome::Unchanged)) && self.held_back(name) {
+        if !matches!(result, Ok(SyncOutcome::Updated(_))) && self.held_back(name) {
             // Room can appear without a file event, such as when an Artifact is
-            // deactivated. The outcome is in the source's status.
+            // deactivated. The commit in use needs no git host, so a failed
+            // fetch is no reason to wait. The outcome is in the source's status.
             let _reported = self.republish().await;
         }
         if let Ok(SyncOutcome::Updated(record)) = &result
@@ -1770,6 +1771,63 @@ mod tests {
         let status = runtime.statuses().remove(0);
         assert_eq!(status.skills[0].status, "served");
         assert_eq!(status.last_error, None);
+    }
+
+    /// Every reported status must agree with what clients can load.
+    fn assert_truthful(runtime: &Runtime) {
+        for source in runtime.statuses() {
+            for skill in source.skills {
+                assert_eq!(
+                    skill.status == "served",
+                    live(runtime, &skill.name),
+                    "{} from {} is reported {} ({:?})",
+                    skill.name,
+                    source.name,
+                    skill.status,
+                    skill.reason
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_serves_the_sources_that_fit_and_reports_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let (big, small) = (upstream(), upstream());
+        commit_skills(big.path(), &["big-a", "big-b"]);
+        let mut sources = [source(big.path()), source(small.path())];
+        sources[0].name = "big".into();
+        sources[1].name = "small".into();
+        for source in &sources {
+            sync_source(home.path(), source).await.unwrap();
+        }
+        let mine = home.path().join("skills/mine");
+        write(&mine.join("SKILL.md"), &skill_md("mine", "x"));
+
+        // The source that does not fit is listed before the one that does.
+        let runtime = runtime(home.path(), &sources, 2);
+        runtime.republish().await.unwrap();
+        assert!(live(&runtime, "mine") && live(&runtime, "alpha"));
+        assert!(!live(&runtime, "big-a"));
+        assert_truthful(&runtime);
+        let statuses = runtime.statuses();
+        assert!(statuses[0].last_error.is_some());
+        assert_eq!(statuses[1].last_error, None);
+
+        // The other source keeps updating.
+        commit_skills(small.path(), &["beta"]);
+        runtime.sync("small").await.unwrap().unwrap();
+        assert!(live(&runtime, "beta") && !live(&runtime, "alpha"));
+        assert_truthful(&runtime);
+
+        // Room again while the git host of the refused source is down.
+        std::fs::remove_dir_all(&mine).unwrap();
+        drop(big);
+        assert!(runtime.sync("big").await.unwrap().is_err());
+        assert!(live(&runtime, "big-a") && live(&runtime, "big-b"));
+        assert!(!live(&runtime, "beta"), "a later source gives way");
+        assert!(runtime.statuses()[0].last_error.is_some());
+        assert_truthful(&runtime);
     }
 
     #[test]
