@@ -1948,7 +1948,11 @@ mod tests {
             .await
             .unwrap();
         });
-        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        // Keep the receive window small enough for the slow reader to send
+        // window updates within one idle period, independent of TCP autotuning.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(64 * 1024).unwrap();
+        let mut client = socket.connect(address).await.unwrap();
         client
             .write_all(
                 format!(
