@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use crate::oauth::cli_session::is_loopback_url;
 use futures::StreamExt;
 use rmcp::RoleClient;
 use rmcp::service::RunningService;
@@ -227,15 +228,6 @@ fn normalize_base_url(raw: &str) -> Result<Url, url::ParseError> {
     url.set_query(None);
     url.set_fragment(None);
     Ok(url)
-}
-
-pub(crate) fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    }
 }
 
 fn invalid_target(reason: &str) -> ToolError {

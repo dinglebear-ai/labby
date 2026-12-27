@@ -14,13 +14,22 @@ use labby_auth::config::AuthConfig;
 use labby_auth::upstream::runtime::build_upstream_oauth_runtime_with_redirect;
 use labby_runtime::gateway_config::{UpstreamConfig, UpstreamOauthRegistration};
 use sha2::{Digest, Sha256};
-use url::Url;
+use url::{Host, Url};
 
 pub(crate) mod failure;
 mod native_login;
 mod profile_store;
 #[cfg(test)]
 pub(crate) mod test_support;
+
+pub(crate) fn is_loopback_url(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
 
 const SUBJECT: &str = "gateway";
 /// What the lock file says while somebody signs in.
@@ -96,8 +105,7 @@ fn server_url_with_copy(raw: &str, copy: address_copy::AddressCopy) -> Result<Ur
     };
     let url = Url::parse(raw)
         .map_err(|error| refused(&format!("The server is not a web address: {error}")))?;
-    let local =
-        copy.loopback_http && url.scheme() == "http" && crate::live_gateway::is_loopback_url(&url);
+    let local = copy.loopback_http && url.scheme() == "http" && is_loopback_url(&url);
     if !(url.scheme() == "https" || local) || url.host_str().is_none() {
         return Err(refused(copy.https).into());
     }
