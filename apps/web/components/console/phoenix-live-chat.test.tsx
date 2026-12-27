@@ -481,6 +481,24 @@ test('a host that stays away is tried a few times, then the panel says so, and t
   assert.equal(starts(chat.dispatched), 1)
 })
 
+test('after retries run out, a missing message returns ahead of the new draft when the chat reopens', async (t) => {
+  const chat = await openChat(t, { retries: [10] })
+  await sendMine(chat)
+  await chat.write('and more')
+  chat.leave(true)
+  chat.drop()
+  await chat.when(() => chat.alert() !== undefined)
+  assert.equal(chat.composer().value, 'and more')
+  chat.leave(false)
+  await chat.toggle()
+  await chat.when(() => !chat.composer())
+  await chat.toggle()
+  await chat.when(() => !chat.working())
+  assert.equal(chat.composer().value, 'Mine\nand more')
+  assert.match(chat.alert() ?? '', /does not find this message in the chat/)
+  assert.equal(starts(chat.dispatched), 1)
+})
+
 test('an idle chat whose host stays away says so, until something reaches the host again', async (t) => {
   const chat = await openChat(t, { retries: [10, 10] })
   chat.leave(true)

@@ -612,9 +612,9 @@ export class PhoenixAgentHost {
   /**
    * Starts a turn and resolves when it ends. The host goes on with a turn whose
    * connection drops, so the wait goes on too, over the next connection, and
-   * ends without the turn only when the chat does not have it.
+   * ends when retries run out unless the caller can wait for the chat to reopen.
    */
-  async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixSession> {
+  async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = [], waitForReopen = false): Promise<PhoenixSession> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
     const turnId = uuid()
@@ -640,8 +640,9 @@ export class PhoenixAgentHost {
         if (!(reason instanceof Dropped)) throw reason
         await this.until(() => {
           if (shutdowns !== this.shutdowns) throw reason
-          // Nothing recovers a chat that was let go, so its send waits until the chat is read again.
-          return recoveryWaitResult(this.connected, Boolean(this.opening), Boolean(this.recovering) || !this.watching.has(sessionId))
+          // A released chat also has to wait for a read, since it gets no automatic retries.
+          if (waitForReopen || !this.watching.has(sessionId)) return this.connected || undefined
+          return recoveryWaitResult(this.connected, Boolean(this.opening), Boolean(this.recovering))
         })
         // A chat that was let go meanwhile is not subscribed again from here.
         if (this.watching.has(sessionId)) await this.chatOf(sessionId).catch((unread: unknown) => { if (this.connected) throw unread })
