@@ -964,6 +964,19 @@ mod tests {
     #[derive(Clone, Default)]
     struct EventCapture(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
 
+    impl EventCapture {
+        fn new() -> Self {
+            // While only one dispatcher is registered, `tracing` asks the current
+            // thread's default whether an event is wanted, so a test on another
+            // thread could switch a captured event off. A second one prevents that.
+            static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+            SECOND.get_or_init(|| {
+                tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+            });
+            Self::default()
+        }
+    }
+
     struct FieldCapture(BTreeMap<String, String>);
 
     impl Visit for FieldCapture {
@@ -1002,7 +1015,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_events_are_authoritative_ordered_and_redacted() {
-        let capture = EventCapture::default();
+        let capture = EventCapture::new();
         let events = capture.0.clone();
         let _subscriber = tracing::subscriber::set_default(capture);
         let bridge = BrowserBridge::memory().await.unwrap();
@@ -1139,7 +1152,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_events_cover_each_terminal_transition() {
-        let capture = EventCapture::default();
+        let capture = EventCapture::new();
         let events = capture.0.clone();
         let _subscriber = tracing::subscriber::set_default(capture);
         let bridge = BrowserBridge::memory().await.unwrap();
@@ -1244,7 +1257,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn pre_dispatch_failures_are_not_reported_as_dispatch_or_cancellation() {
-        let capture = EventCapture::default();
+        let capture = EventCapture::new();
         let events = capture.0.clone();
         let _subscriber = tracing::subscriber::set_default(capture);
 
@@ -1355,7 +1368,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn disconnect_is_the_only_terminal_event_for_its_pending_generation() {
-        let capture = EventCapture::default();
+        let capture = EventCapture::new();
         let events = capture.0.clone();
         let _subscriber = tracing::subscriber::set_default(capture);
         let bridge = BrowserBridge::memory().await.unwrap();
@@ -1411,7 +1424,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn administrative_generation_end_emits_one_authoritative_disconnect() {
         for approve_replacement in [false, true] {
-            let capture = EventCapture::default();
+            let capture = EventCapture::new();
             let events = capture.0.clone();
             let _subscriber = tracing::subscriber::set_default(capture);
             let bridge = BrowserBridge::memory().await.unwrap();
