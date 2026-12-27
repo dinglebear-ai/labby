@@ -531,7 +531,7 @@ impl PeerContract {
     /// and only within the MCP warm-up budget.
     #[cfg(feature = "gateway")]
     pub(crate) async fn ensure_raw_tools_ready(&self) {
-        if self.route_scope.allowed_upstreams().is_some() {
+        if self.route_scope.protected_upstreams().is_some() {
             self.ensure_protected_subset_tools().await;
         } else if self.route_scope.exposes_tools()
             && let Some(manager) = &self.gateway_manager

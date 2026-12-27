@@ -161,6 +161,31 @@ async fn gateway_with(
     code_mode: bool,
     route: McpRouteScope,
 ) -> Gateway {
+    let gateway = cold_gateway(registry, code_mode, route).await;
+    // Connect every upstream first, as a gateway in use would have, so that a
+    // missing entry below is never an upstream that was not connected yet.
+    let service = gateway.running.service();
+    service
+        .list_tools(None, gateway.context(None))
+        .await
+        .unwrap();
+    service
+        .list_resources(None, gateway.context(None))
+        .await
+        .unwrap();
+    service
+        .list_prompts(None, gateway.context(None))
+        .await
+        .unwrap();
+    gateway
+}
+
+/// A gateway that has not contacted any upstream yet.
+async fn cold_gateway(
+    registry: crate::registry::ToolRegistry,
+    code_mode: bool,
+    route: McpRouteScope,
+) -> Gateway {
     let mut upstreams = Vec::new();
     for name in [KEPT, LENT, OPEN] {
         let mut upstream = fixture_upstream_config(name);
@@ -180,27 +205,11 @@ async fn gateway_with(
     let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
     );
-    let gateway = Gateway {
+    Gateway {
         running,
         manager,
         _client: client,
-    };
-    // Connect every upstream first, as a gateway in use would have, so that a
-    // missing entry below is never an upstream that was not connected yet.
-    let service = gateway.running.service();
-    service
-        .list_tools(None, gateway.context(None))
-        .await
-        .unwrap();
-    service
-        .list_resources(None, gateway.context(None))
-        .await
-        .unwrap();
-    service
-        .list_prompts(None, gateway.context(None))
-        .await
-        .unwrap();
-    gateway
+    }
 }
 
 impl Gateway {
@@ -558,4 +567,19 @@ async fn over_http(state: crate::api::state::AppState, scope: &str, action: &Val
         .await
         .unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn the_first_tool_list_of_a_person_contacts_the_upstreams() {
+    let gateway = cold_gateway(completion_test_registry(), false, McpRouteScope::Root).await;
+    let tools = gateway
+        .running
+        .service()
+        .list_tools(None, gateway.context(Some(&["lab"])))
+        .await
+        .unwrap();
+    let listed = format!("{tools:?}");
+    for (name, shown) in [(KEPT, false), (LENT, true), (OPEN, true)] {
+        assert_eq!(listed.contains(&format!("{name}_tool")), shown, "{name}");
+    }
 }
