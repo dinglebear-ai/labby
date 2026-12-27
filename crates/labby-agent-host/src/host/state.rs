@@ -4694,20 +4694,23 @@ fn chat_summary(chat: &ChatState) -> Value {
         "status": chat.status,
         "modifiedAt": chat.modified_at,
     });
-    let full = to_value(chat);
-    for key in [
-        "activity",
-        "changes",
-        "origin",
-        "movable",
-        "interactivity",
-        "provider",
-        "workingDirectories",
-    ] {
-        if let Some(value) = full.get(key) {
-            summary[key] = value.clone();
+    // Field by field: this runs for each piece an agent streams, and the whole
+    // chat, with all its turns, is not to be copied for that.
+    let mut set = |key: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            summary[key] = value;
         }
-    }
+    };
+    set("activity", chat.activity.as_ref().map(to_value));
+    set("changes", chat.changes.as_ref().map(to_value));
+    set("origin", chat.origin.as_ref().map(to_value));
+    set("movable", chat.movable.as_ref().map(to_value));
+    set("interactivity", chat.interactivity.as_ref().map(to_value));
+    set("provider", chat.provider.as_ref().map(to_value));
+    set(
+        "workingDirectories",
+        chat.working_directories.as_ref().map(to_value),
+    );
     summary
 }
 
