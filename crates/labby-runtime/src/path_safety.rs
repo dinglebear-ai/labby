@@ -95,7 +95,14 @@ pub const SENSITIVE_WRITE_PATH_DENYLIST: &[&str] = SENSITIVE_READ_PATH_DENYLIST;
 /// and `/mnt` are ordinary homes for it, so only system roots are refused.
 pub const SYSTEM_STORE_ROOT_DENYLIST: &[&str] = &[
     "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run",
+    // Usually a link to `/run`, but a real directory in some containers.
+    "/var/run",
 ];
+
+/// Directories the whole system shares, which must not be Labby's home itself:
+/// Labby treats its home as private and can make it owner-only. A container's
+/// `/data` or `/config` volume is not one of them.
+const SHARED_HOME_DENYLIST: &[&str] = &["/", "/var", "/opt", "/srv", "/mnt", "/media"];
 
 /// Resolve the directory Labby will own as a private store and reject unsafe
 /// ones.
@@ -103,8 +110,10 @@ pub const SYSTEM_STORE_ROOT_DENYLIST: &[&str] = &[
 /// `path` may not exist yet: its nearest existing ancestor is canonicalized, so
 /// a link cannot redirect the store into a refused root. The filesystem root
 /// and every directory named by [`SENSITIVE_WRITE_PATH_DENYLIST`] are refused
-/// as the store itself, because opening a store makes it owner-only; a private
-/// directory below `/var` or `/mnt` is accepted.
+/// as the store itself, because opening a store makes it owner-only. So is a
+/// store directly in a directory the whole system shares, such as `/var` or
+/// `/mnt`, because Labby's home is the store's parent. A private directory below
+/// those is accepted.
 ///
 /// # Errors
 ///
@@ -164,9 +173,15 @@ pub fn resolve_store_root(path: &Path) -> Result<PathBuf, ToolError> {
         || SENSITIVE_WRITE_PATH_DENYLIST
             .iter()
             .any(|shared| resolved == Path::new(shared))
+        || resolved.parent().is_some_and(|home| {
+            SHARED_HOME_DENYLIST
+                .iter()
+                .any(|shared| home == Path::new(shared))
+        })
     {
         return Err(refuse(
-            "it is a shared top-level directory; use a private directory below it".into(),
+            "it is, or is directly in, a directory the whole system shares; set LABBY_HOME to a private directory below it"
+                .into(),
         ));
     }
     Ok(resolved)
@@ -626,6 +641,13 @@ mod tests {
         assert!(canonicalize_and_reject_write_path(Path::new("/tmp/stash-src")).is_ok());
     }
 
+    /// Whether this account may look below `path`; only root can read `/root`.
+    #[cfg(unix)]
+    fn searchable(path: &str) -> bool {
+        !std::fs::symlink_metadata(Path::new(path).join("labby-missing"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
     #[cfg(unix)]
     #[test]
     fn store_root_accepts_the_usual_homes_for_persistent_state() {
@@ -639,6 +661,9 @@ mod tests {
             "/config/labby/artifacts",
             "/home/someone/.labby/artifacts",
         ] {
+            if root.starts_with("/root/") && !searchable("/root") {
+                continue;
+            }
             let resolved = resolve_store_root(Path::new(root));
             assert!(resolved.is_ok(), "{root}: {resolved:?}");
         }
@@ -671,7 +696,10 @@ mod tests {
     #[test]
     fn exports_refuse_the_shared_roots_a_store_may_live_below() {
         for root in ["/root", "/mnt", "/var", "/opt", "/srv", "/data", "/config"] {
-            assert!(resolve_store_root(&Path::new(root).join("labby/artifacts")).is_ok());
+            assert!(
+                !searchable(root)
+                    || resolve_store_root(&Path::new(root).join("labby/artifacts")).is_ok()
+            );
             assert!(
                 reject_path_against_denylist(
                     &Path::new(root).join("labby/artifacts"),
@@ -698,6 +726,14 @@ mod tests {
             "/proc/self/x",
             "/sys/x",
             "/run/labby",
+            "/var/run/labby/artifacts",
+            // The homes `/`, `/var`, `/opt`, `/srv`, `/mnt` and `/media`.
+            "/artifacts",
+            "/var/artifacts",
+            "/opt/artifacts",
+            "/srv/artifacts",
+            "/mnt/artifacts",
+            "/media/artifacts",
             "/var",
             "/root",
             "/mnt",
