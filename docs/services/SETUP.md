@@ -125,8 +125,8 @@ In ChatGPT web, create a custom MCP app in the workspace's developer/app setting
 On Apple Silicon, the persistent server can own its update schedule. This uses
 one per-user LaunchAgent for both the server and its daily update check.
 
-After installing the Labby binary and GitHub CLI (`gh`), run this command from
-a trusted repository checkout:
+After installing the Labby binary, run this command from a trusted repository
+checkout. You do not need to install GitHub CLI (`gh`) first:
 
 ```bash
 LABBY_SERVICE_AUTO_UPDATE=1 bash scripts/install-macos-service.sh install
@@ -134,11 +134,20 @@ bash scripts/install-macos-service.sh status
 ```
 
 The installer enables `labby serve --auto-update`, preserves a stable `LABBY_HOME`
-(default `~/.labby`), and records the executable search path for release verification.
+(default `~/.labby`), and records the executable search path. An update looks for
+GitHub CLI there and follows [Release verification](#release-verification).
 After the server passes its health check, it removes `net.labby.auto-update`, the
 standalone updater job. Existing user configuration and durable state remain in
 `LABBY_HOME`. If startup or the scheduler handoff fails, the installer removes
 the new combined service and restores the prior service state.
+
+`install` and `restart` succeed only when the launchd job itself answers
+`/health`: the process ID in the response must be the job's process or one of its
+children. If another program answers on the port, for example a Labby server
+started by hand, the command fails and names the address. Stop that program or
+set `LABBY_SERVICE_PORT`. `LABBY_SERVICE_HOST` accepts an IPv6 address such as
+`::1` with or without brackets. A wildcard bind (`0.0.0.0` or `::`) is checked
+over loopback.
 
 The server checks 60 seconds after startup and then every 24 hours. An unsuccessful
 check leaves the server running until the next check. Installation has a 15-minute
@@ -191,7 +200,7 @@ Local host mutations are additionally constrained by the product's local-action 
 
 `setup check` and `setup repair` include a blocking `lab_home` check. It fails when the state root is missing, is not a directory, or lies in a directory that `labby serve` refuses for state, and names the path and the reason. `setup repair` creates a missing root, but never a refused one. See [Files and precedence](../runtime/CONFIG.md#files-and-precedence).
 
-`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the gateway's own validation of upstreams, Loadouts and protected routes, `[openapi]` specs, the authentication settings from `config.toml` and `.env`, the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
+`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the gateway's own validation of upstreams, Loadouts and protected routes, `[openapi]` specs, the authentication settings from `config.toml` and `.env`, the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal [<code>]: <error chain>` (serve exits) or `degraded [<code>]: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `capability:<code>` findings, or `capability:startup_config` when it passes; see [Doctor](./DOCTOR.md#configuration-codes).
 
 ### Secrets file permissions
 
@@ -404,7 +413,7 @@ already installed can no longer sign in; delete it by hand:
   `~/Library/Application Support/tv.tootie.labby.desktop`
 
 The Linux/macOS release installer invokes this same setup flow after verifying
-and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. The verified installer also requires an attestation-capable, authenticated GitHub CLI; Ubuntu 26.04's packaged `gh 2.46.0` is too old. Verify `gh attestation verify --help` and `gh auth status --hostname github.com` before bootstrap. Unattended callers must select `LABBY_SETUP_ROLE`;
+and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. Unattended callers must select `LABBY_SETUP_ROLE`;
 other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 `LABBY_SETUP_PORT`, `LABBY_SETUP_SERVER_URL`, `LABBY_SETUP_PUBLIC_URL`,
 `LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, and
@@ -412,6 +421,23 @@ other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
 Provider/client secrets use the normal credential environment variables, not
 command-line arguments. Set `LABBY_INSTALL_NO_SETUP=1` to install only the binary.
 Updates set this flag automatically so they cannot restart onboarding.
+
+### Release verification
+
+The Linux/macOS release installer, `labby host update`, and both macOS automatic
+update jobs verify a release in the same way:
+
+- GitHub CLI does not have to be installed. The installer uses an installed `gh`
+  2.102.0 or newer. If `gh` is missing or older, such as the `gh 2.46.0` that
+  Ubuntu 26.04 packages, it downloads pinned 2.102.0, checks its SHA-256, and
+  runs it from a private temporary directory. On macOS this also uses `unzip`,
+  which is part of the system.
+- A release that publishes an `<archive>.sigstore.jsonl` bundle needs no GitHub
+  account.
+- An older release without that bundle needs an authenticated GitHub CLI. Without
+  a login the installer stops before it downloads the archive and keeps the
+  installed version. Automatic updates do not receive `GH_TOKEN` from your shell,
+  so sign in with `gh auth login` as the user that runs the job.
 
 ## Related Docs
 

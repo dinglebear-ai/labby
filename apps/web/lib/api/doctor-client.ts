@@ -89,7 +89,7 @@ export const doctorApi = {
         findings: [
           {
             service: 'lab',
-            check: 'config:startup-validation',
+            check: 'capability:startup_config',
             severity: 'ok',
             message: 'Mock config passes startup validation.',
           },

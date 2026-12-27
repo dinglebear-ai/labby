@@ -49,8 +49,10 @@ jobs:
               state: "open",
               per_page: 100,
             });
+            // Only an issue opened with GITHUB_TOKEN is the alert.
             const existing = issues.find(
-              issue => !issue.pull_request && issue.title === title
+              issue => !issue.pull_request && issue.user?.login === "github-actions[bot]"
+                && issue.title === title
             );
             if (existing) {
               await github.rest.issues.update({

@@ -651,19 +651,13 @@ impl From<&LabConfig> for GatewayConfig {
 
 impl LabConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.config_version != CURRENT_CONFIG_VERSION {
-            return Err(ConfigError::InvalidProxyConfig {
-                reason: format!(
-                    "config_version {} is unsupported; expected {}",
-                    self.config_version, CURRENT_CONFIG_VERSION
-                ),
-            });
-        }
+        check_config_version(self.config_version)?;
         self.code_mode.validate()?;
         self.skills
             .validate()
-            .map_err(|reason| ConfigError::InvalidProxyConfig {
-                reason: format!("invalid [skills] configuration: {reason}"),
+            .map_err(|reason| ConfigError::InvalidSection {
+                section: "skills",
+                reason,
             })?;
         self.file_stash.validate()?;
         self.proxy
@@ -2243,10 +2237,9 @@ impl FileStashPreferences {
             && (1..=3_600).contains(&self.janitor_interval_seconds)
             && self.janitor_backoff_max_seconds >= self.janitor_interval_seconds;
         if !valid {
-            return Err(ConfigError::InvalidProxyConfig {
-                reason:
-                    "file_stash limits must be positive and within their documented safety bounds"
-                        .into(),
+            return Err(ConfigError::InvalidSection {
+                section: "file_stash",
+                reason: "limits must be positive and within their documented safety bounds".into(),
             });
         }
         Ok(())
@@ -2369,6 +2362,8 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
                 // Before anything else reads the text, so no later error can
                 // carry the parser's own message, which quotes the file.
                 ensure_toml_syntax(path, &raw)?;
+                reject_unsupported_config_version(&raw)
+                    .with_context(|| format!("invalid config {}", path.display()))?;
                 validate_top_level_extension_boundary(&raw)
                     .with_context(|| format!("failed to parse {}", path.display()))?;
                 reject_leftover_virtual_server_limits(&raw)
@@ -2510,6 +2505,7 @@ fn refuse_emptied_config(path: &Path, raw: &str) -> Result<()> {
 
 /// Parse and validate an offline snapshot without acquiring a writer or applying environment state.
 pub(crate) fn parse_snapshot(raw: &str) -> Result<LabConfig> {
+    reject_unsupported_config_version(raw)?;
     // The detail names the key, line and column but never the value, which may
     // be a secret.
     let describe = || {
@@ -2651,13 +2647,39 @@ pub(crate) fn retired_service_references(config: &LabConfig) -> Vec<(String, Str
 /// Top-level names older releases wrote and this one ignores. They are arrays,
 /// so without this list the extension rule below would stop an upgraded
 /// installation from starting. Config writes leave them in the file.
-const RETIRED_TOP_LEVEL_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
+const LEGACY_VIRTUAL_SERVER_KEYS: &[&str] = &["virtual_servers", "quarantined_virtual_servers"];
+
+/// Name an unsupported `config_version` before the settings around it are
+/// judged: a newer file can hold settings this build does not know, and those
+/// errors would hide the reason. Text that is not TOML, or a version that is not
+/// a `u32`, is left to the parser's own error.
+fn reject_unsupported_config_version(raw: &str) -> Result<(), ConfigError> {
+    let found = raw
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|table| table.get("config_version")?.as_integer())
+        .and_then(|version| u32::try_from(version).ok());
+    match found {
+        Some(found) => check_config_version(found),
+        None => Ok(()),
+    }
+}
+
+fn check_config_version(found: u32) -> Result<(), ConfigError> {
+    if found == CURRENT_CONFIG_VERSION {
+        return Ok(());
+    }
+    Err(ConfigError::UnsupportedConfigVersion {
+        found,
+        supported: CURRENT_CONFIG_VERSION,
+    })
+}
 
 fn validate_top_level_extension_boundary(raw: &str) -> Result<()> {
     let table = raw.parse::<toml::Table>()?;
     for (key, value) in table {
         if !OWNED_TOP_LEVEL_KEYS.contains(&key.as_str())
-            && !RETIRED_TOP_LEVEL_KEYS.contains(&key.as_str())
+            && !LEGACY_VIRTUAL_SERVER_KEYS.contains(&key.as_str())
             && !value.is_table()
         {
             anyhow::bail!("unknown top-level scalar `{key}`; extensions must use a named table")
@@ -2874,6 +2896,8 @@ fn patch_config_scalars_locked(
         .parse::<toml_edit::DocumentMut>()
         .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
     if !expected.is_empty() {
+        reject_unsupported_config_version(&raw)
+            .with_context(|| format!("invalid config {}", path.display()))?;
         let mut current_cfg = toml::from_str::<LabConfig>(&raw)
             .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
         current_cfg
@@ -2899,6 +2923,8 @@ fn patch_config_scalars_locked(
         document["config_version"] = toml_edit::value(i64::from(CURRENT_CONFIG_VERSION));
     }
     let patched = document.to_string();
+    reject_unsupported_config_version(&patched)
+        .with_context(|| format!("invalid patched config {}", path.display()))?;
     let mut cfg = toml::from_str::<LabConfig>(&patched)
         .map_err(|_| anyhow::anyhow!("patched: {}", parse_failure_context(path, &patched)))?;
     cfg.normalize_protected_mcp_routes()
@@ -3822,6 +3848,40 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         );
     }
 
+    /// A gateway reload checks the file against the gateway's own slice, so a
+    /// section only the full config reads must never count as retired there.
+    #[test]
+    fn sections_labby_reads_are_never_reported_as_removed() {
+        #[derive(serde::Deserialize)]
+        struct ReadsNothing {}
+
+        let rendered = toml::to_string(&LabConfig::default()).expect("render defaults");
+        let written = rendered.parse::<toml::Table>().expect("defaults parse");
+        let names = written
+            .keys()
+            .map(String::as_str)
+            .chain(OWNED_TOP_LEVEL_KEYS.iter().copied());
+        for name in names {
+            assert_eq!(
+                labby_runtime::gateway_config::ignored_config_keys::<ReadsNothing>(
+                    &format!("[{name}]\nanything = 1\n"),
+                    &[],
+                ),
+                Vec::<String>::new(),
+                "{name}"
+            );
+        }
+        for name in LEGACY_VIRTUAL_SERVER_KEYS {
+            assert_eq!(
+                labby_runtime::gateway_config::ignored_config_keys::<LabConfig>(
+                    &format!("[[{name}]]\nid = \"plex\"\n"),
+                    OWNED_TOP_LEVEL_KEYS,
+                ),
+                [*name]
+            );
+        }
+    }
+
     #[test]
     fn inherited_app_surface_sections_name_only_the_absent_tables() {
         // An existing config.toml written before Code Mode and the Labby MCP
@@ -3918,9 +3978,96 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         assert_eq!(legacy.config_version, CURRENT_CONFIG_VERSION);
         legacy.validate().unwrap();
 
-        let future: LabConfig = toml::from_str("config_version = 999\n").unwrap();
-        let error = future.validate().unwrap_err();
-        assert!(error.to_string().contains("config_version 999"));
+        for (raw, expected) in [
+            (
+                "config_version = 2\n",
+                "config_version 2 was written by a newer Labby; this version reads 1",
+            ),
+            (
+                "config_version = 0\n",
+                "config_version 0 is unsupported; this version reads 1",
+            ),
+        ] {
+            let config: LabConfig = toml::from_str(raw).unwrap();
+            assert_eq!(config.validate().unwrap_err().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn an_unsupported_version_is_named_before_settings_this_build_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let expected = "config_version 2 was written by a newer Labby; this version reads 1";
+        let entry = ConfigScalarPatch::new("log.filter", ConfigScalarValue::String("info".into()));
+        let current = ExpectedConfigScalar::new("log.filter", serde_json::Value::Null);
+        for unknown in [
+            "new_setting = 1\n",
+            "[proxy]\nnew_setting = 1\n",
+            "[mcp]\nport = \"a new form\"\n",
+        ] {
+            let raw = format!("config_version = 2\n{unknown}");
+            assert_eq!(parse_snapshot(&raw).unwrap_err().to_string(), expected);
+
+            std::fs::write(&path, &raw).unwrap();
+            let load = load_toml_from_paths(std::slice::from_ref(&path)).unwrap_err();
+            let patch = patch_config_scalars(&path, std::slice::from_ref(&entry)).unwrap_err();
+            let checked = patch_config_scalars_checked(
+                &path,
+                std::slice::from_ref(&entry),
+                std::slice::from_ref(&current),
+            )
+            .unwrap_err();
+            for (context, error) in [
+                ("invalid config", load),
+                ("invalid patched config", patch),
+                ("invalid config", checked),
+            ] {
+                assert_eq!(
+                    format!("{error:#}"),
+                    format!("{context} {}: {expected}", path.display())
+                );
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn a_version_that_is_not_a_number_labby_can_hold_keeps_the_parser_error() {
+        for raw in [
+            "config_version = \"2\"\n",
+            "config_version = -1\n",
+            "config_version = 4294967296\n",
+        ] {
+            let error = parse_snapshot(raw).unwrap_err().to_string();
+            assert!(
+                error.starts_with("Invalid config.toml: key `config_version` (line 1, column 18)"),
+                "{raw}: {error}"
+            );
+        }
+        // Only the top-level key is the schema version.
+        parse_snapshot("[vendor]\nconfig_version = 2\n").unwrap();
+        parse_snapshot("config_version = 1\n[mcp]\nport = 9876\n").unwrap();
+    }
+
+    #[test]
+    fn section_errors_name_the_section_they_came_from() {
+        for (raw, expected) in [
+            (
+                "[[skills.sources]]\nname = \"team\"\nurl = \"\"\n",
+                "invalid [skills] configuration: source \"team\" has an invalid url",
+            ),
+            (
+                "[file_stash]\npage_size = 0\n",
+                "invalid [file_stash] configuration: limits must be positive and within their documented safety bounds",
+            ),
+            (
+                "[proxy]\nshutdown_grace_ms = 0\n",
+                "invalid proxy configuration: proxy shutdown_grace_ms=0 is invalid; expected 1..=60000",
+            ),
+        ] {
+            let config: LabConfig = toml::from_str(raw).unwrap();
+            assert_eq!(config.validate().unwrap_err().to_string(), expected);
+        }
     }
 
     #[test]

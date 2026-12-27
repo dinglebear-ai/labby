@@ -285,6 +285,127 @@ class ProductDocsCrateReadmeTests(unittest.TestCase):
         self.assertEqual(MODULE.canonical_docs(), [])
 
 
+class ProductDocsReadinessCodeTests(unittest.TestCase):
+    """Edit copies of the real sources and docs, so the parsing is exercised as well."""
+
+    DOCTOR = "docs/services/DOCTOR.md"
+    RUNTIME = "crates/labby/src/runtime_health.rs"
+    HEALTH = "crates/labby/src/api/health.rs"
+    CONFIG = "crates/labby/src/composition/config_check.rs"
+    SYSTEM = "crates/labby/src/dispatch/doctor/system.rs"
+    SERVE = "crates/labby/src/cli/serve.rs"
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in (
+            self.DOCTOR, self.RUNTIME, self.HEALTH, self.CONFIG, self.SYSTEM, self.SERVE,
+            "docs/services/SETUP.md", "docs/runtime/HOST_GATEWAY.md",
+        ):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((MODULE.ROOT / name).read_bytes())
+        root_patch = patch.object(MODULE, "ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+
+    def failures_after(self, name: str, old: str, new: str) -> list[str]:
+        path = self.root / name
+        original = path.read_text(encoding="utf-8")
+        self.assertIn(old, original)
+        path.write_text(original.replace(old, new, 1), encoding="utf-8")
+        failures: list[str] = []
+        MODULE.validate_readiness_codes(failures)
+        path.write_text(original, encoding="utf-8")
+        return failures
+
+    def test_repository_documents_every_code(self) -> None:
+        failures: list[str] = []
+        MODULE.validate_readiness_codes(failures)
+        self.assertEqual(failures, [])
+
+    def test_new_codes_need_a_documentation_row(self) -> None:
+        constant = 'pub(crate) const ARTIFACTS_UNAVAILABLE: &str ='
+        guard = 'problems.push(ConfigProblem {\n            code: "host_validation_disabled",'
+        problem = 'problems.push(ConfigProblem {{ code: "new_code", fatal: {}, message: String::new() }});\n        '
+        for name, old, new, heading in (
+            (self.RUNTIME, constant, f'pub(crate) const NEW: &str =\n    "new_code";\n{constant}', "Readiness"),
+            (self.HEALTH, "    degraded\n}", '    degraded.push("new_code".to_owned());\n    degraded\n}', "Readiness"),
+            (self.CONFIG, guard, problem.format("false") + guard, "Readiness"),
+            (self.CONFIG, guard, problem.format("true") + guard, "Configuration"),
+        ):
+            with self.subTest(name=name, heading=heading):
+                self.assertEqual(
+                    self.failures_after(name, old, new),
+                    [f"{self.DOCTOR}: {heading} codes table omits `new_code`"],
+                )
+
+    def test_reformatted_sources_give_the_same_codes(self) -> None:
+        constant = 'pub(crate) const ARTIFACTS_UNAVAILABLE: &str = "artifacts_unavailable";'
+        guard = 'code: "host_validation_disabled",\n            fatal: false,'
+        for name, old, new in (
+            (self.RUNTIME, constant, constant.replace("= ", "=\n    ")),
+            (self.RUNTIME, constant, constant.replace("&str", "&'static str")),
+            (self.CONFIG, guard, 'fatal: false,\n            code: "host_validation_disabled",'),
+            (self.CONFIG, guard, 'code:\n                "host_validation_disabled", fatal:  false,'),
+            (self.CONFIG, "fn validate_runtime_guards(", "pub(crate) fn validate_runtime_guards("),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(self.failures_after(name, old, new), [])
+
+    def test_product_code_after_a_unit_test_module_is_read(self) -> None:
+        old = "/// Render an error and every"
+        module = '#[cfg(test)]\nmod early {\n    const A: &str = "test_code";\n}\n'
+        self.assertEqual(
+            self.failures_after(self.RUNTIME, old, f'{module}const LATE: &str = "late_code";\n{old}'),
+            [f"{self.DOCTOR}: Readiness codes table omits `late_code`"],
+        )
+
+    def test_codes_are_declared_where_the_check_reads_them(self) -> None:
+        call = "health.record_degraded(crate::runtime_health::ARTIFACTS_UNAVAILABLE, detail.clone());"
+        for new, expected in (
+            ('health.record_degraded(\n                "new_code",\n                detail.clone(),\n            );',
+             'record_degraded("new_code") must use a constant from runtime_health.rs'),
+            ("health.record_degraded(crate::other::NEW_CODE, detail.clone());",
+             "record_degraded(crate::other::NEW_CODE) must use a constant from runtime_health.rs"),
+            ("health.record_degraded(ARTIFACTS_UNAVAILABLE, detail.clone());", None),
+            ('let extra = ConfigProblem {\n    code: "new_code",\n    fatal: false,\n};',
+             "build ConfigProblem only in composition/config_check.rs"),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(
+                    self.failures_after(self.SERVE, call, new),
+                    [] if expected is None else [f"{self.SERVE}: {expected}"],
+                )
+
+    def test_codes_in_comments_and_unit_tests_are_not_emitted(self) -> None:
+        for old, new in (
+            ("pub(crate) const ARTIFACTS", '// const OLD: &str = "old_code";\npub(crate) const ARTIFACTS'),
+            ("    use super::*;", '    use super::*;\n    const FIXTURE: &str = "fixture_code";'),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(self.failures_after(self.RUNTIME, old, new), [])
+
+    def test_documented_code_must_be_emitted(self) -> None:
+        self.assertEqual(
+            self.failures_after(self.DOCTOR, "| `access_blocked` |", "| `gone_code` |"),
+            [
+                f"{self.DOCTOR}: Readiness codes table omits `access_blocked`",
+                f"{self.DOCTOR}: Readiness codes table lists `gone_code`, which Labby never emits",
+            ],
+        )
+
+    def test_documented_check_ids_must_be_emitted(self) -> None:
+        for check in ("subsystem:<code>", "config:startup-validation", "capability:gone_code"):
+            with self.subTest(check=check):
+                failures = self.failures_after(
+                    "docs/runtime/HOST_GATEWAY.md", "`capability:<code>`", f"`{check}`"
+                )
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn(f"doctor never emits the check id {check}", failures[0])
+
+
 class ProductDocsInstructionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -451,6 +572,85 @@ class ProductDocsInstructionTests(unittest.TestCase):
         with patch.object(MODULE.subprocess, "check_output", side_effect=subprocess.CalledProcessError(128, "git")):
             with self.assertRaises(subprocess.CalledProcessError):
                 MODULE.repository_paths()
+
+
+class ProductDocsSnippetExampleTests(unittest.TestCase):
+    GUIDE = "docs/snippets/README.md"
+    TABLE = (
+        "\n## Built-in Snippet Upstreams\n\n| Snippet | Upstream namespaces |\n| --- | --- |\n"
+        "| [pulse](pulse.md) | `time`, `log-store` |\n| [hosts](hosts.md) | `shell`, twice |\n\n"
+        "## Next\n\n| [other](other.md) | `not-an-upstream` |\n"
+    )
+    ADD = "```bash\nlabby snippet add hello --code 'async () => 1'\n```\n"
+
+    def failures(self, readme: str = "", table: str = TABLE) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pages = {
+                "README.md": readme,
+                "docs/dev/CODE_MODE.md": "",
+                self.GUIDE: table,
+                "docs/snippets/pulse.md": (
+                    "---\nname: pulse\ntools: [\"time::now\", 'log-store::search']\ntags: [a]\n---\n"
+                    'await callTool("undeclared::tool")\n'
+                ),
+                "docs/snippets/pulse.test.json": "{}",
+                "docs/snippets/hosts.md": "---\nname: hosts\ntools:\n  - shell::Bash\n  - shell::Read\n---\n",
+            }
+            for name, text in pages.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            found: list[str] = []
+            with patch.object(MODULE, "ROOT", root):
+                MODULE.validate_snippet_examples(found)
+            return found
+
+    def test_introductory_examples_use_shipped_or_documented_snippets(self) -> None:
+        failures: list[str] = []
+        MODULE.validate_snippet_examples(failures)
+        self.assertEqual(failures, [], "\n".join(failures))
+
+    def test_built_in_created_and_unsaved_snippets_are_accepted(self) -> None:
+        for example in (
+            "`labby snippet get pulse` and `labby --json snippet test pulse --live`",
+            "`labby snippet run <name>`, `labby snippet list` and `labby snippet test --all`",
+            "`labby snippet validate draft --file draft.md` and `labby snippet validate draft --code=x`",
+            "`codemode.run(name, input)` and `codemode.run('pulse')`",
+            self.ADD + "`labby snippet run hello --param name=Ada` and `codemode.run(\"hello\", {})`",
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(self.failures(example), [])
+
+    def test_unknown_snippet_names_are_reported_with_their_line(self) -> None:
+        for example in (
+            "`labby snippet get hello`",
+            "`labby snippet run --json hello`",
+            "`labby --json snippet test hello`",
+            "`labby snippet validate hello`",
+            "`codemode.run('hello', {})`",
+            '{ "code": "async () => codemode.run(\\"hello\\", {})" }',
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(
+                    self.failures(f"Intro.\n\n{example}\n"),
+                    ["README.md:3: snippet 'hello' is neither built in nor created earlier on the page"],
+                )
+
+    def test_a_snippet_must_be_created_before_its_first_use(self) -> None:
+        found = self.failures("`labby snippet run hello`\n" + self.ADD + "`labby snippet run hello`\n")
+        self.assertEqual([failure.split(": ")[0] for failure in found], ["README.md:1"])
+
+    def test_upstream_table_matches_the_built_in_declarations(self) -> None:
+        for before, after, snippet in (
+            ("`time`, ", "", "pulse"),
+            ("`shell`", "`shell`, `extra`", "hosts"),
+            ("| [hosts](hosts.md) | `shell`, twice |\n", "", "hosts"),
+            ("| [hosts]", "| [retired](retired.md) | `shell` |\n| [hosts]", "retired"),
+        ):
+            with self.subTest(snippet=snippet, after=after):
+                found = self.failures(table=self.TABLE.replace(before, after))
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(f"for {snippet!r}", found[0])
 
 
 class ProductDocsJustRecipeTests(unittest.TestCase):

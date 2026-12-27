@@ -245,8 +245,12 @@ labby host update auto status
 labby host update auto disable
 ```
 
-Both modes require Apple Silicon. The installer uses a suitable existing GitHub
-CLI or bootstraps its pinned verifier in a private temporary directory. They skip drafts, prereleases, missing platform assets, and versions
+Both modes require Apple Silicon. Neither needs GitHub CLI installed: the installer
+uses an existing `gh` 2.102.0 or newer, or bootstraps its pinned verifier in a
+private temporary directory. Only a release without a public provenance bundle
+needs an authenticated GitHub CLI; see
+[Release verification](docs/services/SETUP.md#release-verification). Both modes skip
+drafts, prereleases, missing platform assets, and versions
 equal to or older than the installed binary. The installer verifies attestations
 and checksums before atomic replacement. No separate language runtime is required.
 Use `labby host update --automatic --dry-run` to check without installing.
@@ -488,22 +492,36 @@ apply; sandbox access does not grant unrestricted administration.
 
 ### Work With Code Mode Snippets
 
-```bash
-labby snippet list
-labby snippet add my-snippet --file ./my-snippet.js
-labby snippet get my-snippet
-labby snippet validate my-snippet
-labby snippet run my-snippet
-labby snippet test my-snippet
+Create and run a snippet with a gateway-enabled build. This example needs no
+upstream tools. Save a bare async arrow function in `hello-snippet.js`:
+
+```js
+async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })
 ```
 
-Use your own snippet source for `my-snippet.js`. The [example snippets](docs/snippets/)
-depend on deployment-specific upstreams, not built-in Labby connections.
+```bash
+labby snippet add hello-snippet --file ./hello-snippet.js
+labby snippet list
+labby snippet get hello-snippet
+labby snippet validate hello-snippet
+labby snippet run hello-snippet
+```
+
+The run prints `greeting : Hello, world!` under `result`. Add `--json` for
+machine-readable output, or `--param name=Ada` to pass an input.
+
+To run it through MCP Code Mode, create it in the Labby home used by that
+gateway and call:
+
+```json
+{ "code": "async () => codemode.run(\"hello-snippet\", {})" }
+```
 
 Snippets are stored per-user under `$LABBY_HOME` and executed through the
 gateway Code Mode runner, so they can reach exposed upstream tools and eligible
 catalog-admitted in-process actions. The `snippets` service is gateway-gated: it is unavailable in builds
-without the `gateway` feature.
+without the `gateway` feature. See the [snippet guide](docs/snippets/README.md)
+for built-in upstream requirements and fixture testing.
 
 ### Audit Health And Logs
 

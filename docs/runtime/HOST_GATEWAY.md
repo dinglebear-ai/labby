@@ -267,6 +267,8 @@ checks `status == "ready"`. For the cause, run `doctor system.checks`
 Stash that recovery blocked after startup has no finding there; its cause is in
 the server log.
 
+See [Readiness codes](../services/DOCTOR.md#readiness-codes).
+
 ### Restarts
 
 A restart does not close the HTTP port. The unit has a file descriptor store

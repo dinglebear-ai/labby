@@ -585,6 +585,24 @@ backend_url = "http://127.0.0.1:3100/mcp"
     }
 
     #[test]
+    fn retired_config_section_is_reported_non_fatal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let raw = "[phoenix]\nenabled = true\n";
+        std::fs::write(&path, raw).unwrap();
+
+        assert_eq!(
+            check_config_candidates(std::slice::from_ref(&path)),
+            [ConfigProblem {
+                code: "config_key_ignored",
+                fatal: false,
+                message: "config.toml section `phoenix` was removed and is ignored".to_owned(),
+            }],
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+
+    #[test]
     fn wrong_type_names_the_key_and_line() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");

@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { doctorApi, isBlockingDoctorSeverity } from '@/lib/api/doctor-client'
 import type { ProtectedMcpRoute } from '@/lib/types/gateway'
 import { getErrorMessage } from '@/lib/utils'
+import { smokeRoutePlan, smokeRouteSummary } from './route-smoke-summary'
 
 /** What the route serves: a Loadout, one upstream, or a backend MCP URL. */
 export function routeTarget(route: ProtectedMcpRoute): string {
@@ -36,12 +37,13 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
   const unread = Boolean(error) && routes.length === 0
   const visible = routes.filter((route) => !needle || [route.name, route.public_host, route.public_path, routeTarget(route), route.scopes.join(' ')].some((value) => value.toLowerCase().includes(needle)))
 
-  /** Runs the doctor's reverse-proxy check against every route's public endpoint. */
+  /** Runs the doctor's reverse-proxy check for routes that are not explicitly disabled. */
   const smokeAll = async () => {
     setSmoking(true)
     let failed = 0
+    const { checked, skipped } = smokeRoutePlan(routes)
     try {
-      for (const route of routes) {
+      for (const route of checked) {
         try {
           const report = await doctorApi.proxyCheck({ app_url: window.location.origin, mcp_url: `https://${route.public_host}`, route: route.public_path })
           if (report.findings.some((finding) => isBlockingDoctorSeverity(finding.severity))) failed += 1
@@ -50,8 +52,8 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
           toast.error(`${route.name}: ${getErrorMessage(cause, 'proxy smoke failed')}`)
         }
       }
-      if (failed) toast.error(`${failed} of ${routes.length} routes failed the proxy smoke check`)
-      else toast.success(`${routes.length} route${routes.length === 1 ? '' : 's'} passed the proxy smoke check`)
+      const summary = smokeRouteSummary(checked.length, failed, skipped)
+      toast[summary.tone](summary.message)
     } finally {
       setSmoking(false)
     }
