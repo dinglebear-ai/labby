@@ -73,12 +73,14 @@ export function PhoenixAvailability() {
   const [answering, setAnswering] = useState<string[]>([])
   const approvals = listed.filter((approval) => !answering.includes(askId(sessionId, approval)))
   const [inputs, setInputs] = useState<PhoenixPendingInput[]>([])
+  const [unread, setUnread] = useState<string>()
   const [hostFolder, setHostFolder] = useState(agentHostWorkingFolder)
   const shownRef = useRef<PhoenixSession | undefined>(undefined)
   const showSession = (current: PhoenixSession, transcript = true) => {
     shownRef.current = current
     setListed(current.approvals ?? [])
     setInputs(current.inputs ?? [])
+    setUnread(current.unread)
     if (!transcript) return
     setMessages(current.messages)
     setEvents(current.events ?? [])
@@ -147,6 +149,7 @@ export function PhoenixAvailability() {
     setStatus(undefined)
     setListed([])
     setInputs([])
+    setUnread(undefined)
     setSessionId(undefined)
     setMessages([])
     setEvents([])
@@ -374,6 +377,7 @@ export function PhoenixAvailability() {
         // What a subagent of the chat before asks stays with that chat.
         setListed([])
         setInputs([])
+        setUnread(undefined)
         if (sessionId) setTitle('Phoenix')
         // Another agent can be picked while this one starts.
         setNewThreadOnSend(modelRef.current !== model)
@@ -636,6 +640,7 @@ export function PhoenixAvailability() {
     setEvents([])
     setListed([])
     setInputs([])
+    setUnread(undefined)
     setAttachments([])
     setInput('')
     setThreadMenuOpen(false)
@@ -697,7 +702,7 @@ export function PhoenixAvailability() {
     {settingsOpen && <section ref={headerMenuRef} aria-label="Phoenix settings menu" className="phoenix-menu p-3"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Phoenix settings</h3><div className="space-y-2 text-xs"><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Runtime</span><strong>Labby agent host</strong></div>{access ? <div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Access</span><strong className="min-w-0 text-right [overflow-wrap:anywhere]">{access}</strong></div> : null}<label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Working folder on the host</span><Input aria-label="Working folder on the host" placeholder="/path/to/project" value={hostFolder} onChange={(event) => { setHostFolder(event.target.value); setAgentHostWorkingFolder(event.target.value) }}/></label></div><Link href="/settings/" onClick={() => { setSettingsOpen(false); if (!docks) setOpen(false) }} className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold text-aurora-text-primary hover:border-aurora-accent-primary"><Settings size={13}/>Open Labby settings</Link></section>}
     {connecting ? <div role="status" className="m-auto flex items-center gap-2 rounded-[11px] border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.06] px-4 py-3 text-[11.5px] font-bold text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span>Connecting to Phoenix</div> : available ? <>
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
-        {messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
+        {unread ? <p role="status" className="phoenix-notice">{unread}</p> : messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
         <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={editFrom}/>
         {approvals.map((approval) => <PhoenixApprovalCard key={askId(sessionId, approval)} approval={approval} onAnswer={(option) => void answerApproval(approval, option)}/>)}
         {inputs.map((request) => <PhoenixAgentQuestion key={askId(sessionId, request)} request={request} problem={unanswered?.id === askId(sessionId, request) ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}

@@ -16,6 +16,14 @@ const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
 const IN_PROGRESS = 8
 const CLOSED = 'This chat was closed somewhere else'
+
+/** What to say of the earlier messages that a chat restored after a restart does not show, if it has some. */
+function unreadHistory(meta: Record<string, unknown> | undefined): string | undefined {
+  if (meta?.historyUnread !== true) return undefined
+  const told = meta.acp as { method?: unknown; error?: unknown } | undefined
+  if (told?.method === 'session/load' && told.error) return `The earlier messages of this chat could not be read: ${reasonText(told.error)}`
+  return 'This chat has earlier messages that are not shown yet.'
+}
 /** What a chat that is followed says once its connection stays down. */
 export const AGENT_HOST_LOST = 'Phoenix lost its connection to the agent host and could not open it again, so this chat may be out of date. Close Phoenix and open it to try again.'
 
@@ -514,12 +522,13 @@ export class PhoenixAgentHost {
     const state = this.mirror.getSession(sessionId)
     // The session lists what every chat of it waits for, so the others need no subscription. A closed one waits for nothing.
     const others = !this.removed.has(sessionId) && state?.inputNeeded?.some((request) => request.chat !== chatUri) ? state as unknown as AgentHostSession : undefined
+    const unread = unreadHistory(state?._meta)
     const known = chat && this.views.get(chat)
-    if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats) return known.session
+    if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats && known.session.unread === unread) return known.session
     const view = known?.view ?? this.view(chatUri)
     const provider = state?.provider
     const { approvals, inputs } = others ? projectAgentHostWaits(others, view) : view
-    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running }
+    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running, ...(unread ? { unread } : {}) }
     if (chat) this.views.set(chat, { view, others, session })
     return session
   }
