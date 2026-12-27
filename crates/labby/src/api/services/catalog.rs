@@ -489,6 +489,10 @@ fn project_catalog_projection<'a>(
 mod http_surface_tests;
 
 #[cfg(test)]
+#[path = "catalog/http_only_tests.rs"]
+mod http_only_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
@@ -554,6 +558,7 @@ mod tests {
                 requires_admin: false,
                 required_scopes: vec![],
                 returns: "Queue[]".to_string(),
+                http_only: false,
                 params: vec![ParamEntry {
                     name: "page".to_string(),
                     ty: "integer".to_string(),
@@ -664,6 +669,7 @@ mod tests {
             required_scopes: vec!["lab:admin".to_string()],
             params: vec![],
             returns: "()".to_string(),
+            http_only: false,
         });
         let state = test_state_with_catalog(
             vec![gateway, make_service("setup"), make_service("disabled")],

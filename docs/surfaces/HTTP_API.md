@@ -40,6 +40,15 @@ by the running binary. It has no script and loads nothing, from this server or
 any other, and its `Content-Security-Policy` (`default-src 'none'`) refuses
 both. To send requests from an API client, import `/v1/openapi.json` into it.
 
+## Action discovery
+
+`GET /v1/catalog` lists every enabled service with its actions, and
+`GET /v1/{service}/actions` lists the actions of one. An action that only this
+API runs carries `"http_only": true`: MCP and the CLI do not list it. The ones
+that exist are steps of the setup pages (`clients.session.*`, `readiness.*`, and
+`mcp.verification.*` of `setup`). They act for the signed-in person, and the web
+console's command palette leaves them out.
+
 ## Palette capability routes
 
 Authenticated callers browse compact entries through `GET /v1/palette/catalog` or explicit `GET /v1/palette/search?q=...&limit=...`. Search rows contain a `contractHash` but omit schemas.
