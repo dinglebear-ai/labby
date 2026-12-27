@@ -1662,6 +1662,18 @@ fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, T
         .structured_content
         .unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::String(text.clone())));
     if result.is_error == Some(true) {
+        // Labby's own envelope holds the error under `error`, beside the tool
+        // and action it belongs to.
+        if let Some(error) = payload
+            .get("error")
+            .filter(|error| error.get("kind").is_some_and(Value::is_string))
+        {
+            return Err(contract_error_from_envelope(
+                error,
+                "bridge_transport_error",
+                "remote Code Mode tool returned an error".to_string(),
+            ));
+        }
         let sdk_kind = payload
             .get("kind")
             .and_then(Value::as_str)
@@ -1747,6 +1759,9 @@ fn contract_error_from_envelope(
 
 #[cfg(test)]
 mod snippet_source_compat;
+
+#[cfg(test)]
+mod codemode_error_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
