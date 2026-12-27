@@ -16,6 +16,15 @@ fn oauth(mode: &str) -> Value {
     })
 }
 
+/// Everyone who calls gets the one account of the central Google sign-in.
+fn google() -> Value {
+    let mut google = oauth("authorization_code_pkce");
+    google["credential"] = json!({ "source": "google_provider" });
+    google["scopes"] = json!(["https://www.googleapis.com/auth/gmail.readonly"]);
+    google["registration"]["client_secret_env"] = json!("GOOGLE_CLIENT_SECRET");
+    google
+}
+
 #[test]
 fn only_administrators_use_an_upstream_that_runs_with_the_installations_access() {
     let url = "https://service.example.test/mcp";
@@ -52,6 +61,11 @@ fn only_administrators_use_an_upstream_that_runs_with_the_installations_access()
             "own sign-in",
             json!({ "url": url, "oauth": oauth("authorization_code_pkce") }),
             false,
+        ),
+        (
+            "central Google sign-in",
+            json!({ "url": url, "oauth": google() }),
+            true,
         ),
     ] {
         let mut config = upstream(fields);
@@ -90,7 +104,12 @@ fn an_upstream_with_a_sign_in_per_person_has_nothing_to_share() {
         Err(ConfigError::NothingToShare { name }) if name == "service"
     ));
 
-    let mut local = upstream(json!({ "command": "service" }));
-    local.share_with_members = true;
-    local.validate().unwrap();
+    for fields in [
+        json!({ "command": "service" }),
+        json!({ "url": "https://service.example.test/mcp", "oauth": google() }),
+    ] {
+        let mut shared = upstream(fields);
+        shared.share_with_members = true;
+        shared.validate().unwrap();
+    }
 }

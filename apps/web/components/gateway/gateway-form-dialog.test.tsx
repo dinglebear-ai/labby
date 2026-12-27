@@ -1167,6 +1167,33 @@ for (const authLabel of ['No auth', 'Bearer token']) test(`switching an existing
   }
 })
 
+test('a server that signs in for everybody can be shared, and one where each person signs in cannot', async () => {
+  installGatewayDialogDom()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (_input, init) => gatewayActionResponse(init, {})) as typeof fetch
+  try {
+    for (const admin_only of [true, false]) {
+      const existing = gatewayFixture('mail')
+      Object.assign(existing.config, { oauth_enabled: true, admin_only })
+      const inputs: Array<CreateGatewayInput | UpdateGatewayInput> = []
+      const view = await renderOpenGatewayDialog(existing, async (input) => { inputs.push(input) })
+      try {
+        await waitFor(() => assert.equal((document.querySelector('#name') as HTMLInputElement | null)?.value, 'mail'))
+        const share = document.querySelector('#share-with-members') as HTMLElement | null
+        assert.equal(Boolean(share), admin_only)
+        if (!share) continue
+        await act(async () => { share.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+        await clickSave()
+        await waitFor(() => assert.equal(inputs[0]?.config?.share_with_members, true))
+      } finally {
+        await view.unmount()
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 function installGatewayDialogDom() {
   const window = new Window()
   Object.defineProperty(globalThis, 'window', { configurable: true, value: window })

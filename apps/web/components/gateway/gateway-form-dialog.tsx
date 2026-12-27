@@ -270,6 +270,9 @@ export function GatewayFormDialog({
   const [skillPatternsText, setSkillPatternsText] = useState('')
   const [proxyApps, setProxyApps] = useState(false)
   const [shareWithMembers, setShareWithMembers] = useState(false)
+  // With OAuth each person mostly signs in on their own, so there is nothing to share. A server that
+  // signs in for everybody is kept for administrators or shared, and Labby says which.
+  const sharedSignIn = Boolean(gateway?.config.oauth_enabled && (gateway.config.admin_only || gateway.config.share_with_members))
   const [uiState, dispatchUi] = useReducer(gatewayFormUiReducer, initialGatewayFormUiState)
   const setUi = useCallback(<Key extends keyof GatewayFormUiState,>(
     key: Key,
@@ -837,9 +840,8 @@ export function GatewayFormDialog({
         proxy_skills: proxySkills,
         expose_skills: exposeAllSkills ? null : (parseSkillPatternsText(skillPatternsText) ?? []),
         proxy_apps: proxyApps,
-        // With OAuth each person signs in on their own: nothing to share.
         ...(shareWithMembers || gateway?.config.share_with_members
-          ? { share_with_members: shareWithMembers && authMode !== 'oauth' }
+          ? { share_with_members: shareWithMembers && (authMode !== 'oauth' || sharedSignIn) }
           : {}),
         ...(proxySkills || gateway?.config.proxy_skills
           ? { proxy_skills: proxySkills }
@@ -1743,14 +1745,14 @@ export function GatewayFormDialog({
                   />
                 </div>
 
-                {authMode !== 'oauth' ? (
+                {authMode !== 'oauth' || sharedSignIn ? (
                   <div className="flex items-center justify-between gap-4">
                     <div className="space-y-0.5">
                       <Label htmlFor="share-with-members" className="font-medium">
                         Share with everyone
                       </Label>
                       <p className="text-sm text-aurora-text-muted">
-                        A local command, or a server with a saved token, acts as you for whoever calls it. Only administrators can use it until you share it here or add it to a protected route.
+                        A local command, or a server with a saved token or sign-in, acts as you for whoever calls it. Only administrators can use it until you share it here or add it to a protected route.
                       </p>
                     </div>
                     <Switch

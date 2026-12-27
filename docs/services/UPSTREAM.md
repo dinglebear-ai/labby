@@ -213,7 +213,9 @@ Some upstreams act as the person who set Labby up, whoever makes the call:
 - a local command (stdio) or a Unix socket;
 - an HTTP or WebSocket upstream with `bearer_token_env`, `headers`,
   `headers_env`, or a `url` that carries user info or a query;
-- an upstream with an unattended OAuth grant.
+- an upstream with an unattended OAuth grant, or one that uses the central Google
+  sign-in (`oauth.credential.source = "google_provider"`), which is one account
+  for everybody.
 
 Only administrators (`lab:admin`) use these, until `share_with_members = true`
 shares one with everyone who may sign in to Labby:
@@ -240,7 +242,7 @@ request.
 These need no sharing:
 
 - An upstream where each person signs in on their own
-  (`authorization_code_pkce`), and a plain URL without a credential.
+  (`authorization_code_pkce` with its own credential), and a plain URL without a credential.
 - An upstream that a [protected route](./GATEWAY.md) or a Loadout names. Naming
   it there shares it with the people that route admits. A Team administrator who
   is not an administrator of the installation cannot newly name one that is not

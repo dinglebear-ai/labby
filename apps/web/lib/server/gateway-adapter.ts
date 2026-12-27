@@ -78,6 +78,7 @@ export interface BackendGatewayConfigView {
   proxy_skills?: boolean
   proxy_apps?: boolean
   share_with_members?: boolean
+  admin_only?: boolean
   expose_tools?: string[] | null
   expose_resources?: string[] | null
   expose_prompts?: string[] | null
@@ -548,6 +549,7 @@ export function normalizeGateway(
       ...(config.proxy_skills !== undefined ? { proxy_skills: config.proxy_skills } : {}),
       proxy_apps: config.proxy_apps ?? false,
       ...(config.share_with_members ? { share_with_members: true } : {}),
+      ...(config.admin_only ? { admin_only: true } : {}),
       expose_tools: exposePatterns ?? undefined,
       expose_resources: config.expose_resources ?? undefined,
       expose_prompts: config.expose_prompts ?? undefined,

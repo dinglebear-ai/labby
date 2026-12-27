@@ -1216,14 +1216,15 @@ impl UpstreamConfig {
     /// Whether a call to this upstream runs with the installation's access
     /// instead of the caller's own: a local command, a Unix socket, a saved
     /// token or header, a URL that carries user info or a query (either may
-    /// hold a key), or an unattended OAuth grant.
+    /// hold a key), an unattended OAuth grant, or the central Google sign-in,
+    /// which is one account for every caller.
     ///
     /// An upstream where each person signs in on their own does not, and
     /// neither does a plain URL that anybody could call.
     #[must_use]
     pub fn uses_installation_access(&self) -> bool {
-        if let Some(oauth) = &self.oauth {
-            return !matches!(oauth.mode, UpstreamOauthMode::AuthorizationCodePkce);
+        if self.oauth.is_some() {
+            return !self.signs_in_each_person();
         }
         match self.effective_transport() {
             Some(UpstreamTransport::Http | UpstreamTransport::Websocket) => {
@@ -1242,6 +1243,14 @@ impl UpstreamConfig {
             }
             Some(UpstreamTransport::Stdio | UpstreamTransport::UnixSocket) | None => true,
         }
+    }
+
+    /// Whether each person signs in to this upstream on their own.
+    fn signs_in_each_person(&self) -> bool {
+        self.oauth.as_ref().is_some_and(|oauth| {
+            matches!(oauth.mode, UpstreamOauthMode::AuthorizationCodePkce)
+                && !oauth.credential.is_google_provider()
+        })
     }
 
     /// Whether only administrators may use this upstream outside a protected
@@ -1355,12 +1364,7 @@ impl UpstreamConfig {
             });
         }
         self.validate_transport()?;
-        if self.share_with_members
-            && self
-                .oauth
-                .as_ref()
-                .is_some_and(|oauth| matches!(oauth.mode, UpstreamOauthMode::AuthorizationCodePkce))
-        {
+        if self.share_with_members && self.signs_in_each_person() {
             return Err(ConfigError::NothingToShare {
                 name: self.name.clone(),
             });
