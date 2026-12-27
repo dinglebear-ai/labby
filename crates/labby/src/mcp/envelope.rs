@@ -45,13 +45,14 @@ use serde_json::{Value, json};
 /// docs/contracts/mcp-tool-output.md). Adding or renaming a field here
 /// REQUIRES updating that schema in the same commit.
 #[must_use]
-pub fn build_success(service: &str, action: &str, data: &Value) -> Value {
-    json!({
+pub fn build_success(service: &str, action: &str, data: Value) -> Value {
+    let mut envelope = json!({
         "ok": true,
         "service": service,
         "action": action,
-        "data": data,
-    })
+    });
+    envelope["data"] = data;
+    envelope
 }
 
 /// Build an error envelope.
@@ -296,7 +297,10 @@ mod tests {
 
     #[test]
     fn success_envelope_shape() {
-        let env = build_success("gateway-alpha", "status.list", &json!([{"id": 1}]));
+        let data = json!([{"id": 1}]);
+        let row = std::ptr::from_ref(&data[0]);
+        let env = build_success("gateway-alpha", "status.list", data);
+        assert_eq!(row, std::ptr::from_ref(&env["data"][0]));
         assert_eq!(env["ok"], json!(true));
         assert_eq!(env["service"], json!("gateway-alpha"));
         assert_eq!(env["action"], json!("status.list"));
@@ -335,7 +339,7 @@ mod tests {
 
     #[test]
     fn success_has_no_error_key() {
-        let env = build_success("setup", "draft", &json!({}));
+        let env = build_success("setup", "draft", json!({}));
         let s = serde_json::to_string(&env).unwrap();
         assert!(!s.contains("\"error\""));
     }
