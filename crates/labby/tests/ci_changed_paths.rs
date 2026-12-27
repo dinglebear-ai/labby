@@ -1525,24 +1525,29 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     // the normal Labby binary exceeded the hosted runner's memory.
     let parsed = ci_workflow_yaml(&workflow);
     let builds = &parsed["jobs"]["test-build"]["strategy"]["matrix"];
+    assert_eq!(builds["suite"], serde_json::json!(["labby"]));
     assert_eq!(
         builds["archive"],
-        serde_json::json!(["labby", "libraries", "integration"])
+        serde_json::json!(["labby", "integration"])
     );
-    assert_eq!(
-        builds["exclude"],
-        serde_json::json!([{"suite": "gateway", "archive": "libraries"}])
-    );
+    let gateway = &parsed["jobs"]["gateway-test-build"]["strategy"]["matrix"];
+    assert_eq!(gateway["suite"], serde_json::json!(["gateway"]));
+    assert_eq!(gateway["archive"], builds["archive"]);
+    assert_eq!(gateway["include"], builds["include"]);
     assert_eq!(
         builds["include"],
         serde_json::json!([
             {"archive": "labby", "targets": "--lib"},
-            {"archive": "libraries", "targets": "--exclude labby --lib"},
             {"archive": "integration", "targets": "--bins --test '*'"},
         ])
     );
+    assert_eq!(
+        parsed["jobs"]["libraries-test-build"]["strategy"]["matrix"]["include"],
+        serde_json::json!([{"suite": "labby", "archive": "libraries", "targets": "--exclude labby --lib"}])
+    );
     for required in [
-        "cargo nextest archive --locked",
+        "cargo nextest archive --locked --timings",
+        "target/cargo-timings/cargo-timing.html",
         "(matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace'",
         "matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features'",
         "${{ matrix.targets }}",
@@ -1558,7 +1563,16 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         "fork pull requests must run the sharded test job, not a single unsharded job"
     );
 
-    for job in ["feature-slices", "mcp-regressions", "test-build", "test"] {
+    for job in [
+        "feature-slices",
+        "mcp-regressions",
+        "test-build",
+        "test",
+        "libraries-test-build",
+        "libraries-test",
+        "gateway-test-build",
+        "gateway-slice-tests",
+    ] {
         let env = &parsed["jobs"][job]["env"];
         // These jobs must NOT pin CARGO_BUILD_JOBS. Cargo forwards it to every
         // build script as NUM_JOBS, and aws-lc-sys compiles 414 C and 902
@@ -1829,10 +1843,6 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             "unit-2",
             "unit-3",
             "unit-4",
-            "crates-unit-1",
-            "crates-unit-2",
-            "crates-unit-3",
-            "crates-unit-4",
             "labby-int-1",
             "labby-int-2",
             "labby-int-3",
@@ -1845,6 +1855,19 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             "crates"
         ],
         "the workspace suite must stay split into target-selecting shards"
+    );
+    assert_eq!(
+        workflow["jobs"]["libraries-test"]["strategy"]["matrix"]["shard"],
+        serde_json::json!([
+            "crates-unit-1",
+            "crates-unit-2",
+            "crates-unit-3",
+            "crates-unit-4"
+        ])
+    );
+    assert_eq!(
+        workflow["jobs"]["libraries-test"]["steps"],
+        workflow["jobs"]["test"]["steps"]
     );
     let test_job = text
         .split("  test:\n")

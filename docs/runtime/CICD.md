@@ -394,7 +394,7 @@ skill lookup and direct resource reads without hiding the gateway's own skill.
 
 Clippy runs with `-D warnings` — zero warnings are permitted. Feature-slice,
 Clippy, test-archive, and focused MCP regression jobs keep job-wide
-`CARGO_BUILD_JOBS` unset. On extended Rust builds the archive matrix also
+`CARGO_BUILD_JOBS` unset. On extended Rust builds the gateway archive job also
 builds Labby's library and its binary and integration targets separately
 with `--no-default-features --features gateway,proxy-testkit`. The unit
 shards use the CLI from the matching integration build. The
@@ -405,6 +405,10 @@ The macOS updater step reports peak memory with `/usr/bin/time -l`.
 The integration build runs the Code Mode smoke test when routed and shares
 its all-feature `target/debug/labby` executable with the four Labby unit
 shards and generated docs. The offline snippet harness runs in parallel.
+The workspace, extracted library and gateway-only shards each wait for
+their own archive jobs. The workspace integration archive also supplies
+the extracted crate integration tests. Each builder uploads Cargo's HTML
+timing report for seven days under `cargo-timings-<suite>-<archive>`.
 Precompiled shards install the pinned Rust toolchain directly. Native build
 packages are needed only on the archive builders.
 The root manifest selects the `ring` TLS provider;
@@ -540,6 +544,13 @@ secrets from repository settings. Only `main` writes Swatinem/rust-cache entries
 integration build populates `labby-test-build`, which both library builds,
 gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
 read-only. Clippy and Rustdoc use separate keys.
+
+The gateway-only and extracted library builds use Kache 2.6.1 for compiler
+invocations left after restoring that shared Cargo cache. They use separate
+GitHub cache prefixes. On `main` the gateway integration builder and extracted
+library builder save their respective caches. PRs only restore them.
+Closing a PR removes caches scoped to its merge ref. The cleanup workflow
+runs from the trusted base without checking out or executing PR code.
 
 Release builds use no such cache. `release.yml` jobs call the
 `setup-rust-kache` and `build-gateway-admin` actions with

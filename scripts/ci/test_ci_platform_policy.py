@@ -67,7 +67,11 @@ class CiPlatformPolicyTests(unittest.TestCase):
         for command in ("pnpm run test:install-script", "pnpm run test:unit", "pnpm exec tsc --noEmit"):
             self.assertEqual(commands[command], "inputs.phase != 'export'")
         self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks'")
-        self.assertCountEqual(jobs["test-build"]["needs"], ["changes", "frontend-assets"])
+        for build, consumer in (("test-build", "test"), ("libraries-test-build", "libraries-test"),
+                                ("gateway-test-build", "gateway-slice-tests")):
+            self.assertCountEqual(jobs[build]["needs"], ["changes", "frontend-assets"])
+            self.assertEqual(jobs[build]["steps"], jobs["test-build"]["steps"])
+            self.assertCountEqual(jobs[consumer]["needs"], ["changes", "frontend-assets", build])
         download = next(s for s in jobs["test-build"]["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
         self.assertEqual(download["with"], {"name": "gateway-admin-out", "path": "apps/web/out"})
 
@@ -100,13 +104,39 @@ class CiPlatformPolicyTests(unittest.TestCase):
         keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
         self.assertEqual(len(keys), 3)
 
+    def test_kache_only_saves_variant_compilations_on_main(self) -> None:
+        steps = yaml.safe_load(self.workflow)["jobs"]["test-build"]["steps"]
+        kache = next(s for s in steps if s.get("uses", "").startswith("kunobi-ninja/kache-action@"))
+        self.assertEqual(kache["with"]["github-cache"], "true")
+        self.assertFalse(any(k.startswith("s3-") for k in kache["with"]))
+        self.assertIn("labby-gateway", kache["with"]["cache-key-prefix"])
+        self.assertIn("labby-libraries", kache["with"]["cache-key-prefix"])
+        for suite, archive in (("labby", "labby"), ("labby", "integration"), ("labby", "libraries"),
+                               ("gateway", "labby"), ("gateway", "integration")):
+            for ref in ("refs/heads/main", "refs/pull/1/merge"):
+                context = {"matrix.suite": suite, "matrix.archive": archive, "github.ref": ref}
+                enabled = evaluate_condition(kache["if"], context)
+                self.assertEqual(enabled, suite == "gateway" or archive == "libraries")
+                saves = enabled and evaluate_condition(kache["with"]["save-cache"], context)
+                self.assertEqual(saves, ref == "refs/heads/main" and (suite, archive) in
+                                 {("gateway", "integration"), ("labby", "libraries")})
+
+    def test_cleanup_only_deletes_closed_pr_merge_ref_caches(self) -> None:
+        workflow = yaml.load((WORKFLOW_DIR / "cleanup-pr-cache.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"], {"pull_request_target": {"types": ["closed"]}})
+        self.assertEqual(workflow["permissions"], {"actions": "write"})
+        [step] = workflow["jobs"]["cleanup"]["steps"]
+        self.assertNotIn("uses", step)
+        self.assertEqual(step["env"]["PR_NUMBER"], "${{ github.event.pull_request.number }}")
+        self.assertIn('--ref "refs/pull/$PR_NUMBER/merge"', step["run"])
+
     def test_labby_library_shards_receive_the_matching_code_mode_runner(self) -> None:
         jobs = yaml.safe_load(self.workflow)["jobs"]
         upload = next(s for s in jobs["test-build"]["steps"] if s.get("with", {}).get("name") == "${{ matrix.suite }}-test-cli")
         self.assertEqual(upload["if"], "matrix.archive == 'integration'")
         self.assertEqual(upload["with"]["path"], "target/debug/labby")
         for job, suite in (("gateway-slice-tests", "gateway"), ("test", "labby")):
-            self.assertIn("test-build", jobs[job]["needs"])
+            self.assertIn("gateway-test-build" if suite == "gateway" else "test-build", jobs[job]["needs"])
             steps = jobs[job]["steps"]
             self.assertTrue(any(s.get("with", {}).get("name", "").startswith(f"nextest-archive-{suite}-") for s in steps))
             download = next(s for s in steps if s.get("with", {}).get("name") == f"{suite}-test-cli")
@@ -409,7 +439,7 @@ class ProductRoutingTests(unittest.TestCase):
 
     def test_routed_frontend_and_archive_jobs_must_succeed(self) -> None:
         context = self.context("pull_request", False, ["crates/labby/src/lib.rs"])
-        for name in ("frontend-assets", "frontend-checks", "test-build", "test"):
+        for name in ("frontend-assets", "frontend-checks", "test-build", "test", "libraries-test-build", "libraries-test"):
             self.assertTrue(evaluate_condition(self.jobs[name]["if"], context))
             for result in ("failure", "skipped", "cancelled"):
                 self.assertNotEqual(self.run_aggregate(context, **{name: result}).returncode, 0, (name, result))
@@ -431,15 +461,14 @@ class ProductRoutingTests(unittest.TestCase):
             self.assertNotEqual(self.run_aggregate(context, **{"docs-check": "skipped"}).returncode, 0)
 
     def test_gateway_archive_and_gate_follow_extended_rust_routing(self) -> None:
-        matrix = self.jobs["test-build"]["strategy"]["matrix"]
-        condition = matrix["suite"].split("fromJSON(")[1].split("&& '[")[0].strip()
-        self.assertIn("""'["labby","gateway"]' || '["labby"]'""", matrix["suite"])
+        condition = self.jobs["gateway-test-build"]["if"]
         for path in ("crates/labby/src/lib.rs", ".github/workflows/ci.yml", "docs/services/ACCESS.md"):
             context = self.context("pull_request", False, [path])
             routed = evaluate_condition(self.jobs["gateway-slice-tests"]["if"], context)
             self.assertEqual(evaluate_condition(condition, context), routed)
-            result = self.run_aggregate(context, **{"gateway-slice-tests": "skipped"})
-            self.assertEqual(result.returncode != 0, routed)
+            for job in ("gateway-test-build", "gateway-slice-tests"):
+                result = self.run_aggregate(context, **{job: "skipped"})
+                self.assertEqual(result.returncode != 0, routed)
 
     def test_code_mode_smoke_requires_the_test_cli(self) -> None:
         smoke = self.jobs["codemode-runner-smoke"]

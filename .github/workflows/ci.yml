@@ -316,9 +316,9 @@ jobs:
       - name: Run pinned Actionlint
         run: |
           set -euo pipefail
-          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           go version
-          echo "actionlint=v1.7.7"
+          echo "actionlint=v1.7.12"
       - name: Test CI policy helpers
         run: |
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
@@ -867,7 +867,7 @@ jobs:
     name: Gateway-only tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [changes, frontend-assets, test-build]
+    needs: [changes, frontend-assets, gateway-test-build]
     # These shards repeat the whole Labby unit and integration suite under the
     # gateway-only feature set. Pull requests compile that slice in
     # `gateway-slice-check`; main pushes and the nightly run execute it.
@@ -1379,18 +1379,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: >-
-          ${{ fromJSON(needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true'
-              && '["labby","gateway"]' || '["labby"]') }}
-        archive: [labby, libraries, integration]
-        exclude:
-          - suite: gateway
-            archive: libraries
-        include:
+        suite: [labby]
+        archive: [labby, integration]
+        include: &labby-targets
           - archive: labby
             targets: --lib
-          - archive: libraries
-            targets: --exclude labby --lib
           - archive: integration
             targets: --bins --test '*'
     runs-on: ubuntu-24.04
@@ -1399,7 +1392,7 @@ jobs:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     if: needs.changes.outputs.rust_test == 'true'
     needs: [changes, frontend-assets]
-    steps:
+    steps: &archive-steps
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
@@ -1440,6 +1433,20 @@ jobs:
         with:
           cache-key: labby-test-build
           save-cache: ${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}
+      # Cargo reuses the workspace cache first. Kache only sees compilations
+      # that remain for these different dependency feature sets.
+      - name: Cache variant compilations with Kache
+        if: matrix.suite == 'gateway' || matrix.archive == 'libraries'
+        uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288
+        env:
+          KACHE_S3_BUCKET: ""
+          KACHE_S3_ENDPOINT: ""
+        with:
+          version: '2.6.1'
+          github-cache: 'true'
+          cache-key-prefix: ${{ matrix.suite == 'gateway' && 'labby-gateway' || 'labby-libraries' }}
+          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.archive != 'labby' }}
+          pr-comment: 'false'
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
@@ -1447,7 +1454,7 @@ jobs:
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          cargo nextest archive --locked \
+          cargo nextest archive --locked --timings \
             ${{ (matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace' }} \
             ${{ matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features' }} \
             ${{ matrix.targets }} \
@@ -1482,6 +1489,46 @@ jobs:
           retention-days: 1
           # The archive is already zstd-compressed.
           compression-level: 0
+      - name: Upload Cargo build timings
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: cargo-timings-${{ matrix.suite }}-${{ matrix.archive }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: error
+          retention-days: 7
+
+  # Keep independent archive producers out of each other's needs chains.
+  gateway-test-build:
+    name: Build test archive (${{ matrix.suite }}, ${{ matrix.archive }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: [changes, frontend-assets]
+    if: needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true'
+    env:
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [gateway]
+        archive: [labby, integration]
+        include: *labby-targets
+    steps: *archive-steps
+
+  libraries-test-build:
+    name: Build test archive (${{ matrix.suite }}, ${{ matrix.archive }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: [changes, frontend-assets]
+    if: needs.changes.outputs.rust_test == 'true'
+    env:
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
+    strategy:
+      matrix:
+        include:
+          - suite: labby
+            archive: libraries
+            targets: --exclude labby --lib
+    steps: *archive-steps
 
   test:
     name: Test (${{ matrix.shard }})
@@ -1498,8 +1545,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [unit-1, unit-2, unit-3, unit-4, crates-unit-1, crates-unit-2, crates-unit-3, crates-unit-4, labby-int-1, labby-int-2, labby-int-3, labby-int-4, labby-int-5, labby-int-6, labby-int-7, labby-int-8, labby-int-9, crates]
-    steps:
+        shard: [unit-1, unit-2, unit-3, unit-4, labby-int-1, labby-int-2, labby-int-3, labby-int-4, labby-int-5, labby-int-6, labby-int-7, labby-int-8, labby-int-9, crates]
+    steps: &workspace-test-steps
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
@@ -1556,6 +1603,20 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: warn
           retention-days: 14
+
+  libraries-test:
+    name: Test (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: [changes, frontend-assets, libraries-test-build]
+    if: needs.changes.outputs.rust_test == 'true'
+    env:
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [crates-unit-1, crates-unit-2, crates-unit-3, crates-unit-4]
+    steps: *workspace-test-steps
 
   doctests:
     name: Workspace doctests
@@ -1671,6 +1732,9 @@ jobs:
       - gateway-slice-tests
       - gateway-slice-check
       - test-build
+      - libraries-test-build
+      - libraries-test
+      - gateway-test-build
       - doctests
     steps:
       - name: report changed-path routing drift
@@ -1762,10 +1826,14 @@ jobs:
           require_success_or_skipped clippy "${{ needs.clippy.result }}"
           if [[ "$RUST_TEST_ROUTED" == true ]]; then
             require_success test-build "${{ needs.test-build.result }}"
+            require_success libraries-test-build "${{ needs.libraries-test-build.result }}"
+            require_success libraries-test "${{ needs.libraries-test.result }}"
             require_success test "${{ needs.test.result }}"
             require_success doctests "${{ needs.doctests.result }}"
           else
             require_success_or_skipped test-build "${{ needs.test-build.result }}"
+            require_success_or_skipped libraries-test-build "${{ needs.libraries-test-build.result }}"
+            require_success_or_skipped libraries-test "${{ needs.libraries-test.result }}"
             require_success_or_skipped test "${{ needs.test.result }}"
             require_success_or_skipped doctests "${{ needs.doctests.result }}"
           fi
@@ -1780,7 +1848,9 @@ jobs:
           require_success_or_skipped release-contract "${{ needs.release-contract.result }}"
           if [[ "$EXTENDED_ROUTED" == true && "$RUST_COMPILE_ROUTED" == true ]]; then
             require_success gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
+            require_success gateway-test-build "${{ needs.gateway-test-build.result }}"
           else
             require_success_or_skipped gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
+            require_success_or_skipped gateway-test-build "${{ needs.gateway-test-build.result }}"
           fi
           require_success_or_skipped gateway-slice-check "${{ needs.gateway-slice-check.result }}"
