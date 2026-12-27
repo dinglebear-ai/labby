@@ -367,7 +367,8 @@ unreadable blob, an unremovable file, or an entry Labby did not create is logged
 by its ID or name and skipped; it does not stop the pass. While a committed blob
 is missing, unreferenced blobs are kept and a warning is logged: the metadata may
 then be older than the files beside it. Restoring the missing blob, or deleting
-the file that lost it, ends that. Reads independently verify
+the file that lost it, ends that. Save a copy of the blobs folder first: once
+no committed blob is missing, the next pass removes the blobs it had kept. Reads independently verify
 the selected blob before opening it, so a database/blob mismatch remains an
 `integrity_error`, never an empty or missing file, while the scrub is in progress.
 

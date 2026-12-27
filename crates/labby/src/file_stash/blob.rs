@@ -456,7 +456,7 @@ impl BlobStore {
                 surface = "file_stash",
                 cleanup_stage = "orphan_blobs",
                 missing = damaged.missing,
-                "file stash keeps every unreferenced blob while committed blobs are missing; restore the missing blobs or delete their files"
+                "file stash keeps every unreferenced blob while committed blobs are missing; restore the missing blobs, or save a copy of the blobs folder and then delete their files"
             );
             return tmp;
         }
