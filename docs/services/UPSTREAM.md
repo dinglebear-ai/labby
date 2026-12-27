@@ -1,7 +1,7 @@
 ---
 title: "Upstream MCP Proxy"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-27"
 ---
 
 # Upstream MCP Proxy
@@ -363,6 +363,12 @@ legacy evidence. Network discovery can still fall back on
 plain 400, 404, 405, 415, or 422 responses and recognized lifecycle errors;
 modern protocol-contract errors retain their failure classification. Stdio
 classification uses the transport's protocol error, not arbitrary child stderr.
+
+A live stdio server that answers `server/discover` with `-32601` triggers an
+informational `upstream.lifecycle.fallback`. A following
+`upstream.protocol.discovered` confirms negotiation. If the server only supports
+`initialize`, setting `lifecycle = "initialize"` on that upstream skips the probe
+at startup. Leave `auto` in place to discover future protocol upgrades.
 
 Malformed JSON returned for an HTTP request expecting a response is a terminal,
 sanitized transport error rather than an accepted response that waits for a

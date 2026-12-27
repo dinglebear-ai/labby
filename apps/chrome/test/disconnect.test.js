@@ -9,6 +9,7 @@ import {cancelWebMcp, invokeWebMcp} from "../src/probe.js";
 // Run the actual worker handlers with Chrome boundary fakes; do not start its
 // unrelated identity/scan bootstrap or maintain a second handler implementation.
 function worker({
+  Channel = class {},
   getSettings = async () => ({}),
   setSettings = async () => {},
   removeSettings = async () => {},
@@ -20,6 +21,7 @@ function worker({
   const listener = {addListener() {}};
   const storageWrites = [];
   const context = vm.createContext({
+    LabbyBrowserChannel: Channel, parseBaseUrl: (url) => url,
     console, URL, TextEncoder, setTimeout, clearTimeout, cancelWebMcp, invokeWebMcp, TabScanScheduler, discoverCurrentDocument: discover, publishCurrentObservation,
     verifiedPairingFingerprint: async (payload) => payload?.pairing_fingerprint,
     createIdentityManager: () => identityManager, IndexedDbIdentityStore: class {},
@@ -29,7 +31,7 @@ function worker({
     chrome: {
       runtime: {onInstalled: listener, onStartup: listener, onMessage: listener},
       tabs: {onUpdated: listener, onActivated: listener, onRemoved: listener, get: async () => ({id: 7})},
-      alarms: {onAlarm: listener}, permissions: {onAdded: listener, onRemoved: listener, contains: async () => true},
+      alarms: {onAlarm: listener, create: async () => {}}, permissions: {onAdded: listener, onRemoved: listener, contains: async () => true},
       storage: {onChanged: listener, local: {
         get: getSettings,
         set: async (value) => { storageWrites.push({type: "set", value}); await setSettings(value); },
@@ -41,11 +43,76 @@ function worker({
   });
   const source = readFileSync(new URL("../src/service_worker.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace(/\ninitialize\(\);\s*$/, "");
-  vm.runInContext(`${source}\n globalThis.handlers = {scanTab, executeToolCall, cancelDisconnectedCalls, resumeAndScan, reportBridgeFailure, handleUiMessage, handleServerEvent, schedulePairingPoll, pendingCalls, observations, setChannel(value) { channel = value; }, pairingGeneration() { return pairingGeneration; }, advancePairingGeneration() { pairingGeneration += 1; }, pairingPollActive() { return pairingPollTimer !== undefined; }, pairingPollHandle() { return pairingPollTimer; }, clearPairingPoll() { clearTimeout(pairingPollTimer); pairingPollTimer = undefined; }};`, context);
+  vm.runInContext(`${source}\n globalThis.handlers = {initialize, scanTab, executeToolCall, cancelDisconnectedCalls, resumeAndScan, reportBridgeFailure, handleUiMessage, handleServerEvent, schedulePairingPoll, pendingCalls, observations, setChannel(value) { channel = value; }, pairingGeneration() { return pairingGeneration; }, advancePairingGeneration() { pairingGeneration += 1; }, pairingPollActive() { return pairingPollTimer !== undefined; }, pairingPollHandle() { return pairingPollTimer; }, clearPairingPoll() { clearTimeout(pairingPollTimer); pairingPollTimer = undefined; }};`, context);
   context.handlers.observations.set(7, {tab_id: 7, document_id: "doc", tools: []});
   context.handlers.storageWrites = storageWrites;
   return context.handlers;
 }
+
+test("an idle extension stays offline until Pair and disconnects after rejection", async () => {
+  const settings = {};
+  const events = [];
+  const handlers = worker({
+    getSettings: async () => settings,
+    setSettings: async (values) => Object.assign(settings, values),
+    removeSettings: async (keys) => [].concat(keys).forEach((key) => delete settings[key]),
+    Channel: class {
+      connect() { events.push("open"); }
+      close() { events.push("close"); }
+      async message(type) {
+        events.push(type);
+        if (type === "pairing.status") throw new Error("pairing_not_pending");
+        return {payload: {pairing_id: "request"}};
+      }
+    }
+  });
+  await handlers.initialize();
+  assert.deepEqual(events, []);
+  await handlers.handleUiMessage({type: "pair"});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    assert.equal(handlers.pairingPollActive(), false);
+  } finally {
+    handlers.clearPairingPoll();
+  }
+  assert.deepEqual(events, ["open", "pairing.request", "pairing.status", "close"]);
+  assert.equal(settings.pairingId, undefined);
+  await handlers.initialize();
+  assert.equal(events.length, 4);
+});
+
+test("a failed pairing save closes the new socket and scan-now requires pairing", async () => {
+  let closed = false;
+  const handlers = worker({
+    setSettings: async () => { throw new Error("write failed"); },
+    Channel: class {
+      connect() {}
+      close() { closed = true; }
+      async message() { return {payload: {pairing_id: "unsaved"}}; }
+    }
+  });
+  await assert.rejects(handlers.handleUiMessage({type: "pair"}), /write failed/);
+  assert.equal(closed, true);
+  assert.equal(handlers.pairingPollActive(), false);
+  const reply = await handlers.handleUiMessage({type: "scan-now"});
+  assert.equal(reply.ok, false);
+  assert.match(reply.error, /Pair/);
+});
+
+test("startup resumes both approved and pending associations", async () => {
+  for (const settings of [{browserId: "approved"}, {pairingId: "pending"}]) {
+    const connections = [];
+    const handlers = worker({
+      getSettings: async () => settings,
+      Channel: class {
+        constructor(options) { this.browserId = options.browserId; }
+        connect() { connections.push(this.browserId); }
+      }
+    });
+    await handlers.initialize();
+    assert.deepEqual(connections, [settings.browserId]);
+  }
+});
 
 test("stale persisted browser id cannot promote an unauthenticated reconnect", async () => {
   const handlers = worker({getSettings: async () => ({browserId: "stale-browser"})});
@@ -264,7 +331,7 @@ test("worker overlap publishes only the latest document without closing a health
     return [{documentId: request.target.documentIds[0], result: {supported: true, tools: [{name: "search"}]}}];
   }});
   const messages = [];
-  handlers.setChannel({message: async (type, payload) => { messages.push({type, payload}); return {}; }});
+  handlers.setChannel({browserId: "approved", message: async (type, payload) => { messages.push({type, payload}); return {}; }});
   const first = handlers.scanTab({id: 7, url: "https://page.example/"});
   await started;
   document = "latest-doc";
@@ -281,7 +348,7 @@ test("worker overlap publishes only the latest document without closing a health
 test("an inconclusive discovery keeps the current observation open", async () => {
   const handlers = worker({discover: async () => { throw new Error("discovery_inconclusive"); }});
   const messages = [];
-  handlers.setChannel({message: async (type, payload) => { messages.push({type, payload}); return {}; }});
+  handlers.setChannel({browserId: "approved", message: async (type, payload) => { messages.push({type, payload}); return {}; }});
 
   await handlers.scanTab({id: 7, url: "https://page.example/"});
 

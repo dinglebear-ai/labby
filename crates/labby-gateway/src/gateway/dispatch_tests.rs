@@ -2597,6 +2597,103 @@ async fn staged_subset_is_not_promoted_by_unrelated_hot_persist_or_reload() {
 }
 
 #[tokio::test]
+async fn staged_subset_removal_keeps_the_live_upstream_id_until_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
+            upstream: vec![upstream_fixture(
+                "gateway-alpha",
+                Some("https://alpha.example/mcp".into()),
+                None,
+            )],
+            protected_mcp_routes: vec![protected_gateway_subset_route_fixture("happier")],
+            ..Default::default()
+        })
+        .await;
+    dispatch_with_manager(
+        &manager,
+        "gateway.protected_route.stage_remove",
+        json!({"name": "happier"}),
+    )
+    .await
+    .unwrap();
+    dispatch_with_manager(
+        &manager,
+        "gateway.update",
+        json!({"name":"gateway-alpha","patch":{"display_name":"Linear"}}),
+    )
+    .await
+    .expect("a label change keeps the mounted ID");
+    let before = std::fs::read(&path).unwrap();
+    for (action, params) in [
+        (
+            "gateway.update",
+            json!({"name":"gateway-alpha","patch":{"name":"new-id"}}),
+        ),
+        ("gateway.remove", json!({"name":"gateway-alpha"})),
+    ] {
+        let error = dispatch_with_manager(&manager, action, params)
+            .await
+            .expect_err("the subset still serves gateway-alpha");
+        assert_eq!(error.kind(), "restart_required");
+        assert!(error.user_message().contains("happier"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    let state = manager.protected_route_list_state().await.unwrap();
+    assert_eq!(state[0]["protected_upstream_ids"], json!(["gateway-alpha"]));
+}
+
+#[tokio::test]
+async fn a_mounted_loadout_keeps_its_upstream_id_after_a_staged_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    let mut route = protected_gateway_subset_route_fixture("happier");
+    let Some(ProtectedMcpRouteTarget::GatewaySubset(target)) = route.target.as_mut() else {
+        panic!("subset fixture");
+    };
+    target.loadout = Some("ops".into());
+    target.upstreams.clear();
+    manager
+        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
+            upstream: vec![upstream_fixture(
+                "linear",
+                Some("https://linear.example/mcp".into()),
+                None,
+            )],
+            loadouts: vec![labby_runtime::gateway_config::GatewayLoadoutConfig {
+                name: "ops".into(),
+                upstreams: vec!["linear".into()],
+                ..Default::default()
+            }],
+            protected_mcp_routes: vec![route],
+            ..Default::default()
+        })
+        .await;
+    dispatch_with_manager(
+        &manager,
+        "gateway.loadout.stage_patch",
+        json!({"name":"ops","patch":{"upstreams":[]}}),
+    )
+    .await
+    .unwrap();
+    let error = dispatch_with_manager(
+        &manager,
+        "gateway.update",
+        json!({"name":"linear","patch":{"name":"new-id"}}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), "restart_required");
+    let state = manager.protected_route_list_state().await.unwrap();
+    assert_eq!(state[0]["protected_upstream_ids"], json!(["linear"]));
+}
+
+#[tokio::test]
 async fn hot_route_crud_rejects_still_mounted_subset_after_desired_conversion() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(

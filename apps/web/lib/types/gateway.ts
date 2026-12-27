@@ -378,6 +378,8 @@ export interface ProtectedMcpRoute {
   scopes: string[]
   health_path?: string | null
   target?: ProtectedGatewaySubsetTarget | null
+  /** IDs pinned by an enabled subset in either the desired or running configuration. */
+  protected_upstream_ids?: string[]
   /** Desired config differs from the gateway-subset routes mounted by this process. */
   restart_required?: boolean
   pending_operation?: 'add' | 'update' | 'remove' | null
@@ -385,7 +387,7 @@ export interface ProtectedMcpRoute {
   desired_present?: boolean
 }
 
-export type ProtectedMcpRouteInput = Omit<ProtectedMcpRoute, 'restart_required' | 'pending_operation' | 'runtime_present' | 'desired_present'>
+export type ProtectedMcpRouteInput = Omit<ProtectedMcpRoute, 'protected_upstream_ids' | 'restart_required' | 'pending_operation' | 'runtime_present' | 'desired_present'>
 
 export interface ProtectedMcpRouteStageResult {
   route: ProtectedMcpRoute
