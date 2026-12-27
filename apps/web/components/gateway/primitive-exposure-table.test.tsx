@@ -47,6 +47,17 @@ for (const primitive of ['resources', 'prompts']) test(`${primitive}: typing int
     await click('Expose')
     await click('Save changes')
     assert.deepEqual(saves, [['beta'], ['alpha']])
+    await click(`Manage ${primitive}`)
+    const selectVisible = () => act(async () => view.container.querySelector<HTMLButtonElement>('thead [role="checkbox"]')!.click())
+    await selectVisible()
+    await search('beta')
+    await selectVisible()
+    await search('')
+    await click('Expose selected')
+    assert.deepEqual([...view.container.querySelectorAll('tbody tr')].map(row => row.textContent?.includes('Exposed')), [true, false])
+    await click('Expose')
+    await click('Save changes')
+    assert.deepEqual(saves.at(-1), null)
   } finally {
     await view.unmount()
   }

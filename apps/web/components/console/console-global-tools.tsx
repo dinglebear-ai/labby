@@ -253,7 +253,18 @@ export function PhoenixAvailability() {
   useEffect(() => {
     if (!open || !sessionId) return
     const watched = sessionId
-    return () => { void agentHost.release(watched) }
+    return () => {
+      void agentHost.release(watched).then(async () => {
+        // Catch a completion during close, then let the subscription finish our send.
+        if (openRef.current || !pendingSend(watched)) return
+        try {
+          await agentHost.read(watched, true)
+          if (!openRef.current && !pendingSend(watched)) void agentHost.release(watched)
+        } catch {
+          // The turn request owns terminal errors.
+        }
+      })
+    }
   }, [agentHost, open, sessionId])
 
   // What waits, in the order the cards show.
@@ -345,11 +356,8 @@ export function PhoenixAvailability() {
     return agentHost.onChange(take)
   }, [agentHost, open, sessionId])
 
-  // A running turn is also read, which watches the chat of a closed panel's own turn again.
   useEffect(() => {
-    if (!sending || !sessionId) return
-    // A closed panel only waits for a turn of its own.
-    if (!open && !pendingSend(sessionId)) return
+    if (!open || !sending || !sessionId) return
     const controller = new AbortController()
     let reading = false
     const refresh = async () => {
@@ -359,7 +367,7 @@ export function PhoenixAvailability() {
         const current = await agentHost.read(sessionId, true)
         const left = sessionId !== sessionIdRef.current
         if (controller.signal.aborted || left) {
-          if (!openRef.current || left) void agentHost.release(sessionId)
+          if (left || (!openRef.current && !pendingSend(sessionId))) void agentHost.release(sessionId)
         } else {
           follow(sessionId, current)
         }
@@ -603,7 +611,29 @@ export function PhoenixAvailability() {
     }
   }
 
-  const retryFrom = (index: number) => {
+  const startNewThread = useCallback(() => {
+    requestGenerationRef.current += 1
+    setSending(false)
+    setInterrupting(false)
+    setSteering(false)
+    setWorkflowNotice(undefined)
+    setError(undefined)
+    setSessionId(undefined)
+    sessionIdRef.current = undefined
+    setTitle('Phoenix')
+    setEditingTitle(false)
+    setNewThreadOnSend(false)
+    setMessages([])
+    setEvents([])
+    setListed([])
+    setInputs([])
+    setUnread(undefined)
+    setAttachments([])
+    setInput('')
+    setThreadMenuOpen(false)
+  }, [])
+
+  const retryFrom = useCallback((index: number) => {
     if (sending || steering) return
     const userIndex = messages.slice(0, index + 1).findLastIndex((message) => message.role === 'user')
     if (userIndex < 0) return
@@ -612,18 +642,18 @@ export function PhoenixAvailability() {
     setAttachments([])
     setInput(text)
     setWorkflowNotice('New conversation: only this prompt is copied. Earlier messages and attachments are not included. Review it before sending.')
-  }
+  }, [messages, sending, steering, startNewThread])
 
-  const editFrom = (index: number, text: string) => {
+  const editFrom = useCallback((index: number, text: string) => {
     // What the agent did in the turns that go away goes with them.
     const cut = new Set(messages.slice(index).map((message) => message.turn_id).filter(Boolean))
     setInput(text)
     setMessages(messages.slice(0, index))
     setEvents(events.filter((event) => !cut.has((event.params as { turnId?: string } | undefined)?.turnId)))
     setNewThreadOnSend(true)
-  }
+  }, [messages, events])
 
-  const copyMessage = async (text: string, index: number) => {
+  const copyMessage = useCallback(async (text: string, index: number) => {
     const refusal = 'Your browser did not let Phoenix copy this message. Select its text to copy it yourself.'
     try {
       // Browsers have no clipboard on a page that came over plain HTTP.
@@ -635,7 +665,7 @@ export function PhoenixAvailability() {
     setError((current) => current === refusal ? undefined : current)
     setCopiedIndex(index)
     window.setTimeout(() => setCopiedIndex((current) => current === index ? undefined : current), 1_500)
-  }
+  }, [])
 
   const switchThread = async (id: string) => {
     const requestGeneration = ++requestGenerationRef.current
@@ -664,28 +694,6 @@ export function PhoenixAvailability() {
       if (requestGeneration !== requestGenerationRef.current) return
       setError(reason instanceof Error ? reason.message : 'Phoenix could not open that thread')
     }
-  }
-
-  const startNewThread = () => {
-    requestGenerationRef.current += 1
-    setSending(false)
-    setInterrupting(false)
-    setSteering(false)
-    setWorkflowNotice(undefined)
-    setError(undefined)
-    setSessionId(undefined)
-    sessionIdRef.current = undefined
-    setTitle('Phoenix')
-    setEditingTitle(false)
-    setNewThreadOnSend(false)
-    setMessages([])
-    setEvents([])
-    setListed([])
-    setInputs([])
-    setUnread(undefined)
-    setAttachments([])
-    setInput('')
-    setThreadMenuOpen(false)
   }
 
   const editTitle = () => {
@@ -747,7 +755,7 @@ export function PhoenixAvailability() {
     {connecting ? <div role="status" className="m-auto flex items-center gap-2 rounded-[11px] border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.06] px-4 py-3 text-[11.5px] font-bold text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span>Connecting to Phoenix</div> : available ? <>
       <div ref={scrollRef} role="log" aria-live="polite" className="aurora-scrollbar phoenix-chat">
         {unread ? <p role="status" className="phoenix-notice">{unread}</p> : messages.length === 0 && <p className="phoenix-meta">Connected to this Labby's agent host. Ask a question, or start with a suggestion below.</p>}
-        <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={(text, index) => { void copyMessage(text, index) }} onEdit={editFrom}/>
+        <PhoenixConversation messages={messages} events={events} copiedIndex={copiedIndex} onRetry={retryFrom} onCopy={copyMessage} onEdit={editFrom}/>
         {approvals.map((approval) => <PhoenixApprovalCard key={askId(sessionId, approval)} approval={approval} onAnswer={(option) => void answerApproval(approval, option)}/>)}
         {inputs.map((request) => <PhoenixAgentQuestion key={askId(sessionId, request)} request={request} problem={unanswered?.id === askId(sessionId, request) ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
