@@ -9,7 +9,7 @@ import { compile } from 'tailwindcss'
 
 import { gatewayApi } from '@/lib/api/gateway-client'
 import { installTestDom, renderClient } from '@/lib/testing/dom-test-utils'
-import type { CodeModeConfig } from '@/lib/types/gateway'
+import type { CodeModeConfig, CodeModeConfigInput } from '@/lib/types/gateway'
 
 const page = installTestDom()
 Object.defineProperty(globalThis, 'self', { configurable: true, value: page })
@@ -101,16 +101,31 @@ test('the test styles follow the screen width', async () => {
   probe.remove()
 })
 
-test('the Code Mode switch the disabled notice points to is shown at every width', async () => {
-  gatewayApi.getCodeModeConfig = async () => config
-  gatewayApi.setCodeModeConfig = async () => { throw new Error('unexpected activation') }
+test('the Code Mode switch the disabled notice points to is shown and works at every width', async () => {
+  const saved: CodeModeConfigInput[] = []
+  gatewayApi.getCodeModeConfig = async () => ({ ...config, enabled: saved.length > 0 })
+  gatewayApi.setCodeModeConfig = async (input) => {
+    saved.push(input)
+    return { ...config, enabled: true }
+  }
   const { container, control } = await mountPage()
   assert.match(container.textContent ?? '', /enabled with the switch above/)
+  // 256px is 1280px at 500% zoom.
   for (const width of [256, 320, 390, 700, 768, 1023, 1024, 1280]) {
     setWidth(width)
-    assert.ok(isShown(control), width + 'px: the switch is shown')
+    assert.ok(isShown(control), `${width}px: the switch is shown`)
   }
+
+  setWidth(320)
+  assert.equal(control.disabled, false)
   assert.equal(control.getAttribute('aria-checked'), 'false')
+  await act(async () => {
+    control.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.deepEqual(saved, [{ enabled: true }])
+  assert.equal(control.getAttribute('aria-checked'), 'true')
+  assert.doesNotMatch(container.textContent ?? '', /Code Mode is disabled/)
 })
 
 test('a narrow screen shows that Code Mode settings are unavailable, with the switch off limits', async () => {
@@ -120,4 +135,36 @@ test('a narrow screen shows that Code Mode settings are unavailable, with the sw
   assert.ok(isShown(control))
   assert.equal(control.disabled, true)
   assert.ok(container.querySelector('[aria-label="Code Mode settings unavailable"]'))
+})
+
+test('the switch group does not call Code Mode disabled before its settings arrive', async () => {
+  let answer: (value: CodeModeConfig) => void = () => {}
+  gatewayApi.getCodeModeConfig = () => new Promise((resolve) => { answer = resolve })
+  const { container, control } = await mountPage()
+  const group = control.closest('[role="group"]')
+  assert.ok(group)
+  assert.equal(group.getAttribute('aria-label'), 'Code Mode settings loading')
+  assert.equal(control.disabled, true)
+  await act(async () => {
+    answer({ ...config, enabled: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal(group.getAttribute('aria-label'), 'Code Mode enabled')
+  assert.equal(control.disabled, false)
+  assert.doesNotMatch(container.textContent ?? '', /Code Mode is disabled/)
+})
+
+test('a change the server refuses leaves the switch at the state the server reports', async () => {
+  let reads = 0
+  gatewayApi.getCodeModeConfig = async () => { reads += 1; return config }
+  gatewayApi.setCodeModeConfig = async () => { throw new Error('refused') }
+  const { control } = await mountPage()
+  const before = reads
+  await act(async () => {
+    control.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal(reads, before + 1)
+  assert.equal(control.getAttribute('aria-checked'), 'false')
+  assert.equal(control.disabled, false)
 })

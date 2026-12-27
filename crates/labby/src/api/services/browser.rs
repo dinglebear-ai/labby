@@ -322,15 +322,12 @@ async fn run_socket(
     let mut preauth_permit = Some(preauth_permit);
 
     let handshake_deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
-    while authenticated.is_none() {
-        // Check explicitly: a continuously ready input stream must not extend admission.
-        if tokio::time::Instant::now() >= handshake_deadline {
-            return Err(labby_browser::BrowserError::ToolTimeout);
-        }
-        let Some(message) = tokio::time::timeout_at(handshake_deadline, source.next())
-            .await
-            .map_err(|_| labby_browser::BrowserError::ToolTimeout)?
-        else {
+    // A continuously ready input stream must not extend admission.
+    while authenticated.is_none() && tokio::time::Instant::now() < handshake_deadline {
+        let Ok(message) = tokio::time::timeout_at(handshake_deadline, source.next()).await else {
+            break;
+        };
+        let Some(message) = message else {
             return Ok(());
         };
         let Message::Text(text) =
@@ -487,8 +484,16 @@ async fn run_socket(
         }
     }
 
+    let Some(mut connection) = authenticated else {
+        tracing::info!(
+            surface = "api",
+            service = "browser",
+            kind = "handshake_timeout",
+            "browser extension did not authenticate before the deadline"
+        );
+        return Ok(());
+    };
     let protocol_version = negotiated_version.expect("protocol version negotiated before auth");
-    let mut connection = authenticated.expect("authenticated connection set");
     let browser_id = connection.browser_id.clone();
     let connection_id = connection.connection_id.clone();
     let loop_result: Result<(), labby_browser::BrowserError> = async {

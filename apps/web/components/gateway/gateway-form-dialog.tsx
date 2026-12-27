@@ -371,6 +371,9 @@ export function GatewayFormDialog({
     onOpenChange(false)
   }
 
+  const subsetRoute = gateway && protectedRoutes.find((route) =>
+    route.protected_upstream_ids?.includes(gateway.name),
+  )
   const existingProtectedRoute = useMemo(
     () => protectedRouteForGateway(gateway, protectedRoutes, publicHost),
     [gateway, protectedRoutes, publicHost],
@@ -709,7 +712,9 @@ export function GatewayFormDialog({
     const newErrors: Record<string, string> = {}
 
     const nameError = validateGatewayName(name.trim())
-    if (nameError) {
+    if (subsetRoute && gateway && name !== gateway.name) {
+      newErrors.name = `Keep the ID “${gateway.name}” while ${subsetRoute.name} uses it. Change Display name instead.`
+    } else if (nameError) {
       newErrors.name = nameError
     }
 
@@ -1051,7 +1056,7 @@ export function GatewayFormDialog({
     const prefix = Object.entries(SERVICE_ENV_PREFIXES).find(([, key]) => key === detected)?.[0]
     if (prefix) {
       setTransport('http')
-      setName(detected)
+      if (!isEditing) setName(detected)
       const urlKey = `${prefix}_URL`
       if (pairs[urlKey]) setUrl(pairs[urlKey])
     } else {
@@ -1282,6 +1287,7 @@ export function GatewayFormDialog({
                 <GatewayAdapterFields kind={adapterKind} draft={adapterDraft} onChange={setAdapterDraft} disabled={isSaving} />
               ) : null}
               name={name}
+              lockedByRoute={subsetRoute && name === gateway?.name ? subsetRoute.name : undefined}
               onNameChange={(next) => { nameAutoRef.current = false; setName(next) }}
               displayName={displayName}
               onDisplayNameChange={(next) => {
@@ -1320,7 +1326,7 @@ export function GatewayFormDialog({
                   'max-w-[55%] truncate text-[12px] font-medium',
                   protectedRoutePreview ? 'text-aurora-success' : 'text-aurora-text-muted',
                 )}>
-                  {protectedRoutePreview ?? 'Not published'}
+                  {protectedRoutePreview ?? (subsetRoute ? `Subset · ${subsetRoute.name}` : 'Not published')}
                 </span>
               </summary>
               <div className="mt-4">

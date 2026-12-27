@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::Instant;
 
 use crate::gateway::config::{
-    default_gateway_bearer_env_name, insert_upstream, remove_upstream, tombstone_removed_import,
-    update_upstream, validate_bearer_token_env_name, validate_code_mode, validate_upstream,
+    default_gateway_bearer_env_name, ensure_no_startup_mounted_subset_depends_on, insert_upstream,
+    remove_upstream, tombstone_removed_import, update_upstream, validate_bearer_token_env_name,
+    validate_code_mode, validate_upstream,
 };
 use crate::gateway::config_mutation::read_env_values;
 use crate::gateway::params::{
@@ -452,6 +453,15 @@ impl GatewayManager {
         let previous = self.load_config_for_mutation().await?;
         let mut cfg = previous.clone();
 
+        // A staged route removal has already left the file but is still mounted.
+        if updated_name != name {
+            ensure_no_startup_mounted_subset_depends_on(
+                &*self.config.read().await,
+                name,
+                "rename",
+            )?;
+        }
+
         // Trim and validate bearer_token_env unconditionally so whitespace typos
         // are caught before they silently fail env-var lookup later.
         if let Some(Some(ref env_name)) = patch.bearer_token_env {
@@ -583,6 +593,7 @@ impl GatewayManager {
         let previous = self.load_config_for_mutation().await?;
         let mut cfg = previous.clone();
         let code_mode = cfg.code_mode.clone();
+        ensure_no_startup_mounted_subset_depends_on(&*self.config.read().await, name, "remove")?;
         let removed = remove_upstream(&mut cfg, name)?;
         tombstone_removed_import(&mut cfg, &removed);
         let diff = self

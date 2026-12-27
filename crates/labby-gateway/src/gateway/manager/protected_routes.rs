@@ -2,7 +2,8 @@
 //! that keeps the in-memory route index in sync with persisted config.
 
 use crate::gateway::config::{
-    insert_protected_mcp_route, remove_protected_mcp_route, update_protected_mcp_route,
+    insert_protected_mcp_route, protected_upstream_ids, remove_protected_mcp_route,
+    update_protected_mcp_route,
 };
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::{
@@ -162,6 +163,17 @@ impl GatewayManager {
                 "desired_present".to_string(),
                 Value::Bool(desired_route.is_some()),
             );
+            // A staged edit can hide a live dependency from the desired row.
+            let protected_ids = desired_route
+                .into_iter()
+                .flat_map(|route| protected_upstream_ids(route, &desired_cfg.loadouts))
+                .chain(
+                    runtime_route
+                        .into_iter()
+                        .flat_map(|route| protected_upstream_ids(route, &runtime_cfg.loadouts)),
+                )
+                .collect::<BTreeSet<_>>();
+            object.insert("protected_upstream_ids".to_string(), json!(protected_ids));
             rows.push(value);
         }
         Ok(rows)

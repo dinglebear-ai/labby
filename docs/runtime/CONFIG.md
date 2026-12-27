@@ -1,7 +1,7 @@
 ---
 title: "Runtime Configuration"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-27"
 ---
 
 # Runtime Configuration
@@ -423,9 +423,13 @@ Labby has no built-in Depot client. Configuration written for one still loads:
 - A leftover `[depot]` table is ignored, except that `[depot.private_hosts]`
   still grants private addresses to repository sources when
   `[artifacts.private_hosts]` is absent. An empty new table grants nothing. Move
-  those grants and delete the old table.
+  any grants still needed before deleting the old table. The retired
+  `public_enabled`, `public_read_binding`, `publish` and `read_project_id` settings
+  no longer control access. Back up the file before removing retired settings
+  and run `labby config check` after editing.
 - An `[[artifacts.sources]]` entry with `kind = "depot"` is disabled with a
-  startup warning, and `control_plane_url` is ignored. To keep using that Depot,
+  warning at startup and in `labby config check` on builds with Skills. Labby
+  ignores `control_plane_url`. To keep using that Depot,
   add its `/mcp` URL as an ordinary [`[[upstream]]`](#gateway-upstreams) and
   remove the entry.
 - The Code Mode search sources `team_depot` and `public_depot`, and the
@@ -575,6 +579,12 @@ Gateway-subset protected routes may set `target.project_id` to bind the route
 to one access-control Project. The value is opaque authorization context, not a
 display name. CLI updates preserve an existing binding when `--project-id` is
 omitted and remove it only when `--clear-project-id` is explicit.
+
+A protected subset pins the IDs of its upstreams, including those selected by
+a named loadout. Change **Display name** to rename a server in the console.
+To change an ID, first update the route or loadout and restart Labby. A staged
+change leaves the running route in place. The `protected_upstream_ids` field in
+`gateway.protected_route.list_state` includes both running and saved references.
 
 ## Gateway Upstreams
 
