@@ -56,7 +56,7 @@ impl fmt::Display for SourceRejection {
             Self::InvalidId => f.write_str("connection id is not a valid identifier"),
             Self::DuplicateId => f.write_str("connection id is configured more than once"),
             Self::RetiredKind => f.write_str(
-                "kind `depot` is no longer supported; add Depot as an MCP upstream instead",
+                "kind `depot` is no longer supported. Configure the Depot /mcp URL as an MCP upstream",
             ),
             Self::InvalidEndpoint => f.write_str("endpoint is not a URL with a host"),
             Self::PinnedAddresses { host } => write!(
