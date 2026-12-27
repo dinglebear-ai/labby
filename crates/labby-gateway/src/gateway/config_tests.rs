@@ -1992,6 +1992,19 @@ fn validate_gateway_url_allows_loopback() {
 }
 
 #[test]
+fn a_refused_gateway_url_is_shown_without_its_credentials() {
+    for url in [
+        "ws://user:unique-pass@h.example/mcp?token=unique-token",
+        "http://user:unique-pass@0.0.0.0/mcp?token=unique-token",
+        "http://user:unique-pass@h.example:port/mcp",
+    ] {
+        let error = validate_gateway_url(url).unwrap_err().to_string();
+        assert!(!error.contains("unique-"), "{error}");
+        assert!(error.contains("URL"), "{error}");
+    }
+}
+
+#[test]
 fn validate_gateway_url_accepts_http_and_https() {
     // Both http:// and https:// are valid (OAuth and auth layers cover security).
     assert!(validate_gateway_url("http://example.com/mcp").is_ok());

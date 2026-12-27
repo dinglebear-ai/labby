@@ -1505,17 +1505,23 @@ fn is_valid_env_var_name(value: &str) -> bool {
 }
 
 fn validate_gateway_url(url: &str) -> Result<(), ToolError> {
+    // These errors reach logs, terminals and API answers; the URL may hold
+    // credentials.
+    let shown = || labby_runtime::redact::redact_url(url);
     // Accept both http:// and https:// — OAuth and other auth layers provide
     // security for servers that need it; homelab services routinely use http://.
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(ToolError::InvalidParam {
-            message: format!("gateway URL must use http:// or https:// scheme, got `{url}`"),
+            message: format!(
+                "gateway URL must use http:// or https:// scheme, got `{}`",
+                shown()
+            ),
             param: "url".to_string(),
         });
     }
 
     let parsed = url::Url::parse(url).map_err(|e| ToolError::InvalidParam {
-        message: format!("invalid gateway URL `{url}`: {e}"),
+        message: format!("invalid gateway URL `{}`: {e}", shown()),
         param: "url".to_string(),
     })?;
 
@@ -1531,7 +1537,8 @@ fn validate_gateway_url(url: &str) -> Result<(), ToolError> {
             if is_unspecified {
                 return Err(ToolError::InvalidParam {
                     message: format!(
-                        "gateway URL must not use the bind-all/unspecified address: {url}"
+                        "gateway URL must not use the bind-all/unspecified address: {}",
+                        shown()
                     ),
                     param: "url".to_string(),
                 });
