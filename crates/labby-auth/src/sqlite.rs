@@ -241,7 +241,7 @@ impl SqliteStore {
         .await
     }
 
-    /// Store a client. Beyond [`MAX_UNUSED_CLIENTS`] the oldest ones that nobody
+    /// Store a client. Beyond `MAX_UNUSED_CLIENTS` the oldest ones that nobody
     /// signed in with make room, except those with a sign-in under way.
     pub async fn register_client(&self, client: RegisteredClient) -> Result<(), AuthError> {
         self.with_conn(move |conn| {

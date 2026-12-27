@@ -371,7 +371,7 @@ impl Accounts {
     /// machine's own login only stops being an account: its folder stays.
     /// The Codex home goes first, so a failed cleanup leaves the row in place
     /// and the removal can be retried. Agents that run on it go on until they
-    /// stop, and [`homes`] clears what they leave.
+    /// stop, and `homes` clears what they leave.
     pub async fn remove(&self, owner: &OwnerId, account: &AccountId) -> Result<Account> {
         let record = self.owned(owner, account).await?;
         // Before its login is deleted.
