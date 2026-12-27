@@ -114,7 +114,7 @@ codemode.search = async function(input) {{
   }}
 
   // --- lexical scoring (unchanged algorithm) ---
-  var lexicalById = {{}};
+  var lexicalById = Object.create(null);
   var scored = [];
   for (var i = 0; i < searchEntries.length; i++) {{
     var entry = searchEntries[i];

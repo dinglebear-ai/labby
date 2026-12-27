@@ -23,7 +23,7 @@ export function sanitizePage(urlValue, title = "") {
   if (!eligibleUrl(url.href)) throw new Error("ineligible_url");
   return {
     url: `${url.origin}${url.pathname || "/"}`,
-    title: String(title).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 200)
+    title: String(title).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 200).replace(/[\ud800-\udbff]$/, "")
   };
 }
 
@@ -97,6 +97,32 @@ export function stableStringify(value) {
   const stable = (item) => Array.isArray(item) ? item.map(stable) :
     item && typeof item === "object" ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, stable(/** @type {Record<string, unknown>} */ (item)[key])])) : item;
   return JSON.stringify(stable(value));
+}
+
+/**
+ * SHA-256 of the canonical catalog, in hex. Labby hands it back with each tool
+ * call, so it stays small however large the page's schemas are.
+ *
+ * @param {unknown} tools
+ * @returns {Promise<string>}
+ */
+export async function catalogFingerprint(tools) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stableStringify(tools)));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Copy a JSON value with every lone surrogate replaced. JSON.stringify writes
+ * one as an escape that strict decoders refuse, and page text may hold any.
+ *
+ * @param {any} value
+ * @returns {any}
+ */
+export function wellFormed(value) {
+  if (typeof value === "string") return value.isWellFormed() ? value : value.toWellFormed();
+  if (Array.isArray(value)) return value.map(wellFormed);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [wellFormed(key), wellFormed(item)]));
+  return value;
 }
 
 /**

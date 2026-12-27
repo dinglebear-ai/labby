@@ -331,6 +331,25 @@ are rejected. The runtime reserves exactly the declared bytes transactionally,
 checks the incremental byte count while reading, and compares the final persisted
 byte count exactly to `Content-Length` before publication. Upload and download
 idle and total deadlines default to 30 seconds and 10 minutes, respectively.
+
+Both download deadlines run beside the response, so they also end a download
+whose client has stopped reading. An HTTP download is idle when, for
+`download_idle_seconds`, the HTTP layer has taken no more of the file and the
+client has acknowledged none of what is still queued on its connection. The
+check runs every tenth of that period, so a stalled download ends at most about
+a tenth late. A slow client that keeps reading is not idle; only the total
+deadline bounds it. The client's queue is visible on Linux for HTTP/1.1 over
+TCP. For HTTP/2, Unix-socket listeners, and clients behind a reverse proxy,
+progress is what the connection's other end takes: over a Unix socket, a client
+too slow to make room in the socket buffer for a whole idle period is ended.
+
+A deadline closes the file and returns the download's concurrency slots at once,
+even if the connection stays open because the client still does not read. The
+status and `Content-Length` are already sent, so there is no error response: a
+client that resumes receives what was buffered, fewer bytes than declared, and
+the connection closes. A download also returns its file and slots as soon as its
+last byte is handed to the HTTP layer.
+
 Pending reservations expire after 30 minutes. An upload that fails does not wait
 for that: it releases its name and quota before the error is returned, or leaves
 them to the next janitor pass if the metadata writer stays unavailable. Finishing
@@ -469,3 +488,41 @@ of another principal's object or grant use the same non-enumerating `not_found`
 shape. Authentication failures occur before service dispatch. Every error keeps
 the shared agent error envelope and HTTP mapping; raw paths, identity material,
 filenames, authorization values, and file content are excluded from logs.
+
+A failed MCP `resources/read` carries the same envelope in the JSON-RPC error
+`data`, with the requested URI as `uri` and `resource` and with
+`side_effects: none_expected`:
+
+| `kind` | When | `recovery.action` |
+| --- | --- | --- |
+| `not_found` | the URI is malformed, the file does not exist, or the caller may not read it | `rediscover` |
+| `quota_exceeded` | the file is over the MCP read limit | `reduce_work` |
+| `busy` | no read capacity became free in time | `retry_later` |
+| `integrity_error` | the stored bytes do not match the file's metadata | `inspect_and_escalate` |
+| `service_unavailable` | any other storage failure | `retry_later` |
+| `access_setup_required` | owner setup is not complete (this answer has no `uri` or `resource`) | `start_dependency` |
+
+The three `not_found` cases have the same code, message, and data apart from the
+caller's own URI, so a read does not reveal whether a file exists. A failed
+`resources/list` or `resources/templates/list` carries the envelope without a URI.
+
+Each HTTP download request that reaches the handler writes one terminal
+`action=stash.download` event:
+
+| Outcome | `result` | `kind` | `byte_count` |
+|---|---|---|---|
+| every declared byte was handed to the HTTP layer (0 for an empty file) | `success` | none | file size |
+| `HEAD` request | `success` | none | 0 |
+| client left, or the response was dropped, before the last byte was handed over | `error` | `cancelled` | bytes handed over |
+| idle or total deadline passed | `error` | `timeout` | bytes handed over |
+| stored blob is shorter or longer than its declared size | `error` | `integrity_error` | bytes accepted before the mismatch |
+| request refused before streaming | `error` | the returned error kind | none |
+
+`success` means Labby handed the declared `Content-Length` bytes to its HTTP
+layer. It does not confirm receipt: the last bytes can still be in HTTP or
+socket buffers when a connection breaks, and a file small enough to fit in those
+buffers is recorded as `success` even if the client left while it was being
+sent. A blob that grew after it was opened is detected only when the extra bytes
+arrive in the same read as the last declared ones. Otherwise the download ends at
+the declared size as a `success`; the extra bytes are never sent. Downloads always
+return the whole file; `Range` headers are ignored.

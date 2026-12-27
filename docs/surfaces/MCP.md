@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-19"
+updated: "2026-12-25"
 ---
 
 # MCP Surface
@@ -33,6 +33,14 @@ Each service tool accepts:
   "params": {}
 }
 ```
+
+`params` is a JSON object. It can be left out or `null` when an action needs
+none. Any other type, such as an object serialized to a string, returns
+`invalid_param` with `param: "params"` before the action runs, and a non-string
+`action` returns `invalid_param` with `param: "action"`. The same holds for
+`mcp_app`, `add_server`, `gateway_status`, and `settings`. Atomic tools and
+upstream tools have no such envelope, so arguments of theirs with these names
+follow their own schemas.
 
 Every service also supports shared `help` and `schema` discovery. Generated
 MCP help lives in [../generated/mcp-help.md](../generated/mcp-help.md).
@@ -185,6 +193,16 @@ names and normalized operator hints. They change when those configuration
 determinants change, but remain stable across runtime health and discovered-tool
 churn. Call `codemode.search(...)` and `codemode.describe(...)` inside a run to
 inspect the current route-scoped tool catalog.
+
+A direct `tools/call` to a tool that Code Mode folds away fails with `not_found`
+and says the tool is hidden while Code Mode is enabled. Labby says so only for a
+built-in service, or for a published upstream tool that the caller's route, Team
+credential, OAuth subject, and read/execute scope can reach. Any other name gets
+a `not_found` that says the tool was not found among the tools available to this
+caller. That one answer covers names that do not exist, tools of a disabled or
+unavailable upstream, and tools outside the caller's reach, and does not tell
+them apart. Upstream MCP Apps and their callbacks are resolved first and keep
+[their own answers](#upstream-mcp-app-trust).
 
 ### Labby MCP App manager
 

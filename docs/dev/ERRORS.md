@@ -139,6 +139,15 @@ Supported code may emit additional stable kinds, including:
   server that was named (the message gives the cause, such as a refused
   connection). Both come before the action is sent, so they carry
   `side_effects: none_expected` and say how to start Labby (`labby serve`);
+- [browser page calls](../services/BROWSER.md#page-call-failures): `tool_failed`
+  (the page tool threw, or the browser reported a kind Labby does not know;
+  `origin: tool_execution`, `side_effects: possible`, `inspect_and_escalate`
+  with `same_arguments: discouraged`), `stale_document`, `stale_catalog`, and
+  `tool_not_found` (`rediscover`, `same_arguments: never`,
+  `side_effects: unknown`), `webmcp_unavailable`,
+  `browser_call_capacity_exhausted`, `renderer_crashed`, and `worker_crashed`.
+  The paired browser reports the kind, so only this vocabulary plus
+  `permission_denied`, `result_too_large`, and `cancelled` is accepted;
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,
@@ -174,7 +183,10 @@ Supported code may emit additional stable kinds, including:
   started with; effects may already have happened, so confirm current authority
   and check partial work before starting a fresh run. A call that merely runs
   long, or runs while others change policy, returns its own result or error);
-- concurrency/state: `rate_limited`, `queue_saturated`, `budget_exceeded`,
+- concurrency/state: `rate_limited`, `queue_saturated`, `busy` (no capacity
+  permit was free, so nothing was committed; `origin: budget`,
+  `side_effects: none_expected`, `recovery.action: retry_later`),
+  `budget_exceeded`,
   `quota_exceeded`, `restart_required`, `stale_suggestion`,
   `merge_write_conflict`;
 - access lifecycle: `access_setup_required` (the durable access store is not set
@@ -312,17 +324,21 @@ so the `oauth_needs_reauth` refinement below is preserved.
 - authentication failure, including `oauth_needs_reauth`: 401;
 - `unknown_action`, `unknown_subaction`, `unknown_instance`, and
   `oauth_state_invalid`: 400;
-- forbidden scope/action, including `oauth_scope_upgrade_required`: 403;
-- unknown resource: 404;
+- forbidden scope/action, including `oauth_scope_upgrade_required` and
+  `permission_denied`: 403;
+- unknown resource, including `tool_not_found`: 404;
 - conflict/restart/stale/setup state, including `oauth_account_ambiguous`,
   `oauth_client_mismatch`, `oauth_shared_credential_protected`,
-  `access_setup_required`, and
-  `authority_changed`: 409;
-- invalid input, confirmation, SSRF, or path validation: 422;
-- payload limits: 413;
+  `access_setup_required`, `stale_document`, `stale_catalog`,
+  `browser_call_capacity_exhausted`, and `authority_changed`: 409;
+- invalid input, confirmation, SSRF, path validation, or a completed tool
+  failure (`tool_error`, `tool_failed`): 422;
+- payload limits, including `result_too_large`: 413;
 - rate/queue limits: 429;
-- upstream gateway failure, including `protocol_error`: 502;
-- service unavailable, including `unavailable` and `upstream_credential_missing`: 503;
+- upstream gateway failure, including `protocol_error`, `renderer_crashed`, and
+  `worker_crashed`: 502;
+- service unavailable, including `unavailable`, `webmcp_unavailable`, and
+  `upstream_credential_missing`: 503;
 - timeouts: 504;
 - unknown/internal kind: 500.
 
@@ -336,11 +352,19 @@ own, which answer in plain text.
 MCP and CLI retain the same serialized error envelope even when HTTP assigns a
 status code.
 
+`permission_denied` and `result_too_large` are shared by several producers, and
+the status is the same for each. `permission_denied` also comes from the Code
+Mode `state` and `git` providers when they refuse a path (a symlink, a
+credential-like name, Labby's own metadata) and from an upstream that names it
+for its own tool; like `forbidden`, it is a terminal refusal, so it is 403 and
+not a server fault. `result_too_large` also comes from a Code Mode call whose
+result exceeds the per-call limit; like `response_too_large`, it is 413, and the
+operation may already have completed.
+
 The match in `crates/labby/src/api/error.rs` is authoritative: classification in
 the shared recovery vocabulary does not automatically add an HTTP mapping.
-For example, unmapped `permission_denied`, `auth_required`,
-`result_too_large`, `call_budget_exceeded`, and `runner_settlement_timeout`
-currently fall through to 500. Do not infer an HTTP status
+For example, unmapped `auth_required`, `call_budget_exceeded`, and
+`runner_settlement_timeout` currently fall through to 500. Do not infer an HTTP status
 from a kind's wording or retry advice.
 
 ### Upstream HTTP errors during lifecycle discovery

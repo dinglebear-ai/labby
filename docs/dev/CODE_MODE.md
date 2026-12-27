@@ -664,6 +664,11 @@ When search results do not match live execution, check the layers in order:
    intentional policy result. Refresh client discovery when its descriptors are
    stale; a reload or reconnect is not a substitute for correcting scope.
 
+`codemode`, `codemode_read` and `codemode_ui` require `code`, a non-empty JSON
+string. An absent or blank value returns `invalid_param` with
+`code must not be empty`; `null` or any other JSON type returns `invalid_param`
+with `code must be a string`. The envelope names `param` (`code`).
+
 `codemode` accepts optional `upstreams` and `tools` arrays to narrow the per-run
 capability set. When present, each filter must be a JSON array of strings; other
 shapes reject with `invalid_param`, and so does an empty or whitespace-only
@@ -697,9 +702,12 @@ no suggestions.
 The proxy exposes each tool under its sanitized helper
 (`codemode.claude_macpoo.get_issue`) and also under the raw names
 (`codemode["claude-macpoo"]["get-issue"]`). A raw-name alias never replaces a
-built-in helper or a sanitized key. `codemode.search()` results include each
-tool's `helper`, and `codemode.describe()` accepts a returned `path`, `id`, or
-`helper` exactly.
+built-in helper or a sanitized key. An upstream named like a built-in `codemode`
+helper gets a trailing underscore: one named `search` is `codemode.search_`.
+Helpers and aliases are ordinary own properties, whatever the upstream or tool
+is called: one named `constructor` or `__proto__` is called like any other.
+`codemode.search()` results include each tool's `helper`, and
+`codemode.describe()` accepts a returned `path`, `id`, or `helper` exactly.
 
 ## Long runs as MCP Tasks
 

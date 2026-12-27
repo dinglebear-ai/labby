@@ -49,6 +49,13 @@ that exist are steps of the setup pages (`clients.session.*`, `readiness.*`, and
 `mcp.verification.*` of `setup`). They act for the signed-in person, and the web
 console's command palette leaves them out.
 
+## Action requests
+
+Service action routes accept `{"action": "service.action", "params": {}}`.
+`params` is a JSON object and can be left out or `null`. Any other type returns
+HTTP 422 with `kind: "invalid_param"` and `param: "params"` before the action
+runs.
+
 ## Palette capability routes
 
 Authenticated callers browse compact entries through `GET /v1/palette/catalog` or explicit `GET /v1/palette/search?q=...&limit=...`. Search rows contain a `contractHash` but omit schemas.
