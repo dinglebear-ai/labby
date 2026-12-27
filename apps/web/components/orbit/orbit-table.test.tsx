@@ -298,7 +298,7 @@ test('a row that may not open is still selected and inspected, without a way in'
   await fire(row('a'), 'keydown', { key: 'Enter' })
   await fire(row('a'), 'dblclick')
   assert.deepEqual(opened, [])
-  assert.equal(row('a').querySelector('.orbit-row-open'), null)
+  assert.ok(row('a').querySelector('.orbit-row-open') === null)
   await fire(row('a'), 'keydown', { key: 'j' })
   assert.deepEqual(selected(view.container), ['b'])
   assert.match(inspector(), />Open</)

@@ -61,7 +61,7 @@ test('a deleted step leaves nothing behind for the next step with its name, and 
     assert.deepEqual(plan.steps.map((step) => step.id), ['other'])
 
     await type('workflow-tool-search', 'status')
-    await waitFor(() => assert.ok(button('Add host::status')))
+    await waitFor(() => assert.ok(button('Add host::status'), 'the search shows the status tool'))
     await act(async () => button('Add host::status')!.click())
     assert.deepEqual(plan.steps[1], { id: 'step-1', tool: 'host::status', mapping: {}, dependsOn: [] })
     assert.equal(field('step-name-1').value, 'step-1')
@@ -107,7 +107,7 @@ for (const [name, leave] of [['deleted', 'Delete step'], ['renamed', undefined]]
         await act(async () => { document.getElementById('step-name-0')!.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }) as unknown as Event) })
       }
       await type('workflow-tool-search', 'restart')
-      await waitFor(() => assert.ok(button('Add host::restart')))
+      await waitFor(() => assert.ok(button('Add host::restart'), 'the search shows the restart tool'))
       await act(async () => button('Add host::restart')!.click())
       await waitFor(() => assert.match(document.body.textContent!, /down/))
       assert.deepEqual(Object.keys(schemas), leave ? [] : ['read'])

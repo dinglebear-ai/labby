@@ -129,7 +129,7 @@ test('failed authoritative edit fetch keeps the lossy summary out of the form', 
     await view.click('More actions')
     await view.click('Edit server')
     await view.wait(() => assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /Configuration temporarily unavailable/))
-    assert.equal(document.querySelector('#name'), null)
+    assert.ok(document.querySelector('#name') === null)
   } finally { await view.cleanup() }
 })
 
@@ -142,7 +142,7 @@ test('creating a server supersedes an outstanding edit hydration', async () => {
     await view.click('More actions')
     await view.click('Edit server')
     await view.wait(() => assert.match(document.body.textContent ?? '', /Loading configuration for restricted/))
-    assert.equal(document.querySelector('#name'), null)
+    assert.ok(document.querySelector('#name') === null)
     await view.click('Add server')
     await view.wait(() => assert.ok(document.querySelector('#name')))
     const { act } = await import('react')
@@ -395,7 +395,7 @@ test('hidden more filters still name the active server status without changing t
     await view.click('Toggle filters')
     await view.click('Gateway actions, search and filters')
     await view.click('Hide more filters')
-    await view.wait(() => assert.equal(view.container.querySelector('[data-gateway-filters]'), null))
+    await view.wait(() => assert.ok(view.container.querySelector('[data-gateway-filters]') === null))
     assert.match(view.container.querySelector('[aria-label="Active server filters"]')?.textContent ?? '', /Healthy, HTTP/)
     assert.deepEqual(rowNames(view.container), ['restricted'])
     await view.click('Gateway actions, search and filters')
@@ -408,6 +408,6 @@ test('hidden more filters still name the active server status without changing t
     await view.click('Toggle filters')
     await view.click('Gateway actions, search and filters')
     await view.click('Hide more filters')
-    assert.equal(view.container.querySelector('[aria-label="Active server filters"]'), null)
+    assert.ok(view.container.querySelector('[aria-label="Active server filters"]') === null)
   } finally { await view.cleanup() }
 })

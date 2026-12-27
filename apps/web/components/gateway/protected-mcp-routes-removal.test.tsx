@@ -71,13 +71,13 @@ for (const [page, open] of [
       assert.match(dialog()?.textContent ?? '', /configuration of r1\b/)
       assert.match(dialog()?.textContent ?? '', /https:\/\/mcp\.example\.test\/alpha/)
       await click('Cancel', dialog()!)
-      assert.equal(dialog(), null)
+      assert.ok(dialog() === null)
       assert.equal(writes.length, 0)
 
       await open()
       await click('Remove route', dialog()!)
       assert.deepEqual(writes, [{ action: 'gateway.protected_route.remove', params: { name: 'r1', confirm: true } }])
-      assert.equal(dialog(), null)
+      assert.ok(dialog() === null)
     } finally { await cleanup() }
   })
 }
@@ -95,7 +95,7 @@ test('a loadout route says the removal waits for a restart, and a failed removal
     assert.match(dialog()?.querySelector('[role="alert"]')?.textContent ?? '', /config is locked/)
     fail = false
     await click('Remove route', dialog()!)
-    assert.equal(dialog(), null)
+    assert.ok(dialog() === null)
     assert.deepEqual(writes.map((write) => write.action), ['gateway.protected_route.stage_remove', 'gateway.protected_route.stage_remove'])
   } finally { await cleanup() }
 })
@@ -111,7 +111,7 @@ test('removing the route that was last edited does not reopen the editor', async
     await click('Remove protected route')
     await click('Remove route', dialog()!)
     assert.equal(writes.length, 1)
-    assert.equal(document.querySelector('[role="dialog"]'), null)
+    assert.ok(document.querySelector('[role="dialog"]') === null)
   } finally { await cleanup() }
 })
 
@@ -177,7 +177,7 @@ test('a removal refused because routes changed elsewhere can be confirmed again 
     assert.match(dialog()?.textContent ?? '', /after the next Labby restart/)
     await click('Remove route', dialog()!)
     assert.deepEqual(writes.map((write) => write.action), ['gateway.protected_route.remove', 'gateway.protected_route.stage_remove'])
-    assert.equal(dialog(), null)
+    assert.ok(dialog() === null)
   } finally { await cleanup() }
 })
 
@@ -216,7 +216,7 @@ test('another action that ends does not unlock a removal in progress', async () 
     await act(async () => { held.get('gateway.protected_route.remove')!(Response.json(route)) })
     await settle()
     assert.equal(writes.length, 1)
-    assert.equal(dialog(), null)
+    assert.ok(dialog() === null)
     assert.equal((find('Remove protected route r1') as HTMLButtonElement).disabled, false)
   } finally { await cleanup() }
 })

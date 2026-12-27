@@ -118,7 +118,7 @@ test('detail gateway switches retire old probes without disturbing the new loadi
     await view.start(); await view.wait(() => assert.equal(view.probes.length, 2))
     await view.complete(0, true)
     assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Test server"]')?.disabled, true)
-    assert.equal(document.querySelector('[role="dialog"]'), null)
+    assert.ok(document.querySelector('[role="dialog"]') === null)
     await view.complete(1)
     await view.wait(() => assert.match(document.querySelector('[role="dialog"]')?.textContent ?? '', /Test results for beta/))
     assert.equal(view.newToasts().some(item => 'title' in item && item.title === 'Obsolete probe failure'), false)

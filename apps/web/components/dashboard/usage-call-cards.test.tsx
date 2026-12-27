@@ -49,7 +49,7 @@ test('call cards are plain articles when no selection handler is supplied', asyn
     <UsageCallCards calls={[call]} isLoading={false} error={undefined} onRetry={() => {}} />
   </AppRouterContext.Provider>)
   try {
-    assert.equal(view.container.querySelector('[role="button"]'), null)
+    assert.ok(view.container.querySelector('[role="button"]') === null)
     assert.equal(view.container.querySelector('article')?.getAttribute('tabindex'), null)
   } finally {
     await view.unmount()

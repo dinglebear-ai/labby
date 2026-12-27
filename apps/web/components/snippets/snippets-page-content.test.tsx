@@ -157,8 +157,8 @@ test('snippets page renders fetched snippets and typed inputs', async () => {
   })
   assert.deepEqual(requests.filter((request) => request.action !== 'snippets.history').slice(0, 2).map((request) => request.action), ['snippets.list', 'snippets.get'])
   assert.deepEqual(requests.find((request) => request.action === 'snippets.get')?.params, { name: 'homelab-readonly-pulse' })
-  assert.equal(view.container.querySelector('script'), null)
-  assert.equal(view.container.querySelector('img'), null)
+  assert.ok(view.container.querySelector('script') === null)
+  assert.ok(view.container.querySelector('img') === null)
   for (const link of view.container.querySelectorAll('a')) {
     const href = link.getAttribute('href') ?? ''
     const scheme = href.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]?.toLowerCase()

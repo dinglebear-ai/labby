@@ -92,7 +92,7 @@ test('machines show what they use and when they were seen, and one is removed af
     await page.click('Remove machine')
     assert.deepEqual(page.sent('remove'), [{ machine: 'laptop' }, { machine: 'laptop' }])
     assert.equal(page.dialog(), '')
-    assert.equal(page.button('Remove laptop'), undefined)
+    assert.ok(page.button('Remove laptop') === undefined)
     assert.ok(page.button('Remove desk'))
   } finally { await page.unmount() }
 })
@@ -143,7 +143,7 @@ test('this Labby joins another one, says why it is away, and leaves it', async (
     assert.equal(page.changes(), 1)
     assert.match(page.text(), /tower Trying again/)
     assert.match(page.text(), /tower did not answer/)
-    assert.equal(page.button('Join another Labby'), undefined)
+    assert.ok(page.button('Join another Labby') === undefined)
     await page.click('Try tower now')
     assert.equal(page.sent('retry').length, 1)
     await page.click('Leave tower')

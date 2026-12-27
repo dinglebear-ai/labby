@@ -67,7 +67,7 @@ test('width control changes only the selected main card and survives a remount',
   window.localStorage.clear()
   let view = await renderClient(<ReorderableOverview cards={cards}/>)
   try {
-    assert.equal(document.querySelector('[data-overview-card="r"] [aria-label="Toggle width"]'), null)
+    assert.ok(document.querySelector('[data-overview-card="r"] [aria-label="Toggle width"]') === null)
     const toggle = () => document.querySelector<HTMLButtonElement>('[data-overview-card="a"] [aria-label="Toggle width"]')!
     assert.equal(toggle().getAttribute('aria-pressed'), 'false')
     await act(async () => toggle().click())
@@ -127,7 +127,7 @@ test('keyboard reorder restores focus to the moved card and exposes no cross-lan
     await act(async () => card.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true })))
     assert.equal(document.activeElement?.getAttribute('aria-label'), 'Reorder a')
     assert.deepEqual(lane('telemetry'), ['b', 'a'])
-    assert.equal(document.querySelector('[aria-label*="to insights"]'), null)
+    assert.ok(document.querySelector('[aria-label*="to insights"]') === null)
     assert.deepEqual(lane('insights'), ['r', 's'])
   } finally { await view.unmount(); window.localStorage.clear() }
 })
@@ -189,7 +189,7 @@ test('legacy saved orders cannot move cards across the mock-defined lanes', asyn
   try {
     assert.deepEqual(lane('telemetry'), ['b', 'a'])
     assert.deepEqual(lane('insights'), ['r', 's'])
-    assert.equal(document.querySelector('[aria-label*="to insights"]'), null)
+    assert.ok(document.querySelector('[aria-label*="to insights"]') === null)
     assert.equal(document.querySelector('[data-overview-card="b"] [aria-label="Toggle width"]')?.getAttribute('aria-pressed'), 'true')
     await view.unmount()
     view = await renderClient(<ReorderableOverview cards={cards}/>)
@@ -233,7 +233,7 @@ test('skeleton replacement retains the observed content wrapper', async () => {
     const wrapper = view.container.querySelector('[data-overview-content]')
     assert.ok(wrapper)
     await view.rerender(<ReorderableOverview cards={[{ id: 'a', content: <section>Loaded panel</section> }]} />)
-    assert.equal(view.container.querySelector('[data-overview-content]'), wrapper)
+    assert.ok(view.container.querySelector('[data-overview-content]') === wrapper, 'reordering keeps the same overview wrapper')
     assert.equal(wrapper.textContent, 'Loaded panel')
   } finally { await view.unmount() }
 })
