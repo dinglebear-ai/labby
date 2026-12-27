@@ -2113,6 +2113,13 @@ async fn serve_tcp_listener(
         "labby serve ready"
     );
 
+    // Without this each small answer that follows another waits for the
+    // client's delayed acknowledgement: 40 ms for every key in a terminal.
+    let listener = axum::serve::ListenerExt::tap_io(listener, |stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "could not set TCP_NODELAY");
+        }
+    });
     #[cfg(unix)]
     {
         use std::future::IntoFuture;

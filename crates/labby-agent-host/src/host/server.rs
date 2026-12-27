@@ -915,7 +915,7 @@ where
     let close =
         matches!(&outcome, Err(error) if error.code == ahp_codes::UNSUPPORTED_PROTOCOL_VERSION);
     let mut core = inner.dispatcher.lock();
-    core.send(conn, reply(&id, outcome));
+    core.answer(conn, reply(&id, outcome));
     core.open_windows(conn);
     if close {
         core.close(conn);
@@ -989,10 +989,9 @@ where
             // It works without: what is not known is only left out.
             drop(restore(inner, owner).await);
             let initial = p.initial_subscriptions.unwrap_or_default();
-            inner
-                .dispatcher
-                .lock()
-                .initialize(conn, &p.client_id, &version, &initial)
+            let mut core = inner.dispatcher.lock();
+            core.hold_for_answer(conn);
+            core.initialize(conn, &p.client_id, &version, &initial)
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
@@ -1007,7 +1006,9 @@ where
             {
                 read?;
             }
-            inner.dispatcher.lock().reconnect(
+            let mut core = inner.dispatcher.lock();
+            core.hold_for_answer(conn);
+            core.reconnect(
                 conn,
                 &p.client_id,
                 p.last_seen_server_seq,
@@ -1105,10 +1106,9 @@ where
     match method {
         "subscribe" => {
             let p: SubscribeParams = params(raw)?;
-            inner
-                .dispatcher
-                .lock()
-                .subscribe_as(conn, &p, view_turns(raw))
+            let mut core = inner.dispatcher.lock();
+            core.hold_for_answer(conn);
+            core.subscribe_as(conn, &p, view_turns(raw))
         }
         "disposeSession" => inner
             .dispatcher
