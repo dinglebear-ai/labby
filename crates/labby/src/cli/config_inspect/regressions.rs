@@ -40,3 +40,39 @@ env = { HOUSE_LOGIN = "unique-codex-credential" }
     assert_eq!(agent["command"], "house-agent");
     assert_eq!(agent["args"], json!(["--acp", "[REDACTED]db.invalid/app"]));
 }
+
+#[cfg(feature = "skills")]
+#[test]
+fn check_explains_retired_depot_settings_and_disabled_sources_without_values() {
+    let raw = r#"
+[depot]
+public_enabled = true
+read_project_id = "private-project"
+[depot.public_read_binding]
+endpoint = "https://private.example"
+[depot.publish]
+enabled = true
+[depot.private_hosts]
+"repo.example" = ["10.0.0.1"]
+[[artifacts.sources]]
+id = "old"
+kind = "depot"
+endpoint = "https://private.example/api/artifacts/exact"
+"#;
+    let config = crate::config::parse_snapshot(raw).unwrap();
+    let keys = ignored_key_warnings(raw);
+    assert_eq!(keys.len(), 4);
+    for warning in keys {
+        assert!(warning["message"].as_str().unwrap().contains("retired"));
+        assert!(!warning.to_string().contains("private"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let warnings = startup_warnings(&config, &dir.path().join("config.toml")).unwrap();
+    let warning = warnings
+        .iter()
+        .find(|w| w["key"] == "artifacts.sources")
+        .unwrap();
+    let message = warning["message"].as_str().unwrap();
+    assert!(message.contains("old") && message.contains("/mcp"));
+    assert!(!message.contains("private"));
+}

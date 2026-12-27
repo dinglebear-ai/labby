@@ -404,6 +404,44 @@ test('blocked OAuth popup can be retried from a user click', async () => {
   }
 })
 
+test('a protected subset keeps the ID and accepts a label without changing routing', async () => {
+  const route: ProtectedMcpRoute = {
+    ...protectedRouteFixture('happier', '/team', 'unused'),
+    upstream: null,
+    target: { kind: 'gateway_subset', upstreams: ['linear'] },
+    protected_upstream_ids: ['linear'],
+  }
+  await withGatewayDialog(gatewayFixture('linear'), async ({ window, saves }) => {
+    const id = document.querySelector<HTMLInputElement>('#name')!
+    await waitFor(() => assert.ok(id.readOnly))
+    assert.match(document.body.textContent ?? '', /happier uses this ID/)
+    assert.equal(document.querySelector<HTMLInputElement>('#protected-public-path')!.value, '')
+    assert.doesNotMatch(document.body.textContent ?? '', /Not published/)
+    await enterEnvironment(window, 'GOTIFY_URL=https://linear.example/mcp')
+    assert.equal(id.value, 'linear')
+    await setInputValue(window, document.querySelector<HTMLInputElement>('#display_name')!, 'Linear Issues')
+    await clickSave()
+    await waitFor(() => assert.equal(saves.length, 1))
+    assert.equal(saves[0].name, 'linear')
+    assert.equal(saves[0].display_name, 'Linear Issues')
+    assert.equal(saves[0].protected_route, undefined)
+  }, { protectedRoutes: [route] })
+})
+
+test('a disabled subset does not lock the gateway ID', async () => {
+  await withGatewayDialog(gatewayFixture('linear'), async ({ window, saves }) => {
+    const id = document.querySelector<HTMLInputElement>('#name')!
+    await setInputValue(window, id, 'new-linear')
+    await clickSave()
+    await waitFor(() => assert.equal(saves[0]?.name, 'new-linear'))
+  }, { protectedRoutes: [{
+    ...protectedRouteFixture('happier', '/team', 'unused'),
+    enabled: false,
+    upstream: null,
+    target: { kind: 'gateway_subset', upstreams: ['linear'] },
+  }] })
+})
+
 test('unchanged protected paths omit the nested policy mutation on ordinary edits', async () => {
   installGatewayDialogDom()
   const originalFetch = globalThis.fetch

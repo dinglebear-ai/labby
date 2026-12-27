@@ -395,21 +395,36 @@ pub fn remove_upstream(cfg: &mut GatewayConfig, name: &str) -> Result<UpstreamCo
     Ok(removed)
 }
 
+/// IDs a protected route pins, either inline or through its named loadout.
+pub(super) fn protected_upstream_ids<'a>(
+    route: &'a ProtectedMcpRouteConfig,
+    loadouts: &'a [GatewayLoadoutConfig],
+) -> &'a [String] {
+    let Some(target) = route.gateway_subset_target().filter(|_| route.enabled) else {
+        return &[];
+    };
+    match &target.loadout {
+        Some(name) => loadouts
+            .iter()
+            .find(|loadout| loadout.name == *name)
+            .map_or(&[], |loadout| loadout.upstreams.as_slice()),
+        None => &target.upstreams,
+    }
+}
+
 /// Gateway-subset routes are mounted when the Axum router starts. Updating
 /// their upstream membership without rebuilding that router leaves live
 /// requests on the old scope, so make the restart boundary explicit rather
 /// than persisting a misleading partial live update.
-fn ensure_no_startup_mounted_subset_depends_on(
+pub(super) fn ensure_no_startup_mounted_subset_depends_on(
     cfg: &GatewayConfig,
     upstream: &str,
     operation: &str,
 ) -> Result<(), ToolError> {
     let affected = cfg.protected_mcp_routes.iter().find(|route| {
-        route.enabled
-            && route.is_gateway_subset()
-            && route
-                .gateway_subset_target()
-                .is_some_and(|target| target.upstreams.iter().any(|name| name == upstream))
+        protected_upstream_ids(route, &cfg.loadouts)
+            .iter()
+            .any(|name| name == upstream)
     });
     let Some(route) = affected else {
         return Ok(());
@@ -417,7 +432,7 @@ fn ensure_no_startup_mounted_subset_depends_on(
     Err(ToolError::Sdk {
         sdk_kind: "restart_required".to_string(),
         message: format!(
-            "cannot {operation} gateway `{upstream}` while protected gateway_subset route `{}` is mounted; remove or update that route and restart Labby first",
+            "cannot {operation} gateway `{upstream}` while protected gateway_subset route `{}` references its ID. To change the label, set display_name. To change or remove the ID, update the route and restart Labby first",
             route.name
         ),
     })
