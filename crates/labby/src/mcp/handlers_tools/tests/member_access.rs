@@ -504,7 +504,7 @@ fn a_snippet_reaches_only_the_upstreams_its_caller_does() {
     ) else {
         return;
     };
-    let source = "---\nname: reach\ndescription: Calls each upstream\ntools: []\n---\n```js\nasync () => { const reached = []; for (const name of ['kept', 'lent', 'open']) { try { reached.push(JSON.stringify(await callTool(name + '::' + name + '_tool', {}))); } catch (error) {} } return reached; }\n```";
+    let source = "---\nname: reach\ndescription: Calls each upstream\n---\n```js\nasync () => { const reached = []; for (const name of ['kept', 'lent', 'open']) { try { reached.push(JSON.stringify(await callTool(name + '::' + name + '_tool', {}))); } catch (error) {} } return reached; }\n```";
     crate::dispatch::snippets::store::create_user_snippet(&home, "reach", source, None, false)
         .unwrap();
     tokio::runtime::Builder::new_current_thread()

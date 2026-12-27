@@ -225,9 +225,10 @@ command = "house-notes-mcp"
 share_with_members = true
 ```
 
-`labby gateway add --share-with-members true`, `labby gateway update
---share-with-members true|false`, and the `share_with_members` field of
-`gateway.add` and `gateway.update` set the same option. Gateway listings show it
+`labby server add` and `labby server set` take the same option as
+`--share-with-members true|false`, `gateway.add` and `gateway.update` as the
+`share_with_members` field, and the web console as **Share with everyone** in the
+server's settings. Gateway listings show it
 with `admin_only`, which is true for an upstream kept for administrators.
 
 The rule holds on the main MCP address for listing and for direct use: tools,

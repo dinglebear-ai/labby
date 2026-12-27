@@ -37,7 +37,7 @@ async fn a_mistyped_action_is_unknown_whatever_the_caller_may_do() {
         ("gateway", "lst", "gateway.list"),
         ("gateway", "gateway.lst", "gateway.list"),
         ("gateway", "gateway.loadout.lst", "gateway.loadout.list"),
-        ("artifacts", "artifacts.serch", "artifacts.search"),
+        ("artifacts", "lst", "artifacts.list"),
     ] {
         for scopes in [&["lab:admin"][..], &["lab"], &["lab:read"]] {
             let (failed, text) = call(scopes, service, action).await;

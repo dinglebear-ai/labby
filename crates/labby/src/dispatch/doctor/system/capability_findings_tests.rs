@@ -34,7 +34,7 @@ fn every_ignored_setting_is_reported_and_a_recorded_failure_replaces_its_predict
     );
 }
 
-/// Two misspelled settings in a real file, read as `labby doctor` reads it.
+/// Two misplaced settings in a real file, read as `labby doctor` reads it.
 #[test]
 fn a_file_with_two_ignored_settings_gives_two_findings() {
     const HOME: &str = "LABBY_IGNORED_SETTINGS_TEST_CHILD";
@@ -42,7 +42,7 @@ fn a_file_with_two_ignored_settings_gives_two_findings() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.toml"),
-            "[mcp]\nfirst_misspelling = 1\n[gateway]\nsecond_misspelling = 1\n",
+            "[gateway]\nupstream_request_timeout_ms = 300000\nupstream_relay_timeout_ms = 300000\n",
         )
         .unwrap();
         let name = "dispatch::doctor::system::capability_findings_tests::a_file_with_two_ignored_settings_gives_two_findings";
@@ -62,7 +62,7 @@ fn a_file_with_two_ignored_settings_gives_two_findings() {
         return;
     }
     let findings = super::run_capability_checks();
-    for setting in ["first_misspelling", "second_misspelling"] {
+    for setting in ["upstream_request_timeout_ms", "upstream_relay_timeout_ms"] {
         assert!(
             findings
                 .iter()

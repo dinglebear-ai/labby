@@ -21,7 +21,7 @@ export const CatalogActionSchema = z.object({
   params: z.array(CatalogParamSchema),
   returns: z.string(),
   /** Set on a step of the setup pages that only the HTTP API runs. */
-  http_only: z.boolean().optional().default(false),
+  http_only: z.boolean().optional(),
 })
 .transform(({ name, ...rest }) => ({ action: name, ...rest }))
 
@@ -31,8 +31,7 @@ export const CatalogServiceSchema = z.object({
   category: z.string().optional().default(''),
   status: z.string().optional().default('available'),
   // The setup pages run their HTTP-only steps themselves, so the palette leaves them out.
-  actions: z.array(CatalogActionSchema).transform((actions) =>
-    actions.filter((action) => !action.http_only).map(({ http_only: _, ...action }) => action)),
+  actions: z.array(CatalogActionSchema).transform((actions) => actions.filter((action) => !action.http_only)),
 })
 
 export const CatalogResponseSchema = z.object({
