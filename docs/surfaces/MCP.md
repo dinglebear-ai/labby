@@ -386,6 +386,10 @@ than repeating upstream discovery. Snapshots are bounded and process-local; an
 expired, evicted, or pre-restart cursor fails with `invalid_cursor` and callers
 must restart from the first page.
 
+For `skills/list` and `resources/directory/read`, a malformed or stale cursor
+returns JSON-RPC `-32602` with `data.kind = "invalid_cursor"`. Restart the
+listing without the cursor.
+
 ## Tool discovery
 
 With Code Mode off, `tools/list` contacts enabled upstreams whose tools are not

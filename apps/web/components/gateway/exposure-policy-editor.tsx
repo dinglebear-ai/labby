@@ -28,6 +28,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { AURORA_DISPLAY_NUMBER } from '@/components/aurora/tokens'
+import { isComposing } from '@/lib/composing'
 import { cn } from '@/lib/utils'
 import { useGatewayMutations, useExposurePolicy } from '@/lib/hooks/use-gateways'
 import type { Gateway, ExposurePolicyPreview } from '@/lib/types/gateway'
@@ -37,7 +38,7 @@ interface ExposurePolicyEditorProps {
 }
 
 export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
-  const { data: policy, isLoading: policyLoading } = useExposurePolicy(gateway.id)
+  const { data: policy, error: policyError, isLoading: policyLoading } = useExposurePolicy(gateway.id)
   const { setExposurePolicy, previewExposurePolicy } = useGatewayMutations()
 
   const [mode, setMode] = useState<'expose_all' | 'allowlist'>('expose_all')
@@ -78,14 +79,14 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
     }
   }, [gateway.id, policy, hasChanges])
 
-  // Track changes
+  // Until the save refreshes the policy, even undoing an edit is a new draft.
   useEffect(() => {
-    if (policy) {
-      const patternsChanged = JSON.stringify(patterns) !== JSON.stringify(policy.patterns)
+    if (policy && !isSaving) {
+      const patternsChanged = mode === 'allowlist' && JSON.stringify(patterns) !== JSON.stringify(policy.patterns)
       const modeChanged = mode !== policy.mode
       setHasChanges(patternsChanged || modeChanged)
     }
-  }, [mode, patterns, policy])
+  }, [mode, patterns, policy, isSaving])
 
   // Preview debounce — canceled flag prevents stale responses from overwriting fresh ones
   useEffect(() => {
@@ -151,7 +152,6 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
     try {
       await setExposurePolicy(gateway.id, { mode, patterns })
       toast.success('Exposure policy updated')
-      setHasChanges(false)
     } catch (error) {
       toast.error('Failed to update exposure policy', {
         description: error instanceof Error ? error.message : 'The gateway rejected the policy update.',
@@ -168,6 +168,14 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
           <div className="h-6 w-48 bg-aurora-control-surface rounded" />
           <div className="h-24 bg-aurora-control-surface rounded" />
         </div>
+      </div>
+    )
+  }
+
+  if (!policy) {
+    return (
+      <div role="alert" className="rounded-lg border border-destructive/35 bg-destructive/8 p-6 text-sm">
+        The exposure policy could not be loaded. {policyError instanceof Error ? policyError.message : ''}
       </div>
     )
   }
@@ -250,10 +258,11 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
             {/* Pattern input */}
             <div className="flex gap-2">
               <Input
+                aria-label="Allowlist pattern"
                 placeholder="Enter tool name or pattern (e.g., read_*, search_messages)"
                 value={newPattern}
                 onChange={(e) => setNewPattern(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && addPattern()}
+                onKeyDown={(e) => e.key === 'Enter' && !isComposing(e) && addPattern()}
                 className="font-mono"
               />
               <Button onClick={addPattern} disabled={!newPattern.trim()}>
@@ -291,7 +300,8 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-7 opacity-0 group-hover:opacity-100 transition-opacity"
+                      aria-label={`Remove ${pattern}`}
+                      className="size-7 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                       onClick={() => removePattern(index)}
                     >
                       <X className="size-4" />

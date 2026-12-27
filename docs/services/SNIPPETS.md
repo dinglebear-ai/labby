@@ -52,6 +52,10 @@ long only after 5 minutes. While one of them cannot be read or checked,
 the file.
 These actions (`snippets.exec`, `snippets.create`, `snippets.validate`, and
 `snippets.test`) do not need `lab:admin`. A read-only caller cannot create a snippet.
+These rules also apply through `/v1/snippets`, `/v1/palette/execute`, the MCP
+`snippets` router and Code Mode. The CLI on the server's own store and stdio
+MCP act as the local owner. A remote CLI uses the authority of the credential
+it sends.
 
 A snippet grants nothing the caller does not already have. Every `callTool()`
 call in a snippet runs with the caller's own identity, capabilities, and route
