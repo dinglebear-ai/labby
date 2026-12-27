@@ -62,53 +62,54 @@ mod linux {
     pub(super) fn stop(run: &str, grace: Duration) {
         let start = Instant::now();
         let mut asked = HashSet::new();
-        let mut clear = false;
+        let mut clear = 0;
         loop {
             let waited = start.elapsed();
-            let found = carriers(run);
+            let found = carriers(run, |pid| {
+                if waited > grace {
+                    signal(pid, run, &[Signal::KILL]);
+                } else if asked.insert(pid) {
+                    // A stopped process acts on the first once it goes on.
+                    signal(pid, run, &[Signal::TERM, Signal::CONT]);
+                }
+            });
             match &found {
-                // One look can miss a process that starts another and ends, or
-                // that is just becoming another program. Two do not.
-                Ok(found) if found.is_empty() => {
-                    if clear {
+                // Recheck after a shorter interval so repeated scans do not
+                // coincide with the same point in a child’s restart cycle.
+                Ok(0) => {
+                    clear += 1;
+                    if clear == 4 {
                         return;
                     }
-                    clear = true;
                 }
                 // There is no `/proc` to look in.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     tracing::debug!(%error, "could not look for what an agent left running");
                     return;
                 }
-                _ => clear = false,
-            }
-            for pid in found.iter().flatten() {
-                if waited > grace {
-                    signal(*pid, run, &[Signal::KILL]);
-                } else if asked.insert(*pid) {
-                    // A stopped process acts on the first once it goes on.
-                    signal(*pid, run, &[Signal::TERM, Signal::CONT]);
-                }
+                _ => clear = 0,
             }
             if waited > grace + FORCE {
-                let left = found.map(|found| found.len()).ok();
+                let left = found.ok();
                 tracing::warn!(?left, "a stopped agent may have left programs running");
                 return;
             }
-            std::thread::sleep(LOOK);
+            std::thread::sleep(if clear > 0 { LOOK / 4 } else { LOOK });
         }
     }
 
-    /// The live processes that carry the name `run`.
-    fn carriers(run: &str) -> std::io::Result<Vec<Pid>> {
-        let mut found = Vec::new();
+    /// Signal each matching process as it is found, before finishing the
+    /// scan. Waiting until the end can miss a short-lived process entirely.
+    fn carriers(run: &str, mut visit: impl FnMut(Pid)) -> std::io::Result<usize> {
+        let mut found = 0;
         for entry in std::fs::read_dir("/proc")? {
             let name = entry?.file_name();
             let pid = name.to_str().and_then(|name| name.parse().ok());
             if let Some(pid) = pid.and_then(Pid::from_raw)
                 && carries(pid, run)?
             {
-                found.push(pid);
+                visit(pid);
+                found += 1;
             }
         }
         Ok(found)
