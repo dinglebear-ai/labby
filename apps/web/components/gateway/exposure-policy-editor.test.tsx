@@ -47,34 +47,38 @@ test('a policy that could not be read is not shown as exposing everything', asyn
   } finally { await view.close() }
 })
 
-test('a pattern added while a save runs stays, still to be saved', async () => {
-  let saved: string[] | null = ['read_*']
-  let finish: (() => void) | undefined
-  const view = await setup(async (action, params) => {
-    if (action === 'gateway.discovered_tools') return Response.json([])
-    if (action === 'gateway.update') {
-      await new Promise<void>((resolve) => { finish = resolve })
-      saved = params.patch.expose_tools
-    }
-    return Response.json({ config: { expose_tools: saved } })
+for (const edit of ['added', 'removed']) {
+  test(`a pattern ${edit} during a save remains an unsaved edit`, async () => {
+    let saved: string[] | null = ['read_*']
+    let finish: (() => void) | undefined
+    const view = await setup(async (action, params) => {
+      if (action === 'gateway.discovered_tools') return Response.json([])
+      if (action === 'gateway.update') {
+        await new Promise<void>((resolve) => { finish = resolve })
+        saved = params.patch.expose_tools
+      }
+      return Response.json({ config: { expose_tools: saved } })
+    })
+    try {
+      await waitFor(() => assert.ok(labelled('Remove read_*')))
+      await add('second')
+      await act(async () => button('Save Changes')!.click())
+      if (edit === 'added') await add('third')
+      else await act(async () => labelled('Remove second')!.click())
+      await waitFor(() => assert.ok(finish))
+      await act(async () => { finish!(); finish = undefined })
+      await waitFor(() => assert.equal(button('Save Changes')?.disabled, false))
+      assert.deepEqual(saved, ['read_*', 'second'])
+      if (edit === 'added') assert.ok(labelled('Remove third'))
+      else assert.equal(labelled('Remove second'), null)
+      await act(async () => button('Save Changes')!.click())
+      await waitFor(() => assert.ok(finish))
+      await act(async () => { finish!(); finish = undefined })
+      await waitFor(() => assert.equal(button('Save Changes') === undefined, true))
+      assert.deepEqual(saved, edit === 'added' ? ['read_*', 'second', 'third'] : ['read_*'])
+    } finally { await view.close() }
   })
-  try {
-    await waitFor(() => assert.ok(labelled('Remove read_*')))
-    await add('second')
-    await act(async () => button('Save Changes')!.click())
-    await add('third')
-    await waitFor(() => assert.ok(finish))
-    await act(async () => { finish!(); finish = undefined })
-    await waitFor(() => assert.equal(button('Save Changes')?.disabled, false))
-    assert.deepEqual(saved, ['read_*', 'second'])
-    assert.ok(labelled('Remove third'), 'the later pattern is kept')
-    await act(async () => button('Save Changes')!.click())
-    await waitFor(() => assert.ok(finish))
-    await act(async () => { finish!(); finish = undefined })
-    await waitFor(() => assert.equal(button('Save Changes') === undefined, true))
-    assert.deepEqual(saved, ['read_*', 'second', 'third'])
-  } finally { await view.close() }
-})
+}
 
 test('a saved switch to exposing everything leaves nothing to save', async () => {
   let saved: string[] | null = ['read_*']

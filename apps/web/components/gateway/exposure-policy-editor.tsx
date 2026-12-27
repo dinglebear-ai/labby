@@ -50,8 +50,6 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
   const previewRequestId = useRef(0)
-  const draft = useRef({ mode, patterns })
-  draft.current = { mode, patterns }
   const previousGatewayId = useRef<string | null>(null)
 
   // Initialize from policy. Preserve local edits for the same gateway, but always
@@ -81,14 +79,14 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
     }
   }, [gateway.id, policy, hasChanges])
 
-  // Track changes
+  // Until the save refreshes the policy, even undoing an edit is a new draft.
   useEffect(() => {
-    if (policy) {
-      const patternsChanged = JSON.stringify(patterns) !== JSON.stringify(policy.patterns)
+    if (policy && !isSaving) {
+      const patternsChanged = mode === 'allowlist' && JSON.stringify(patterns) !== JSON.stringify(policy.patterns)
       const modeChanged = mode !== policy.mode
       setHasChanges(patternsChanged || modeChanged)
     }
-  }, [mode, patterns, policy])
+  }, [mode, patterns, policy, isSaving])
 
   // Preview debounce — canceled flag prevents stale responses from overwriting fresh ones
   useEffect(() => {
@@ -154,8 +152,6 @@ export function ExposurePolicyEditor({ gateway }: ExposurePolicyEditorProps) {
     try {
       await setExposurePolicy(gateway.id, { mode, patterns })
       toast.success('Exposure policy updated')
-      // An edit made while the save ran is still unsaved.
-      if (draft.current.mode === mode && draft.current.patterns === patterns) setHasChanges(false)
     } catch (error) {
       toast.error('Failed to update exposure policy', {
         description: error instanceof Error ? error.message : 'The gateway rejected the policy update.',
