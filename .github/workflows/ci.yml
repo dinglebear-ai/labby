@@ -761,6 +761,10 @@ jobs:
           path: apps/web/out
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
+        with:
+          # docs-check builds the same all-feature CLI.
+          cache-key: labby-docs
+          save-cache: "false"
       - name: Execute sandbox through the CLI-hosted runner
         run: |
           set -euo pipefail
@@ -905,11 +909,20 @@ jobs:
           node-version: "22"
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
+        with:
+          cache-key: labby-test-build
+          save-cache: "false"
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
-      - name: Warm gateway-only normal targets
-        run: cargo build -p labby --no-default-features --features gateway,proxy-testkit --lib --bins --locked
+      - name: Build the gateway-only CLI for unit tests
+        # MCP tests start the real CLI. An integration target builds it with
+        # the same dev-dependency features as nextest. Integration shards
+        # already get the executable from their own --test selections.
+        if: startsWith(matrix.shard, 'unit-')
+        run: |
+          cargo test -p labby --no-default-features --features gateway,proxy-testkit --test gateway_auto_reconnect --no-run --locked
+          test -x target/debug/labby
       - name: Run gateway-only target shard
         env:
           CARGO_BUILD_JOBS: ${{ startsWith(matrix.shard, 'unit-') && '2' || '4' }}

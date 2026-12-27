@@ -87,14 +87,25 @@ class CiPlatformPolicyTests(unittest.TestCase):
         jobs = yaml.safe_load(self.workflow)["jobs"]
         setup = {
             name: next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")["with"]
-            for name in ("test-build", "clippy", "docs-check", "doctests", "rustdoc", "mcp-regressions", "mcp-conformance")
+            for name in ("test-build", "clippy", "docs-check", "doctests", "rustdoc",
+                         "mcp-regressions", "mcp-conformance", "codemode-runner-smoke", "gateway-slice-tests")
         }
-        for reader in ("doctests", "mcp-regressions", "mcp-conformance"):
+        for reader in ("doctests", "mcp-regressions", "mcp-conformance", "gateway-slice-tests"):
             self.assertEqual(setup[reader], {"cache-key": "labby-test-build", "save-cache": "false"})
         self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.archive == 'integration' }}")
         self.assertEqual(setup["test-build"]["cache-key"], "labby-test-build")
-        keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"], setup["docs-check"]["cache-key"]}
+        self.assertEqual(setup["codemode-runner-smoke"],
+                         {"cache-key": setup["docs-check"]["cache-key"], "save-cache": "false"})
+        keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"],
+                setup["docs-check"]["cache-key"]}
         self.assertEqual(len(keys), 4)
+
+    def test_gateway_only_units_build_the_cli_with_test_features(self) -> None:
+        steps = yaml.safe_load(self.workflow)["jobs"]["gateway-slice-tests"]["steps"]
+        build = next(s for s in steps if "test -x target/debug/labby" in s.get("run", ""))
+        self.assertEqual(build["if"], "startsWith(matrix.shard, 'unit-')")
+        self.assertIn("--features gateway,proxy-testkit --test gateway_auto_reconnect --no-run --locked", build["run"])
+        self.assertFalse(any("cargo build -p labby" in s.get("run", "") for s in steps))
 
     def test_labby_library_shards_receive_the_code_mode_runner(self) -> None:
         jobs = yaml.safe_load(self.workflow)["jobs"]

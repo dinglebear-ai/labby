@@ -355,7 +355,9 @@ skill lookup and direct resource reads without hiding the gateway's own skill.
 Clippy runs with `-D warnings` — zero warnings are permitted. Feature-slice,
 Clippy, test-archive, and focused MCP regression jobs keep job-wide
 `CARGO_BUILD_JOBS` unset. Gateway-only shard execution steps explicitly use
-`2` for unit shards and `4` for other shards after normal target warm-up. The
+`2` for unit shards and `4` for integration shards. Unit shards build the CLI
+with `cargo test --test gateway_auto_reconnect --no-run` so it shares the test
+dependency graph. Integration shards build it with their selected tests. The
 target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
@@ -483,8 +485,10 @@ edit branch-controlled workflow files and therefore cannot safely coexist with
 repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. Only `main` writes Swatinem/rust-cache entries. The workspace
 integration build populates `labby-test-build`, which both library builds,
-MCP jobs and doctests restore read-only. Clippy, Rustdoc, and the generated
-docs CLI build use separate keys. A future shared writer must use a separately
+gateway-only tests, lifecycle conformance, MCP jobs and doctests restore
+read-only. Clippy, Rustdoc, and the generated
+docs CLI build use separate keys. The Code Mode smoke test reads the docs
+cache because it builds the same CLI. A future shared writer must use a separately
 protected environment whose deployment-branch policy permits only `main`, plus
 server-enforced least-privilege credentials; a client-side prefix is not an
 authorization boundary.
