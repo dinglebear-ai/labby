@@ -1016,7 +1016,7 @@ test('a chat restored after a restart says that it has earlier messages until th
   chat.known._meta = { historyUnread: true }
   chat.turns.length = 0
   chat.drop()
-  await chat.when(() => /has earlier messages that are not shown yet/.test(log()))
+  await chat.when(() => /has earlier messages that are not shown/.test(log()))
   assert.doesNotMatch(log(), /Ask a question, or start with a suggestion/, 'it does not read as a new chat')
   chat.tellSession({ type: 'session/metaChanged', _meta: { historyUnread: true, acp: { method: 'session/load', error: { code: -32000, message: 'no such session' } } } })
   await chat.settle()

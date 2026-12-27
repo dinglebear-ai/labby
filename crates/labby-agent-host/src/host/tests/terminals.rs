@@ -502,8 +502,6 @@ async fn input_nobody_reads_is_bounded() {
     assert!(refused(&mut alice, 4).await.contains("not reading"));
 }
 
-/// A client that stops reading holds up a terminal's output for a while, but
-/// neither is it cut off nor are others' chats lost from the replay ring.
 #[tokio::test]
 async fn ctrl_c_stops_a_program() {
     let (host, ..) = host(Limits::default());
@@ -536,6 +534,8 @@ fn ctrl_c_stops_a_program_when_labby_ignores_it() {
     assert!(said.contains("1 passed"), "{said}");
 }
 
+/// A client that stops reading holds up a terminal's output for a while, but
+/// neither is it cut off nor are others' chats lost from the replay ring.
 #[tokio::test]
 async fn a_flood_waits_for_a_slow_client() {
     let limits = Limits {

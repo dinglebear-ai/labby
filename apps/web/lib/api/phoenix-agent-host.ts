@@ -22,7 +22,7 @@ function unreadHistory(meta: Record<string, unknown> | undefined): string | unde
   if (meta?.historyUnread !== true) return undefined
   const told = meta.acp as { method?: unknown; error?: unknown } | undefined
   if (told?.method === 'session/load' && told.error) return `The earlier messages of this chat could not be read: ${reasonText(told.error)}`
-  return 'This chat has earlier messages that are not shown yet.'
+  return 'This chat has earlier messages that are not shown.'
 }
 /** What a chat that is followed says once its connection stays down. */
 export const AGENT_HOST_LOST = 'Phoenix lost its connection to the agent host and could not open it again, so this chat may be out of date. Close Phoenix and open it to try again.'
