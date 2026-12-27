@@ -342,34 +342,36 @@ async fn run_helper(mut command: Command, timeout: Duration) -> Result<HelperOut
     })?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let stdout_drain = tokio::spawn(drain_bounded(stdout, HELPER_OUTPUT_LIMIT));
-    let stderr_drain = tokio::spawn(drain_bounded(stderr, HELPER_OUTPUT_LIMIT));
-    let status = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => {
-            return Err(HelperError {
-                kind: "cleanup_wait_failed",
-                sdk_kind: "internal_error",
-                message: error.to_string(),
-            });
-        }
+    // A descendant can hold either pipe open after the helper exits.
+    // Keep both drain buffers out of the enclosing runner checkout future.
+    let output = Box::pin(async {
+        tokio::join!(
+            child.wait(),
+            drain_bounded(stdout, HELPER_OUTPUT_LIMIT),
+            drain_bounded(stderr, HELPER_OUTPUT_LIMIT),
+        )
+    });
+    match tokio::time::timeout(timeout, output).await {
+        Ok((Ok(status), stdout, stderr)) => Ok(HelperOutput {
+            status,
+            stdout,
+            stderr,
+        }),
+        Ok((Err(error), _, _)) => Err(HelperError {
+            kind: "cleanup_wait_failed",
+            sdk_kind: "internal_error",
+            message: error.to_string(),
+        }),
         Err(_) => {
             drop(child.kill().await);
             drop(child.wait().await);
-            return Err(HelperError {
+            Err(HelperError {
                 kind: "cleanup_timeout",
                 sdk_kind: "timeout",
                 message: format!("helper timed out after {} seconds", timeout.as_secs()),
-            });
+            })
         }
-    };
-    let stdout = stdout_drain.await.unwrap_or_default();
-    let stderr = stderr_drain.await.unwrap_or_default();
-    Ok(HelperOutput {
-        status,
-        stdout,
-        stderr,
-    })
+    }
 }
 
 async fn drain_bounded<R>(reader: Option<R>, retain: usize) -> Vec<u8>
