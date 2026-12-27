@@ -787,10 +787,63 @@ pub async fn run_system_checks() -> Vec<Finding> {
         .await,
     );
     findings.extend(run_capability_checks());
+    findings.extend(installed_stdio_isolation_finding());
     findings.push(log_size_finding(
         crate::dispatch::server_logs::oversized_log_files(),
     ));
     findings
+}
+
+/// [`stdio_isolation_finding`] for the installed configuration and this process.
+/// A configuration that cannot be read has its own finding.
+fn installed_stdio_isolation_finding() -> Option<Finding> {
+    let config = crate::config::load_toml(&crate::config::toml_candidates().ok()?).ok()?;
+    let isolated =
+        std::env::var_os("LABBY_STDIO_SANDBOX_REQUIRED").is_some_and(|value| value == "1");
+    stdio_isolation_finding(&config.upstream, isolated)
+}
+
+/// Say whether the enabled local-command servers run with file isolation, or
+/// nothing when there are none. Only the Linux host service requires it.
+fn stdio_isolation_finding(
+    upstreams: &[crate::config::UpstreamConfig],
+    isolated: bool,
+) -> Option<Finding> {
+    let names: Vec<&str> = upstreams
+        .iter()
+        .filter(|upstream| {
+            upstream.enabled
+                && upstream.effective_transport()
+                    == Some(labby_runtime::gateway_config::UpstreamTransport::Stdio)
+        })
+        .map(|upstream| upstream.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let (severity, message) = if isolated {
+        (
+            Severity::Ok,
+            format!(
+                "file isolation is on for {} stdio server(s) that this Labby starts",
+                names.len()
+            ),
+        )
+    } else {
+        (
+            Severity::Warn,
+            format!(
+                "stdio servers that this Labby starts run without file isolation and can read every file its account can, Labby's own secrets file included: {}. The Linux host service isolates them; anywhere else, run only servers you trust",
+                names.join(", ")
+            ),
+        )
+    };
+    Some(Finding {
+        service: "lab".into(),
+        check: "stdio:file-isolation".into(),
+        severity,
+        message,
+    })
 }
 
 /// Warn when a retained daily log is at or above the flood threshold.
@@ -876,6 +929,10 @@ fn subsystem_findings(health: &crate::runtime_health::SubsystemHealth) -> Vec<Fi
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "system/stdio_isolation_tests.rs"]
+mod stdio_isolation_tests;
 
 #[cfg(test)]
 #[path = "system/capability_findings_tests.rs"]
