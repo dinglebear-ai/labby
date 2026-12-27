@@ -61,7 +61,6 @@ fn header_value_from_dotenv(env_name: &str, path: &Path) -> Option<String> {
 #[cfg(test)]
 #[path = "header_value"]
 mod tests {
-    #[cfg(unix)]
     mod regressions;
 
     use super::*;

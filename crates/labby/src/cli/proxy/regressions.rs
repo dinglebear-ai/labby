@@ -1,6 +1,8 @@
+#[cfg(feature = "gateway")]
 use super::*;
 
 #[test]
+#[cfg(feature = "gateway")]
 fn local_exposure_binds_the_requested_port() {
     let args = parse(["proxy", "--local", "--auth", "none", "--port", "18765", "x"]);
     let prefs = args.resolve_preferences(&LabConfig::default());
@@ -18,6 +20,7 @@ fn local_exposure_binds_the_requested_port() {
 }
 
 #[test]
+#[cfg(feature = "gateway")]
 fn local_override_ignores_a_port_saved_for_publication() {
     let mut config = LabConfig::default();
     config.proxy.exposure = crate::proxy::config::ProxyExposure::Funnel;

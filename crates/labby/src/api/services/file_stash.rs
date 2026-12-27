@@ -1596,7 +1596,6 @@ impl Drop for CancelOnDrop {
 #[cfg(test)]
 #[path = "file_stash"]
 mod tests {
-    #[cfg(target_os = "linux")]
     mod regressions;
 
     use super::*;

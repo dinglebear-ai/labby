@@ -796,7 +796,6 @@ pub async fn run(_args: ProxyArgs, _config: &LabConfig, _format: OutputFormat) -
 #[cfg(test)]
 #[path = "proxy"]
 mod tests {
-    #[cfg(feature = "gateway")]
     mod regressions;
 
     use std::cell::Cell;

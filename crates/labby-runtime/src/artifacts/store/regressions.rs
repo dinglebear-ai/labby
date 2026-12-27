@@ -1,7 +1,9 @@
+#[cfg(target_os = "linux")]
 use super::*;
 
 /// The store follows `LABBY_HOME`, so it opens, writes, and reads back below
 /// a shared root that exports refuse.
+#[cfg(target_os = "linux")]
 #[test]
 fn store_works_below_a_shared_root_that_exports_refuse() {
     let home = tempfile::tempdir_in("/var/tmp").unwrap();

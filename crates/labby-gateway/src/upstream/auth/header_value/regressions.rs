@@ -1,6 +1,8 @@
+#[cfg(unix)]
 use super::*;
 
 /// A reconnect must fail rather than wait when `.env` became a directory.
+#[cfg(unix)]
 #[test]
 fn credential_lookups_end_when_the_dotenv_path_is_a_directory() {
     let dir = tempfile::tempdir().unwrap();
