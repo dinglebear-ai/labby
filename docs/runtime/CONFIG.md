@@ -62,8 +62,9 @@ The code-owned proxy key inventory lives in
 [../generated/proxy-config-reference.md](../generated/proxy-config-reference.md).
 
 `config.toml` and `.env` must be files, not symbolic links: Labby replaces them
-when it saves, and refuses to start on a linked `config.toml`. Have a dotfile
-manager copy them instead of linking them.
+when it saves, and refuses a linked `config.toml`. `labby serve` and `labby mcp`
+then start on the last good copy, if there is one. Have a dotfile manager copy
+the files instead of linking them.
 
 Persisted TOML uses `config_version = 1`. Legacy files without the key migrate
 to version 1 on their next supported mutation. A future/unsupported version

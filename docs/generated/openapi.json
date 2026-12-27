@@ -4853,16 +4853,6 @@
               }
             }
           },
-          "400": {
-            "description": "Malformed JSON (Axum text rejection)",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Authentication middleware rejected credentials",
             "content": {
@@ -4896,20 +4886,17 @@
             }
           },
           "413": {
-            "description": "Request body exceeds the extraction limit"
-          },
-          "415": {
-            "description": "JSON Content-Type required (Axum text rejection)",
+            "description": "Request body exceeds the extraction limit",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/AgentErrorResponse"
                 }
               }
             }
           },
           "422": {
-            "description": "CSRF middleware rejection (JSON), or invalid/unknown request fields (Axum text rejection)",
+            "description": "CSRF middleware rejection, or a body that is not JSON, has no JSON Content-Type, or has invalid or unknown fields",
             "content": {
               "application/json": {
                 "schema": {
@@ -4926,11 +4913,6 @@
                       "type": "string"
                     }
                   }
-                }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
                 }
               }
             }
