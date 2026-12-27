@@ -373,6 +373,14 @@ pub(super) async fn handle(
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let request_id = headers.get("x-request-id").and_then(|v| v.to_str().ok());
+    if auth.is_some() {
+        crate::dispatch::helpers::require_known_action(
+            "gateway",
+            crate::dispatch::gateway::ACTIONS,
+            &req.action,
+        )
+        .map_err(|error| ApiError::new(error).with_service_action("gateway", &req.action))?;
+    }
     require_gateway_admin(&req.action, request_id, auth.as_ref())?;
     let auth_context = auth.as_ref().ok_or_else(|| {
         ApiError::from(ToolError::Forbidden {

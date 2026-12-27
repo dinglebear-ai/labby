@@ -257,14 +257,7 @@ pub(crate) async fn handle(
                 )
                 .await;
             }
-            Err(ToolError::UnknownAction {
-                message: format!("unknown action '{action}' for service 'artifacts'"),
-                valid: crate::dispatch::skills::api_actions()
-                    .iter()
-                    .map(|candidate| candidate.name.to_owned())
-                    .collect(),
-                hint: None,
-            })
+            crate::dispatch::artifacts::dispatch(&action, params).await
         },
     )
     .await

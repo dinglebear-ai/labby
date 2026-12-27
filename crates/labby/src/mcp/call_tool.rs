@@ -1920,6 +1920,18 @@ impl LabMcpServer {
             return Ok(error_result_from_envelope(envelope).into());
         }
 
+        // These services decide authority from the action's name, so a mistyped
+        // action would otherwise come back as something the caller may not do.
+        if let Some(entry) = svc
+            && matches!(entry.name, "artifacts" | "gateway" | "stash")
+            && let Err(error) =
+                crate::dispatch::helpers::require_known_action(entry.name, entry.actions, &action)
+        {
+            return Ok(
+                error_result_from_envelope(tool_error_envelope(&service, &action, &error)).into(),
+            );
+        }
+
         if let Some(entry) = svc
             && !tool_execute_builtin_action_allowed(
                 entry,
