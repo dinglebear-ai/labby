@@ -1208,9 +1208,26 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         .and_then(|section| section.split("\n  mcp-conformance:").next())
         .expect("mcp-regressions job");
     assert!(
-        mcp_regressions.contains("cargo build -p labby --all-features --lib --bins --locked"),
-        "MCP regressions must warm normal Labby/Gateway targets before test harness compilation"
+        !mcp_regressions.contains("cargo build ")
+            && mcp_regressions.contains("--test skills_mcp_e2e skills_"),
+        "MCP regressions must build only the selected harnesses, including the Skills E2E target"
     );
+
+    for filter in [
+        "mcp::handlers_resources::",
+        "mcp::handlers_tools::tests",
+        "destructive_builtin_uses_single_use_bound_mrtr_elicitation",
+        "cli::serve::tests::http_mcp_",
+        "stateless_subscription_receives_catalog_notifications",
+        "mcp::skills",
+    ] {
+        assert!(
+            mcp_regressions.contains(&format!(
+                "cargo test -p labby --all-features --locked --lib {filter}"
+            )),
+            "MCP filter {filter} must select the library harness"
+        );
+    }
 
     let release = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
@@ -1223,37 +1240,27 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         .nth(1)
         .and_then(|section| section.split("\n  test:\n").next())
         .expect("test-build job");
-    // Every warm-up must select exactly what the archive selects. A
-    // per-package or `cargo build` warm-up resolves different features, so
-    // the archive recompiled `labby` and its ~10 GB lib-test harness in
-    // parallel with other harnesses and exhausted the runner.
-    let warm = test_build_job
-        .find("cargo test --workspace --all-features --no-run --locked --bins")
-        .expect("test-build must warm dependencies with the archive's exact selection");
-    let harnesses = test_build_job
-        .find("cargo test --workspace --all-features --no-run --locked --lib -j 1")
-        .expect("test-build must build the lib-test harnesses one at a time");
-    let archive = test_build_job
-        .find("cargo nextest archive --workspace --all-features --locked")
-        .expect("test-build must archive every workspace test target");
-    assert!(
-        warm < harnesses && harnesses < archive,
-        "test-build must warm dependencies, then lib-test harnesses, before the archive pass"
+    // Building the Labby library harness beside the gateway harness or
+    // the normal Labby binary exceeded the hosted runner's memory.
+    let parsed = ci_workflow_yaml(&workflow);
+    assert_eq!(
+        parsed["jobs"]["test-build"]["strategy"]["matrix"]["include"],
+        serde_json::json!([
+            {"archive": "labby", "targets": "-p labby --lib"},
+            {"archive": "libraries", "targets": "--workspace --exclude labby --lib"},
+            {"archive": "integration", "targets": "--workspace --bins --test '*'"},
+        ])
     );
     assert!(
-        !test_build_job.contains("cargo build -p labby")
-            && !test_build_job.contains("cargo test -p labby"),
-        "test-build warm-ups must not select single packages; their features differ from the archive's"
+        test_build_job
+            .contains("cargo nextest archive ${{ matrix.targets }} --all-features --locked")
     );
+    assert!(test_build_job.contains("name: nextest-archive-${{ matrix.archive }}"));
     assert!(
         !workflow.contains("\n  test-fork:\n"),
         "fork pull requests must run the sharded test job, not a single unsharded job"
     );
 
-    // Read the job env structurally: the rationale comments below mention
-    // CARGO_BUILD_JOBS by name, so a substring check would match the very
-    // explanation of why it is absent.
-    let parsed = ci_workflow_yaml(&workflow);
     for job in ["feature-slices", "mcp-regressions", "test-build", "test"] {
         let env = &parsed["jobs"][job]["env"];
         // These jobs must NOT pin CARGO_BUILD_JOBS. Cargo forwards it to every
@@ -1525,6 +1532,10 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             "unit-2",
             "unit-3",
             "unit-4",
+            "crates-unit-1",
+            "crates-unit-2",
+            "crates-unit-3",
+            "crates-unit-4",
             "labby-int-1",
             "labby-int-2",
             "labby-int-3",
@@ -1571,6 +1582,8 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         "--exclude labby",
         "cargo test --doc --workspace --all-features --locked",
         "--extract-to . --extract-overwrite",
+        "unit-*|crates-unit-*)",
+        "kind(bin) | (not package(labby) & kind(test))",
         "--partition \"hash:${index}/${labby_integration_shards}\"",
     ] {
         assert!(

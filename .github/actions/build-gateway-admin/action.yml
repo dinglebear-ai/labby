@@ -3,6 +3,11 @@ description: >
   Install Node + pnpm, test the frontend, and generate the ignored static export
   consumed by release and full-product Rust builds.
 
+inputs:
+  phase:
+    description: CI runs checks and export in parallel. Release builds run both.
+    default: all
+
 runs:
   using: composite
   steps:
@@ -22,21 +27,25 @@ runs:
       run: pnpm install --frozen-lockfile
 
     - name: Test installer sync
+      if: inputs.phase != 'export'
       shell: bash
       working-directory: apps/web
       run: pnpm run test:install-script
 
     - name: Run gateway-admin unit tests
+      if: inputs.phase != 'export'
       shell: bash
       working-directory: apps/web
       run: pnpm run test:unit
 
     - name: Typecheck gateway-admin
+      if: inputs.phase != 'export'
       shell: bash
       working-directory: apps/web
       run: pnpm exec tsc --noEmit
 
     - name: Build gateway-admin
+      if: inputs.phase != 'checks'
       shell: bash
       working-directory: apps/web
       run: pnpm build

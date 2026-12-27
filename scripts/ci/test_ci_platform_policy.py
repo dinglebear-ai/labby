@@ -52,31 +52,50 @@ class CiPlatformPolicyTests(unittest.TestCase):
                 for name in ("test-windows", "windows-installer"):
                     self.assertNotIn(name, workflow.get("jobs", {}))
 
-    def test_test_build_restores_the_export_frontend_assets_saves(self) -> None:
+    def test_test_build_needs_only_the_export_while_frontend_checks_run(self) -> None:
         jobs = yaml.safe_load(self.workflow)["jobs"]
-        save = next(s for s in jobs["frontend-assets"]["steps"] if s.get("uses", "").startswith("actions/cache@"))
-        steps = jobs["test-build"]["steps"]
-        restore = next(s for s in steps if s.get("uses", "").startswith("actions/cache/restore@"))
-        key = save["with"]["key"]
-        self.assertEqual(key, restore["with"]["key"])
-        # prebuild copies scripts/install.sh and repository docs/**/*.md into the export.
-        for source in ("'apps/web/**'", "'docs/**/*.md'", "'scripts/install.sh'", "'.github/actions/build-gateway-admin/**'"):
-            self.assertIn(source, key)
-        miss = next(s for s in steps if s.get("uses") == "./.github/actions/build-gateway-admin")
-        self.assertEqual(f"steps.{restore['id']}.outputs.cache-hit != 'true'", miss["if"])
-        self.assertNotIn("frontend-assets", str(jobs["test-build"].get("needs", "")))
+        self.assertEqual(jobs["frontend-assets"]["if"], jobs["frontend-checks"]["if"])
+        action_path = "./.github/actions/build-gateway-admin"
+        for job, phase in (("frontend-assets", "export"), ("frontend-checks", "checks")):
+            self.assertEqual(jobs[job]["needs"], "changes")
+            step = next(s for s in jobs[job]["steps"] if s.get("uses") == action_path)
+            self.assertEqual(step["with"]["phase"], phase)
+        action = yaml.safe_load((ROOT / action_path / "action.yml").read_text())
+        self.assertEqual(action["inputs"]["phase"]["default"], "all")
+        commands = {s["run"]: s.get("if") for s in action["runs"]["steps"] if "run" in s}
+        for command in ("pnpm run test:install-script", "pnpm run test:unit", "pnpm exec tsc --noEmit"):
+            self.assertEqual(commands[command], "inputs.phase != 'export'")
+        self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks'")
+        self.assertCountEqual(jobs["test-build"]["needs"], ["changes", "frontend-assets"])
+        download = next(s for s in jobs["test-build"]["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
+        self.assertEqual(download["with"], {"name": "gateway-admin-out", "path": "apps/web/out"})
 
-    def test_heavy_rust_jobs_use_distinct_main_only_caches(self) -> None:
+    def test_macos_installer_runs_each_contract_once(self) -> None:
+        job = yaml.safe_load(self.workflow)["jobs"]["macos-installer"]
+        suites = job["strategy"]["matrix"]["suite"]
+        self.assertCountEqual(suites, ["updater", "recovery"])
+        for command, suite in (("self_update::tests", "updater"), ("gateway_auto_reconnect", "recovery"),
+                               ("scripts/tests/installers.sh", "recovery")):
+            steps = [step for step in job["steps"] if command in step.get("run", "")]
+            self.assertEqual([step.get("if") for step in steps], [f"matrix.suite == '{suite}'"])
+
+    def test_heavy_rust_caches_have_one_main_only_writer(self) -> None:
         action = yaml.safe_load((ROOT / ".github/actions/setup-rust-kache/action.yml").read_text())
         rust_cache = next(s for s in action["runs"]["steps"] if s.get("uses", "").startswith("Swatinem/rust-cache@"))
-        self.assertEqual("${{ github.ref == 'refs/heads/main' }}", rust_cache["with"]["save-if"])
+        self.assertEqual("${{ github.ref == 'refs/heads/main' && inputs.save-cache == 'true' }}", rust_cache["with"]["save-if"])
         self.assertEqual("${{ inputs.cache-key }}", rust_cache["with"]["shared-key"])
         jobs = yaml.safe_load(self.workflow)["jobs"]
-        keys = {}
-        for name in ("test-build", "clippy", "doctests", "rustdoc"):
-            step = next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")
-            keys[name] = step["with"]["cache-key"]
-        self.assertEqual(len(keys), len(set(keys.values())), keys)
+        setup = {
+            name: next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")["with"]
+            for name in ("test-build", "clippy", "doctests", "rustdoc", "mcp-regressions", "mcp-conformance")
+        }
+        for reader in ("doctests", "mcp-regressions", "mcp-conformance"):
+            self.assertEqual(setup[reader], {"cache-key": "labby-test-build", "save-cache": "false"})
+        self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.archive != 'labby' }}")
+        self.assertEqual(setup["test-build"]["cache-key"],
+                         "${{ matrix.archive == 'libraries' && 'labby-test-libraries' || 'labby-test-build' }}")
+        keys = {"labby-test-build", "labby-test-libraries", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
+        self.assertEqual(len(keys), 4)
 
     def test_lifecycle_analysis_keeps_shell_checks_without_powershell(self) -> None:
         steps = yaml.safe_load(self.workflow)["jobs"]["lifecycle-static-analysis"]["steps"]
@@ -228,6 +247,22 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["docs/services/ACCESS.md"])
         result = self.run_aggregate(context, test="skipped")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_routed_frontend_and_archive_jobs_must_succeed(self) -> None:
+        context = self.context("pull_request", False, ["crates/labby/src/lib.rs"])
+        for name in ("frontend-assets", "frontend-checks", "test-build", "test"):
+            self.assertTrue(evaluate_condition(self.jobs[name]["if"], context))
+            for result in ("failure", "skipped", "cancelled"):
+                self.assertNotEqual(self.run_aggregate(context, **{name: result}).returncode, 0, (name, result))
+
+    def test_docs_runs_the_ci_contract_only_without_workspace_tests(self) -> None:
+        docs = self.jobs["docs-check"]
+        contract = next(step for step in docs["steps"] if "--test ci_changed_paths" in step.get("run", ""))
+        for path in ("docs/services/ACCESS.md", "crates/labby/src/lib.rs"):
+            context = self.context("pull_request", False, [path])
+            self.assertTrue(evaluate_condition(docs["if"], context))
+            workspace = evaluate_condition(self.jobs["test"]["if"], context)
+            self.assertEqual(evaluate_condition(contract["if"], context), not workspace)
 
     def test_identity_reader_changes_collect_the_real_python_suite(self) -> None:
         command = "python3 crates/labby/tests/fixtures/snippets/worktree-identity.test.py"

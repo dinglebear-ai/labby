@@ -1,12 +1,12 @@
 ---
 title: "CI/CD"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2026-12-27"
 ---
 
 # CI/CD
 
-Last updated: 2026-11-13
+Last updated: 2026-12-27
 
 This document is the authoritative contract for CI, release, and artifact delivery in Labby. All pipeline implementations must conform to this spec.
 
@@ -263,7 +263,7 @@ Rust category, so a documentation-only push to main does not rerun them.
 | Suite | Pull request | Main push, nightly, dispatch |
 |-------|--------------|-----------------------------|
 | Gateway-only runtime shards | `gateway-slice-check` compiles every gateway-only target | full nine-shard suite |
-| MCP focused regressions | covered by the `test` shards that already contain every filter | named six-shard regression run |
+| MCP focused regressions | covered by the `test` shards that already contain every filter | six named shards select library tests with `--lib` and the three Skills integration targets with `--test` |
 | Feature and extracted-crate slices, MSRV | only when a Cargo manifest, `.cargo/`, `clippy.toml`, the toolchain pin, or the slice script changes (`rust_features`) | every Rust change |
 | macOS installer contracts | only for installer, updater, and recovery inputs (`installer`) | every Rust change |
 | MCP conformance (`auth`, `protocol`) | only for pinned evidence, denominators, conformance harness scripts, and the product modules the extension scenarios grade: `dispatch/agent_events`, `mcp/agent_events`, `mcp/extension_proxy`, `mcp/files_extension`, `mcp/files_relay`, the Server Card routes, and the gateway's `files_transfer`, `pool/events*` and `pool/extensions*` (`mcp_conformance`); other product MCP, auth, and transport tests run in the `test` shards | every Rust change |
@@ -303,7 +303,7 @@ jobs when their changed-path category is enabled:
 | Unraid plugin checksums | `unraid` | `scripts/ci/unraid-plugin-checksums.sh` — fails if `unraid/labby.plg`'s companion-file `<MD5>` entities drift from `unraid/source/`. The `--tag`/`--tarball` form (checking `labbyVersion` and the release-tarball `<MD5>`) is a manual tool run when deliberately re-pointing `labbyVersion` at a new release — not a CI gate, since a freshly-built tarball's MD5 isn't reproducible run-to-run |
 | Protected docs guard | separate required `pull_request_target` workflow | blocks `docs/sessions/**` and `docs/superpowers/**` changes unless a maintainer applies `protected-docs-approved` |
 | Workflow lint | `workflow` | `actionlint` over `.github/workflows/` |
-| Frontend build | `rust_compile`, `rust_test`, `docs_check`, `web`, or `release` | `./.github/actions/build-gateway-admin` (`pnpm install --frozen-lockfile && pnpm build` in `apps/web`); the aggregate requires this prerequisite on every routed path |
+| Frontend assets and checks | `rust_compile`, `rust_test`, `docs_check`, `web`, or `release` | `frontend-assets` builds the export while `frontend-checks` runs installer and unit tests and type-checks the app. Both must pass |
 | Gateway Admin browser tests | `web` | frozen install, pinned Playwright Chromium provisioning, and `pnpm test:browser`; explicitly aggregated by `ci-gate` |
 | Browser extension | `browser_extension` | frozen npm install, Node tests, and TypeScript type-check for extension and shared Browser Bridge protocol changes; explicitly aggregated by `ci-gate` |
 | Compile | `rust_compile` | `cargo check --workspace --all-features` |
@@ -321,11 +321,11 @@ jobs when their changed-path category is enabled:
 | Live E2E | separate push-to-main, weekly, or manual workflow | hermetic browser/product shards and evidence uploads run beside required CI; pull requests do not run it, and a manual dispatch on a branch qualifies one before merge |
 | Rust coverage | separate nightly or manual workflow | LCOV run with project and critical auth/gateway/dispatch/config floors; its own workflow reports failures without delaying the main CI run that triggers Release Please |
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
-| Test archive | `rust_test` | required by `ci-gate`; `test-build` adds 4 GB of best-effort swap headroom, warms every dependency and binary with the archive's exact selection (`cargo test --workspace --all-features --no-run --bins`, so feature resolution matches and nothing is rebuilt), builds the lib-test harnesses one at a time (`--lib -j 1`; the Labby harness alone peaks near 10 GB), then runs `cargo nextest archive --workspace --all-features`, which only builds the integration binaries, and uploads the archive. Each of those steps has its own timeout, so a memory stall fails with logs instead of hitting the job limit; it restores `apps/web/out` from the Actions cache that `frontend-assets` saves (building it in-job on a miss) instead of waiting for that job |
-| Tests (Linux) | `rust_test` | required by `ci-gate`; ten shards download the archive and run `scripts/ci/run-test-shard.sh <shard> archive` without compiling: four hash partitions of every lib/bin harness, five hash partitions of `crates/labby/tests`, and the extracted crates' integration tests. The archive is extracted into the checkout so compile-time `CARGO_BIN_EXE_*` paths stay valid |
+| Test archives | `rust_test` | Three parallel `cargo nextest archive` jobs select Labby's library, the other workspace libraries, and all binaries and integration targets. Each uses `--locked --all-features` and has a separate runner with 4 GB of best-effort swap headroom |
+| Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Five shards partition Labby's integration tests and one runs the other integration tests and all binary harnesses. All shards gate merges |
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | Tests (Linux fork PR fallback) | fork PRs with `rust_test` | credentialless all-feature workspace nextest; `changes` runs on every event, and `ci-gate` requires this job when a fork PR routes Rust tests |
-| macOS updater lifecycle | `installer`, or `extended` with `rust_test` | shell installer contracts plus focused Rust self-update and gateway recovery tests on the native macOS runner; required by `ci-gate` |
+| macOS updater lifecycle | `installer`, or `extended` with `rust_test` | two parallel native macOS runners cover self-update on one and the installer contracts and gateway recovery on the other. Both must pass |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | two lanes, `auth` (Labby auth core, MCP authorization, OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
 | MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
 | Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
@@ -355,9 +355,15 @@ Clippy runs with `-D warnings` — zero warnings are permitted. Feature-slice,
 Clippy, test-archive, and focused MCP regression jobs keep job-wide
 `CARGO_BUILD_JOBS` unset. Gateway-only shard execution steps explicitly use
 `2` for unit shards and `4` for other shards after normal target warm-up. The
-test archive links the two largest lib-test harnesses in separate warm-up steps
-before the archive pass instead of throttling Cargo. The root manifest selects the `ring` TLS provider;
+target for a typical Rust PR with warm dependency caches is ten minutes from
+queue to `ci-gate`. Labby's library test harness, the gateway harness and the
+regular Labby binary compile on separate runners to avoid memory contention.
+The root manifest selects the `ring` TLS provider;
 the former `aws-lc-sys` build is not the current rationale for the policy.
+
+The required workspace integration shards run `ci_changed_paths` whenever
+`rust_test` is enabled. On a `docs_check` run without workspace tests,
+the docs job runs that target directly so the workflow contract still gates the PR.
 
 The frontend build is required because the Rust binary embeds the exported
 Labby assets. CI runs an explicit TypeScript check as well as the production
@@ -410,7 +416,7 @@ land the required code/tests and the baseline update together.
   stays fresh and every duplicated suite runs at least daily
 - **Job split:**
   - `changes` classifies paths first and exports category booleans, forcing any gated key the trusted base-branch classifier cannot emit to `true`
-  - Frontend assets build once when required, then Rust compile/lint/test jobs download the exported `apps/web/out` artifact (`test-build` restores the same export from the Actions cache so its compile does not wait)
+  - Rust jobs consume the current run's `apps/web/out` artifact as soon as the export finishes, independently of frontend checks.
   - Every artifact download uses the single reviewed `actions/download-artifact` revision enforced by `scripts/ci/check_workflow_policy.py`
   - Gateway Admin declares Node `22.x` in its package manifest; the shared build action consumes Node 22 and `scripts/ci/check_node_toolchain_sync.py` rejects drift
   - Required fast jobs run only when their category is enabled on GitHub-hosted runners; `ci-gate` is the stable required check for branch protection
@@ -472,10 +478,11 @@ GitHub Actions cache mode. Do not configure `KACHE_S3_ACCESS_KEY` or
 `KACHE_S3_SECRET_KEY` as repository secrets: same-repository pull requests can
 edit branch-controlled workflow files and therefore cannot safely coexist with
 repository-level shared-cache credentials. Remove any legacy copies of those
-secrets from repository settings. The fallback uses Swatinem/rust-cache: the
-heavy `test-build`, `clippy`, `doctests`, and `rustdoc` jobs pass their own
-`cache-key`, every other job shares `labby-credentialless-fallback`, and caches
-are saved only on `main`, so pull requests restore but never write. A future shared writer must use a separately
+secrets from repository settings. Only `main` writes Swatinem/rust-cache entries. The workspace
+integration build populates `labby-test-build`, which the Labby library,
+MCP jobs and doctests restore read-only. The other libraries use `labby-test-libraries`
+because excluding Labby changes dependency features. Clippy and Rustdoc
+retain their own keys. A future shared writer must use a separately
 protected environment whose deployment-branch policy permits only `main`, plus
 server-enforced least-privilege credentials; a client-side prefix is not an
 authorization boundary.
@@ -833,15 +840,13 @@ Binary size is tracked but not hard-gated in CI unless repo tooling enforces a m
 
 ## Frontend Tests
 
-The shared `build-gateway-admin` action installs dependencies, verifies the
-synced installer, runs `pnpm run test:unit`, runs `pnpm exec tsc --noEmit`, and
-then runs `pnpm build`. This is the CI gate for the embedded gateway-admin
-assets compiled into the `labby` binary. The explicit TypeScript check provides
-a distinct type-safety gate alongside the Next.js production build.
+The shared `build-gateway-admin` action installs frozen dependencies. CI runs
+its two phases in parallel. The checks phase runs `pnpm run test:install-script`,
+`pnpm run test:unit`, and `pnpm exec tsc --noEmit`. The export phase runs
+`pnpm build` and verifies the synced installer. Release builds run both phases
+by default. The generated `apps/web/out/` directory stays ignored.
 
-`apps/web/out/` is generated and ignored; it is never a source
-artifact. CI and release jobs build it once and pass the export to Rust jobs as
-a workflow artifact. Backend-only source builds remain valid without Node and
+Backend-only source builds remain valid without Node and
 embed an empty asset set; distributable builds must consume the generated
 export so the binary includes the Admin UI. `just web-build` creates the local
 export for full-product source builds.

@@ -18,6 +18,9 @@ inputs:
     description: Enable the shared MinIO-backed Kache wrapper.
     required: false
     default: "true"
+  save-cache:
+    description: Only the job that builds the full dependency set should save a shared key.
+    default: "true"
   cache-key:
     description: >-
       rust-cache shared-key for the GitHub Actions cache fallback. Heavy jobs
@@ -163,7 +166,7 @@ runs:
         shared-key: ${{ inputs.cache-key }}
         # Caches are built on main; pull requests only restore them, so the
         # 10 GB repository cache is not filled with per-PR copies.
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && inputs.save-cache == 'true' }}
         cache-on-failure: true
 
     - name: Use bare Cargo when shared credentials are unavailable
