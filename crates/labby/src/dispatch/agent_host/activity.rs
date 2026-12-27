@@ -78,7 +78,7 @@ pub(super) async fn dispatch(
     let sources = Sources {
         usage: super::installation_usage(&context.caller.agents).await?,
         index: super::installation_sessions().await,
-        host: super::HOST.get().map(|host| host.4.clone()),
+        host: super::HOST.get().map(|(host, ..)| host.dispatcher()),
     };
     if linked {
         return linked::add_up(context, &sources, action, params).await;

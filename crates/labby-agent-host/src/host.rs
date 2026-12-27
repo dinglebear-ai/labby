@@ -43,7 +43,10 @@ pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
 pub use owners::Limits;
 pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
-pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
+pub use server::{
+    ChatPage, Connection, Connector, Dispatcher, Host, ImportedChat, ListedChat, MAX_CHATS,
+    Skipped, agent_info, default_agents,
+};
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
@@ -192,6 +195,8 @@ struct NotStarted {
     account: Option<AccountId>,
     /// It failed so often that it is left alone this long.
     set_aside: Option<std::time::Duration>,
+    /// The agent does not know the session, as Codex says of an archived one.
+    unknown: bool,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
@@ -204,6 +209,7 @@ impl<T: Into<String>> From<T> for NotStarted {
             held_elsewhere: false,
             account: None,
             set_aside: None,
+            unknown: false,
         }
     }
 }
@@ -220,6 +226,7 @@ impl From<crate::AgentHostError> for NotStarted {
         Self {
             reason: crate::usage::Reason::of(kind, &message),
             held_elsewhere,
+            unknown: crate::provider::says_unknown(&error),
             message,
             logged: error.to_string(),
             account: None,
