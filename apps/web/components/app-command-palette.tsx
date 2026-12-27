@@ -79,6 +79,7 @@ import {
 } from '@/lib/api/service-action-client'
 import { buildFleetModel, devicePlatform } from '@/lib/fleet/fleet-model'
 import type { ConnectedClient, CreateGatewayInput, Gateway } from '@/lib/types/gateway'
+import { isComposing, keepOpenWhileComposing } from '@/lib/composing'
 import { isCommandK, OPEN_COMMAND_PALETTE_EVENT, OPEN_PHOENIX_EVENT } from '@/lib/command-palette-events'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
@@ -376,8 +377,9 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (!isCommandK(event)) return
+      if (!isCommandK(event) || isComposing(event)) return
       event.preventDefault()
+      if (event.repeat) return
       if (open) {
         dismissPalette()
       } else {
@@ -760,7 +762,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
 
   // ⌘↵ / Ctrl+↵ inspects the highlighted server on the map instead of running the row.
   function handleCommandKeyDown(event: React.KeyboardEvent) {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (isComposing(event)) return
     if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
     const row = visibleRows.find((candidate) => candidate.id === activeItemId)
     if (!row?.gateway) return
@@ -804,6 +806,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
         <DialogPrimitive.Content
           data-slot="dialog-content"
           data-palette="1"
+          onEscapeKeyDown={keepOpenWhileComposing((event) => { if (event.repeat) event.preventDefault() })}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             const opener = openerRef.current

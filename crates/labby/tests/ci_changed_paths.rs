@@ -260,10 +260,10 @@ fn linux_build_preflight_installs_nothing_when_prerequisites_are_present() {
 #[test]
 fn shared_rust_setup_does_not_require_desktop_packages() {
     // `setup-rust-kache` runs on every Rust job, so anything it installs has to
-    // exist on every image behind the `ci-pool-rust` label. That pool mixes
-    // runner images, and `libwebkit2gtk-4.1-dev` is absent on Ubuntu focal —
-    // when a job landed there, apt exited 100 and the job died in setup before
-    // compiling anything. No job builds a GUI, so none of these belong here.
+    // exist on every runner image those jobs use. `libwebkit2gtk-4.1-dev` is
+    // absent on Ubuntu focal: apt exited 100 there and the job died in setup
+    // before compiling anything. No job builds a GUI, so none of these belong
+    // here.
     let action =
         fs::read_to_string(repo_root().join(".github/actions/setup-rust-kache/action.yml"))
             .expect("read setup-rust-kache action");

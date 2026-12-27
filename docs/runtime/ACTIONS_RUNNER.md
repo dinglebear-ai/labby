@@ -1,12 +1,12 @@
 ---
 title: "GitHub Actions Hosted Runner Guide"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2026-12-27"
 ---
 
 # GitHub Actions Hosted Runner Guide
 
-Last updated: 2026-09-29
+Last updated: 2026-12-27
 
 ## Runner selection
 
@@ -16,10 +16,13 @@ qualification, and the separate pull-request package smoke.
 CI uses Linux and macOS runners only. Release jobs use the native hosted
 runner for each supported target.
 
-No product CI, release, or merge gate job uses a self-hosted runner or a custom
-runner label. The existing `farm-runner-smoke.yml` is a manual infrastructure
-probe on a self-hosted Linux X64 runner. See
+No product CI, release, or gate job uses a self-hosted runner or a custom runner
+label. The one exception is `farm-runner-smoke.yml`, a manual infrastructure
+probe that runs on a single self-hosted Linux X64 runner named at dispatch. See
 [Manual Farm acceptance exception](CICD.md#manual-farm-acceptance-exception).
+`scripts/ci/check_workflow_policy.py` rejects the `self-hosted` label and `ci-pool-`
+labels in any other workflow.
+
 Fleet policy and the repository contract execute in local hosted jobs;
 the latter checks out an immutable organization-owned checker implementation.
 
@@ -56,10 +59,10 @@ Run the same checks that CI runs before changing runner configuration:
 
 ```bash
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-python3 -m unittest scripts/ci/test_ci_platform_policy.py
+python3 -m unittest scripts/ci/test_ci_platform_policy.py scripts/ci/test_workflow_policy.py
 cargo test -p labby --test ci_changed_paths --locked
 git diff --check
 ```
 
-Do not add a custom runner label. Use a GitHub-hosted runner label that matches
-the target operating system and architecture.
+Do not add a custom runner label to a product workflow. Use a GitHub-hosted
+runner label that matches the target operating system and architecture.

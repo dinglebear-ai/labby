@@ -1,5 +1,6 @@
 //! Directory projection from already authorized, immutable skill manifests.
 
+use super::facade::invalid_cursor;
 use labby_runtime::error::ToolError;
 use labby_runtime::skills::wire::SkillsListResult;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use std::collections::BTreeMap;
 
 const PAGE_SIZE: usize = 128;
 const MAX_CHILDREN: usize = 16_384;
+const CURSOR_MESSAGE: &str = "skill directory cursor is invalid or stale";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +39,7 @@ pub(crate) struct DirectoryPage {
 
 fn invalid(param: &str) -> ToolError {
     ToolError::InvalidParam {
-        message: "unknown skill directory or invalid directory cursor".into(),
+        message: "unknown skill directory".into(),
         param: param.into(),
     }
 }
@@ -104,15 +106,15 @@ pub(crate) fn directory_page(
         None => 0,
         Some(cursor) => {
             if cursor.len() > 128 {
-                return Err(invalid("cursor"));
+                return Err(invalid_cursor(CURSOR_MESSAGE));
             }
-            let prefix = format!("dir1:{digest}:");
             let offset = cursor
-                .strip_prefix(&prefix)
-                .and_then(|value| value.parse::<usize>().ok())
-                .ok_or_else(|| invalid("cursor"))?;
+                .rsplit_once(':')
+                .and_then(|(_, value)| value.parse::<usize>().ok())
+                .filter(|&offset| cursor == format!("dir1:{digest}:{offset}"))
+                .ok_or_else(|| invalid_cursor(CURSOR_MESSAGE))?;
             if offset == 0 || offset % PAGE_SIZE != 0 || offset >= children.len() {
-                return Err(invalid("cursor"));
+                return Err(invalid_cursor(CURSOR_MESSAGE));
             }
             offset
         }
@@ -133,91 +135,4 @@ pub(crate) fn directory_page(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::skills::facade::{SkillRegistryContext, first_party_skill_listing};
-
-    fn listing() -> SkillsListResult {
-        first_party_skill_listing(&SkillRegistryContext::first_party_only())
-    }
-    fn params(uri: &str) -> DirectoryParams {
-        DirectoryParams {
-            uri: uri.into(),
-            cursor: None,
-        }
-    }
-
-    #[test]
-    fn directory_children_are_direct_and_manifest_bound() {
-        let listing = listing();
-        let page = directory_page(&listing, &params("skill://labby/using-labby"), "owner").unwrap();
-        assert!(page.resources.iter().any(|c| c.name == "SKILL.md"));
-        let references = page
-            .resources
-            .iter()
-            .find(|c| c.name == "references")
-            .unwrap();
-        assert_eq!(references.mime_type.as_deref(), Some("inode/directory"));
-        assert!(!page.resources.iter().any(|c| c.name.contains('/')));
-        let nested = directory_page(&listing, &params(&references.uri), "owner").unwrap();
-        assert!(
-            nested
-                .resources
-                .iter()
-                .all(|c| c.mime_type.as_deref() != Some("inode/directory"))
-        );
-        let mut hidden = listing.clone();
-        hidden.skills.clear();
-        assert!(directory_page(&hidden, &params("skill://labby/using-labby"), "owner").is_err());
-    }
-
-    #[test]
-    fn directory_rejects_files_traversal_unknown_and_cursor_reuse() {
-        let listing = listing();
-        for uri in [
-            "skill://labby/using-labby/SKILL.md",
-            "skill://labby/unknown",
-            "skill://labby/using-labby/",
-            "skill://labby/using-labby/../using-codemode",
-            "skill://labby/using-labby/%2e%2e",
-        ] {
-            assert!(
-                directory_page(&listing, &params(uri), "owner").is_err(),
-                "{uri}"
-            );
-        }
-        let mut forged = params("skill://labby/using-labby");
-        forged.cursor = Some("forged".into());
-        assert!(directory_page(&listing, &forged, "owner").is_err());
-    }
-
-    #[test]
-    fn directory_cursor_is_bound_to_uri_and_manifest_bytes() {
-        let mut listing = listing();
-        let entry = &mut listing.skills[0];
-        let root = entry.uri.rsplit_once('/').unwrap().0.to_owned();
-        let file = entry.resources.as_ref().unwrap()[0].clone();
-        for n in 0..140 {
-            let mut resource = file.clone();
-            resource.uri = format!("{root}/file-{n:03}.md");
-            entry.resources.as_mut().unwrap().push(resource);
-        }
-        let first = directory_page(&listing, &params(&root), "owner").unwrap();
-        assert_eq!(first.resources.len(), PAGE_SIZE);
-        let mut second = params(&root);
-        second.cursor = first.next_cursor;
-        assert_ne!(
-            directory_page(&listing, &second, "owner")
-                .unwrap()
-                .resources,
-            Vec::<DirectoryChild>::new()
-        );
-        assert!(directory_page(&listing, &second, "different-caller").is_err());
-        listing.skills[0].resources.as_mut().unwrap()[0]
-            .digest
-            .push('0');
-        assert!(directory_page(&listing, &second, "owner").is_err());
-        second.uri = "skill://labby".into();
-        assert!(directory_page(&listing, &second, "owner").is_err());
-    }
-}
+mod tests;
