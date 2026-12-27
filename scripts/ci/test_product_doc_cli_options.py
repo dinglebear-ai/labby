@@ -139,6 +139,14 @@ class ShippedCliOptionsTests(unittest.TestCase):
             ],
         )
 
+    def test_placeholder_spacing_does_not_hide_flags_or_consume_redirects(self):
+        self.assertEqual(
+            PRODUCT_DOCS.documented_cli_invocations(
+                "```sh\nlabby server get <your host > --json\nlabby logs <input --json >output\n```\n"
+            ),
+            [(2, ["server", "get", "VALUE", "--json"]), (3, ["logs", "--json"])],
+        )
+
     def test_redirections_are_not_arguments_and_do_not_end_them(self):
         self.assertEqual(
             self.failures(

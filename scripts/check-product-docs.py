@@ -514,6 +514,8 @@ def documented_cli_invocations(
     def blank(match: re.Match[str]) -> str:
         return "\n" * match.group().count("\n")
 
+    # A placeholder may contain words, but never a separate command-line flag.
+    placeholder = re.compile(r"(?<!<)<\w[^<>\s]*(?:\s+\w[^<>\s]*)*\s*>")
     fence = re.compile(
         r"(?ms)^[ \t]*(?P<mark>`{3,}|~{3,})(?P<language>[^`\n]*)\n(?P<body>.*?)"
         r"(?:^[ \t]*(?P=mark)[`~]*[ \t]*$|\Z)"  # An unclosed fence runs to the end of the file.
@@ -529,7 +531,7 @@ def documented_cli_invocations(
             if not session or command.lstrip().startswith("$ "):
                 source = command.replace("\\\n", " ").strip().removeprefix("$ ")
                 # `<name>` is a placeholder, not a redirection that ends the arguments.
-                collect(line, re.sub(r"(?<!<)<\w(?:[^<>]*[^<>\s])?>", "VALUE", source))
+                collect(line, placeholder.sub("VALUE", source))
             line += command.count("\n")
     if not include_inline:
         return found
