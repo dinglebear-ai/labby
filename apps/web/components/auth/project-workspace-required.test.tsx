@@ -64,7 +64,7 @@ test('mock data mode explains that no project can be projected', async () => {
   try {
     assert.match(view.container.textContent ?? '', /Project required/)
     assert.match(view.container.textContent ?? '', /Mock data mode does not project an authenticated project/)
-    assert.equal(view.container.querySelector('button'), null)
+    assert.ok(view.container.querySelector('button') === null)
   } finally {
     await view.unmount()
     if (previous === undefined) delete process.env.NEXT_PUBLIC_MOCK_DATA
@@ -79,7 +79,7 @@ test('a session without an authority projection asks for a new sign-in instead o
     assert.match(view.container.textContent ?? '', /no workspace authority projection/)
     assert.match(view.container.textContent ?? '', /Sign in again/)
     assert.doesNotMatch(view.container.textContent ?? '', /No eligible project/)
-    assert.equal(view.container.querySelector('button'), null)
+    assert.ok(view.container.querySelector('button') === null)
   } finally { await view.unmount() }
 })
 
@@ -100,7 +100,7 @@ test('a session with no eligible project names the remedy', async () => {
   try {
     assert.match(view.container.textContent ?? '', /No eligible project is available for this session/)
     assert.match(view.container.textContent ?? '', /reload the page/)
-    assert.equal(view.container.querySelector('button'), null)
+    assert.ok(view.container.querySelector('button') === null)
   } finally { await view.unmount() }
 })
 

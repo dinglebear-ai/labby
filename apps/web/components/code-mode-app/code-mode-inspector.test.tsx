@@ -269,7 +269,7 @@ test('refreshing a trace with the same MCP UI keeps a restored inspector open', 
   )
 
   assert.ok(container.querySelector('[aria-label="Minimize inspector"]'))
-  assert.equal(container.querySelector('[aria-label="Restore inspector"]'), null)
+  assert.ok(container.querySelector('[aria-label="Restore inspector"]') === null)
   await unmount()
 })
 

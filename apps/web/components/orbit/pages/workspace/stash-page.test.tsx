@@ -56,7 +56,7 @@ test('folder pagination accepts one request at a time and clears a recovered pag
     await act(async () => pending[1]!(Response.json({ folders: [{ folder: 'b', file_count: 1 }], next_cursor: null })))
     await waitFor(() => assert.match(view.container.textContent || '', /b \(1\)/))
     assert.doesNotMatch(view.container.textContent || '', /Folder catalog unavailable/)
-    assert.equal(more(), undefined)
+    assert.ok(more() === undefined)
   } finally { await view.unmount() }
 })
 
@@ -116,13 +116,13 @@ test('folder selection immediately clears old files, cursors and dialogs when th
       select.value = 'folder:repo-B'
       select.dispatchEvent(new window.Event('change', { bubbles: true }))
     })
-    assert.equal(view.container.querySelector('article'), null, 'folder selection must clear prior rows immediately')
-    assert.equal(document.querySelector('[role="dialog"]'), null)
+    assert.ok(view.container.querySelector('article') === null, 'folder selection must clear prior rows immediately')
+    assert.ok(document.querySelector('[role="dialog"]') === null)
     assert.match(view.container.textContent || '', /Loading your files/)
     assert.doesNotMatch(view.container.textContent || '', /Load more/)
     await waitFor(() => assert.equal(failed, true))
     await waitFor(() => assert.match(view.container.querySelector('[role="alert"]')?.textContent || '', /Stash is busy/))
-    assert.equal(view.container.querySelector('article'), null, 'a failed folder fetch cannot restore earlier files')
+    assert.ok(view.container.querySelector('article') === null, 'a failed folder fetch cannot restore earlier files')
     assert.doesNotMatch(view.container.textContent || '', /Load more/)
   } finally { await view.unmount() }
 })
@@ -209,7 +209,7 @@ test('Stash accessibility gate covers names, status, upload equivalence, and red
   const dropTarget = uploadButtons.find(button => /drop files here/i.test(button.textContent || ''))
   assert.ok(dropTarget)
   dropTarget.focus()
-  assert.equal(document.activeElement, dropTarget, 'drop-zone browse equivalent must receive keyboard focus')
+  assert.ok(document.activeElement === dropTarget, 'drop-zone browse equivalent must receive keyboard focus')
   assert.ok(view.container.querySelector('input[type="file"]'), 'keyboard browse and drag/drop must share one file input')
   assert.ok(view.container.querySelector('label input[aria-label="Search the stash"]'), 'file search requires an accessible wrapping label')
 

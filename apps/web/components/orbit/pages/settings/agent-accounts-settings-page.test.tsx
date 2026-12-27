@@ -165,7 +165,7 @@ test('a dropped wait keeps the sign-in and its code on the page', async () => {
     await page.click('Sign in to Codex work again')
     await pass()
     assert.match(page.container.textContent ?? '', /WXYZ-98765/)
-    assert.equal(page.container.querySelector('[role=alert]'), null)
+    assert.ok(page.container.querySelector('[role=alert]') === null)
     await pass()
     assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
   } finally { await page.unmount() }
@@ -202,13 +202,13 @@ test('a sign-in that ends says why, and a cancelled one is stopped on the server
     await page.click('Sign in to Claude personal again')
     await page.click('Cancel')
     assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in_cancel')?.params, { sign_in_id: 's-1' })
-    assert.equal(document.getElementById('agent-sign-in-code'), null)
+    assert.ok(document.getElementById('agent-sign-in-code') === null)
 
     await page.click('Sign in to Claude personal again')
     await page.type('agent-sign-in-code', 'whole#code')
     await page.submit()
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /Claude refused the sign-in/)
-    assert.equal(document.getElementById('agent-sign-in-code'), null)
+    assert.ok(document.getElementById('agent-sign-in-code') === null)
   } finally { await page.unmount() }
 })
 
@@ -224,7 +224,7 @@ test('removing an account asks first', async () => {
     assert.equal(page.calls.some((call) => call.action === 'agent_host.accounts.remove'), false)
     await page.click('Remove account')
     assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.remove')?.params, { account_id: 'id-2' })
-    assert.equal(page.button('Remove Codex work'), undefined)
+    assert.ok(page.button('Remove Codex work') === undefined)
     assert.ok(page.button('Remove Claude personal'))
   } finally { await page.unmount() }
 })
@@ -236,7 +236,7 @@ test('checking and choosing a default act on that account', async () => {
     return Response.json({ ...codex, is_default: true })
   })
   try {
-    assert.equal(page.button('Make Claude personal the default'), undefined)
+    assert.ok(page.button('Make Claude personal the default') === undefined)
     await page.click('Check Codex work')
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /not signed in/)
     await page.click('Make Codex work the default')
@@ -248,6 +248,6 @@ test('a gateway without agent sessions says so and offers no form', async () => 
   const page = await open(() => new Response('', { status: 404 }))
   try {
     assert.match(page.container.querySelector('[role=alert]')?.textContent ?? '', /does not run agent sessions/)
-    assert.equal(document.querySelector('form'), null)
+    assert.ok(document.querySelector('form') === null)
   } finally { await page.unmount() }
 })

@@ -1487,9 +1487,9 @@ test('CLI Add Server sends the approved host manifest and runs the registered ga
     })
     try {
       await act(async () => { document.querySelector<HTMLElement>('#transport-cli')?.click() })
-      assert.equal(document.querySelector('#url'), null)
-      assert.equal(document.querySelector('#command'), null)
-      assert.equal(document.querySelector('#protected-public-path'), null)
+      assert.ok(document.querySelector('#url') === null)
+      assert.ok(document.querySelector('#command') === null)
+      assert.ok(document.querySelector('#protected-public-path') === null)
       assert.match(document.body.textContent ?? '', /does not upload a file/)
       const add = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Add server')
       assert.ok(add?.disabled)
@@ -1529,7 +1529,7 @@ test('OpenAPI Add Server keeps the form after a rejected registration and exclud
     })
     try {
       await act(async () => { document.querySelector<HTMLElement>('#transport-openapi')?.click() })
-      assert.equal(document.querySelector('#url'), null)
+      assert.ok(document.querySelector('#url') === null)
       assert.equal(document.querySelector('#adapter-allow-write')?.getAttribute('aria-checked'), 'false')
       await setInputValue(window, document.querySelector<HTMLInputElement>('#name')!, 'catalog')
       await setInputValue(window, document.querySelector<HTMLInputElement>('#adapter-spec-path')!, '/srv/labby/catalog.json')

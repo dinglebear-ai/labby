@@ -39,7 +39,7 @@ test('a link from the agent shows its site, opens in a new tab and is answered',
 test('a link that hides where it goes can only be declined', async () => {
   for (const url of ['https://example.com@evil.test/', 'javascript:alert(1)', 'not a link']) {
     const card = await show(url)
-    assert.equal(card.container.querySelector('a'), null, url)
+    assert.ok(card.container.querySelector('a') === null, url)
     assert.deepEqual([...card.container.querySelectorAll('button')].map((button) => button.textContent), ['Decline'], url)
     assert.ok(card.container.textContent?.includes(url), url)
     await card.close()

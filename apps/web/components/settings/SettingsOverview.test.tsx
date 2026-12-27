@@ -46,7 +46,7 @@ test('settings overview follows the Gateway, Console, Diagnostics order', async 
     const switches = Array.from(view.container.querySelectorAll('[role="switch"]'))
     assert.deepEqual(switches.map((element) => element.getAttribute('aria-label')), ['Code Mode'])
     assert.ok(switches.every((element) => element.getAttribute('aria-readonly') === 'true'))
-    assert.equal(view.container.querySelector('[role="alert"]'), null)
+    assert.ok(view.container.querySelector('[role="alert"]') === null)
     const values = Array.from(view.container.querySelectorAll('code'))
     assert.equal(values.length, 2)
     assert.ok(values.every((element) => element.classList.contains('hs-value')))
@@ -62,7 +62,7 @@ test('settings overview reports unread sections instead of asserting defaults', 
   )
   try {
     const text = view.container.textContent ?? ''
-    assert.equal(view.container.querySelector('[role="switch"]'), null)
+    assert.ok(view.container.querySelector('[role="switch"]') === null)
     assert.match(text, /Not reported/)
     assert.match(text, /Not configured/)
     assert.match(view.container.querySelector('[role="alert"]')?.textContent ?? '', /Features: HTTP 401/)
