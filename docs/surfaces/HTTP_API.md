@@ -16,7 +16,7 @@ These headers apply to the web console, whether it is embedded or served from
 
 | Response | Header | Effect |
 | --- | --- | --- |
-| Every HTML page | `Content-Security-Policy: object-src 'none'` | The page cannot load `<object>` or `<embed>` content. |
+| Every HTML page | `Content-Security-Policy: frame-ancestors 'none'; object-src 'none'` | No page, on the same origin or another, can show the console in a frame. The page cannot load `<object>` or `<embed>` content. |
 | Every page and asset | `X-Content-Type-Options: nosniff` | A browser uses the declared content type and does not guess another. |
 
 The policy sets no limit on scripts, styles, images, fonts, connections, frames,
@@ -24,12 +24,10 @@ forms or the `<base>` element. The static export starts from inline scripts that
 differ on every page, and `srcdoc` and `blob:` frames inherit the policy of the
 page that opens them: a script limit on the console page would also stop the
 inline scripts of an MCP App shown in the Code Mode inspector. Such a frame
-inherits the `object-src` limit. Console pages declare the `no-referrer` policy
-in their own markup.
+inherits the `object-src` limit; `frame-ancestors` does not apply to it. Console
+pages declare the `no-referrer` policy in their own markup.
 
-The policy does not decide which pages may show the console in a frame. A
-reverse proxy can add a stricter policy, for example one with `frame-ancestors`.
-Browsers enforce every policy they receive, so a proxy cannot loosen this one by
+A reverse proxy can add a stricter policy. Browsers enforce every policy they receive, so a proxy cannot loosen this one by
 adding another; it would have to replace the header.
 
 ## API reference page
@@ -55,6 +53,25 @@ Service action routes accept `{"action": "service.action", "params": {}}`.
 `params` is a JSON object and can be left out or `null`. Any other type returns
 HTTP 422 with `kind: "invalid_param"` and `param: "params"` before the action
 runs.
+
+## Addresses without a console page
+
+The console is mounted as the final fallback of the listener, so it also
+receives requests for API and protocol routes that do not exist. The host keeps
+an exact list of console page addresses (`WEB_PAGES` in
+`crates/labby/src/api/web.rs`, including each page under `/settings/`); a page
+that is added, moved or removed changes that list, and a test compares the two.
+Any other address that is not a file of the export answers `404 Not Found`:
+
+| Request | Body |
+| --- | --- |
+| `GET` or `HEAD` whose `Accept` names `text/html`, as a browser opening a page sends | The console's not-found page (`404.html` of the export) with a link to Home, the headers above and `Cache-Control: no-store` |
+| Any other request, including `Accept: */*` | Empty |
+
+Both kinds of answer to `GET` and `HEAD` carry `Vary: Accept`. An `Accept` with
+`text/html;q=0` does not count as naming it. Clients must decide on the status,
+not on the body. An export without `404.html` answers with an empty body in both
+cases.
 
 ## Palette capability routes
 
