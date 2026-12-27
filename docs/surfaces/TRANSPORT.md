@@ -21,6 +21,10 @@ labby mcp
 Stdio is intended for local editor and desktop clients. Protocol messages use
 stdin/stdout; logs must never be written to stdout.
 
+A standalone server stops when its client closes the input, or on `SIGTERM` or
+Ctrl-C. In each case it stops its stdio upstreams first and then exits with
+status 0; see [UPSTREAM.md](../services/UPSTREAM.md#stdio-upstream).
+
 ### Local bridge to the running daemon
 
 Use `labby mcp` when the MCP client can launch a local command but should use

@@ -1,7 +1,7 @@
 ---
 title: "CLI Surface"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # CLI Surface
@@ -65,7 +65,7 @@ labby host service status
 labby host update --dry-run
 ```
 
-`server list` preserves the configured-upstream view: a server that nothing has tried yet reads `not contacted yet`, a failed attempt shows its error, and a list built from local configuration because no Labby server answered says so (on stderr with `--json`). `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded.
+`server list` preserves the configured-upstream view: a server that nothing has tried yet reads `not contacted yet`, a failed attempt shows its error, and a list built from local configuration because no Labby server answered says so (on stderr with `--json`). `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded. `host service status` reports the local service and exits 0 only when that service is installed and ready; scripts can also read [its JSON fields](../runtime/HOST_GATEWAY.md#system-service).
 
 `server set` and `loadout set` patch supplied fields. `route replace` retains the existing complete-replacement semantics, including existing project-preservation rules. Authentication to Labby (`auth login`) is distinct from an upstream OAuth flow (`server auth login NAME`). Central Google credential revocation is under `auth provider google revoke` because it also affects dependent grants and retains explicit confirmation.
 
@@ -89,7 +89,7 @@ labby auth logout --server https://example.invalid
 
 Contexts occupy only the `[cli]` table of the canonical host `config.toml`. Writes reuse its lock and atomic writer and preserve unrelated tables and comments. Names are bounded, URLs cannot contain credentials, query strings, or fragments, and plaintext HTTP is limited to loopback. Active contexts must be cleared or replaced before removal. Repeating the same selection is a no-op. `auth status` reports locally saved session presence without claiming online authentication; `auth logout` removes only that destination's saved session, not its provider account.
 
-`config show` emits a redacted snapshot; `config check` validates it without writing or loading environment overrides, fails when the gateway, OpenAPI or Artifact private-host validation or the installation-directory check would stop `labby serve`, names the key and line of a bad value without repeating the value, and lists keys Labby ignores under `warnings`. These and context reads work without a daemon. Explicit remote selectors on host-local operations are rejected rather than silently ignored. An implicit saved context does not retarget local host administration.
+`config show` emits a redacted snapshot: environment and header values of upstreams and agents, sensitive flag values, URL credentials, and recognizable secrets in `command` and `args` (such as a database URL's login or a provider API key) are masked, as in `server get`. Recognition covers known secret formats only, so check the output before you share it. `config check` validates it without writing or loading environment overrides, fails when the gateway, OpenAPI or Artifact private-host validation or the installation-directory check would stop `labby serve`, names the key and line of a bad value without repeating the value, and lists keys Labby ignores under `warnings`. These and context reads work without a daemon. Explicit remote selectors on host-local operations are rejected rather than silently ignored. An implicit saved context does not retarget local host administration.
 
 `snippet` commands use one store. When a Labby server is configured (`--server`, `--context`, a selected context, or `LABBY_SERVER_URL`), every `snippet` command, `add` and `remove` included, works on that server's store and never on this machine's. The confirmation question, the dry-run preview and the result then name the server; JSON output carries it as `server`. Without a configured server they use the local store. Local skill reads remain local. Private/shared artifact-backed skills still require the appropriate authenticated HTTP or MCP adapter. Renaming a command does not change its caller scope.
 
@@ -161,9 +161,13 @@ Lifecycle output is an aggregate result on stdout, including partial failures: s
 
 Finite structured operations honor `--json`. Failures that prevent a result are one JSON error envelope on stderr with no console-log prefix; result data stays on stdout. Commands reporting multiple outcomes, including lifecycle operations and completion refresh, retain their structured partial-result document on stdout and signal failure through a nonzero exit status. The stdio MCP transport reserves stdout for protocol bytes. Output-option discovery stops at `--`; a forwarded program's `--json` or `--color` argument cannot change Labby's parser diagnostics or help styling. Human errors are printed independently of tracing, so `--quiet` or `LABBY_LOG=off` cannot suppress the actual failure.
 
+A reader that closes the output early, as in `labby logs | head`, ends the command quietly: the rest of the output is dropped, nothing goes to stderr, and the exit status is the one the command would have had anyway. A change that the command makes is still made. `labby proxy` shuts down cleanly if nobody reads its ready output. When stdout cannot be written for any other reason, such as a full disk, the command exits 1 with the normal error envelope on stderr (JSON under `--json`). That envelope reports the lost output, not a failed operation: the command may already have completed, so check the current state before repeating it.
+
 Human errors report the stable error kind, complete command path, origin, side-effect classification, and recovery guidance. Runtime failures include a request ID. The same existing error contract drives JSON output. Unknown or possible side effects are never relabeled as safely unexecuted.
 
 Command-boundary logs record request ID, command path, elapsed time, outcome, and error/recovery classifications. They do not record raw argv, source code, parameter payloads, or raw error strings. Existing redactors handle sensitive details and bounded previews. Use `-v` for diagnostic events, `-vv` for trace detail, and `--quiet` to suppress console chatter. Explicit log filter configuration remains authoritative. An unavailable file-log sink does not panic or corrupt the structured error response.
+
+`setup`, `config`, `state`, `auth login`, and `auth owner link` refuse a mistake in their input before they change anything: a bad or missing option, a path that cannot be used, or an environment variable that the command needs. Every command does so for a relative `LABBY_HOME`. The error then has the kind `invalid_param` and `side_effects` `none_expected`, and its message names the option, path, or variable to correct. An `internal_error` with unknown side effects is left for failures that Labby cannot attribute to the input. Branch on the kind, not on the exit status: the status is only promised to be nonzero.
 
 ```bash
 labby logs --lines 50
@@ -175,11 +179,13 @@ labby logs journal --follow
 
 The default `logs` command reads a bounded local rolling-log query and terminates. It supports severity, service, action, filename, and text/request-ID filters. It does not depend on systemd or probe other machines. `logs journal` explicitly selects the existing deployment journal backend. Streaming requires `--follow`; failures do not silently switch log sources. Journal output is raw text, so `logs journal --json` is rejected before starting any external process.
 
-Destructive actions retain shared `ActionSpec.destructive` policy and existing explicit confirmations. Missing confirmation in a noninteractive session produces an actionable error rather than an invisible prompt. Local adapter previews return redacted parameters with `dry_run: true`, `executed: false`, and no operation dispatch. Operations such as `server import --dry-run` dispatch to an explicitly read-only shared gateway preview so selection, tombstone, and conflict semantics cannot diverge from execution; the gateway returns before configuration persistence or runtime reconciliation. A preview does not imply that unsupported operations have gained dry-run support.
+Destructive actions retain shared `ActionSpec.destructive` policy and existing explicit confirmations. Missing confirmation in a noninteractive session produces an actionable error rather than an invisible prompt: `server remove` and `snippet remove` return `confirmation_required` until `-y`/`--yes` is passed. Declining the prompt returns `cancelled` with `side_effects: none_expected`. Local adapter previews return redacted parameters with `dry_run: true`, `executed: false`, and no operation dispatch. Operations such as `server import --dry-run` dispatch to an explicitly read-only shared gateway preview so selection, tombstone, and conflict semantics cannot diverge from execution; the gateway returns before configuration persistence or runtime reconciliation. A preview does not imply that unsupported operations have gained dry-run support.
 
 ## Breaking migration and rollout
 
 Old command prefixes are rejected with migration advice, not retained as executable hidden aliases. Update scripts, copied commands, installed completion files, and native update schedules before treating the migration as deployed.
+
+`labby host install` copies the running binary into `~/.local/bin`. It prints `installed -> PATH`, or `{"path":"PATH"}` with `--json`; a note that the directory is not on `PATH` goes to stderr in both formats.
 
 The host updater installs the release binary on this host. Native schedule configuration is now `labby host update auto enable|disable|status`; newly generated launchd jobs invoke `labby host update --automatic`. Existing jobs created by older releases must be refreshed with `labby host update auto enable` as part of rollout. This branch does not silently change installed schedules.
 

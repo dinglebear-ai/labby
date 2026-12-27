@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Args;
 
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 #[derive(Debug, Args, Clone)]
 pub struct UpdateArgs {
@@ -121,7 +121,7 @@ fn render_outcome(outcome: UpdateOutcome, format: OutputFormat) -> Result<()> {
         print(&serde_json::to_value(outcome)?, format)?;
         return Ok(());
     }
-    println!("{}", outcome_text(&outcome));
+    write_line(outcome_text(&outcome))?;
     Ok(())
 }
 

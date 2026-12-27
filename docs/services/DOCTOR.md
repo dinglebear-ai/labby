@@ -46,6 +46,8 @@ the files that these servers can read.
 
 `system.checks` and `capabilities.status` also include the same offline `labby serve` config validations as the `setup check` `config` check: `capability:startup_config` when all pass, or else one `capability:<code>` finding for each problem, so two ignored settings give two `capability:config_key_ignored` findings. The installation root must be a real directory owned by the account that runs Labby, outside system directories and writable only by its owner. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `capability:<code>` finding (for example `capability:artifacts_unavailable`) with the full startup error chain, in place of what the config predicted for that code. The public `/ready` probe reports only the codes.
 
+On Unix, `system.checks` includes `config:installation-root/.env:permissions` when `.env` exists. A warning means that group or other users have access to that secrets file; run `chmod 600` on it.
+
 ## Access-store health
 
 `access.check` returns one agent-safe `access` / `store` finding. It does not expose database paths, SQL, identities, or raw storage errors. Its stable health classifications project to findings as follows:

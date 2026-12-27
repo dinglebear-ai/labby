@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::cli::helpers::interactive_allowed;
 use crate::dispatch::error::ToolError;
 use crate::durable_state::RestorePreview;
-use crate::output::{OutputFormat, print};
+use crate::output::{OutputFormat, print, write_line};
 
 #[derive(Debug, Args)]
 pub struct StateArgs {
@@ -180,15 +180,15 @@ pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
             eprintln!("{UNDID_INTERRUPTED_RESTORE}");
         }
         if let Some(removed) = outcome.entries_removed {
-            println!(
+            write_line(format_args!(
                 "Restored {} durable-state entries and removed {removed} file(s) the backup does not hold (manifest v{})",
                 outcome.entries_verified, outcome.manifest_version
-            );
+            ))?;
         } else {
-            println!(
+            write_line(format_args!(
                 "{} durable-state entries verified (manifest v{})",
                 outcome.entries_verified, outcome.manifest_version
-            );
+            ))?;
         }
         if outcome.maintenance_warning.is_some() {
             eprintln!("restore committed with a maintenance warning; use --json for details");

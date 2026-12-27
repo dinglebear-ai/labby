@@ -1172,6 +1172,8 @@ async fn run_server(
         "startup plan resolved"
     );
 
+    #[cfg(feature = "gateway")]
+    let upstream_shutdown = Arc::clone(&gateway_manager);
     let result = run_http(
         &host,
         port,
@@ -1189,6 +1191,9 @@ async fn run_server(
     )
     .await;
     file_stash_runtime.shutdown().await;
+    // Last, so that nothing still stopping can reconnect an upstream.
+    #[cfg(feature = "gateway")]
+    upstream_shutdown.shutdown_upstream_pool().await;
     result
 }
 
@@ -1543,6 +1548,18 @@ async fn run_http(
 
     #[cfg(unix)]
     let stopping = notifier.peers.stopping.clone();
+    #[cfg(all(unix, feature = "gateway"))]
+    let stop_deadline = {
+        let stopping = stopping.clone();
+        let deadline = tokio::spawn({
+            let stopping = stopping.clone();
+            async move {
+                stopping.cancelled().await;
+                tokio::time::Instant::now() + SHUTDOWN_CALL_GRACE
+            }
+        });
+        (stopping, deadline)
+    };
     // Bind once before the router captures AppState. Port zero and hostname
     // resolution must use the socket the server will actually serve.
     let (state, tcp_listener) = if matches!(transport, Transport::Http) {
@@ -1689,7 +1706,26 @@ async fn run_http(
     }
     #[cfg(feature = "gateway")]
     if let Some(manager) = code_mode_shutdown {
-        manager.shutdown_code_mode_runner_pool().await;
+        // Scripts share the time that calls get; one without a connection, such
+        // as a background run, is not seen by the listener.
+        #[cfg(unix)]
+        let deadline = {
+            let (stopping, deadline) = stop_deadline;
+            let now = tokio::time::Instant::now();
+            if stopping.is_cancelled() {
+                deadline.await.unwrap_or(now)
+            } else {
+                deadline.abort();
+                now + SHUTDOWN_CALL_GRACE
+            }
+        };
+        #[cfg(not(unix))]
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_CALL_GRACE;
+        finish_code_mode_runs(
+            manager.shutdown_code_mode_runner_pool(),
+            tokio::time::sleep_until(deadline),
+        )
+        .await;
     }
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::relay::shut_down().await;
@@ -1697,6 +1733,51 @@ async fn run_http(
     crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Time a stopping server gives to calls and scripts that still run.
+const SHUTDOWN_CALL_GRACE: Duration = Duration::from_secs(30);
+/// Time to put idle runners away once nothing waits for a script any more.
+#[cfg(feature = "gateway")]
+const CODE_MODE_STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// Wait for RUNS, the drain of the Code Mode runner pool, until STOP and a
+/// moment more. A script that still runs then ends with the process.
+#[cfg(feature = "gateway")]
+async fn finish_code_mode_runs(runs: impl Future<Output = ()>, stop: impl Future<Output = ()>) {
+    tokio::pin!(runs);
+    tokio::select! {
+        () = &mut runs => return,
+        () = stop => {}
+    }
+    if tokio::time::timeout(CODE_MODE_STOP_GRACE, runs)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            surface = "dispatch",
+            service = "code_mode",
+            action = "pool.shutdown",
+            "Code Mode scripts are still running at process exit and are cut"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "gateway"))]
+mod finish_code_mode_runs_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn scripts_may_finish_until_the_stop_and_are_then_cut() {
+        let started = tokio::time::Instant::now();
+        let sleep = |seconds| tokio::time::sleep(Duration::from_secs(seconds));
+        finish_code_mode_runs(sleep(20), sleep(30)).await;
+        assert_eq!(started.elapsed().as_secs(), 20);
+
+        let started = tokio::time::Instant::now();
+        finish_code_mode_runs(std::future::pending(), sleep(30)).await;
+        assert_eq!(started.elapsed().as_secs(), 31);
+    }
 }
 
 async fn prune_resource_leases(
@@ -1755,12 +1836,62 @@ fn notify_systemd_ready(service: &'static str) {
     let _ = service;
 }
 
+/// The SIGUSR1 stream opened by [`hold_reload_signal`].
+#[cfg(unix)]
+static EARLY_RELOAD_SIGNAL: std::sync::Mutex<Option<tokio::signal::unix::Signal>> =
+    std::sync::Mutex::new(None);
+
+/// Catch SIGUSR1 from now on when `args` run `labby serve`. The supervisor
+/// accepts a reload as soon as the process exists, and the signal's default
+/// action ends the process. One that arrives during the start is applied once
+/// the listener is ready.
+///
+/// `main` calls this first: argument parsing alone takes noticeable time in a
+/// debug build. Another command with a `serve` argument merely ignores the
+/// signal. Programs Labby starts are unaffected, since a caught signal gets its
+/// default action back in them.
+pub fn hold_reload_signal(args: impl IntoIterator<Item = std::ffi::OsString>) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        if !args.into_iter().skip(1).any(|arg| arg == "serve") {
+            return;
+        }
+        // Tokio registers a signal only inside a runtime. The registration and
+        // the stream belong to the process, so they outlive this small one,
+        // which starts no thread. Tracing is not set up yet:
+        // `wait_for_reload_signals` registers again when nothing is held here,
+        // and reports the error.
+        let held = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .and_then(|runtime| {
+                let _context = runtime.enter();
+                signal(SignalKind::user_defined1())
+            });
+        *EARLY_RELOAD_SIGNAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = held.ok();
+    }
+    #[cfg(not(unix))]
+    let _ = args;
+}
+
 #[cfg(unix)]
 async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let mut sigusr1 =
-        signal(SignalKind::user_defined1()).context("failed to register SIGUSR1 handler")?;
+    let held = EARLY_RELOAD_SIGNAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let mut sigusr1 = match held {
+        Some(held) => held,
+        None => {
+            signal(SignalKind::user_defined1()).context("failed to register SIGUSR1 handler")?
+        }
+    };
     loop {
         sigusr1.recv().await;
         tracing::info!(
@@ -1885,7 +2016,7 @@ async fn wait_for_shutdown_signal(transport: &'static str) -> Result<()> {
         surface = "api",
         service = transport,
         action = "shutdown.signal",
-        "shutdown signal received; stopping hosted listener"
+        "shutdown signal received; stopping server"
     );
     Ok(())
 }
@@ -2160,7 +2291,7 @@ async fn serve_tcp_listener(
             stop,
             hosted_shutdown("http", status.auto_update),
             &status.stopping,
-            Duration::from_secs(30),
+            SHUTDOWN_CALL_GRACE,
         )
         .await?;
     }
@@ -2266,7 +2397,7 @@ async fn serve_unix_listener(
         stop,
         hosted_shutdown("unix_socket", status.auto_update),
         &status.stopping,
-        Duration::from_secs(30),
+        SHUTDOWN_CALL_GRACE,
     )
     .await?;
     Ok(())
@@ -3157,40 +3288,66 @@ fn run_stdio(
         let channel = server.route_runtime.claude_channel.clone();
         #[cfg(feature = "gateway")]
         let messages = server.route_runtime.local_messages.clone();
-        let running = server.serve(rmcp::transport::stdio_pipes()).await;
-        let server_result: Result<()> = match running {
-            Ok(running) => {
-                tracing::info!(
-                    surface = "mcp",
-                    service = "stdio",
-                    action = "server.ready",
-                    subsystem = "mcp_server",
-                    phase = "ready",
-                    transport = "stdio",
-                    services = service_count,
-                    "stdio mcp server ready"
-                );
-                #[cfg(feature = "gateway")]
-                {
-                    if let Some(messages) = messages {
-                        messages
-                            .wait(running, channel.as_deref())
-                            .await
-                            .map_err(Into::into)
-                    } else if let Some(channel) = channel {
-                        channel.wait(running).await.map_err(Into::into)
-                    } else {
-                        running.waiting().await.map(|_| ()).map_err(Into::into)
+        let serving = async {
+            match server.serve(rmcp::transport::stdio_pipes()).await {
+                Ok(running) => {
+                    tracing::info!(
+                        surface = "mcp",
+                        service = "stdio",
+                        action = "server.ready",
+                        subsystem = "mcp_server",
+                        phase = "ready",
+                        transport = "stdio",
+                        services = service_count,
+                        "stdio mcp server ready"
+                    );
+                    #[cfg(feature = "gateway")]
+                    {
+                        if let Some(messages) = messages {
+                            messages
+                                .wait(running, channel.as_deref())
+                                .await
+                                .map_err(Into::into)
+                        } else if let Some(channel) = channel {
+                            channel.wait(running).await.map_err(Into::into)
+                        } else {
+                            running.waiting().await.map(|_| ()).map_err(Into::into)
+                        }
                     }
+                    #[cfg(not(feature = "gateway"))]
+                    running.waiting().await.map(|_| ()).map_err(Into::into)
                 }
-                #[cfg(not(feature = "gateway"))]
-                running.waiting().await.map(|_| ()).map_err(Into::into)
+                Err(error) => Err(error.into()),
             }
-            Err(error) => Err(error.into()),
         };
+        // Handling the signal also keeps one that a client sends after closing
+        // the input from ending the process before its upstreams are stopped.
+        #[cfg(unix)]
+        let mut signal = std::pin::pin!(wait_for_shutdown_signal("stdio"));
+        #[cfg(unix)]
+        let (server_result, signalled): (Result<()>, bool) = tokio::select! {
+            result = serving => (result, false),
+            result = &mut signal => (result, true),
+        };
+        #[cfg(not(unix))]
+        let server_result: Result<()> = serving.await;
+        // A script may finish after its client closed the input, but no signal
+        // waits for it.
         #[cfg(feature = "gateway")]
-        gateway_manager.shutdown_code_mode_runner_pool().await;
+        finish_code_mode_runs(gateway_manager.shutdown_code_mode_runner_pool(), async {
+            #[cfg(unix)]
+            if !signalled {
+                let _ = signal.await;
+            }
+            #[cfg(not(unix))]
+            std::future::pending::<()>().await;
+        })
+        .await;
+        #[cfg(all(unix, not(feature = "gateway")))]
+        let _ = signalled;
         file_stash_shutdown.shutdown().await;
+        #[cfg(feature = "gateway")]
+        gateway_manager.shutdown_upstream_pool().await;
         server_result?;
         tracing::info!(
             surface = "mcp",

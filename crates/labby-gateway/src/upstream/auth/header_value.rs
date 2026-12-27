@@ -52,18 +52,33 @@ fn configured_header_value_from_sources(
 }
 
 fn header_value_from_dotenv(env_name: &str, path: &Path) -> Option<String> {
-    dotenvy::from_path_iter(path)
-        .ok()?
-        .filter_map(Result::ok)
-        .find_map(|(key, value)| {
-            labby_runtime::helpers::environment_names_equal_with_case(&key, env_name, cfg!(windows))
-                .then_some(value)
-        })
+    labby_runtime::dotenv::valid_assignments(path).find_map(|(key, value)| {
+        labby_runtime::helpers::environment_names_equal_with_case(&key, env_name, cfg!(windows))
+            .then_some(value)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reconnect must fail rather than wait when `.env` became a directory.
+    #[cfg(unix)]
+    #[test]
+    fn credential_lookups_end_when_the_dotenv_path_is_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let bearer =
+                super::super::configured_bearer_token_from_dotenv_path("EXAMPLE_TOKEN", &path);
+            tx.send((bearer, header_value_from_dotenv("EXAMPLE_TOKEN", &path)))
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(20)),
+            Ok((None, None))
+        );
+    }
 
     #[test]
     fn header_credentials_reread_selected_dotenv_after_rotation_and_removal() {

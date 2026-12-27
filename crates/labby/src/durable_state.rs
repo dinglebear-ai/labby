@@ -11,6 +11,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::config::cli::invalid;
+use crate::dispatch::helpers::path_input_error;
 use crate::installation::{InstallationLifecycleLock, InstallationPaths};
 
 const MANIFEST_VERSION: u32 = 1;
@@ -123,8 +125,15 @@ struct FileDigest {
 pub fn export_bundle(destination: &Path) -> Result<DurableStateExport> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
-    let destination = &absolute_bundle_path(destination)?;
-    ensure_bundle_outside_installation_root(destination, &paths)?;
+    let destination = &absolute_bundle_path("--output", destination)?;
+    check_bundle_location("--output", destination, &paths)?;
+    if destination.exists() {
+        bail!(invalid(format!(
+            "--output {}: already exists; name a new folder for the backup",
+            destination.display()
+        )));
+    }
+    let key = recovery_key(&paths, destination)?;
     let _locks = lock_for_recovery(&paths)?;
     let undid_interrupted_restore = recover_interrupted_restore(&paths)?;
     let export = || {
@@ -133,7 +142,7 @@ pub fn export_bundle(destination: &Path) -> Result<DurableStateExport> {
             .and_then(|()| private_dir(&destination.join("payload")))
             .and_then(|()| export_locked(&paths, destination))
             .and_then(|manifest| {
-                write_bundle_authentication(destination, &paths)?;
+                write_bundle_authentication(destination, &key)?;
                 Ok(manifest)
             });
         if result.is_err() {
@@ -160,8 +169,8 @@ fn mention_undone_restore<T>(undone: bool, result: Result<T>) -> Result<T> {
     }
 }
 
-fn absolute_bundle_path(bundle: &Path) -> Result<PathBuf> {
-    std::path::absolute(bundle).context("bundle path is not usable")
+fn absolute_bundle_path(option: &str, bundle: &Path) -> Result<PathBuf> {
+    std::path::absolute(bundle).map_err(|error| path_input_error(option, bundle, error.into()))
 }
 
 /// Create the bundle directory itself, never adopting one that exists.
@@ -246,10 +255,12 @@ fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<Durabl
 pub fn verify_bundle(bundle: &Path) -> Result<DurableStateManifest> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
-    let bundle = &absolute_bundle_path(bundle)?;
-    ensure_bundle_outside_installation_root(bundle, &paths)?;
+    let bundle = &absolute_bundle_path("--bundle", bundle)?;
+    require_bundle(bundle)?;
+    check_bundle_location("--bundle", bundle, &paths)?;
+    let key = recovery_key(&paths, bundle)?;
     let _locks = lock_for_recovery(&paths)?;
-    verify_bundle_authentication(bundle, &paths)?;
+    verify_bundle_authentication(bundle, &key)?;
     verify_bundle_locked(bundle, None)
 }
 
@@ -333,12 +344,14 @@ pub fn restore_bundle(
 ) -> Result<DurableStateRestore> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
-    let bundle = &absolute_bundle_path(bundle)?;
-    ensure_bundle_outside_installation_root(bundle, &paths)?;
+    let bundle = &absolute_bundle_path("--bundle", bundle)?;
+    require_bundle(bundle)?;
+    check_bundle_location("--bundle", bundle, &paths)?;
+    let key = recovery_key(&paths, bundle)?;
     let _locks = lock_for_recovery(&paths)?;
     let undone = recover_interrupted_restore(&paths)?;
     let mut restore = || {
-        verify_bundle_authentication(bundle, &paths)?;
+        verify_bundle_authentication(bundle, &key)?;
         restore_locked(
             &paths,
             bundle,
@@ -357,12 +370,43 @@ pub fn restore_bundle(
     })
 }
 
+/// Refuse a `--bundle` that is not a backup folder before the installation is
+/// locked or an interrupted restore is reconciled.
+fn require_bundle(bundle: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(bundle)
+        .map_err(|error| path_input_error("--bundle", bundle, error.into()))?;
+    // `check_bundle_location` refuses a link in its own words.
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    let is_backup = metadata.is_dir()
+        && ["manifest.json", "manifest.hmac"]
+            .iter()
+            .all(|name| fs::symlink_metadata(bundle.join(name)).is_ok());
+    if !is_backup {
+        bail!(invalid(format!(
+            "--bundle {}: not a backup folder written by `labby state export`, which holds manifest.json and manifest.hmac",
+            bundle.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Read the key before the installation is locked, so an unusable setting is
+/// refused while nothing has been changed.
 fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
     let path = std::env::var_os(RECOVERY_KEY_ENV)
         .map(PathBuf::from)
-        .context(
-            "LABBY_RECOVERY_KEY_PATH must name the separately stored recovery authentication key",
-        )?;
+        .ok_or_else(|| {
+            invalid(
+                "LABBY_RECOVERY_KEY_PATH must name the separately stored recovery authentication key",
+            )
+        })?;
+    read_recovery_key(&path, paths, bundle)
+        .map_err(|error| path_input_error(RECOVERY_KEY_ENV, &path, error))
+}
+
+fn read_recovery_key(path: &Path, paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
     ensure!(
         path.is_absolute(),
         "recovery authentication key path must be absolute"
@@ -371,9 +415,9 @@ fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
         !path.starts_with(paths.root()) && !path.starts_with(bundle),
         "recovery authentication key must be stored outside Labby state and the backup bundle"
     );
-    validate_regular_source(&path)?;
-    validate_recovery_key_metadata(&path)?;
-    let key = fs::read(&path).context("read recovery authentication key")?;
+    validate_regular_source(path)?;
+    validate_recovery_key_metadata(path)?;
+    let key = fs::read(path).context("read recovery authentication key")?;
     ensure!(
         key.len() >= 32,
         "recovery authentication key must contain at least 32 bytes"
@@ -381,21 +425,19 @@ fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
     Ok(key)
 }
 
-fn write_bundle_authentication(bundle: &Path, paths: &InstallationPaths) -> Result<()> {
-    let key = recovery_key(paths, bundle)?;
+fn write_bundle_authentication(bundle: &Path, key: &[u8]) -> Result<()> {
     let manifest = fs::read(bundle.join("manifest.json"))?;
-    let tag = authentication_tag(&key, &manifest)?;
+    let tag = authentication_tag(key, &manifest)?;
     write_private(&bundle.join("manifest.hmac"), hex::encode(tag).as_bytes())?;
     sync_parent(&bundle.join("manifest.hmac"))
 }
 
-fn verify_bundle_authentication(bundle: &Path, paths: &InstallationPaths) -> Result<()> {
-    let key = recovery_key(paths, bundle)?;
+fn verify_bundle_authentication(bundle: &Path, key: &[u8]) -> Result<()> {
     validate_regular_source(&bundle.join("manifest.hmac"))?;
     let signature = fs::read_to_string(bundle.join("manifest.hmac"))?;
     let signature = hex::decode(signature.trim()).context("invalid recovery authentication tag")?;
     let manifest = fs::read(bundle.join("manifest.json"))?;
-    verify_authentication(&key, &manifest, &signature)
+    verify_authentication(key, &manifest, &signature)
 }
 
 fn authentication_tag(key: &[u8], manifest: &[u8]) -> Result<Vec<u8>> {
@@ -1135,6 +1177,13 @@ fn external_files_of_interrupted_restore(
         files.extend(auth.resolve(Unreadable::Ignore)?);
     }
     Ok(files)
+}
+
+/// Refuse the bundle folder that `option` names when it is, or leads into, the
+/// installation root.
+fn check_bundle_location(option: &str, bundle: &Path, paths: &InstallationPaths) -> Result<()> {
+    ensure_bundle_outside_installation_root(bundle, paths)
+        .map_err(|error| path_input_error(option, bundle, error))
 }
 
 fn ensure_bundle_outside_installation_root(bundle: &Path, paths: &InstallationPaths) -> Result<()> {

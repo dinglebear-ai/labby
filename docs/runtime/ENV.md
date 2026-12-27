@@ -230,7 +230,9 @@ LABBY_SERVER_URL=https://labby.example.com
 - `LABBY_SERVER_URL` is the ordinary CLI/stdio client target. Both explicit
   targets fail closed: invalid, unreachable, unauthorized, incompatible, or
   post-detection failures are returned and never read or execute against a
-  local `config.toml`.
+  local `config.toml`. When the probe before the action fails, the error names
+  the server and the cause and says that no side effects are expected; if Labby
+  is not running there, start it with `labby serve`.
 - Without either explicit target, detection remains opportunistic: local bind,
   then `LABBY_MCP_GATEWAY_URL`, then `LABBY_PUBLIC_URL`. Bounded exhaustion may
   fall back to standalone local state for bootstrap compatibility.
@@ -407,3 +409,11 @@ tailnet using `tailscale up --auth-key=file:/run/labby-ts-authkey`. The key is
 written only to a root-owned runtime file for the join, then removed. Leave it
 unset to skip the join. The Tailscale client is installed either way, unless
 `--skip-deps` is given, which skips both.
+
+```env
+LABBY_ENABLE_ANDROID_SDK=1
+```
+
+When set to `1`, provisioning also installs the Android SDK and `adb` for the
+claude-in-mobile MCP server. `install_android_sdk = true` under `[setup]` in
+`config.toml` does the same; either one is enough.

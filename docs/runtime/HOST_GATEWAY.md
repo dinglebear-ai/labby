@@ -48,7 +48,11 @@ Provisioning runs as root. Root actions are limited to:
   `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, `ffmpeg`, and
   `libcap-ng0`);
 - creating the `labby` user, its home directories, and the managed `PATH` block in
-  its `.zprofile`, and giving that user ownership of everything in `/home/labby`;
+  its `.zprofile`, and giving that user ownership of everything in `/home/labby`.
+  The user logs in with zsh when `/usr/bin/zsh` exists, and otherwise with
+  `/bin/bash` or `/bin/sh`: `--skip-deps` and `labby setup --deployment native`
+  do not install zsh. An existing `labby` user keeps its login shell, unless that
+  is `/usr/bin/zsh` and zsh is not installed; it then gets the same fallback;
 - installing Go: `/usr/local/go` is deleted and replaced, and `go` and `gofmt` are
   linked into `/usr/local/bin`. The plan prints this step as `[labby]` together
   with Rust;
@@ -70,9 +74,11 @@ User-space actions run as `labby` and install Node v24.x, `uv` (Python itself is
 the Ubuntu `python3` package), Rust, `claude`, `codex`, `gemini`, mise, chezmoi,
 and crgx.
 
-Provisioning does not install the optional Android SDK or `adb` by default, or
-expose root package/user/systemd mutation through
-MCP, HTTP, Code Mode, or remote admin actions.
+Provisioning does not install the optional Android SDK or `adb` by default. To
+add them, set `install_android_sdk = true` under `[setup]` in `config.toml`, or
+set `LABBY_ENABLE_ANDROID_SDK=1`; either one is enough. Provisioning does not
+expose root package/user/systemd mutation through MCP, HTTP, Code Mode, or
+remote admin actions.
 
 ### What Provisioning Trusts
 
@@ -167,6 +173,13 @@ state and the last 100 journal lines to
 owner must alert on that tag. The main unit's five-crash start limit prevents an
 unbounded restart loop.
 
+`labby host service uninstall -y` stops, disables, and removes the watchdog
+timer, probe, and escalation units before it removes `labby.service`. It also
+removes watchdog units on a host where `labby.service` is already gone. The
+recovery log stays in place. If a watchdog unit cannot be stopped, disabled, or
+removed, uninstall stops there with an error and leaves `labby.service`
+installed. Fix the reported cause and run the command again.
+
 The stock unit limits the service to 4 GiB of memory and 1,000 tasks. Five
 starts within 60 seconds can exhaust its restart allowance. When the memory runs
 out, the kernel stops one process: an agent or a client's terminal before Labby.
@@ -208,6 +221,27 @@ Readiness verification requires both an active `labby.service` unit and a
 successful `/ready` response. The probe uses the configured listen address
 (`LABBY_MCP_HTTP_HOST`, then `mcp.host`), or loopback when that is a wildcard or
 unset. This prevents stale processes from masking failed service restarts.
+
+`labby host service status` exits 0 only when the service is installed and its
+loopback `/ready` answers. It exits 1 when the service is not installed, stopped,
+or not ready, and still prints the full report on stdout. Older releases exit 0
+in those cases too. A script that needs the reason reads the fields of
+`labby host service status --json`:
+
+| Field | Value for a running service | Otherwise |
+|---|---|---|
+| `installed` | `true` | `false` when the unit file is absent |
+| `active_state` | `"active"` | another systemd state such as `"inactive"` or `"failed"`, or `null` when not installed |
+| `local_ready` | `true` | `false` when `/ready` refuses or another process answers it, `null` when there is no answer or its owner is unknown |
+| `local_ready_error` | `null` | the reason, when one is known |
+
+```bash
+sudo labby host service status --json |
+  jq -e '.installed and .active_state == "active" and .local_ready == true' >/dev/null
+```
+
+`local_ready` is a single probe. After `systemctl start`, wait for `/ready` first.
+A degraded process counts as ready here, as it does for `curl -f`.
 
 `/ready` returns 503 with `status: "not_ready"` and `pending` until the
 readiness predicates pass. After that it returns 200 with `status: "ready"`

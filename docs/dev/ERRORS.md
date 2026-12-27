@@ -106,7 +106,9 @@ Supported code may emit additional stable kinds, including:
   `connection_refused` (the latter three come from `classify_upstream_error`'s
   upstream-health classification; see the classifier note below), `timeout`,
   `cancelled` (the upstream reported the proxied call was cancelled; not
-  automatically retryable), `unexpected_response`;
+  automatically retryable. The CLI also returns it, with `origin: policy` and
+  `side_effects: none_expected`, when a person declines its confirmation prompt
+  before anything was sent), `unexpected_response`;
 - [agent host relay](../design/AGENT_HOST_RELAY.md): `relay_key_refused` (401) when
   the relay key of a joined machine is not good on this Labby any more. It is the
   only answer that ends the machine's link, so no other failure may use it; join
@@ -132,6 +134,11 @@ Supported code may emit additional stable kinds, including:
   `relay_input_responses_invalid` (answer every pending key; the question
   stays pending); see
   [Legacy upstreams that ask the client](../surfaces/MCP.md#legacy-upstreams-that-ask-the-client);
+- CLI to daemon: `daemon_unavailable` (no Labby daemon answered at any address
+  that the CLI tries by itself) and `service_unavailable` from the probe of a
+  server that was named (the message gives the cause, such as a refused
+  connection). Both come before the action is sent, so they carry
+  `side_effects: none_expected` and say how to start Labby (`labby serve`);
 - relay/bridge: `bridge_transport_error` (the stdio bridge could not reach the
   canonical daemon), `relay_invalid_target`, `relay_forwarder_init_failed`;
 - validation/security: `validation_failed`, `invalid_hint`, `ssrf_blocked`,

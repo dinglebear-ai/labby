@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::{SetupArgs, SetupAuthArg, SetupDeploymentArg, SetupOauthArg, SetupRoleArg};
 use crate::cli::prompt;
+use crate::config::cli::invalid;
 use crate::config::env_merge::{self, EnvEntry, MergeRequest};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::setup::saved_token::{SavedToken, ServerAddress};
@@ -105,7 +106,9 @@ pub(super) async fn run(mut args: SetupArgs, format: OutputFormat) -> Result<Exi
         bail!("ChatGPT sandbox setup requires a gateway-enabled Labby build");
     }
     if args.skip_deps {
-        bail!("--skip-deps is only valid with --provision or ChatGPT sandbox setup");
+        bail!(invalid(
+            "--skip-deps is only valid with --provision or --chatgpt"
+        ));
     }
     run_standard(args, interactive, format).await
 }
@@ -155,12 +158,12 @@ pub(super) async fn configure_only(
     interactive: bool,
 ) -> Result<serde_json::Value> {
     if args.role != Some(SetupRoleArg::Server) {
-        bail!("--config-only requires --role server");
+        bail!(invalid("--config-only requires --role server"));
     }
     if !args.clients.is_empty() {
-        bail!(
-            "configuration-only setup does not register external clients; use client setup or an explicit server deployment"
-        );
+        bail!(invalid(
+            "configuration-only setup does not register external clients; leave out --clients, or use --role client or an explicit server --deployment"
+        ));
     }
     let mut plan = collect_plan(args, interactive)?;
     let paths = crate::installation::InstallationPaths::resolve()?;
@@ -336,7 +339,9 @@ fn collect_plan(args: &SetupArgs, interactive: bool) -> Result<SetupPlan> {
             0 => SetupRoleArg::Server,
             _ => SetupRoleArg::Client,
         },
-        None => bail!("non-interactive setup requires --role server|client"),
+        None => bail!(invalid(
+            "non-interactive setup requires --role server|client"
+        )),
     };
 
     let invoking_user = std::env::var("SUDO_USER")
@@ -497,19 +502,20 @@ fn collect_server_plan(
         (DEFAULT_HOST.to_string(), DEFAULT_PORT)
     };
     let host = match args.host.as_deref() {
-        Some(value) => validate_host(value)?,
+        Some(value) => validate_host(value).map_err(refused_host)?,
         None if advanced => validate_host(
             &Input::<String>::with_theme(theme)
                 .with_prompt("Listen address")
                 .default(default_host)
                 .validate_with(|value: &String| validate_host(value).map(drop))
                 .interact_text()?,
-        )?,
+        )
+        .map_err(refused_host)?,
         None => default_host,
     };
     let port = match args.port {
         Some(port) if port > 0 => port,
-        Some(_) => bail!("port must be between 1 and 65535"),
+        Some(_) => bail!(invalid("--port must be between 1 and 65535")),
         None if advanced => Input::<u16>::with_theme(theme)
             .with_prompt("Port")
             .default(default_port)
@@ -568,7 +574,9 @@ fn collect_server_plan(
                 args.oauth,
                 Some(SetupOauthArg::Google | SetupOauthArg::Authelia)
             ) {
-                bail!("--auth bearer cannot be combined with --oauth google|authelia");
+                bail!(invalid(
+                    "--auth bearer cannot be combined with --oauth google|authelia"
+                ));
             }
             SetupOauthArg::None
         }
@@ -576,7 +584,9 @@ fn collect_server_plan(
             Some(SetupOauthArg::Google) => SetupOauthArg::Google,
             Some(SetupOauthArg::Authelia) => SetupOauthArg::Authelia,
             Some(SetupOauthArg::None) => {
-                bail!("--auth oauth|both requires --oauth google|authelia")
+                bail!(invalid(
+                    "--auth oauth|both requires --oauth google|authelia"
+                ))
             }
             None if interactive => match prompt::menu(|| {
                 Select::with_theme(theme)
@@ -588,7 +598,9 @@ fn collect_server_plan(
                 1 => SetupOauthArg::Authelia,
                 _ => SetupOauthArg::Google,
             },
-            None => bail!("OAuth authentication requires --oauth google|authelia"),
+            None => bail!(invalid(
+                "OAuth authentication requires --oauth google|authelia"
+            )),
         },
     };
 
@@ -658,7 +670,10 @@ fn collect_server_plan(
                 interactive,
                 theme,
             )?;
-            validate_https_url(&issuer_url, "Authelia issuer URL")?;
+            validate_https_url(
+                &issuer_url,
+                "Authelia issuer URL (LABBY_AUTHELIA_ISSUER_URL)",
+            )?;
             let client_id = prompt_required(
                 "Authelia client ID",
                 "LABBY_AUTHELIA_CLIENT_ID",
@@ -725,16 +740,18 @@ fn collect_client_plan(
     invoking_user: Option<String>,
 ) -> Result<SetupPlan> {
     if args.auth.is_some() {
-        bail!(
+        bail!(invalid(
             "--auth configures server authentication topology; client mode selects browser OAuth or bearer with --oauth"
-        )
+        ))
     }
     let raw_url = match args.server_url.as_deref() {
         Some(value) => value.to_string(),
         None if interactive => Input::<String>::with_theme(theme)
             .with_prompt("Labby server URL")
             .interact_text()?,
-        None => bail!("client setup requires --server-url in non-interactive mode"),
+        None => bail!(invalid(
+            "client setup requires --server-url in non-interactive mode"
+        )),
     };
     let server = crate::oauth::cli_session::setup_server_url(&raw_url)?;
     let server_url = server.as_str().trim_end_matches('/').to_string();
@@ -769,12 +786,14 @@ fn collect_client_plan(
                 .with_prompt("Bearer token")
                 .allow_empty_password(false)
                 .interact()?,
-            None if saved.token().is_some() => bail!(
+            None if saved.token().is_some() => bail!(invalid(format!(
                 "bearer client setup requires LABBY_MCP_HTTP_TOKEN in the environment in non-interactive mode; the token saved in {} belongs to another server and is not sent to this one",
                 saved_env.display()
-            ),
+            ))),
             None => {
-                bail!("bearer client setup requires LABBY_MCP_HTTP_TOKEN in non-interactive mode")
+                bail!(invalid(
+                    "bearer client setup requires LABBY_MCP_HTTP_TOKEN in non-interactive mode"
+                ))
             }
         })
     } else {
@@ -829,9 +848,9 @@ fn client_auth_for(
 
 fn validate_client_browser_mode(auth: ClientAuth, no_browser: bool) -> Result<()> {
     if no_browser && matches!(auth, ClientAuth::OAuth) {
-        bail!(
+        bail!(invalid(
             "OAuth client setup requires browser authorization; omit --no-browser or use --oauth none with LABBY_MCP_HTTP_TOKEN for bearer authentication"
-        );
+        ));
     }
     Ok(())
 }
@@ -854,14 +873,21 @@ fn required_public_url(
             .with_prompt("Public browser / OAuth URL")
             .with_initial_text(default)
             .interact_text()?,
-        None => bail!("OAuth setup requires --public-url in non-interactive mode"),
+        None => bail!(invalid(
+            "OAuth setup requires --public-url in non-interactive mode"
+        )),
     };
     normalize_public_url(&value, true)
 }
 
 fn normalize_public_url(raw: &str, oauth: bool) -> Result<String> {
     let url = raw.trim();
-    validate_public_url(url, oauth)?;
+    validate_public_url(url, oauth).map_err(|error| {
+        invalid(format!(
+            "--public-url is not usable: {}",
+            error.user_message()
+        ))
+    })?;
     Ok(url.trim_end_matches('/').to_string())
 }
 
@@ -913,7 +939,8 @@ fn validate_public_url(raw: &str, oauth: bool) -> Result<(), ToolError> {
 }
 
 fn validate_https_url(raw: &str, label: &str) -> Result<()> {
-    let url = url::Url::parse(raw).with_context(|| format!("{label} is not a valid URL"))?;
+    let url = url::Url::parse(raw)
+        .map_err(|error| invalid(format!("{label} is not a valid URL: {error}")))?;
     if url.scheme() != "https"
         || url.host().is_none()
         || !url.username().is_empty()
@@ -921,17 +948,22 @@ fn validate_https_url(raw: &str, label: &str) -> Result<()> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        bail!("{label} must be an HTTPS URL without credentials, query, or fragment");
+        bail!(invalid(format!(
+            "{label} must be an HTTPS URL without credentials, query, or fragment"
+        )));
     }
     Ok(())
 }
 
-fn validate_host(raw: &str) -> Result<String> {
+fn refused_host(reason: &str) -> crate::dispatch::error::ToolError {
+    invalid(format!("--host is not usable: {reason}"))
+}
+
+/// Why `raw` cannot be the listen address. The caller names where the value came from.
+fn validate_host(raw: &str) -> std::result::Result<String, &'static str> {
     let host = raw.trim();
     if !crate::dispatch::setup::is_bind_host(host) {
-        bail!(
-            "listen address {host:?} is not an IP address or a host name; leave out a port or URL scheme"
-        );
+        return Err("listen address is not an IP address or a host name; leave out a port or URL scheme");
     }
     Ok(host.to_string())
 }
@@ -946,7 +978,7 @@ fn prompt_required(
         return Ok(value);
     }
     if !interactive {
-        bail!("{label} is required; set {env_key}");
+        bail!(invalid(format!("{label} is required; set {env_key}")));
     }
     Ok(Input::<String>::with_theme(theme)
         .with_prompt(label)
@@ -972,7 +1004,7 @@ fn prompt_secret(
         return Ok(value);
     }
     if !interactive {
-        bail!("{label} is required; set {env_key}");
+        bail!(invalid(format!("{label} is required; set {env_key}")));
     }
     Ok(Password::with_theme(theme)
         .with_prompt(label)
@@ -989,9 +1021,9 @@ fn requires_root(plan: &SetupPlan) -> bool {
 fn reject_unsupported_privileged_root(plan: &SetupPlan) -> Result<()> {
     if requires_root(plan) && std::env::var_os("LABBY_HOME").is_some_and(|value| !value.is_empty())
     {
-        bail!(
+        bail!(invalid(
             "native Linux service setup uses /home/labby/.labby for server state and cannot safely write an invoking-user custom LABBY_HOME while elevated; use the default invoking-user state root or configure the client separately as that user"
-        );
+        ));
     }
     Ok(())
 }
@@ -1387,7 +1419,7 @@ impl SavedServer {
         let saved = self.env.get("LABBY_MCP_HTTP_HOST");
         saved
             .or(self.config.mcp.host.as_ref())
-            .map(|host| validate_host(host).context("the saved server address cannot be used"))
+            .map(|host| validate_host(host).map_err(anyhow::Error::msg).context("the saved server address cannot be used"))
             .transpose()
     }
 
@@ -1552,6 +1584,42 @@ fn ensure_no_other_connection(path: &Path, plan: &SetupPlan) -> Result<()> {
     Ok(())
 }
 
+/// Blank entries for every setting of the sign-in providers that `oauth` does
+/// not select. A blank value also overrides one in `config.toml`. A variable
+/// that `config.toml` names is kept: another feature reads it, such as an
+/// upstream whose `client_secret_env` is the Google client secret.
+fn unused_provider_entries(root: &Path, oauth: Option<&OAuthConfig>) -> Result<Vec<EnvEntry>> {
+    use labby_auth::config::InboundProviderKind;
+
+    let selected = oauth.map(|oauth| match oauth {
+        OAuthConfig::Google { .. } => InboundProviderKind::Google,
+        OAuthConfig::Authelia { .. } => InboundProviderKind::Authelia,
+    });
+    let config = crate::config::host_write::read_config_snapshot(&root.join("config.toml"))
+        .map_err(|_| anyhow::anyhow!("cannot safely read existing server configuration"))?
+        .parse::<toml::Table>()
+        .map_err(|_| {
+            anyhow::anyhow!("existing server configuration is invalid; repair it before setup")
+        })?;
+    Ok(InboundProviderKind::ALL
+        .into_iter()
+        .filter(|provider| Some(*provider) != selected)
+        .flat_map(crate::config::provider_settings)
+        .filter(|key| !config.values().any(|value| names_variable(value, key)))
+        .map(|key| EnvEntry::new(*key, "").force())
+        .collect())
+}
+
+/// Whether a configuration value is, or holds, the name of the variable `key`.
+fn names_variable(value: &toml::Value, key: &str) -> bool {
+    match value {
+        toml::Value::String(name) => name == key,
+        toml::Value::Array(values) => values.iter().any(|value| names_variable(value, key)),
+        toml::Value::Table(table) => table.values().any(|value| names_variable(value, key)),
+        _ => false,
+    }
+}
+
 fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>> {
     // The access store requires an owner-only state directory. Environment
     // merges protect individual files but create new parents with the umask.
@@ -1607,11 +1675,6 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
             EnvEntry::new("LABBY_AUTH_MODE", "bearer").force(),
             EnvEntry::new("LABBY_AUTH_PROVIDER", "").force(),
             EnvEntry::new("LABBY_AUTH_ADMIN_EMAIL", "").force(),
-            EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", "").force(),
-            EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", "").force(),
-            EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", "").force(),
         ]),
         Some(OAuthConfig::Google {
             client_id,
@@ -1624,9 +1687,6 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
                 EnvEntry::new("LABBY_AUTH_ADMIN_EMAIL", admin_email).force(),
                 EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", client_id).force(),
                 EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", client_secret).force(),
-                EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", "").force(),
-                EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", "").force(),
-                EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", "").force(),
             ]);
         }
         Some(OAuthConfig::Authelia {
@@ -1642,11 +1702,10 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
                 EnvEntry::new("LABBY_AUTHELIA_ISSUER_URL", issuer_url).force(),
                 EnvEntry::new("LABBY_AUTHELIA_CLIENT_ID", client_id).force(),
                 EnvEntry::new("LABBY_AUTHELIA_CLIENT_SECRET", client_secret).force(),
-                EnvEntry::new("LABBY_GOOGLE_CLIENT_ID", "").force(),
-                EnvEntry::new("LABBY_GOOGLE_CLIENT_SECRET", "").force(),
             ]);
         }
     }
+    entries.extend(unused_provider_entries(paths.root(), plan.oauth.as_ref())?);
     merge_env(path, entries)?;
     crate::dispatch::setup::ensure_oauth_encryption_key_at(path)
         .map_err(|e| anyhow::anyhow!("provision OAuth encryption key: {}", e.user_message()))?;
@@ -2298,6 +2357,198 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every setting of each sign-in provider, as an operator can have it in `.env`.
+    const PROVIDER_ENV: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "google",
+            &[
+                ("LABBY_GOOGLE_CLIENT_ID", "google-client-id"),
+                ("LABBY_GOOGLE_CLIENT_SECRET", "google-client-secret"),
+                (
+                    "LABBY_GOOGLE_CALLBACK_URL",
+                    "https://app.example.com/auth/google/callback",
+                ),
+                ("LABBY_GOOGLE_CALLBACK_PATH", "/auth/google/callback"),
+                ("LABBY_GOOGLE_SCOPES", "openid,email"),
+            ],
+        ),
+        (
+            "authelia",
+            &[
+                ("LABBY_AUTHELIA_ISSUER_URL", "https://auth.example.com"),
+                ("LABBY_AUTHELIA_CLIENT_ID", "authelia-client-id"),
+                ("LABBY_AUTHELIA_CLIENT_SECRET", "authelia-client-secret"),
+                (
+                    "LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN",
+                    "https://auth.example.com",
+                ),
+                ("LABBY_AUTHELIA_CA_CERT_PATH", "/etc/labby/authelia-ca.pem"),
+            ],
+        ),
+        (
+            "linear",
+            &[
+                ("LABBY_LINEAR_CLIENT_ID", "linear-client-id"),
+                (
+                    "LABBY_LINEAR_WORKSPACE_ID",
+                    "2a5332a8-b7a7-465e-aaae-fc59f8e65566",
+                ),
+                ("LABBY_LINEAR_MCP_UPSTREAM", "linear"),
+            ],
+        ),
+        (
+            "oidc",
+            &[
+                ("LABBY_OIDC_ISSUER_URL", "https://login.example.com"),
+                ("LABBY_OIDC_CLIENT_ID", "oidc-client-id"),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn switching_sign_in_clears_every_other_provider_and_nothing_else() {
+        const OTHER_ENV: &str = "LABBY_LINEAR_WEBHOOK_SECRET=webhook-secret\nLINEAR_API_KEY=linear-api-key\nGOOGLE_API_KEY=google-api-key\n";
+        let admin_email = || "admin@example.com".to_string();
+        for (target, oauth) in [
+            (None, None),
+            (
+                Some("google"),
+                Some(OAuthConfig::Google {
+                    client_id: "google-client-id".into(),
+                    client_secret: "google-client-secret".into(),
+                    admin_email: admin_email(),
+                }),
+            ),
+            (
+                Some("authelia"),
+                Some(OAuthConfig::Authelia {
+                    issuer_url: "https://auth.example.com".into(),
+                    client_id: "authelia-client-id".into(),
+                    client_secret: "authelia-client-secret".into(),
+                    admin_email: admin_email(),
+                }),
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().canonicalize().unwrap();
+            let env = root.join(".env");
+            let mut before = format!(
+                "LABBY_AUTH_MODE=oauth\nLABBY_AUTH_PROVIDER=oidc\nLABBY_AUTH_ADMIN_EMAIL=admin@example.com\nLABBY_PUBLIC_URL=https://labby.example.com\n{OTHER_ENV}"
+            );
+            for (key, value) in PROVIDER_ENV.iter().flat_map(|(_, settings)| *settings) {
+                before.push_str(&format!("{key}={value}\n"));
+            }
+            std::fs::write(&env, &before).unwrap();
+
+            let mut plan = server_plan(root.clone());
+            if oauth.is_some() {
+                plan.server_auth = Some(SetupAuthArg::OAuth);
+                plan.public_url = Some("https://labby.example.com".into());
+            }
+            plan.oauth = oauth;
+            configure_server_env(&env, &plan).unwrap();
+
+            for (provider, settings) in PROVIDER_ENV {
+                for (key, value) in settings {
+                    let expected = if Some(provider) == target { *value } else { "" };
+                    assert_eq!(
+                        read_env(&env, key).as_deref(),
+                        Some(expected),
+                        "{key} after switching to {target:?}"
+                    );
+                }
+            }
+            for (key, value) in [
+                ("LABBY_PUBLIC_URL", "https://labby.example.com"),
+                ("LABBY_LINEAR_WEBHOOK_SECRET", "webhook-secret"),
+                ("LINEAR_API_KEY", "linear-api-key"),
+                ("GOOGLE_API_KEY", "google-api-key"),
+            ] {
+                assert_eq!(
+                    read_env(&env, key).as_deref(),
+                    Some(value),
+                    "{key} belongs to no sign-in provider"
+                );
+            }
+            assert!(
+                std::fs::read_dir(&root)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(".env.bak."))
+                    .any(|entry| std::fs::read_to_string(entry.path()).unwrap() == before),
+                "the file as it was before the switch stays in a backup"
+            );
+
+            // The saved file is a complete configuration of the chosen sign-in alone.
+            let saved = std::fs::read_to_string(&env).unwrap();
+            let mut variables = dotenvy::from_read_iter(saved.as_bytes())
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap();
+            variables.push(("LABBY_HOME".into(), root.to_str().unwrap().into()));
+            let resolved = crate::config::resolve_auth_with_env(None, variables).unwrap();
+            assert_eq!(
+                resolved.inbound_provider.map(|provider| provider.as_str()),
+                target
+            );
+            assert_eq!(
+                (
+                    resolved.google.client_id.is_empty(),
+                    resolved.authelia.is_none(),
+                    resolved.linear.is_none(),
+                    resolved.oidc.is_none(),
+                ),
+                (
+                    target != Some("google"),
+                    target != Some("authelia"),
+                    true,
+                    true
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn switching_sign_in_keeps_a_provider_variable_that_config_toml_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let env = root.join(".env");
+        std::fs::write(
+            &env,
+            "LABBY_AUTH_MODE=oauth\nLABBY_AUTH_PROVIDER=google\nLABBY_GOOGLE_CLIENT_ID=google-client-id\nLABBY_GOOGLE_CLIENT_SECRET=google-client-secret\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config.toml"),
+            r#"
+# LABBY_GOOGLE_CLIENT_ID in a comment names nothing.
+[[upstream]]
+name = "google-calendar"
+url = "https://calendarmcp.googleapis.com/mcp/v1"
+[upstream.oauth]
+mode = "authorization_code_pkce"
+scopes = ["https://www.googleapis.com/auth/calendar.events.readonly"]
+[upstream.oauth.credential]
+source = "google_provider"
+[upstream.oauth.registration]
+strategy = "preregistered"
+client_id = "google-client-id"
+client_secret_env = "LABBY_GOOGLE_CLIENT_SECRET"
+"#,
+        )
+        .unwrap();
+
+        configure_server_env(&env, &server_plan(root.clone())).unwrap();
+        assert_eq!(
+            read_env(&env, "LABBY_GOOGLE_CLIENT_SECRET").as_deref(),
+            Some("google-client-secret"),
+            "the upstream still reads this variable"
+        );
+        assert_eq!(
+            read_env(&env, "LABBY_GOOGLE_CLIENT_ID").as_deref(),
+            Some("")
+        );
     }
 
     #[test]

@@ -188,6 +188,12 @@ Local host mutations are additionally constrained by the product's local-action 
 
 `setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the gateway's own validation of upstreams, Loadouts and protected routes, `[openapi]` specs, the authentication settings from `config.toml` and `.env`, the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
 
+### Secrets file permissions
+
+`setup repair` creates a missing `.env` with mode `0600`. On Unix, `setup check` and `setup repair` report the `env_file` check as an advisory failure when group or other users have any access to an existing `.env`; `message` gives its mode, and the exit status does not change. Repair creates only what is missing, so it does not change the mode of an existing file: run `chmod 600` on it. `labby serve` also restores `0600` on `.env` and its backups when it starts. `doctor system.checks` reports the same condition as `config:installation-root/.env:permissions`.
+
+Commands that use the installation read `.env` at startup. When it cannot be read, for example because a container bind mount left a directory in its place, the command exits with status 2 and an error that names the path.
+
 ### Access-store projection
 
 `setup check` and the check phase of `setup repair` include an `access_store` check derived from the same read-only health inspection as `doctor access.check`:
@@ -271,6 +277,21 @@ OS-assigned port if that port is occupied. Setup persists and reports the
 selected port. Existing configuration keeps its recorded port, and explicit
 port choices remain authoritative.
 Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
+
+Choosing another sign-in clears every setting of the providers it does not use,
+not only their credentials. That covers Google, Authelia, Linear and generic
+OpenID Connect (`oidc`), so setup can also move a server away from a provider it
+does not configure itself. Cleared variables stay in `.env` as blank entries,
+which also override a value in `config.toml`. Setup keeps the settings of the
+chosen provider, `LABBY_PUBLIC_URL` and the variables of other features. It also
+keeps a provider variable that `config.toml` names, for example in an upstream
+with `client_secret_env = "LABBY_GOOGLE_CLIENT_SECRET"`.
+
+The previous file, with the old values, stays beside `.env` as an owner-only
+`.env.bak.*` backup; Labby keeps at most the 10 newest. Delete those if the old
+credentials must not stay on the host. `--dry-run` prints the chosen setup and
+clears nothing.
+
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
 token. It saves the connection only after the browser sign-in succeeds, so a
 failed attempt leaves the previous settings unchanged.

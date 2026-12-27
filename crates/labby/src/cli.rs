@@ -2,6 +2,9 @@
 //!
 //! The Clap tree is the source of truth for parsing, help, documentation, and completion.
 
+// `println!` panics when stdout is closed or full; see `crate::output::stdout`.
+#![deny(clippy::print_stdout)]
+
 #[cfg(feature = "gateway")]
 pub mod agent_accounts;
 pub mod completion_cache;

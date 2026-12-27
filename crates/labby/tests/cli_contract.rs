@@ -505,6 +505,51 @@ fn setup_state_is_read_only_and_skip_never_suggests_the_retired_wizard() {
 }
 
 #[test]
+fn provision_plan_includes_android_sdk_when_either_source_enables_it() {
+    for (config, variable, expected) in [
+        (None, None, false),
+        (Some(false), None, false),
+        (Some(true), None, true),
+        (None, Some("1"), true),
+        (Some(false), Some("1"), true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(enabled) = config {
+            let root = home.path().join(".labby");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(
+                root.join("config.toml"),
+                format!("[setup]\ninstall_android_sdk = {enabled}\n"),
+            )
+            .unwrap();
+        }
+        let mut command = runtime_command(
+            home.path(),
+            &["--json", "setup", "--provision", "--dry-run"],
+        );
+        if let Some(value) = variable {
+            command.env("LABBY_ENABLE_ANDROID_SDK", value);
+        }
+        let output = command.output().expect("run provision dry run");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let outcome: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(outcome["dry_run"], true);
+        assert_eq!(
+            outcome["plan"]
+                .as_str()
+                .unwrap()
+                .contains("install android-sdk"),
+            expected,
+            "config={config:?} variable={variable:?}"
+        );
+    }
+}
+
+#[test]
 fn every_public_help_path_runs_offline_and_has_qualified_usage() {
     let mut root = Cli::command();
     root.build();
@@ -1423,5 +1468,47 @@ fn agent_messages_opt_in_is_available_on_serve_and_mcp() {
         let output = invoke(&[command, "--help"]);
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("--agent-messages"));
+    }
+}
+
+#[test]
+fn host_install_reports_the_installed_path_in_the_selected_format() {
+    let home = tempfile::tempdir().unwrap();
+    let installed = home
+        .path()
+        .join(".local")
+        .join("bin")
+        .join(format!("labby{}", std::env::consts::EXE_SUFFIX));
+    let install = |program: &std::path::Path, json: bool| {
+        let mut command = Command::new(program);
+        command
+            .args(["host", "install"])
+            .env("HOME", home.path())
+            .env("LABBY_HOME", home.path().join(".labby"))
+            .env("LABBY_SKIP_SETUP", "1");
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let source = std::path::Path::new(env!("CARGO_BIN_EXE_labby"));
+
+    assert_eq!(
+        install(source, false),
+        format!("installed -> {}\n", installed.display())
+    );
+    assert!(installed.is_file());
+
+    // A fresh copy, and the installed binary finding itself already in place.
+    for program in [source, installed.as_path()] {
+        let stdout = install(program, true);
+        let report: serde_json::Value = serde_json::from_str(&stdout)
+            .unwrap_or_else(|error| panic!("stdout is not one JSON document: {error}: {stdout}"));
+        assert_eq!(
+            report,
+            serde_json::json!({ "path": installed.to_str().unwrap() })
+        );
     }
 }
