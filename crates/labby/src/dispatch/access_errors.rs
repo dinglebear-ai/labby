@@ -248,6 +248,7 @@ fn setup_required(reason: AccessSetupReason) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "access_errors"]
 mod tests {
     mod regressions;
 

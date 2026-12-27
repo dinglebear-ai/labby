@@ -280,6 +280,7 @@ fn upstream_finding(
 
 #[cfg(test)]
 #[cfg(feature = "gateway")]
+#[path = "gateway"]
 mod tests {
     mod regressions;
 

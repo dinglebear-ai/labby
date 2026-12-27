@@ -129,6 +129,7 @@ fn looks_like_lab_log(path: &Path) -> bool {
 }
 
 #[cfg(all(test, unix))]
+#[path = "client"]
 mod tests {
     mod regressions;
 

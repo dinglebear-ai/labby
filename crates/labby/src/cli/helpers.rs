@@ -305,6 +305,7 @@ where
 }
 
 #[cfg(test)]
+#[path = "helpers"]
 mod tests {
     mod regressions;
 

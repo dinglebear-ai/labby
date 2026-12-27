@@ -99,6 +99,7 @@ fn ignored_key_warnings(raw: &str) -> Vec<serde_json::Value> {
 }
 
 #[cfg(test)]
+#[path = "config_inspect"]
 mod tests {
     mod regressions;
 

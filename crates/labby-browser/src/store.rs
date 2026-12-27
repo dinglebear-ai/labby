@@ -1458,6 +1458,7 @@ fn unguarded_test_directory() -> tempfile::TempDir {
 mod tool_identity_tests;
 
 #[cfg(test)]
+#[path = "store"]
 mod tests {
     mod regressions;
 

@@ -5,7 +5,7 @@ fn documented_approval_example_migrates_a_store() {
     // ENV.md is where operators copy the approval document from. Its
     // example has to be accepted as written, apart from the checkpoint,
     // which only the operator's own store can supply.
-    let docs = include_str!("../../../../../../docs/runtime/ENV.md").replace("\r\n", "\n");
+    let docs = include_str!("../../../../../docs/runtime/ENV.md").replace("\r\n", "\n");
     let section = docs
         .split_once("\n### Access-store migration approval\n")
         .expect("approval section")
@@ -54,7 +54,7 @@ fn documented_approval_example_migrates_a_store() {
     );
 
     // The runbook repeats the values an approval is bound to.
-    let runbook = include_str!("../../../../../../docs/access-control/MIGRATION.md");
+    let runbook = include_str!("../../../../../docs/access-control/MIGRATION.md");
     for bound in [
         format!("`schema_version: {}`", documented.schema_version),
         format!("`target_version: {SCHEMA_VERSION}`"),

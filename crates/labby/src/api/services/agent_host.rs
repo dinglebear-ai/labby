@@ -819,6 +819,7 @@ async fn end(mut sink: SplitSink<WebSocket, Message>, why: Option<(u16, &str)>) 
 }
 
 #[cfg(test)]
+#[path = "agent_host"]
 mod tests {
     mod regressions;
 

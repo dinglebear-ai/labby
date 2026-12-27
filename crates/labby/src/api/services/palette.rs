@@ -831,6 +831,7 @@ mod invalid_input_tests;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
+#[path = "palette"]
 mod tests {
     mod regressions;
 

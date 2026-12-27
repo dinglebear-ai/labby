@@ -186,6 +186,7 @@ impl Read for PhysicalLineReader<'_> {
 }
 
 #[cfg(test)]
+#[path = "dotenv"]
 mod tests {
     mod regressions;
 

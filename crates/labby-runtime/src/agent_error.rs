@@ -809,6 +809,7 @@ pub fn recovery_for_kind(
 }
 
 #[cfg(test)]
+#[path = "agent_error"]
 mod tests {
     mod regressions;
 

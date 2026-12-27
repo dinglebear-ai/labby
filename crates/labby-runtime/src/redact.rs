@@ -658,6 +658,7 @@ fn is_base64url_char(ch: char) -> bool {
 mod log_line_tests;
 
 #[cfg(test)]
+#[path = "redact"]
 mod tests {
     mod regressions;
 

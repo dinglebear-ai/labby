@@ -1236,6 +1236,7 @@ fn valid_name(value: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "team"]
 mod tests {
     mod regressions;
 

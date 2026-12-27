@@ -157,6 +157,7 @@ fn open_in_browser(url: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "oauth"]
 mod tests {
     mod regressions;
 

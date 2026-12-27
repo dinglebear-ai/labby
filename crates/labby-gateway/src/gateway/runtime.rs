@@ -1097,6 +1097,7 @@ fn runtime_owner_view(
 }
 
 #[cfg(test)]
+#[path = "runtime"]
 mod tests {
     mod regressions;
 

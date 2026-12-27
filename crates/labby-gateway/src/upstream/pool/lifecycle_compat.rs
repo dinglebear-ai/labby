@@ -262,6 +262,7 @@ pub(super) fn log_fallback(
 }
 
 #[cfg(test)]
+#[path = "lifecycle_compat"]
 mod tests {
     mod regressions;
 

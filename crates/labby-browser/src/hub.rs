@@ -962,6 +962,7 @@ fn finish_generation(state: &mut HubState, connection: &LiveConnection) {
 }
 
 #[cfg(test)]
+#[path = "hub"]
 mod tests {
     mod regressions;
 

@@ -464,6 +464,7 @@ mod host_config {
 mod version_tests;
 
 #[cfg(test)]
+#[path = "config_store"]
 mod tests {
     mod regressions;
 

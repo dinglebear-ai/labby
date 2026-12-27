@@ -244,6 +244,7 @@ pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 #[cfg(test)]
+#[path = "health"]
 mod tests {
     mod regressions;
 

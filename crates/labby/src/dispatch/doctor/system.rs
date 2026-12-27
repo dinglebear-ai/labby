@@ -967,6 +967,7 @@ mod stdio_isolation_tests;
 mod capability_findings_tests;
 
 #[cfg(test)]
+#[path = "system"]
 mod subsystem_finding_tests {
     #[cfg(unix)]
     mod regressions;

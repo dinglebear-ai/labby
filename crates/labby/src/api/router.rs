@@ -1494,6 +1494,7 @@ async fn service_actions(
 mod http2_tests;
 
 #[cfg(test)]
+#[path = "router"]
 mod tests {
     #[cfg(feature = "gateway")]
     mod regressions;

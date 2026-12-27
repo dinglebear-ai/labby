@@ -980,6 +980,7 @@ impl MutationLock {
 }
 
 #[cfg(test)]
+#[path = "store"]
 mod tests {
     #[cfg(target_os = "linux")]
     mod regressions;

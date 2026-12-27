@@ -296,6 +296,7 @@ fn is_ipv4_endpoint(word: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "redact"]
 mod tests {
     mod regressions;
 

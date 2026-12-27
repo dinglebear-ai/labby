@@ -1419,6 +1419,7 @@ fn resolve_grant(
 }
 
 #[cfg(test)]
+#[path = "auth"]
 mod tests {
     mod regressions;
 

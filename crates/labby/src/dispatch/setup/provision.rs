@@ -959,6 +959,7 @@ fn io_error(err: std::io::Error) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "provision"]
 mod tests {
     mod regressions;
 

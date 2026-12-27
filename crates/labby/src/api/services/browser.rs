@@ -616,6 +616,7 @@ async fn send_envelope(
 }
 
 #[cfg(test)]
+#[path = "browser"]
 mod tests {
     mod regressions;
 

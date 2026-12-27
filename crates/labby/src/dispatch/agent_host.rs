@@ -1605,6 +1605,7 @@ fn unknown_action(action: &str) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "agent_host"]
 mod tests {
     mod regressions;
 

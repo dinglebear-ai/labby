@@ -918,6 +918,7 @@ mod windows_acl_tests {
 }
 
 #[cfg(all(test, unix))]
+#[path = "config_transaction"]
 mod mutation_lock_tests {
     mod regressions;
 

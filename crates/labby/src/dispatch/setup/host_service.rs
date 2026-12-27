@@ -2979,6 +2979,7 @@ fn io_error(err: std::io::Error) -> ToolError {
 mod installer_lock_tests;
 
 #[cfg(test)]
+#[path = "host_service"]
 mod tests {
     mod regressions;
 

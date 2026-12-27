@@ -378,6 +378,7 @@ fn io_error(check: &'static str, path: &Path, error: std::io::Error) -> ToolErro
 }
 
 #[cfg(test)]
+#[path = "local_setup"]
 mod tests {
     mod regressions;
 

@@ -436,6 +436,7 @@ async fn detach(connections: impl Future<Output = ()>) {
 }
 
 #[cfg(test)]
+#[path = "lifecycle"]
 mod tests {
     mod regressions;
 

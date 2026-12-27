@@ -1070,6 +1070,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
 
 #[cfg(test)]
 #[allow(clippy::panic)]
+#[path = "http_client"]
 mod tests {
     mod regressions;
 

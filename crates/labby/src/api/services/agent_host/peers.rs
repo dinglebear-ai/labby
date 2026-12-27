@@ -200,6 +200,7 @@ fn close(code: u16, reason: &str) -> Option<CloseFrame> {
 }
 
 #[cfg(test)]
+#[path = "peers"]
 mod tests {
     mod regressions;
 

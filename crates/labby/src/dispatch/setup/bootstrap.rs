@@ -237,6 +237,7 @@ pub(crate) fn bootstrap_at(env: &Path, own: &ServerAddress) -> Result<BootstrapO
 
 #[cfg(test)]
 #[allow(clippy::panic)]
+#[path = "bootstrap"]
 mod tests {
     mod regressions;
 

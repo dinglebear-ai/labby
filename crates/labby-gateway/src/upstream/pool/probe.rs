@@ -556,6 +556,7 @@ fn reprobe_sleep_for(upstream: &str, attempt: u32) -> std::time::Duration {
 }
 
 #[cfg(test)]
+#[path = "probe"]
 mod tests {
     mod regressions;
 

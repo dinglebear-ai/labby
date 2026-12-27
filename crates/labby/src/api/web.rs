@@ -222,6 +222,7 @@ pub async fn serve_web_request(State(_state): State<AppState>, _request: Request
 }
 
 #[cfg(all(test, feature = "web-ui"))]
+#[path = "web"]
 mod tests {
     mod regressions;
 

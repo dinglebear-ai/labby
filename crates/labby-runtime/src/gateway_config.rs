@@ -2923,6 +2923,7 @@ fn normalize_string_list(
 mod sharing_tests;
 
 #[cfg(test)]
+#[path = "gateway_config"]
 mod tests {
     mod regressions;
 

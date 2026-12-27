@@ -151,6 +151,7 @@ pub(super) fn remove(config_path: &Path, name: &str) -> Result<SkillsPreferences
 }
 
 #[cfg(test)]
+#[path = "config_write"]
 mod tests {
     mod regressions;
 

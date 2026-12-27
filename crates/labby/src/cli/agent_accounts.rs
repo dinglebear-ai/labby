@@ -517,6 +517,7 @@ fn token_error(message: &str) -> anyhow::Error {
 }
 
 #[cfg(test)]
+#[path = "agent_accounts"]
 mod tests {
     mod regressions;
 

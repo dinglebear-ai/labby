@@ -1308,6 +1308,7 @@ fn credential_runtime_error(error: AccessStoreError) -> CredentialLifecycleError
 }
 
 #[cfg(test)]
+#[path = "runtime"]
 mod tests {
     mod regressions;
 

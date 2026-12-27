@@ -422,6 +422,7 @@ fn unavailable() -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "gateway_authority"]
 mod tests {
     mod regressions;
 

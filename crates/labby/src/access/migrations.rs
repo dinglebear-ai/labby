@@ -2290,6 +2290,7 @@ CREATE TABLE access_audit (
 ";
 
 #[cfg(test)]
+#[path = "migrations"]
 mod credential_migration_tests {
     mod regressions;
 

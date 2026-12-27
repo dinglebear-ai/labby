@@ -1364,6 +1364,7 @@ impl LabMcpServer {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
+#[path = "call_tool_upstream"]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -1574,6 +1575,7 @@ mod tests {
     // in-process upstream wired through the pool's registration seam, then
     // read the pool's circuit-breaker state back out.
 
+    #[path = "."]
     mod proxy_health {
         mod regressions;
 

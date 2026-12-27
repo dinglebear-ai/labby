@@ -767,6 +767,7 @@ pub(crate) fn cached_upstream_tool(
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
+#[path = "helpers"]
 mod tests {
     mod regressions;
 

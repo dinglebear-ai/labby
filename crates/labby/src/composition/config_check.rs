@@ -377,6 +377,7 @@ fn skill_library_adapters(
 }
 
 #[cfg(test)]
+#[path = "config_check"]
 mod tests {
     mod regressions;
 

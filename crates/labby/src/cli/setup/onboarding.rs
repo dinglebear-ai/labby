@@ -1884,6 +1884,7 @@ fn print_banner() {
 mod address_tests;
 
 #[cfg(test)]
+#[path = "onboarding"]
 mod tests {
     mod regressions;
 

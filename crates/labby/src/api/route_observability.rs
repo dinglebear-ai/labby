@@ -256,6 +256,7 @@ pub(crate) async fn record_matched_route(
 }
 
 #[cfg(test)]
+#[path = "route_observability"]
 mod tests {
     mod regressions;
 

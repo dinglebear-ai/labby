@@ -155,6 +155,7 @@ fn outcome_text(outcome: &UpdateOutcome) -> String {
 }
 
 #[cfg(test)]
+#[path = "update"]
 mod tests {
     mod regressions;
 

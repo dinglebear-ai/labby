@@ -855,6 +855,7 @@ pub(super) async fn scoped_runtime_view(
 }
 
 #[cfg(test)]
+#[path = "projection"]
 mod tests {
     mod regressions;
 

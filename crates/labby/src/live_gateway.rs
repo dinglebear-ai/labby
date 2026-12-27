@@ -1769,6 +1769,7 @@ mod snippet_source_compat;
 mod codemode_error_tests;
 
 #[cfg(test)]
+#[path = "live_gateway"]
 pub(crate) mod tests {
     mod regressions;
 

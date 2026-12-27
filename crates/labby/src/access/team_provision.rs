@@ -610,6 +610,7 @@ fn provision_in_transaction(
 }
 
 #[cfg(test)]
+#[path = "team_provision"]
 mod tests {
     mod regressions;
 

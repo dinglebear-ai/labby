@@ -1246,6 +1246,7 @@ mod admission_tests {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "blob"]
 mod tests {
     mod regressions;
 

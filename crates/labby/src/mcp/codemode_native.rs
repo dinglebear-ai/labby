@@ -237,6 +237,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
 }
 
 #[cfg(test)]
+#[path = "codemode_native"]
 mod tests {
     mod regressions;
 

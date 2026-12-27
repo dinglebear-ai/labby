@@ -453,6 +453,7 @@ fn preflight_error(message: String) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "microsandbox_image"]
 mod tests {
     mod regressions;
 

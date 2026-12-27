@@ -3520,6 +3520,7 @@ fn scan_instances_from(
 
 #[cfg(test)]
 #[allow(clippy::panic)]
+#[path = "config"]
 mod tests {
     mod regressions;
 

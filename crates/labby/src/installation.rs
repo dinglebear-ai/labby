@@ -447,6 +447,7 @@ fn validate_lock_metadata(path: &Path, file: &File) -> Result<(), InstallationEr
 }
 
 #[cfg(test)]
+#[path = "installation"]
 mod tests {
     mod regressions;
 

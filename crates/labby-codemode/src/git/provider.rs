@@ -558,6 +558,7 @@ fn parse_remote_list(stdout: &str) -> Vec<Value> {
 }
 
 #[cfg(test)]
+#[path = "provider"]
 mod tests {
     mod regressions;
 
