@@ -17,6 +17,8 @@
 //!   logic.
 //! - `canonicalize_and_reject_read_path` / `canonicalize_and_reject_write_path`
 //!   — separate policy entry points for local filesystem reads and writes.
+//! - `resolve_store_root` — policy for the directory Labby keeps its own state
+//!   in, which the operator chooses.
 //! - `reject_existing_symlink_ancestors` — rejects writes whose existing
 //!   destination root/parents contain symlinks before the final file is opened.
 //!
@@ -84,6 +86,76 @@ pub const SENSITIVE_READ_PATH_DENYLIST: &[&str] = &[
 /// Sensitive paths that stash must never write to. Kept separate from the read
 /// denylist so future read/write policy differences are explicit.
 pub const SENSITIVE_WRITE_PATH_DENYLIST: &[&str] = SENSITIVE_READ_PATH_DENYLIST;
+
+/// Operating-system directories that Labby must never keep its own state in.
+///
+/// Unlike the import/export lists above, this one covers a root the operator
+/// chose for Labby itself (`LABBY_HOME`, or `~/.labby`). Persistent-state
+/// locations such as `/root`, `/var/lib`, `/opt`, `/srv`, `/data`, `/config`,
+/// and `/mnt` are ordinary homes for it, so only system roots are refused.
+pub const SYSTEM_STORE_ROOT_DENYLIST: &[&str] = &[
+    "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run",
+];
+
+/// Resolve the directory Labby will own as a private store and reject unsafe
+/// ones.
+///
+/// `path` may not exist yet: its nearest existing ancestor is canonicalized, so
+/// a link cannot redirect the store into a refused root. The filesystem root
+/// and every directory named by [`SENSITIVE_WRITE_PATH_DENYLIST`] are refused
+/// as the store itself, because opening a store makes it owner-only; a private
+/// directory below `/var` or `/mnt` is accepted.
+///
+/// # Errors
+///
+/// `path_traversal`, naming the refused path and the reason.
+pub fn resolve_store_root(path: &Path) -> Result<PathBuf, ToolError> {
+    let refuse = |reason: String| ToolError::Sdk {
+        sdk_kind: "path_traversal".into(),
+        message: format!(
+            "Labby cannot keep its state in `{}`: {reason}",
+            path.display()
+        ),
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return Err(refuse("the path must be absolute and without `..`".into()));
+    }
+    let mut existing = path;
+    while !existing.exists() {
+        existing = existing
+            .parent()
+            .ok_or_else(|| refuse("no parent directory exists".into()))?;
+    }
+    let mut resolved = std::fs::canonicalize(existing)
+        .map_err(|error| refuse(format!("it could not be resolved: {error}")))?;
+    if let Ok(missing) = path.strip_prefix(existing)
+        && !missing.as_os_str().is_empty()
+    {
+        resolved.push(missing);
+    }
+    if let Some(system) = SYSTEM_STORE_ROOT_DENYLIST
+        .iter()
+        .find(|system| resolved.starts_with(system))
+    {
+        return Err(refuse(format!(
+            "it is inside the system directory `{system}`"
+        )));
+    }
+    if resolved.parent().is_none()
+        || SENSITIVE_WRITE_PATH_DENYLIST
+            .iter()
+            .any(|shared| resolved == Path::new(shared))
+    {
+        return Err(refuse(
+            "it is a shared top-level directory; use a private directory below it".into(),
+        ));
+    }
+    Ok(resolved)
+}
 
 /// Canonicalize a local read source and reject sensitive roots.
 pub fn canonicalize_and_reject_read_path(path: &Path) -> Result<PathBuf, ToolError> {
@@ -537,6 +609,60 @@ mod tests {
         assert!(canonicalize_and_reject_write_path(Path::new("/workspace")).is_ok());
         assert!(canonicalize_and_reject_write_path(Path::new("/home/stash-src")).is_ok());
         assert!(canonicalize_and_reject_write_path(Path::new("/tmp/stash-src")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_root_accepts_the_usual_homes_for_persistent_state() {
+        for root in [
+            "/root/.labby/artifacts",
+            "/mnt/user/appdata/labby/.labby/artifacts",
+            "/var/lib/labby/artifacts",
+            "/opt/labby/artifacts",
+            "/srv/labby/artifacts",
+            "/data/artifacts",
+            "/config/labby/artifacts",
+            "/home/someone/.labby/artifacts",
+        ] {
+            let resolved = resolve_store_root(Path::new(root));
+            assert!(resolved.is_ok(), "{root}: {resolved:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_root_refuses_system_and_shared_directories() {
+        for root in [
+            "/",
+            "/etc",
+            "/etc/labby",
+            "/usr/local/labby",
+            "/bin/x",
+            "/boot/labby",
+            "/dev/shm/x",
+            "/proc/self/x",
+            "/sys/x",
+            "/run/labby",
+            "/var",
+            "/root",
+            "/mnt",
+            "/opt",
+            "/data",
+            "relative/labby",
+            "/var/lib/../../etc/labby",
+            "/labby-missing/../etc/labby",
+        ] {
+            let error = resolve_store_root(Path::new(root)).unwrap_err();
+            assert_eq!(error.kind(), "path_traversal", "{root}");
+            assert!(error.to_string().contains(root), "{root}: {error}");
+        }
+
+        // A link is judged by where it leads, also for a store not created yet.
+        let dir = tempdir().unwrap();
+        let link = dir.path().join("state");
+        std::os::unix::fs::symlink("/etc", &link).unwrap();
+        assert!(resolve_store_root(&link).is_err());
+        assert!(resolve_store_root(&link.join("labby/artifacts")).is_err());
     }
 
     #[cfg(unix)]

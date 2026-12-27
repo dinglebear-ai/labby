@@ -24,8 +24,12 @@ impl CanonicalExecutionCatalogProvider {
     -> Result<Arc<dyn ExecutionCapabilityCatalogProvider>, ExecutionLoadoutError> {
         let installation =
             crate::installation::InstallationPaths::resolve().map_err(catalog_error)?;
-        let store =
-            ArtifactStore::new(installation.root().join("artifacts")).map_err(catalog_error)?;
+        let root = installation.root().join("artifacts");
+        // The store's own errors never name a path; this one is the operator's
+        // choice of LABBY_HOME, so say which directory was refused and why.
+        labby_runtime::path_safety::resolve_store_root(&root)
+            .map_err(|error| catalog_error(error.user_message()))?;
+        let store = ArtifactStore::new(root).map_err(catalog_error)?;
         Ok(Arc::new(Self::new(Arc::new(store))))
     }
 }

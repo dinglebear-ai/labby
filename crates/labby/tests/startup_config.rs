@@ -102,3 +102,88 @@ fn present_invalid_labby_home_never_falls_back_to_home_for_config_or_state() {
     assert!(!legacy_home.join("usage.db").exists());
     assert!(!legacy_home.join("codemode_journal.db").exists());
 }
+
+fn labby(home: &std::path::Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_labby"));
+    command
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("LABBY_HOME", home)
+        .env("HOME", home)
+        .env("LABBY_AUTH_MODE", "bearer")
+        .env("LABBY_MCP_HTTP_TOKEN", "startup-config-test-token");
+    command
+}
+
+fn output_text(output: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// A `labby serve` that accepts connections, stopped when dropped.
+struct Served {
+    child: std::process::Child,
+    log: std::path::PathBuf,
+}
+
+impl Served {
+    /// Start serve on `home`, and fail with its output if it exits instead.
+    fn start(home: &std::path::Path) -> Result<Self, String> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("free port")
+            .port();
+        let log = home.join("serve-test.log");
+        let file = std::fs::File::create(&log).expect("serve log");
+        let child = labby(
+            home,
+            &["serve", "--host", "127.0.0.1", "--port", &port.to_string()],
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(file.try_clone().expect("clone log"))
+        .stderr(file)
+        .spawn()
+        .expect("spawn labby serve");
+        let mut served = Self { child, log };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            if served.child.try_wait().expect("poll serve").is_some() {
+                return Err(served.log());
+            }
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Ok(served);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "serve neither started nor exited: {}",
+                served.log()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        drop(self.child.kill());
+        drop(self.child.wait());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_starts_with_its_home_below_a_shared_root() {
+    let shared = tempfile::tempdir_in("/var/tmp").expect("home below /var");
+    let home = shared.path().join("appdata/labby/.labby");
+    std::fs::create_dir_all(&home).expect("nested home");
+    Served::start(&home).expect("serve must start");
+    assert!(home.join("artifacts/library").is_dir());
+}
