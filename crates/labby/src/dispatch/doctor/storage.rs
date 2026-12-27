@@ -118,4 +118,5 @@ pub(super) async fn findings(root: PathBuf) -> Vec<Finding> {
 }
 
 #[cfg(all(test, unix))]
+#[path = "storage_tests.rs"]
 mod tests;
