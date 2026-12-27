@@ -113,7 +113,7 @@ test('announces every rejected token and ties the message to the token field', a
 
   const view = await renderClient(<LoginScreen returnTo="/" />)
   try {
-    assert.equal(document.querySelector('[role="alert"]'), null)
+    assert.ok(document.querySelector('[role="alert"]') === null)
     assert.deepEqual(tokenField(), { invalid: null, describedBy: null, description: undefined })
 
     await submitToken('wrongtoken')
@@ -126,10 +126,10 @@ test('announces every rejected token and ties the message to the token field', a
     // The old message goes while the next attempt runs, so the same refusal
     // enters the page as a new alert and is announced again.
     await submitToken('wrongtoken')
-    assert.equal(document.querySelector('[role="alert"]'), null)
+    assert.ok(document.querySelector('[role="alert"]') === null)
     assert.deepEqual(tokenField(), { invalid: null, describedBy: null, description: undefined })
     await reject()
-    assert.notEqual(document.querySelector('[role="alert"]'), first)
+    assert.ok(document.querySelector('[role="alert"]') !== first, 'a new alert replaces the previous one')
     assert.equal(tokenField().description, 'invalid bearer credential')
   } finally {
     await view.unmount()
@@ -175,7 +175,7 @@ test('announces a session check that fails after the token was accepted', async 
   try {
     await submitToken('operator-token')
     await waitFor(() => assert.match(document.body.textContent ?? '', /Session store is unavailable\./))
-    assert.equal(document.querySelector('#labby-bearer-token'), null)
+    assert.ok(document.querySelector('#labby-bearer-token') === null)
     const alerts = [...document.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent)
     assert.deepEqual(alerts, ['Session store is unavailable.Request ID: req-7'])
   } finally {
@@ -312,7 +312,7 @@ test('announces a sign-in failure when the screen has no token field', async () 
     await waitFor(() =>
       assert.deepEqual(alertTexts(), ['Labby accepted the exchange but did not create a browser session.']),
     )
-    assert.equal(document.querySelector('#labby-bearer-token'), null)
+    assert.ok(document.querySelector('#labby-bearer-token') === null)
   } finally {
     await view.unmount()
   }
@@ -383,7 +383,7 @@ test('tries each setup link opened after a refused one and announces it again', 
     await openInThisTab(handoff('a'))
     await waitFor(() => assert.equal(requests, 2))
     await waitFor(() => assert.deepEqual(alertTexts(), [linkRefused]))
-    assert.notEqual(document.querySelector('[role="alert"]'), first)
+    assert.ok(document.querySelector('[role="alert"]') !== first, 'a new alert replaces the previous one')
 
     await openInThisTab('setup_handoff=too-short')
     await waitFor(() => assert.deepEqual(alertTexts(), ['This local setup link is invalid. Run setup again.']))

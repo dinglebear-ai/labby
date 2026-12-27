@@ -186,7 +186,7 @@ test('non-object JSON stays editable without deriving input keys and recovers af
       await edit(JSON.stringify(corrected))
       await waitFor(() => {
         assert.equal(runButton().disabled, false)
-        assert.equal(document.body.querySelector('[role="alert"]'), null)
+        assert.ok(document.body.querySelector('[role="alert"]') === null)
         assert.deepEqual(previews.at(-1), corrected)
       })
     }

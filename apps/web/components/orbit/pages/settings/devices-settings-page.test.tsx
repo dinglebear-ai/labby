@@ -89,12 +89,12 @@ test('a known host is added with nothing but its name, shows its step, then open
     assert.deepEqual(page.sent('devices.add').map((call) => call.params), [{ ssh: 'dev', name: 'dev' }])
     assert.match(page.text(), /Step 3 of 6: Installing Node\.js/)
     assert.match(page.container.querySelector('[role=status]')?.textContent ?? '', /dev: Step 3 of 6/)
-    assert.equal(page.button('Remove dev'), undefined)
+    assert.ok(page.button('Remove dev') === undefined)
     assert.equal(page.input('device-ssh').value, '')
     listed = [{ name: 'dev', ssh: 'dev', state: 'ready' }]
     await page.settle(2100)
     assert.match(page.text(), /Checking/)
-    assert.equal(page.button('Forget dev'), undefined)
+    assert.ok(page.button('Forget dev') === undefined)
     assert.equal(page.sent('accounts.list').length, 0)
     listed = [ready]
     await page.settle(2100)
@@ -198,8 +198,8 @@ test('removing asks first, and only an unreachable device can be forgotten', asy
     return undefined
   })
   try {
-    assert.equal(page.button('Forget dev'), undefined)
-    assert.equal(page.button('Accounts on old'), undefined)
+    assert.ok(page.button('Forget dev') === undefined)
+    assert.ok(page.button('Accounts on old') === undefined)
     await page.click('Remove old')
     assert.equal(page.sent('devices.remove').length, 0)
     await page.click('Remove device')
@@ -327,7 +327,7 @@ test('a failed removal is only removed again, never installed again', async () =
     await page.click('Remove dev')
     await page.click('Remove device')
     assert.match(page.alert(), /dev does not answer/)
-    assert.equal(page.button('Set up dev again'), undefined)
+    assert.ok(page.button('Set up dev again') === undefined)
     assert.ok(page.button('Remove dev'))
     assert.ok(page.button('Forget dev'))
   } finally { await page.unmount() }
@@ -387,7 +387,7 @@ test('a gateway without agent sessions says so and offers no form', async () => 
   const page = await open(() => new Response('', { status: 404 }))
   try {
     assert.match(page.alert(), /does not run agent sessions/)
-    assert.equal(document.querySelector('form'), null)
+    assert.ok(document.querySelector('form') === null)
   } finally { await page.unmount() }
 })
 
@@ -420,7 +420,7 @@ test('sharing accounts is off when a device is added, and asks first when it is 
     await page.click('Share accounts')
     assert.match(document.querySelector('[role=alertdialog]')?.textContent ?? '', /did not join this one/)
     await page.click('Share accounts')
-    assert.equal(document.querySelector('[role=alertdialog]'), null)
+    assert.ok(document.querySelector('[role=alertdialog]') === null)
     assert.match(page.text(), /uses personal/)
     await page.click('Stop sharing accounts with dev')
     assert.deepEqual(page.sent('devices.share').map((call) => call.params.shared), [true, true, false])

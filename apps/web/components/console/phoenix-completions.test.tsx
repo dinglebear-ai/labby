@@ -122,7 +122,7 @@ test('a finished command can be sent while longer ones are listed', async () => 
     assert.match(document.querySelector('[role=listbox]')?.textContent ?? '', /↵ send/)
     await chat.click(chat.option('/web-search'))
     assert.equal(chat.field().value, '/web-search ')
-    assert.equal(document.activeElement, chat.field(), 'typing goes on after a click')
+    assert.ok(document.activeElement === chat.field(), 'typing goes on after a click')
   } finally { await chat.close() }
 })
 
@@ -271,7 +271,7 @@ test('Escape on an item closes the menu alone and goes back to the message', asy
     await act(async () => { option.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }) as unknown as Event) })
     assert.ok(chat.panel(), 'the panel stays open')
     assert.deepEqual(chat.options(), [])
-    assert.equal(document.activeElement, chat.field())
+    assert.ok(document.activeElement === chat.field(), 'Escape returns focus to the message field')
     assert.equal(chat.field().value, '/re')
   } finally { await chat.close() }
 })

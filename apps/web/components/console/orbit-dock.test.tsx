@@ -43,13 +43,13 @@ test('the dock lists the five spaces in order and marks the active one', async (
   assert.equal(observe?.getAttribute('aria-current'), 'page')
   assert.equal(observe?.getAttribute('title'), 'Observe — ⌘5')
   assert.equal(view.container.querySelector('[data-space="home"]')?.hasAttribute('aria-current'), false)
-  assert.equal(view.container.querySelector('[data-space="home"] [data-dock-label]'), null, 'only the active space shows its label')
+  assert.ok(view.container.querySelector('[data-space="home"] [data-dock-label]') === null, 'only the active space shows its label')
   await view.unmount()
 })
 
 test('a hidden space is absent from the dock', async () => {
   const { view } = await mountDock('/', ['observe'])
-  assert.equal(view.container.querySelector('[data-space="observe"]'), null)
+  assert.ok(view.container.querySelector('[data-space="observe"]') === null)
   await view.unmount()
 })
 

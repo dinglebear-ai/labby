@@ -64,7 +64,7 @@ for (const initialFailure of [false, true]) {
       await wait(() => assert.match(view.container.textContent ?? '', /Failed to load server/))
       assert.match(view.container.textContent ?? '', /Temporary status outage/)
       assert.doesNotMatch(view.container.textContent ?? '', /Connection status may be out of date/)
-      assert.equal(document.querySelector('[aria-label="Edit server"]'), null)
+      assert.ok(document.querySelector('[aria-label="Edit server"]') === null)
       return
     }
     await wait(() => assert.ok(document.querySelector('[aria-label="Edit server"]')))

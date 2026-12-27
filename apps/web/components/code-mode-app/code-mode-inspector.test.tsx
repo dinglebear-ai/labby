@@ -353,7 +353,7 @@ test('upstream MCP UI markup stays inside the inner frame and reaches it unchang
 test('an MCP UI resource without HTML says so', async () => {
   try {
     const { container, unmount } = await renderMcpUi([{ uri: 'ui://demo/app.html', mimeType: 'image/png', blob: 'AA==' }])
-    assert.equal(container.querySelector('iframe'), null)
+    assert.ok(container.querySelector('iframe') === null)
     assert.match(container.textContent ?? '', /MCP UI resource did not return HTML\./)
     assert.doesNotMatch(container.textContent ?? '', /reader unavailable/)
     await unmount()
@@ -397,7 +397,7 @@ test('refreshing a trace with the same MCP UI keeps a restored inspector open', 
   )
 
   assert.ok(container.querySelector('[aria-label="Minimize inspector"]'))
-  assert.equal(container.querySelector('[aria-label="Restore inspector"]'), null)
+  assert.ok(container.querySelector('[aria-label="Restore inspector"]') === null)
   await unmount()
 })
 
@@ -959,7 +959,7 @@ test('a copy that fails says so next to the block, and a later copy clears it', 
   setClipboard({ writeText: async () => { throw new Error('Write permission denied.') } })
   await clickButtonByLabel(container, 'Copy')
   assert.equal(alert(), 'Could not copy: Write permission denied.')
-  assert.equal(container.querySelector('button[aria-label="Copy"] .lucide-check'), null)
+  assert.ok(container.querySelector('button[aria-label="Copy"] .lucide-check') === null)
 
   setClipboard({ writeText: async () => undefined })
   await clickButtonByLabel(container, 'Copy')

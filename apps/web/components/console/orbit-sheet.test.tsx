@@ -45,7 +45,7 @@ test('the sheet shows the space pills with the current page marked', async () =>
 
 test('a spaceless route shows its title and no pills', async () => {
   const { view } = await mountSheet('/settings/core', null)
-  assert.equal(view.container.querySelector('.orbit-pills'), null)
+  assert.ok(view.container.querySelector('.orbit-pills') === null)
   assert.match(view.container.querySelector('[data-sheet-head]')?.textContent ?? '', /Settings/)
   await view.unmount()
 })

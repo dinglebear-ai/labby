@@ -436,7 +436,7 @@ test('SettingsScalarSection announces the reason a field was refused until Reset
     const input = view.container.querySelector('input')
     assert.ok(input)
     await setInputValue(input, 'localhost:80')
-    assert.equal(view.container.querySelector('[role="alert"]'), null)
+    assert.ok(view.container.querySelector('[role="alert"]') === null)
     await click(view.container.querySelector('[data-slot="checkbox"]'))
     await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
     const alert = view.container.querySelector('[role="alert"]')

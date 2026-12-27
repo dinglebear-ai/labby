@@ -70,7 +70,7 @@ test('failed revocation preserves confirmation for retry; successful retry close
     assert.ok(document.querySelector('[data-slot="alert-dialog-content"]'), 'failed revocation must leave its confirmation open')
     await act(async () => button('Revoke browser').click())
     assert.equal(calls, 2)
-    assert.equal(document.querySelector('[data-slot="alert-dialog-content"]'), null)
+    assert.ok(document.querySelector('[data-slot="alert-dialog-content"]') === null)
   } finally {
     await act(async () => root.unmount())
     container.remove()

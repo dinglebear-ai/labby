@@ -255,7 +255,7 @@ test('a question another client raises shows, and goes when that client answers 
   assert.match(document.querySelector('form[aria-label="Agent question"]')?.textContent ?? '', /Which color\?/)
   chat.tell({ type: 'chat/inputCompleted', requestId: 'q1', response: 'accept' })
   await chat.settle()
-  assert.equal(document.querySelector('form[aria-label="Agent question"]'), null)
+  assert.ok(document.querySelector('form[aria-label="Agent question"]') === null)
 })
 
 test('a burst of actions is drawn in a few passes, and its end is never left out', async (t) => {
@@ -791,7 +791,7 @@ test('a question of a subagent is answered in the open chat, and stays with the 
   await chat.settle(20)
   chat.tellSession(settled('input:q1'))
   await chat.settle()
-  assert.equal(document.querySelector('form[aria-label="Agent question"]'), null)
+  assert.ok(document.querySelector('form[aria-label="Agent question"]') === null)
 })
 
 test('a subagent that goes on after the turn is answered while the chat is idle', async (t) => {
