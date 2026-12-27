@@ -39,6 +39,17 @@ test('a failed inventory is reported as unavailable instead of an all-clear noti
   await view.unmount()
 })
 
+test('the panel scrolls on a short screen and breaks a long unbroken reason', async () => {
+  const view = await openNotifications({ kind: 'unavailable', reason: `https://gateway.example/${'a'.repeat(200)}` })
+  try {
+    const panel = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]')
+    assert.ok(panel)
+    assert.equal(panel.style.maxHeight, 'var(--radix-popover-content-available-height)')
+    assert.equal(panel.style.overflowY, 'auto')
+    assert.equal(panel.style.overflowWrap, 'anywhere')
+  } finally { await view.unmount() }
+})
+
 test('notification tooltip reports all clear when there is no unread attention', async () => {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'notification-clear' }, expiresAt: 100, csrfToken: 'csrf', isAdmin: true })
   const view = await openNotifications({ kind: 'ready', snapshot: { connected: 1, total: 1, tools: 7 }, attention: [] })

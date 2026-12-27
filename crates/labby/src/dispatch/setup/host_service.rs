@@ -518,7 +518,8 @@ fn persist_previous_host_release_with_checkpoint(
         return Err(ToolError::Sdk {
             sdk_kind: "host_service_previous_release_restore_failed".into(),
             message: format!(
-                "previous release retention failed: {primary}; restoring retained release failed: {}",
+                "previous release retention failed: {}; restoring retained release failed: {}",
+                primary.user_message(),
                 failures.join("; ")
             ),
         });
@@ -582,12 +583,12 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
         } else {
             Ok(())
         };
-        return Err(ToolError::Sdk {
-            sdk_kind: "host_service_release_rollback_failed".into(),
-            message: format!(
-                "previous host release activation failed: {primary}; candidate restoration: binary={binary_restore:?}, service={service_restore:?}, journal={journal_cleanup:?}"
-            ),
-        });
+        return Err(release_rollback_failure(
+            &primary,
+            binary_restore,
+            service_restore,
+            journal_cleanup,
+        ));
     }
     atomic_write(
         &Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).join("committed"),
@@ -602,6 +603,33 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
         stdout: String::new(),
         stderr: String::new(),
     })
+}
+
+fn release_rollback_failure(
+    primary: &ToolError,
+    binary_restore: Result<(), ToolError>,
+    service_restore: Result<(), ToolError>,
+    journal_cleanup: Result<(), ToolError>,
+) -> ToolError {
+    let mut failures = Vec::new();
+    collect_restore(&mut failures, "binary", binary_restore);
+    collect_restore(&mut failures, "service", service_restore);
+    collect_restore(&mut failures, "journal", journal_cleanup);
+    let candidate = if failures.is_empty() {
+        "the current release was restored".to_string()
+    } else {
+        format!(
+            "restoring the current release left residual failures: {}",
+            failures.join("; ")
+        )
+    };
+    ToolError::Sdk {
+        sdk_kind: "host_service_release_rollback_failed".into(),
+        message: format!(
+            "previous host release activation failed: {}; {candidate}",
+            primary.user_message()
+        ),
+    }
 }
 
 fn parse_previous_host_manifest(
@@ -1068,14 +1096,16 @@ where
                 Err(ToolError::Sdk {
                     sdk_kind: "host_service_upgrade_rolled_back".into(),
                     message: format!(
-                        "host-service upgrade failed and the prior binary/service state was restored: {primary}"
+                        "host-service upgrade failed and the prior binary/service state was restored: {}",
+                        primary.user_message()
                     ),
                 })
             } else {
                 Err(ToolError::Sdk {
                     sdk_kind: "host_service_upgrade_rollback_failed".into(),
                     message: format!(
-                        "host-service upgrade failed: {primary}; rollback residuals: {}",
+                        "host-service upgrade failed: {}; rollback residuals: {}",
+                        primary.user_message(),
                         failures.join("; ")
                     ),
                 })
@@ -1455,7 +1485,7 @@ where
         ),
         Ok(state) if state.trim() == "inactive" => {}
         Ok(state) => failures.push(format!("unexpected activity after stop: {}", state.trim())),
-        Err(error) => failures.push(format!("activity probe: {error}")),
+        Err(error) => failures.push(format!("activity probe: {}", error.user_message())),
     }
     collect_restore(
         &mut failures,
@@ -1594,7 +1624,7 @@ fn remove_new_matching_siblings(
 
 fn collect_restore(failures: &mut Vec<String>, action: &str, result: Result<(), ToolError>) {
     if let Err(error) = result {
-        failures.push(format!("{action}: {error}"));
+        failures.push(format!("{action}: {}", error.user_message()));
     }
 }
 
@@ -1604,7 +1634,7 @@ fn collect_async(
     result: Result<CommandCapture, ToolError>,
 ) {
     if let Err(error) = result {
-        failures.push(format!("{action}: {error}"));
+        failures.push(format!("{action}: {}", error.user_message()));
     }
 }
 
@@ -1697,13 +1727,16 @@ fn host_transaction_failure(primary: &ToolError, rollback: Option<&ToolError>) -
         None => (
             "host_service_install_rolled_back",
             format!(
-                "host-service activation failed and the prior unit/service state was restored: {primary}"
+                "host-service activation failed and the prior unit/service state was restored: {}",
+                primary.user_message()
             ),
         ),
         Some(rollback) => (
             "host_service_install_rollback_failed",
             format!(
-                "host-service activation failed: {primary}; rollback also failed: {rollback}; inspect the system unit and service state before retrying"
+                "host-service activation failed: {}; rollback also failed: {}; inspect the system unit and service state before retrying",
+                primary.user_message(),
+                rollback.user_message()
             ),
         ),
     };
@@ -1950,6 +1983,7 @@ CapabilityBoundingSet=
 SystemCallFilter=@system-service
 TasksMax=1000
 MemoryMax=4G
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGINT
@@ -2431,7 +2465,7 @@ async fn poll_ready(port: u16) -> Result<(), String> {
                                 "ready endpoint responded, but the listener is not labby.service"
                                     .to_string();
                         }
-                        Err(err) => last_err = err.to_string(),
+                        Err(err) => last_err = err.user_message().to_string(),
                     }
                 }
                 Ok((active_state, _)) => {
@@ -2440,7 +2474,7 @@ async fn poll_ready(port: u16) -> Result<(), String> {
                         active_state.unwrap_or_else(|| "unknown".to_string())
                     );
                 }
-                Err(err) => last_err = err.to_string(),
+                Err(err) => last_err = err.user_message().to_string(),
             },
             Ok(false) => last_err = "ready endpoint returned non-success".to_string(),
             Err(err) => last_err = err,
@@ -2739,6 +2773,80 @@ mod tests {
                 assert!(!root.join("labby.service.d").exists());
             }
         }
+    }
+
+    #[test]
+    fn failed_retention_restore_reports_both_causes_in_plain_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("previous");
+        let error = persist_previous_host_release_with_checkpoint(
+            &root,
+            Some(b"newly retained binary"),
+            None,
+            None,
+            &DirectorySnapshot {
+                existed: false,
+                files: Vec::new(),
+            },
+            || {
+                // A directory in the manifest's place cannot be removed as a file.
+                std::fs::create_dir(root.join("manifest")).unwrap();
+                Err(io_error(std::io::Error::other(
+                    "injected publication failure",
+                )))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), "host_service_previous_release_restore_failed");
+        let message = error.user_message();
+        assert!(
+            message.starts_with(
+                "previous release retention failed: injected publication failure; \
+                 restoring retained release failed: retained manifest: "
+            ),
+            "{message}"
+        );
+        assert!(!message.contains('{'), "{message}");
+    }
+
+    #[test]
+    fn a_failed_restore_command_is_collected_in_plain_words() {
+        let mut failures = Vec::new();
+        let denied = ToolError::Sdk {
+            sdk_kind: "injected".into(),
+            message: "reload denied".into(),
+        };
+        collect_async(&mut failures, "daemon-reload", Err(denied));
+        assert_eq!(failures, ["daemon-reload: reload denied"]);
+    }
+
+    #[test]
+    fn failed_release_rollback_names_what_was_restored() {
+        let failure = |message: &str| ToolError::Sdk {
+            sdk_kind: "injected".into(),
+            message: message.into(),
+        };
+        let primary = failure("unit did not start");
+        let restored = release_rollback_failure(&primary, Ok(()), Ok(()), Ok(()));
+        assert_eq!(restored.kind(), "host_service_release_rollback_failed");
+        assert_eq!(
+            restored.user_message(),
+            "previous host release activation failed: unit did not start; \
+             the current release was restored"
+        );
+        let residual = release_rollback_failure(
+            &primary,
+            Err(failure("binary denied")),
+            Err(failure("service denied")),
+            Err(failure("journal denied")),
+        );
+        assert_eq!(residual.kind(), "host_service_release_rollback_failed");
+        assert_eq!(
+            residual.user_message(),
+            "previous host release activation failed: unit did not start; \
+             restoring the current release left residual failures: binary: binary denied; \
+             service: service denied; journal: journal denied"
+        );
     }
 
     #[test]
@@ -3434,7 +3542,11 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(error.kind(), "host_service_upgrade_rolled_back");
-            assert!(error.to_string().contains("injected chmod failure"));
+            assert_eq!(
+                error.user_message(),
+                "host-service upgrade failed and the prior binary/service state was restored: \
+                 injected chmod failure"
+            );
             assert!(restored.get());
             assert_eq!(read_optional(&destination).unwrap().as_deref(), prior);
         }
@@ -3462,11 +3574,10 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.kind(), "host_service_upgrade_rollback_failed");
-        assert!(error.to_string().contains("injected activation failure"));
-        assert!(
-            error
-                .to_string()
-                .contains("injected service rollback failure")
+        assert_eq!(
+            error.user_message(),
+            "host-service upgrade failed: injected activation failure; rollback residuals: \
+             prior service snapshot: injected service rollback failure"
         );
     }
 
@@ -3499,9 +3610,12 @@ mod tests {
             sdk_kind: "probe_failed".into(),
             message: "readiness timed out".into(),
         };
+        let restored = host_transaction_failure(&primary, None);
+        assert_eq!(restored.kind(), "host_service_install_rolled_back");
         assert_eq!(
-            host_transaction_failure(&primary, None).kind(),
-            "host_service_install_rolled_back"
+            restored.user_message(),
+            "host-service activation failed and the prior unit/service state was restored: \
+             readiness timed out"
         );
         let rollback = ToolError::Sdk {
             sdk_kind: "restore_failed".into(),
@@ -3509,8 +3623,11 @@ mod tests {
         };
         let compound = host_transaction_failure(&primary, Some(&rollback));
         assert_eq!(compound.kind(), "host_service_install_rollback_failed");
-        assert!(compound.to_string().contains("readiness timed out"));
-        assert!(compound.to_string().contains("unit restore denied"));
+        assert_eq!(
+            compound.user_message(),
+            "host-service activation failed: readiness timed out; rollback also failed: \
+             unit restore denied; inspect the system unit and service state before retrying"
+        );
     }
 
     #[test]
@@ -3904,7 +4021,10 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert!(error.to_string().contains("stop denied"));
+        assert_eq!(
+            error.user_message(),
+            "host-service rollback left residual failures: stop: stop denied"
+        );
         assert_eq!(
             calls,
             vec![
@@ -3941,11 +4061,16 @@ mod tests {
             })
             .await;
             if let Some(action) = failure {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .to_string()
-                        .contains(&format!("{action} denied"))
+                let step = if action == "show" {
+                    "activity probe"
+                } else {
+                    action
+                };
+                assert_eq!(
+                    result.unwrap_err().user_message(),
+                    format!(
+                        "host-service rollback left residual failures: {step}: {action} denied"
+                    )
                 );
             } else {
                 result.unwrap();
@@ -4075,6 +4200,8 @@ mod tests {
             "SystemCallFilter=@system-service",
             "TasksMax=1000",
             "MemoryMax=4G",
+            // One greedy agent ends alone, not with Labby and all sessions.
+            "OOMPolicy=continue",
         ] {
             assert!(unit.contains(directive), "missing {directive}");
         }

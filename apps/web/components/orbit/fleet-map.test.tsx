@@ -31,22 +31,28 @@ function fleet(origin = '100.64.0.7'): FleetMapData {
 }
 
 async function mount(initial: FleetMapData) {
-  const [{ FleetMap }, { ConsoleShellProvider }, { renderClient }, { ShellRoute }] = await Promise.all([
+  const [{ FleetMap }, { ConsoleShellProvider, useConsoleShell }, { renderClient }, { ShellRoute }] = await Promise.all([
     import('./fleet-map.tsx'),
     import('@/components/console/console-shell-context.tsx'),
     import('@/lib/testing/dom-test-utils.tsx'),
     import('@/components/console/orbit-shell.test-helpers.tsx'),
   ])
+  let shell: ReturnType<typeof useConsoleShell> | undefined
+  function Probe() {
+    shell = useConsoleShell()
+    return null
+  }
   const tree = (value: FleetMapData) => (
     <ShellRoute pathname="/">
       <ConsoleShellProvider>
+        <Probe />
         <FleetMap data={value} width={1360} height={900} />
       </ConsoleShellProvider>
     </ShellRoute>
   )
   document.body.replaceChildren()
   const view = await renderClient(tree(initial))
-  return { view, rerender: (value: FleetMapData) => view.rerender(tree(value)) }
+  return { view, rerender: (value: FleetMapData) => view.rerender(tree(value)), shell: () => shell }
 }
 
 const click = async (element: Element | null) => {
@@ -79,6 +85,19 @@ test('selecting a device dims what it does not reach and shows its agents', asyn
   assert.equal(view.container.querySelector('[data-server="ln"]')?.getAttribute('data-dim'), '1')
   assert.equal(view.container.querySelector('[data-server="gh"]')?.hasAttribute('data-dim'), false)
   assert.match(view.container.querySelector('[data-callout]')?.textContent ?? '', /AGENTS ON THIS DEVICE[\s\S]*Claude Code/)
+  await view.unmount()
+})
+
+test('a device let go with Escape opens again on the next click', async () => {
+  const { view, shell } = await mount(fleet())
+  const device = view.container.querySelector('[data-device="100.64.0.7"]')
+  await click(device)
+  // The shell closes the inspector on Escape without asking the map.
+  await act(async () => { shell()?.setInspector(null) })
+  assert.equal(device?.getAttribute('aria-pressed'), 'false')
+  await click(device)
+  assert.equal(device?.getAttribute('aria-pressed'), 'true')
+  assert.ok(shell()?.inspector)
   await view.unmount()
 })
 

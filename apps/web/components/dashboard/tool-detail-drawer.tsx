@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { Activity, ArrowUpRight } from 'lucide-react'
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToolDetail } from '@/lib/hooks/use-usage-drilldown'
@@ -29,6 +30,7 @@ export function ToolDetailDrawer({
   onClose: () => void
   onDrill: (target: DrillTarget) => void
 }) {
+  const mayOpenUsage = useMayOpenPage()('/usage')
   const { data, isLoading, error, mutate } = useToolDetail(tool, window)
   const detail = data && data.name === tool ? data : undefined
   const rate = detail ? successRatePercent(detail.calls, detail.failed) : null
@@ -97,14 +99,14 @@ export function ToolDetailDrawer({
 
           <DrawerSection
             title="Recent calls"
-            action={
+            action={mayOpenUsage ? (
               <Button variant="ghost" size="sm" asChild>
                 <Link href={`/usage?tool=${encodeURIComponent(detail.name)}&window=${window}`}>
                   Open in explorer
                   <ArrowUpRight className="ml-1 size-3.5" />
                 </Link>
               </Button>
-            }
+            ) : null}
           >
             <RecentCallsList calls={detail.recent} />
           </DrawerSection>

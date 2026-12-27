@@ -101,3 +101,88 @@ test('exposure draft survives changed remote catalog and cancel adopts current s
     globalThis.fetch = originalFetch
   }
 })
+
+test('a failed or late exposure save stays with its own server', async () => {
+  const window = installTestDom()
+  Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+  const React = await import('react')
+  const { act } = React
+  const { SWRConfig } = await import('swr')
+  const { AppRouterContext } = await import('next/dist/shared/lib/app-router-context.shared-runtime')
+  const { SearchParamsContext } = await import('next/dist/shared/lib/hooks-client-context.shared-runtime')
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
+  const { ServerDetailPage } = await import('../orbit/pages/gateway/server-detail-page')
+  const { __setBrowserSessionStateForTests } = await import('../../lib/auth/session-store')
+  __setBrowserSessionStateForTests({ status: 'unauthenticated' })
+  const originalFetch = globalThis.fetch
+  let answerSave: ((response: Response) => void) | undefined
+  globalThis.fetch = (async (_input, init) => {
+    const { action, params } = JSON.parse(String(init?.body ?? '{}'))
+    if (action === 'gateway.server.get') return Response.json({ id: params.id, name: params.id, source: 'custom_gateway', configured: true, enabled: true })
+    if (action === 'gateway.get') return Response.json({ config: { name: params.name, url: 'https://example.test/mcp', args: [] }, runtime: { name: params.name, connected: true, tool_count: 1, resource_count: 0, prompt_count: 0 } })
+    if (action === 'gateway.discovered_tools') return Response.json([{ name: `${params.name}_tool`, exposed: true, matched_by: '*' }])
+    if (action === 'gateway.update') return new Promise<Response>((resolve) => { answerSave = resolve })
+    return Response.json({ kind: 'unavailable', message: 'Not part of this test' }, { status: 503 })
+  }) as typeof fetch
+  const router = { bfcacheId: 'test-entry', back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, prefetch() {}, replace() {} }
+  const cache = new Map()
+  const tree = (gatewayId: string) => (
+    <SWRConfig value={{ provider: () => cache, dedupingInterval: 0, shouldRetryOnError: false }}>
+      <AppRouterContext.Provider value={router as never}>
+        <SearchParamsContext.Provider value={new URLSearchParams({ id: gatewayId })}><ServerDetailPage gatewayId={gatewayId} /></SearchParamsContext.Provider>
+      </AppRouterContext.Provider>
+    </SWRConfig>
+  )
+  const view = await renderClient(tree('first'))
+  const text = () => view.container.textContent ?? ''
+  const wait = async (what: string, ready: () => unknown) => {
+    for (let attempt = 0; attempt < 150 && !ready(); attempt++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    assert.ok(ready(), what)
+  }
+  const click = async (target: string) => {
+    const element = view.container.querySelector<HTMLElement>(`[aria-label="${target}"]`)
+      ?? [...view.container.querySelectorAll('button')].find((button) => button.textContent?.trim() === target)
+    assert.ok(element, target)
+    await act(async () => element.click())
+  }
+  const managing = () => view.container.querySelector('[aria-label="Manage tools"]')?.getAttribute('aria-pressed') === 'true'
+  const turnOff = async (tool: string) => {
+    if (!managing()) await click('Manage tools')
+    await click(`Select ${tool}`)
+    await click('Disable selected')
+  }
+  const fail = () => act(async () => answerSave!(Response.json({ kind: 'conflict', message: 'The server was changed' }, { status: 409 })))
+  try {
+    await wait('first loads', () => view.container.querySelector('[aria-label="Open catalog"]'))
+    await click('Open catalog')
+    await click('Exposure editor')
+    await turnOff('first_tool')
+    await click('Save changes')
+    await fail()
+    await wait('the failure shows on its server', () => /Could not save these exposure changes/.test(text()))
+
+    await view.rerender(tree('second'))
+    await wait('second loads', () => view.container.querySelector('[aria-label="Manage tools"]'))
+    await click('Manage tools')
+    assert.doesNotMatch(text(), /Could not save/, 'another server has no failed save')
+    await turnOff('second_tool')
+
+    await click('Save changes')
+    await view.rerender(tree('first'))
+    await wait('first loads again', () => view.container.querySelector('[aria-label="Manage tools"]'))
+    await turnOff('first_tool')
+    await fail()
+    assert.doesNotMatch(text(), /Could not save/, 'a late failure is not about the open server')
+
+    await click('Save changes')
+    await view.rerender(tree('second'))
+    await wait('second loads again', () => view.container.querySelector('[aria-label="Manage tools"]'))
+    await turnOff('second_tool')
+    await act(async () => { answerSave!(Response.json({ name: 'first' })); await new Promise((resolve) => setTimeout(resolve, 50)) })
+    await wait('the save ended', () => !/Saving/.test(text()))
+    assert.equal(managing(), true, 'a late success does not close the draft of the open server')
+  } finally {
+    await view.unmount()
+    globalThis.fetch = originalFetch
+  }
+})

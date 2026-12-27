@@ -500,9 +500,8 @@ async fn run_server(
         .context("reconcile access-bootstrap prepare journal before serving")?;
     // Reconcile first: an existing journal with a missing identity must remain
     // a recovery error, not cause a new identity to be invented before refusal.
-    let installation_id =
-        crate::dispatch::setup::access_bootstrap::installation_id(&installation_paths)
-            .context("load durable Labby installation identity")?;
+    let installation_id = crate::installation::identity::installation_id(&installation_paths)
+        .context("load durable Labby installation identity")?;
     let capability_health = crate::runtime_health::SubsystemHealth::process();
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
@@ -1463,6 +1462,8 @@ async fn run_http(
     let code_mode_shutdown = state.gateway_manager.clone();
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
+    #[cfg(feature = "gateway")]
+    let agent_host = (state.config.clone(), Arc::clone(&state.access_runtime));
     // ── Single-master lock ────────────────────────────────────────────────────
     // Only one HTTP master instance may run per device at a time. Exits
     // immediately with a clear error if the lock is already held by another
@@ -1542,9 +1543,27 @@ async fn run_http(
         bearer_token_configured,
         "building http router"
     );
+    #[cfg(feature = "gateway")]
+    if state.trusted_host_verifier.is_none()
+        && let Some(installation) = state.installation_id.as_deref()
+    {
+        crate::dispatch::agent_host::relay::start(
+            state.config.agent_host.clone(),
+            state.oauth_state.clone(),
+            crate::dispatch::agent_host::automations::AdministratorGate::new(
+                Arc::clone(&state.access_runtime),
+                state.oauth_state.clone(),
+                state.bearer_token.is_some(),
+            ),
+            installation.to_owned(),
+            state.config.public_urls().app,
+        );
+    }
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
+    #[cfg(feature = "gateway")]
+    let agent_host_auth = auth_state.clone().map(Arc::new);
     #[cfg(feature = "gateway")]
     let router = build_http_router(
         state,
@@ -1583,6 +1602,22 @@ async fn run_http(
         #[cfg(unix)]
         peer_auth_enabled,
     };
+    // The agent host is mounted only with credentials configured.
+    #[cfg(feature = "gateway")]
+    if bearer_token_configured || agent_host_auth.is_some() {
+        let (config, access) = agent_host;
+        let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
+            access,
+            agent_host_auth.clone(),
+            bearer_token_configured,
+        );
+        crate::dispatch::agent_host::resume_installation_host(
+            &config.agent_host,
+            agent_host_auth.as_ref(),
+            gate,
+        )
+        .await;
+    }
     let hosted_listener = async move {
         match transport {
             Transport::Http => {
@@ -1629,6 +1664,8 @@ async fn run_http(
     if let Some(manager) = code_mode_shutdown {
         manager.shutdown_code_mode_runner_pool().await;
     }
+    #[cfg(feature = "gateway")]
+    crate::dispatch::agent_host::relay::shut_down().await;
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;
@@ -1828,11 +1865,16 @@ async fn wait_for_shutdown_signal(transport: &'static str) -> Result<()> {
 
 #[cfg(unix)]
 async fn hosted_shutdown(transport: &'static str, auto_update: bool) -> Result<()> {
-    tokio::select! {
+    let result = tokio::select! {
         result = wait_for_shutdown_signal(transport) => result,
         result = wait_for_reload_signals(transport) => result,
         () = crate::self_update::server_update_loop(), if auto_update => Ok(()),
-    }
+    };
+    // Before the drain: systemd signals the agents together with Labby, and
+    // clients still hear why their replies end.
+    #[cfg(feature = "gateway")]
+    crate::dispatch::agent_host::shutdown_installation_host().await;
+    result
 }
 
 #[cfg(unix)]
@@ -2838,10 +2880,10 @@ async fn run_stdio_bridge(
         .context("connect to live labby serve daemon for stdio bridging")?;
     let (channel, messages) = if claude_channel || agent_messages {
         let paths = crate::installation::InstallationPaths::resolve()?;
-        let installation = crate::dispatch::setup::access_bootstrap::existing_installation_id(
-            &paths,
-        )
-        .context("local push and messaging require the Labby installation used by the daemon")?;
+        let installation = crate::installation::identity::existing_installation_id(&paths)
+            .context(
+                "local push and messaging require the Labby installation used by the daemon",
+            )?;
         let expected =
             crate::dispatch::codemode_notices::inbox_binding(paths.root(), &installation);
         let peer = service.peer_info();

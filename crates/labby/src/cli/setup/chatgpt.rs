@@ -107,7 +107,7 @@ pub(super) async fn run(
     args.public_url = Some(origin);
     args.port = None;
     let dry_run = args.dry_run;
-    let mut outcome = super::onboarding::configure_only(&args, interactive)?;
+    let mut outcome = super::onboarding::configure_only(&args, interactive).await?;
     let preferences = ProxyPreferences {
         exposure: ProxyExposure::Funnel,
         auth: ProxyAuthMode::Oauth,

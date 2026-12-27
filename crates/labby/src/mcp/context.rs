@@ -81,6 +81,18 @@ pub(crate) fn authorized_client_id_from_extensions(
         .map(|client| client.0.as_ref())
 }
 
+/// The id of the access token that a request came with, if it had one.
+#[cfg(feature = "gateway")]
+pub(crate) fn access_token_id_from_extensions(
+    extensions: &rmcp::model::Extensions,
+) -> Option<&str> {
+    let parts = extensions.get::<Parts>()?;
+    let id = parts
+        .extensions
+        .get::<labby_auth::auth_context::AccessTokenId>()?;
+    Some(id.0.as_ref())
+}
+
 pub(crate) fn redact_actor_key_for_logging(actor_key: &str) -> String {
     let suffix = actor_key
         .chars()

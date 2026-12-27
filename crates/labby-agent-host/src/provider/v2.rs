@@ -96,7 +96,14 @@ pub(super) fn v1_view(result: &Value) -> Value {
         // `session: {}` promises these.
         capabilities["loadSession"] = json!(true);
         let mut offered = json!({"resume": {}, "close": {}, "list": {}});
-        for name in ["archive", "delete", "fork", "systemPrompt", "title"] {
+        for name in [
+            "additionalDirectories",
+            "archive",
+            "delete",
+            "fork",
+            "systemPrompt",
+            "title",
+        ] {
             if let Some(value) = session.get(name).filter(|value| value.is_object()) {
                 offered[name] = value.clone();
             }
@@ -489,12 +496,6 @@ impl Translator {
                 });
                 vec![gone, update]
             }
-            // Only v2 has `session/rewind`, whatever a cursor says.
-            "cursor_update" => {
-                let mut update = update;
-                update[MARK] = json!({"rewind": true});
-                vec![update]
-            }
             "config_option_update" => {
                 let mut update = update;
                 config_options(&mut update);
@@ -558,6 +559,11 @@ impl Session {
                 let mut outcome = json!({
                     "stopReason": text(update, "stopReason").unwrap_or("end_turn"),
                 });
+                if let Some(quota) = update.pointer("/_meta/quota") {
+                    // What it used by model, subagents included.
+                    outcome["_meta"] = json!({"quota": quota});
+                    said["_meta"] = json!({"quota": quota});
+                }
                 for key in ["usage", "error"] {
                     if let Some(value) = update.get(key).filter(|value| !value.is_null()) {
                         outcome[key] = value.clone();

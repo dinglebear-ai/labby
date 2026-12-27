@@ -268,7 +268,10 @@ fn missing_output_is_explicit_and_override_preserves_contracts() {
     )
     .unwrap();
     assert!(!draft.ready);
-    assert_eq!(draft.failures.len(), 1);
+    assert_eq!(
+        draft.failures,
+        ["synthetic::lookup: no output schema; supply an explicit synthetic result"]
+    );
     let draft = build_draft(
         "example",
         tools,

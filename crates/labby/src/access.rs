@@ -135,9 +135,9 @@ pub(crate) use credential_store::{
 #[allow(unused_imports)]
 pub(crate) use credential_verifier::{
     AccessCredentialAdapter, CredentialGenerationOutOfRange, LiveAuthority, LiveAuthorityError,
-    LiveAuthorityFuture, LiveAuthoritySnapshot, ProtectedCredentialRequirements, SecurityAdmission,
-    StoredBinding, VerifiedProductBinding, admit_credential_issue_attempt,
-    credential_generation_sql, scopes_within,
+    LiveAuthorityFuture, LiveAuthoritySnapshot, PeriodicRevalidator,
+    ProtectedCredentialRequirements, SecurityAdmission, StoredBinding, VerifiedProductBinding,
+    admit_credential_issue_attempt, credential_generation_sql, scopes_within,
 };
 #[allow(unused_imports)]
 pub(crate) use domain::{Permission, ProjectRole, TeamRole};

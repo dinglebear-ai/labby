@@ -21,7 +21,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufR
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-use super::redact::{redact_line, redact_value};
+use super::client_tools::{ClientTools, MESSAGE_METHOD, Taken};
+use super::redact::{hide, redact_line, redact_value};
 use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
 use super::writers;
@@ -53,6 +54,8 @@ pub const STRAY_RESPONSE_METHOD: &str = "_labby/stray_response";
 /// Notification method telling clients the host answered an agent request
 /// itself, as ACP requires on cancel and close.
 pub const REQUEST_SETTLED_METHOD: &str = "_labby/request_settled";
+/// Request that no agent has to know: any answer shows that it still reads.
+const ARE_YOU_THERE_METHOD: &str = "_labby/are_you_there";
 /// Notification method sent before `session/load` starts replaying history.
 pub const HISTORY_STARTED_METHOD: &str = "_labby/history_started";
 /// Notification method sent once `session/load` has answered, after every
@@ -151,8 +154,11 @@ pub(super) enum Follow {
     Nothing,
     /// For `session/new` and `session/fork`: route the answer's `sessionId` to this host session.
     Register(SessionId, OwnerId),
-    /// For `session/load`: tell this host session that its replay is over.
-    Replay(SessionId),
+    /// For `session/load` of the agent session of this id: tell this host
+    /// session that its replay is over.
+    Replay(SessionId, String),
+    /// For `session/resume` of the agent session of this id.
+    Resume(String),
     /// Tell this host session the answer as a notification of this name, in
     /// order with what the agent sends next.
     Tell(SessionId, &'static str),
@@ -160,6 +166,10 @@ pub(super) enum Follow {
     /// agent answers with the message it took it as.
     Prompt(SessionId, String),
 }
+
+/// How many of its last lines say why an agent did not start: the very last one
+/// can be no more than a version.
+const LAST_WORDS: usize = 5;
 
 /// Where an adapter session's messages go.
 #[derive(Debug, Clone)]
@@ -185,6 +195,11 @@ struct Routing {
     routes: HashMap<String, Route>,
     /// Open agent requests, keyed by [`rpc::request_key`].
     inbound: HashMap<String, InboundRequest>,
+    /// The last lines it wrote to stderr before that, for why it did not start.
+    last_words: Vec<String>,
+    /// It was asked for a session, with its MCP servers and instructions, so what
+    /// it says can hold those and parts of a chat.
+    had_session: bool,
 }
 
 /// A running adapter.
@@ -199,10 +214,14 @@ pub(super) struct AdapterProcess {
     exit: watch::Receiver<Option<String>>,
     /// Asks the watcher, which owns the child, to kill it.
     kill: Arc<Notify>,
+    /// How long it gets to exit by itself when its last lease ends.
+    grace: Duration,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
     alive: Arc<AtomicBool>,
+    /// Marked at each line that it writes to stdout.
+    heard: watch::Sender<()>,
     initialize: Mutex<Option<Value>>,
     /// Operations in flight. Taking a lease and retiring an idle process both
     /// hold this lock, so a process is never retired under a new lease.
@@ -210,7 +229,16 @@ pub(super) struct AdapterProcess {
     /// Set once the agent took ACP v2: everything after `initialize` goes
     /// through it.
     v2: Mutex<Option<Translator>>,
+    client_tools: Arc<ClientTools>,
+    /// No other process has it.
+    pub(super) number: u64,
+    /// The sign-in it was given. It is taken out of what the agent says, where a
+    /// message has it whole; an agent can still spread it over several.
+    secrets: Vec<String>,
 }
+
+/// How many processes were started.
+static STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// Removes a host request's pending entry unless its frame was queued.
 struct Unsent<'a> {
@@ -245,14 +273,21 @@ impl Lease {
 impl Drop for Lease {
     /// The last lease on a process with no sessions stops it, also when the
     /// operation that held it was cancelled; the exit watcher cleans up and
-    /// the pool replaces the dead process on next use.
+    /// the pool replaces the dead process on next use. It gets the usual time
+    /// to finish: it may be writing a login it just refreshed.
     fn drop(&mut self) {
         let mut leases = lock(&self.0.leases);
         *leases = leases.saturating_sub(1);
         if *leases == 0 && self.0.session_count() == 0 {
             // Dead from here on, so no later lease can be handed out on it.
             self.0.alive.store(false, Ordering::Release);
-            self.0.kill.notify_one();
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    let process = Arc::clone(&self.0);
+                    drop(runtime.spawn(async move { process.shutdown(process.grace).await }));
+                }
+                Err(_) => self.0.kill.notify_one(),
+            }
         }
     }
 }
@@ -263,7 +298,9 @@ impl AdapterProcess {
         provider: ProviderKind,
         spec: &LaunchSpec,
         env: &[(String, String)],
+        grace: Duration,
         events: ProviderEventSink,
+        client_tools: Arc<ClientTools>,
     ) -> Result<Arc<Self>> {
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so a Codex adapter runs in its own home, not wherever Labby
@@ -309,6 +346,7 @@ impl AdapterProcess {
                 spec.command
             ))
         })?;
+        crate::stop_before_labby(child.id());
         let stdin = child.stdin.take();
         let stdout = child
             .stdout
@@ -327,15 +365,25 @@ impl AdapterProcess {
             stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
             exit,
             kill: Arc::clone(&kill),
+            grace,
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             routing: Arc::default(),
             alive: Arc::new(AtomicBool::new(true)),
+            heard: watch::Sender::new(()),
             initialize: Mutex::new(None),
             leases: Mutex::new(0),
             v2: Mutex::default(),
+            client_tools,
+            number: STARTED.fetch_add(1, Ordering::Relaxed),
+            // Labby's accounts are for Claude and Codex. What another agent is
+            // given is what a client signed in with.
+            secrets: match provider {
+                ProviderKind::Custom(_) => env.iter().map(|(_, value)| value.clone()).collect(),
+                ProviderKind::Claude | ProviderKind::Codex => Vec::new(),
+            },
         });
-        tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
+        let errors = tokio::spawn(read_stderr(stderr, Arc::clone(&process), events.clone()));
         let (drained, stdout_done) = oneshot::channel();
         tokio::spawn(read_stdout(
             stdout,
@@ -347,7 +395,7 @@ impl AdapterProcess {
             child,
             kill,
             exited,
-            stdout_done,
+            async move { drop(tokio::join!(stdout_done, errors)) },
             Arc::clone(&process),
             events.clone(),
         ));
@@ -372,6 +420,24 @@ impl AdapterProcess {
 
     pub(super) fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// Tells of each line that it writes from now on.
+    pub(super) fn listen(&self) -> watch::Receiver<()> {
+        self.heard.subscribe()
+    }
+
+    /// Whether it runs but does nothing any more, not even refuse a request that
+    /// it does not know within `limit`, as JSON-RPC has it.
+    pub(super) async fn is_hung(&self, limit: Duration) -> bool {
+        let mut heard = self.listen();
+        let sign = async {
+            tokio::select! {
+                _ = heard.changed() => {}
+                _ = self.request(ARE_YOU_THERE_METHOD, json!({}), Follow::Nothing) => {}
+            }
+        };
+        tokio::time::timeout(limit, sign).await.is_err() && self.is_alive()
     }
 
     /// The adapter's `initialize` result, once it has answered.
@@ -426,6 +492,9 @@ impl AdapterProcess {
         params: Value,
         follow: Follow,
     ) -> Result<(Result<Value>, Turnstile)> {
+        if method.starts_with("session/") {
+            lock(&self.routing).had_session = true;
+        }
         let stdio = self.advertises("/mcpCapabilities/stdio");
         let (method, params, asked) = match lock(&self.v2).as_mut() {
             Some(v2) => v2.request(method, params, stdio)?,
@@ -458,7 +527,7 @@ impl AdapterProcess {
         match answer.await {
             Ok((Ok(result), turnstile)) => Ok((Ok(result), turnstile)),
             Ok((Err(mut error), turnstile)) => {
-                redact_value(&mut error);
+                redact_value(&mut error, &self.secrets);
                 let error = AgentHostError::Provider(error.to_string());
                 Ok((Err(error), turnstile))
             }
@@ -479,14 +548,29 @@ impl AdapterProcess {
         Ok(())
     }
 
+    /// Queue whole lines, such as those of [`ClientTools`].
+    pub(super) async fn write_all(&self, lines: Vec<String>) -> Result<()> {
+        for line in lines {
+            self.write(line).await?;
+        }
+        Ok(())
+    }
+
     /// The agent withdrew a request (`$/cancel_request`), such as a question
-    /// answered elsewhere: answer it as cancelled and tell clients.
+    /// answered elsewhere: answer it as cancelled and tell clients. An ACP v1
+    /// agent takes back only what it asks of an MCP server.
     async fn withdraw(&self, request_id: &Value, events: &ProviderEventSink) {
+        if let Some(answer) = self.client_tools.stop_listening(self.number, request_id) {
+            if let Err(error) = self.write(answer).await {
+                tracing::debug!(%error, "could not end an agent's subscription");
+            }
+            return;
+        }
         let open = lock(&self.routing)
             .inbound
             .get(&rpc::request_key(request_id))
             .cloned();
-        let Some(open) = open else {
+        let Some(open) = open.filter(|open| self.is_v2() || open.method == MESSAGE_METHOD) else {
             return;
         };
         let answer = super::cancelled_answer(&open.method);
@@ -607,6 +691,19 @@ impl AdapterProcess {
             .is_some_and(|route| &route.session_id == session_id)
     }
 
+    /// Whether this process runs a host session, under this adapter session id if
+    /// one is given.
+    fn runs(&self, session_id: &SessionId, named: Option<&str>) -> bool {
+        match named {
+            Some(id) => self.routes(id, session_id),
+            None => {
+                let routing = lock(&self.routing);
+                let mut routes = routing.routes.values();
+                routes.any(|route| &route.session_id == session_id)
+            }
+        }
+    }
+
     /// Route an adapter session id to a host session. Returns `false`, and
     /// changes nothing, when another host session already has it.
     pub(super) fn register(
@@ -625,11 +722,13 @@ impl AdapterProcess {
         true
     }
 
-    /// Whether a host session's history is still being replayed.
+    /// Whether a host session's history is still being replayed. One that its
+    /// caller gave up on is not.
     fn is_replaying(&self, session_id: &SessionId) -> bool {
-        lock(&self.pending)
-            .values()
-            .any(|pending| matches!(&pending.follow, Follow::Replay(id) if id == session_id))
+        lock(&self.pending).values().any(|pending| {
+            matches!(&pending.follow, Follow::Replay(id, _) if id == session_id)
+                && !pending.reply.is_closed()
+        })
     }
 
     /// Hold the process open while an operation is in flight; see
@@ -666,6 +765,24 @@ impl AdapterProcess {
             lock(&self.pending).remove(&id);
             tracing::debug!(%error, method, "adapter cleanup request failed");
         }
+    }
+
+    /// Close an adapter session that no host session has.
+    pub(super) async fn close_unowned(&self, provider_session_id: &str) {
+        let routed = lock(&self.routing).routes.contains_key(provider_session_id);
+        if !routed && self.advertises("/sessionCapabilities/close") {
+            let params = json!({ "sessionId": provider_session_id });
+            self.send_unawaited("session/close", &params).await;
+        }
+    }
+
+    /// The adapter session routed to `session_id`, if it is only one.
+    pub(super) fn only_route(&self, session_id: &SessionId) -> Option<String> {
+        let routing = lock(&self.routing);
+        let routes = routing.routes.iter();
+        let mut own = routes.filter(|(_, route)| &route.session_id == session_id);
+        let (id, _) = own.next()?;
+        own.next().is_none().then(|| id.clone())
     }
 
     /// Drop every route that points at `session_id`.
@@ -749,6 +866,17 @@ impl AdapterProcess {
         let _exited = self.wait_exit(grace).await;
     }
 
+    /// How it ended, and the last it said, when it never got to a session.
+    pub(super) fn why_not_started(&self) -> Option<String> {
+        let exit = self.exit.borrow().clone()?;
+        let said = lock(&self.routing).last_words.join(" / ");
+        Some(if said.is_empty() {
+            exit
+        } else {
+            format!("{exit}; it said: {said}")
+        })
+    }
+
     /// Wait up to `limit` for the adapter to exit; `true` once it has.
     async fn wait_exit(&self, limit: Duration) -> bool {
         let mut exit = self.exit.clone();
@@ -792,7 +920,7 @@ async fn watch_exit(
     mut child: Child,
     kill: Arc<Notify>,
     exited: watch::Sender<Option<String>>,
-    stdout_done: oneshot::Receiver<()>,
+    output_done: impl Future<Output = ()>,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
 ) {
@@ -812,7 +940,7 @@ async fn watch_exit(
     };
     // Let the reader deliver what the adapter wrote before it exited; a tool
     // holding stdout open only delays this by the bound.
-    let _drained = tokio::time::timeout(STDOUT_DRAIN, stdout_done).await;
+    let _drained = tokio::time::timeout(STDOUT_DRAIN, output_done).await;
     process.alive.store(false, Ordering::Release);
     // Fail every waiting host request; dropping the senders does that.
     lock(&process.pending).clear();
@@ -1005,11 +1133,15 @@ async fn read_stdout(
                 break;
             }
         };
+        process.heard.send_replace(());
         if line.trim().is_empty() {
             continue;
         }
         match rpc::classify(&line) {
             Incoming::Response { id, mut outcome } => {
+                match &mut outcome {
+                    Ok(answer) | Err(answer) => hide(answer, &process.secrets),
+                }
                 let created = outcome
                     .as_ref()
                     .ok()
@@ -1036,6 +1168,15 @@ async fn read_stdout(
                             process.register(&created, session_id.clone(), owner.clone());
                         }
                     }
+                    if let Some(PendingRequest {
+                        reply,
+                        follow: Follow::Replay(_, opened) | Follow::Resume(opened),
+                        ..
+                    }) = &pending
+                        && reply.is_closed()
+                    {
+                        abandoned = Some(opened.clone());
+                    }
                     (pending, abandoned)
                 };
                 let Some(pending) = pending else {
@@ -1044,7 +1185,7 @@ async fn read_stdout(
                         Err(error) => json!({ "error": error }),
                     };
                     let mut notice = json!({ "id": id, "outcome": outcome });
-                    redact_value(&mut notice);
+                    redact_value(&mut notice, &process.secrets);
                     broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
                     continue;
                 };
@@ -1052,17 +1193,22 @@ async fn read_stdout(
                     (Asked::Setup(asked), Ok(result)) => v2::setup(asked.as_deref(), result),
                     _ => None,
                 };
-                if let Follow::Replay(session_id) = &pending.follow {
-                    let params = match &outcome {
-                        Ok(_) => json!({}),
-                        Err(_) => json!({"failed": true}),
+                if let Follow::Replay(session_id, _) = &pending.follow {
+                    let (method, params) = match &outcome {
+                        // The caller gave up on this one. What came of it until
+                        // now is not part of a later load of the same session.
+                        _ if pending.reply.is_closed() => (HISTORY_STARTED_METHOD, json!({})),
+                        Ok(_) => (HISTORY_LOADED_METHOD, json!({})),
+                        Err(_) => (HISTORY_LOADED_METHOD, json!({"failed": true})),
                     };
                     let over = ProviderEvent::Notification {
                         session_id: session_id.clone(),
-                        method: HISTORY_LOADED_METHOD.to_owned(),
+                        method: method.to_owned(),
                         params,
                     };
-                    send(&events, over).await;
+                    if method == HISTORY_LOADED_METHOD || process.is_replaying(session_id) {
+                        send(&events, over).await;
+                    }
                 }
                 if let (Follow::Prompt(session_id, turn), Asked::Prompt(_), Ok(result)) =
                     (&pending.follow, &pending.asked, &outcome)
@@ -1074,6 +1220,18 @@ async fn read_stdout(
                         params: json!({"messageId": message, "turnId": turn}),
                     };
                     send(&events, taken).await;
+                }
+                if let (Follow::Prompt(session_id, _), Err(error)) = (&pending.follow, &outcome)
+                    && (error.pointer("/data/rateLimit").is_some()
+                        || crate::accounts::refused_at_limit(&json!({"error": error})))
+                {
+                    let limit = error.pointer("/data/rateLimit");
+                    let limited = ProviderEvent::Notification {
+                        session_id: session_id.clone(),
+                        method: super::RATE_LIMITED_METHOD.to_owned(),
+                        params: json!({"error": {"code": error["code"], "data": {"rateLimit": limit}}}),
+                    };
+                    send(&events, limited).await;
                 }
                 // Not when another owner's session has joined it meanwhile.
                 if let (Follow::Tell(session_id, method), Ok(result)) = (&pending.follow, &outcome)
@@ -1090,11 +1248,7 @@ async fn read_stdout(
                     // The caller gave up (timeout or cancel): close the
                     // session it will never own instead of routing it. One a
                     // session already has stays open for that one.
-                    let params = json!({ "sessionId": created });
-                    let routed = lock(&process.routing).routes.contains_key(&created);
-                    if !routed && process.advertises("/sessionCapabilities/close") {
-                        process.send_unawaited("session/close", &params).await;
-                    }
+                    process.close_unowned(&created).await;
                     continue;
                 }
                 if let Some((method, params)) = listed {
@@ -1123,7 +1277,7 @@ async fn read_stdout(
                 }
             }
             Incoming::StrayResponse(mut notice) => {
-                redact_value(&mut notice);
+                redact_value(&mut notice, &process.secrets);
                 broadcast(&process, &events, STRAY_RESPONSE_METHOD, notice).await;
             }
             Incoming::Request {
@@ -1140,10 +1294,31 @@ async fn read_stdout(
                     }
                     continue;
                 }
+                let called = if method == MESSAGE_METHOD {
+                    let taken = process.client_tools.take(
+                        process.number,
+                        &id,
+                        &params,
+                        |session, named| process.runs(session, named),
+                    );
+                    match taken {
+                        Taken::Answered(lines) => {
+                            if let Err(error) = process.write_all(lines).await {
+                                tracing::debug!(%error, "could not answer an agent's MCP request");
+                            }
+                            continue;
+                        }
+                        Taken::Call(session_id) => Some(session_id),
+                    }
+                } else {
+                    None
+                };
+                hide(&mut params, &process.secrets);
                 let target = {
                     let pending = lock(&process.pending);
                     let mut routing = lock(&process.routing);
-                    let target = targets_for(&pending, &routing, &params).into_iter().next();
+                    let target = called
+                        .or_else(|| targets_for(&pending, &routing, &params).into_iter().next());
                     if let Some(session_id) = &target {
                         routing.inbound.insert(
                             rpc::request_key(&id),
@@ -1189,8 +1364,9 @@ async fn read_stdout(
                     }
                 }
             }
-            Incoming::Notification { method, params } => {
-                if method == v2::CANCEL_REQUEST_METHOD && process.is_v2() {
+            Incoming::Notification { method, mut params } => {
+                hide(&mut params, &process.secrets);
+                if method == v2::CANCEL_REQUEST_METHOD {
                     let id = params.get("requestId").unwrap_or(&Value::Null);
                     process.withdraw(id, &events).await;
                     continue;
@@ -1198,7 +1374,7 @@ async fn read_stdout(
                 deliver(&process, &events, method, params).await;
             }
             Incoming::Invalid(text) => {
-                let (line, truncated) = redact_line(&text);
+                let (line, truncated) = redact_line(&text, &process.secrets);
                 broadcast(
                     &process,
                     &events,
@@ -1322,7 +1498,16 @@ async fn read_stderr(
         if text.trim().is_empty() {
             continue;
         }
-        let (line, truncated) = redact_line(&text);
+        let (line, truncated) = redact_line(&text, &process.secrets);
+        {
+            let mut routing = lock(&process.routing);
+            if !routing.had_session {
+                routing.last_words.push(line.clone());
+                if routing.last_words.len() > LAST_WORDS {
+                    routing.last_words.remove(0);
+                }
+            }
+        }
         broadcast(
             &process,
             &events,
@@ -1396,12 +1581,25 @@ async fn broadcast(
     method: &str,
     params: Value,
 ) {
-    let targets = {
+    let (targets, had_session) = {
         let pending = lock(&process.pending);
-        single_owner_targets(&pending, &lock(&process.routing))
+        let routing = lock(&process.routing);
+        (
+            single_owner_targets(&pending, &routing),
+            routing.had_session,
+        )
     };
     if targets.is_empty() {
-        tracing::info!(method, %params, "adapter notice with no session to receive it");
+        // Before its first session this is why an agent does not start. Later
+        // it can be part of a chat, which is no matter for the log.
+        let line = params["line"].as_str().filter(|_| !had_session);
+        tracing::info!(
+            provider = process.provider.as_str(),
+            method,
+            bytes = params.to_string().len(),
+            line,
+            "adapter notice with no session to receive it"
+        );
     }
     for session_id in targets {
         send(

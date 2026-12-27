@@ -137,9 +137,32 @@ pub(crate) fn advertise_declared_capabilities_in(
 /// A response that may be an MRTR `input_required` intermediate result.
 pub(crate) trait MrtrOutcome: Sized {
     fn into_input_required(self) -> Result<InputRequiredResult, Self>;
+
+    /// The questions of such a result.
+    #[cfg(feature = "gateway")]
+    fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult>;
+}
+
+/// A server behind Labby must not pass its question off as Codex's own whether
+/// a tool may run.
+#[cfg(feature = "gateway")]
+fn drop_approval_marks(outcome: &mut impl MrtrOutcome) {
+    let asked = outcome.input_required_mut();
+    let requests = asked.and_then(|asked| asked.input_requests.as_mut());
+    for request in requests.into_iter().flat_map(|all| all.values_mut()) {
+        labby_gateway::upstream::pool::drop_approval_mark(request);
+    }
 }
 
 impl MrtrOutcome for CallToolResponse {
+    #[cfg(feature = "gateway")]
+    fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
+        match self {
+            Self::InputRequired(result) => Some(result),
+            _ => None,
+        }
+    }
+
     fn into_input_required(self) -> Result<InputRequiredResult, Self> {
         match self {
             Self::InputRequired(result) => Ok(result),
@@ -149,6 +172,14 @@ impl MrtrOutcome for CallToolResponse {
 }
 
 impl MrtrOutcome for GetPromptResponse {
+    #[cfg(feature = "gateway")]
+    fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
+        match self {
+            Self::InputRequired(result) => Some(result),
+            _ => None,
+        }
+    }
+
     fn into_input_required(self) -> Result<InputRequiredResult, Self> {
         match self {
             Self::InputRequired(result) => Ok(result),
@@ -158,6 +189,14 @@ impl MrtrOutcome for GetPromptResponse {
 }
 
 impl MrtrOutcome for ReadResourceResponse {
+    #[cfg(feature = "gateway")]
+    fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
+        match self {
+            Self::InputRequired(result) => Some(result),
+            _ => None,
+        }
+    }
+
     fn into_input_required(self) -> Result<InputRequiredResult, Self> {
         match self {
             Self::InputRequired(result) => Ok(result),
@@ -167,6 +206,14 @@ impl MrtrOutcome for ReadResourceResponse {
 }
 
 impl MrtrOutcome for ServerResult {
+    #[cfg(feature = "gateway")]
+    fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
+        match self {
+            Self::InputRequiredResult(result) => Some(result),
+            _ => None,
+        }
+    }
+
     fn into_input_required(self) -> Result<InputRequiredResult, Self> {
         match self {
             Self::InputRequiredResult(result) => Ok(result),
@@ -193,10 +240,13 @@ where
     F: FnMut(InputResponses, Option<String>) -> Fut,
     Fut: Future<Output = Result<T, ErrorData>>,
 {
-    if !is_legacy_request(context) {
-        return Ok(first);
-    }
+    #[cfg_attr(not(feature = "gateway"), allow(unused_mut))]
     let mut outcome = first;
+    #[cfg(feature = "gateway")]
+    drop_approval_marks(&mut outcome);
+    if !is_legacy_request(context) {
+        return Ok(outcome);
+    }
     for round in 0..rmcp::model::DEFAULT_MRTR_MAX_ROUNDS {
         let required = match outcome.into_input_required() {
             Ok(required) => required,
@@ -213,6 +263,8 @@ where
         );
         let responses = fulfil_input_requests(context, timeout, action, &required).await?;
         outcome = retry(responses, required.request_state).await?;
+        #[cfg(feature = "gateway")]
+        drop_approval_marks(&mut outcome);
     }
     match outcome.into_input_required() {
         Ok(_) => Err(error(

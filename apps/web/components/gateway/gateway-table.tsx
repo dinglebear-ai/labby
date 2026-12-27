@@ -80,7 +80,7 @@ const GATEWAY_TABLE_BADGE =
  * mock's computed styles.
  */
 const GW_CARD =
-  'overflow-hidden rounded-aurora-2 border border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-[var(--aurora-shadow-strong),inset_0_1px_0_rgba(255,255,255,0.05)]'
+  'overflow-clip rounded-aurora-2 border border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-[var(--aurora-shadow-strong),inset_0_1px_0_rgba(255,255,255,0.05)]'
 
 const GW_GRID =
   'grid items-center'
@@ -914,7 +914,7 @@ export function GatewayTable({
       >
         <div
           data-gwtablewrap="1"
-          className="aurora-scrollbar overflow-x-auto min-[1101px]:overflow-x-visible"
+          className="aurora-scrollbar max-h-[max(12rem,calc(100dvh-12rem))] overflow-auto min-[1101px]:max-h-none min-[1101px]:overflow-visible"
         >
           <GatewaySelectionToolbar gateways={gateways} selectedIds={selectedGatewayIds} onClear={() => setSelectedGatewayIds([])} onBatchSetEnabled={onBatchSetEnabled} onBatchReload={onBatchReload}/>
           <div data-gwtable="1" role="table" aria-label="Server inventory" aria-colcount={visibleColumns.length + 2} className="min-w-[1010px]">
@@ -924,7 +924,7 @@ export function GatewayTable({
               style={gridStyle}
               className={cn(
                 GW_GRID,
-                'sticky top-0 z-[18] h-10 border-b border-aurora-border-strong bg-[var(--gw-head)] pl-5',
+                'sticky top-0 z-[18] h-10 border-b border-aurora-border-strong bg-aurora-panel-strong bg-[linear-gradient(var(--gw-head),var(--gw-head))] pl-5',
               )}
             >
               <div role="columnheader" aria-colindex={1} aria-sort={sortKey === 'name' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}><SortHeader label="Server" sort="name" align="start" /></div>

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import subprocess
 import tempfile
@@ -40,6 +42,160 @@ class ProductDocsServiceIndexTests(unittest.TestCase):
             {"gateway", "proxy"},
         )
         self.assertEqual(MODULE.service_names_from_table(text, "Missing"), set())
+
+
+class ProductDocsProvisioningGuideTests(unittest.TestCase):
+    PLAN = (
+        "packages:\n  # A comment.\n  sets:\n"
+        "    - action: remove\n      packages:\n        - retired\n"
+        "    - action: install\n      packages:\n        - git\n        - libcap-ng0\n"
+        "\nactions:\n  - action: |-\n        - not-a-package\n"
+        "      # LABBY_SUPPLY: uv\n      # LABBY_SUPPLY: mise_installer\n"
+    )
+    TRUST = "\n### What Provisioning Trusts\n\n| `uv` | The archive |\n| mise | The script |\n"
+    PAGE = "docs/runtime/HOST_GATEWAY.md"
+    PLAN_PATH = ".config/provision/labby-host.yaml"
+
+    def failures(self, host: str, plan: str = PLAN, trust: str = TRUST) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, text in ((self.PLAN_PATH, plan), (self.PAGE, host + trust)):
+                (root / path).parent.mkdir(parents=True)
+                (root / path).write_text(text, encoding="utf-8")
+            failures: list[str] = []
+            with patch.object(MODULE, "ROOT", root):
+                MODULE.validate_provisioning_guide(failures)
+        return failures
+
+    def test_matching_page_is_accepted_across_line_breaks(self) -> None:
+        self.assertEqual(
+            self.failures("the apt package\nfloor (`git` and\n`libcap-ng0`); not `adb`\n"), []
+        )
+
+    def test_missing_and_extra_packages_are_named(self) -> None:
+        # A mention elsewhere on the page does not count as listing the package.
+        self.assertEqual(
+            self.failures("the package floor (`git`, `retired`); `libcap-ng0`, `adb`\n"),
+            [
+                f"{self.PAGE}: package floor omits libcap-ng0",
+                f"{self.PAGE}: package floor lists retired, which is not in the plan",
+            ],
+        )
+
+    def test_yaml_spelling_does_not_hide_a_package(self) -> None:
+        for spelling in ("        - jq  # JSON", '        - "jq"', "        - 'jq'", "      - jq"):
+            with self.subTest(spelling=spelling):
+                plan = self.PLAN.replace("        - git\n", f"        - git\n{spelling}\n")
+                self.assertEqual(
+                    self.failures("package floor (`git`, `libcap-ng0`); `adb`\n", plan),
+                    [f"{self.PAGE}: package floor omits jq"],
+                )
+        plan = self.PLAN.replace("    - action: remove", '    - action: "install"')
+        self.assertEqual(
+            self.failures("package floor (`git`, `libcap-ng0`); `adb`\n", plan),
+            [f"{self.PAGE}: package floor omits retired"],
+        )
+
+    def test_unreadable_lists_fail_instead_of_passing(self) -> None:
+        self.assertEqual(
+            self.failures("`adb`\n", "packages: {}\n"),
+            [
+                f"{self.PLAN_PATH}: no install packages found",
+                f"{self.PLAN_PATH}: no LABBY_SUPPLY pins found",
+            ],
+        )
+        self.assertEqual(len(self.failures("`git`, `libcap-ng0`, `adb`\n")), 2)
+        plan = self.PLAN.replace(
+            "    - action: remove\n",
+            "    - action: install\n      packages: [jq]\n    - action: remove\n",
+        )
+        self.assertEqual(
+            self.failures("package floor (`git`, `libcap-ng0`); `adb`\n", plan),
+            [f"{self.PLAN_PATH}: an install set has no readable packages"],
+        )
+
+    def test_missing_android_note_is_reported(self) -> None:
+        self.assertEqual(
+            self.failures("package floor (`git`, `libcap-ng0`)\n"),
+            [f"{self.PAGE}: the opt-in Android packages (`adb`) are not described"],
+        )
+
+    def test_pinned_tool_missing_from_the_trust_table_is_named(self) -> None:
+        host = "package floor (`git`, `libcap-ng0`); `adb`\n"
+        # Neither prose, a longer word, nor another section's table counts.
+        trust = (
+            "\n### What Provisioning Trusts\n\nmise\n\n| `uv` | premise, mises |\n"
+            "\n## Next\n\n| mise |\n"
+        )
+        self.assertEqual(
+            self.failures(host, trust=trust),
+            [f"{self.PAGE}: trust table omits mise_installer"],
+        )
+        self.assertEqual(len(self.failures(host, trust="")), 2)
+
+    def test_docs_check_includes_the_guide(self) -> None:
+        def report(failures: list[str]) -> None:
+            failures.append("stubbed guide failure")
+
+        output = io.StringIO()
+        with patch.object(MODULE, "validate_provisioning_guide", report):
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                self.assertEqual(MODULE.main(), 1)
+        self.assertIn("stubbed guide failure", output.getvalue())
+
+
+class ProductDocsReadmeSkillListTests(unittest.TestCase):
+    def failures(self, listed: str, packaged: tuple[str, ...] = ("one", "two")) -> list[str]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            skills = root / "plugins/labby/.apm/skills"
+            (skills / "not-a-skill").mkdir(parents=True)
+            for name in packaged:
+                (skills / name).mkdir()
+                (skills / name / "SKILL.md").write_text("skill\n", encoding="utf-8")
+            (root / "README.md").write_text(
+                "That deploys `elsewhere` into a host.\n\n"
+                f"#### Install through APM\n\n{listed}\n\n#### Next\n\n`other`\n",
+                encoding="utf-8",
+            )
+            found: list[str] = []
+            with patch.object(MODULE, "ROOT", root):
+                MODULE.validate_readme_skill_list(found)
+            return found
+
+    def test_matching_list_is_accepted_across_line_breaks(self) -> None:
+        self.assertEqual(self.failures("That deploys `two`, and\n`one` into\n`~/skills`."), [])
+        self.assertEqual(self.failures("That deploys\n`one` and `two`\ninto `~/skills`."), [])
+
+    def test_missing_and_extra_skills_are_named(self) -> None:
+        self.assertEqual(
+            self.failures("That deploys `one` and `three` into `~/skills`."),
+            [
+                "README.md: skills deployed by APM omit two",
+                "README.md: skills deployed by APM list three, which is not packaged",
+            ],
+        )
+
+    def test_unreadable_lists_fail_instead_of_passing(self) -> None:
+        self.assertEqual(
+            self.failures("APM adds `one` and `two`.", packaged=()),
+            [
+                "plugins/labby/.apm/skills: no packaged skills found",
+                "README.md: no list of the skills that APM deploys",
+            ],
+        )
+
+    def test_docs_check_includes_the_skill_list(self) -> None:
+        def report(failures: list[str]) -> None:
+            failures.append("skill list was checked")
+
+        errors = io.StringIO()
+        with (
+            patch.object(MODULE, "validate_readme_skill_list", report),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(MODULE.main(), 1)
+        self.assertIn("skill list was checked", errors.getvalue())
 
 
 class ProductDocsCrateReadmeTests(unittest.TestCase):
@@ -295,6 +451,123 @@ class ProductDocsInstructionTests(unittest.TestCase):
         with patch.object(MODULE.subprocess, "check_output", side_effect=subprocess.CalledProcessError(128, "git")):
             with self.assertRaises(subprocess.CalledProcessError):
                 MODULE.repository_paths()
+
+
+class ProductDocsJustRecipeTests(unittest.TestCase):
+    JUSTFILE = (
+        'profile := "fast"\nset shell := ["bash"]\nexport TOKEN := "a:b"\n\n'
+        "# Run note: this comment names no recipe\n"
+        'build: _prepare\n    just link\n    echo indented:\n\n'
+        '@link-bin mode="a:b" *ARGS:\n    true\n\n_prepare:\n    true\n\nalias b := build\n'
+    )
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        root_patch = patch.object(MODULE, "ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        self.write("Justfile", self.JUSTFILE)
+
+    def write(self, relative_path: str, text: str) -> None:
+        path = self.root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def failures(self) -> list[str]:
+        found: list[str] = []
+        MODULE.validate_documented_just_recipes(found)
+        return found
+
+    def test_existing_recipes_and_ordinary_prose_are_accepted(self) -> None:
+        self.write(
+            "AGENTS.md",
+            "Use `just build`, `just b`, `just`, `just --list`, `just <recipe>` or `just profile=x build`.\n"
+            "```bash\njust build # compile\njust _prepare\njust link-bin -- --flag \\\n  value\n```\n"
+            "It takes just one step,\njust to be sure.\n```text\njust an aside\n```\n",
+        )
+        self.assertEqual(self.failures(), [])
+
+    def test_names_that_are_not_recipes_are_reported(self) -> None:
+        self.write(
+            "AGENTS.md",
+            "Run `just gone -- --url\nvalue`.\n```sh\njust build && just missing\n```\n"
+            "~~~sh\nLEVEL=x just absent\n~~~\n`just mode=y lost`\n",
+        )
+        self.write("docs/guide.md", "".join(
+            f"`just {name}`\n" for name in ("profile", "shell", "link", "echo")
+        ))
+        self.assertEqual(
+            self.failures(),
+            [
+                "AGENTS.md:4: just missing is not a Justfile recipe",
+                "AGENTS.md:7: just absent is not a Justfile recipe",
+                "AGENTS.md:1: just gone is not a Justfile recipe",
+                "AGENTS.md:9: just lost is not a Justfile recipe",
+                "docs/guide.md:1: just profile is not a Justfile recipe",
+                "docs/guide.md:2: just shell is not a Justfile recipe",
+                "docs/guide.md:3: just link is not a Justfile recipe",
+                "docs/guide.md:4: just echo is not a Justfile recipe",
+            ],
+        )
+
+    def test_a_longer_fence_hides_only_its_own_body(self) -> None:
+        self.write(
+            "AGENTS.md",
+            "````md\n```bash\njust sample\n```\n````\nRun `just gone`.\n"
+            "```sh\njust missing\n`````\n`just after`\n```code``` starts a line.\n`just last`\n"
+            "```sh\njust build\n```\n"
+            "~~~~md\n~~~sh\njust sample\n~~~\n~~~~\n`just final`\n~~~sh\njust build\n~~~\n",
+        )
+        self.assertEqual(
+            self.failures(),
+            [
+                "AGENTS.md:8: just missing is not a Justfile recipe",
+                "AGENTS.md:6: just gone is not a Justfile recipe",
+                "AGENTS.md:10: just after is not a Justfile recipe",
+                "AGENTS.md:12: just last is not a Justfile recipe",
+                "AGENTS.md:21: just final is not a Justfile recipe",
+            ],
+        )
+
+    def test_linked_copies_and_other_file_types_are_not_read(self) -> None:
+        self.write("AGENTS.md", "`just gone`\n")
+        (self.root / "CLAUDE.md").symlink_to("AGENTS.md")
+        (self.root / "docs").mkdir()
+        (self.root / "docs/linked.md").symlink_to("../AGENTS.md")
+        self.write("docs/notes.txt", "`just gone`\n")
+        self.write("docs/page.mdx", "`just gone`\n")
+        self.assertEqual(
+            self.failures(),
+            [f"{name}:1: just gone is not a Justfile recipe" for name in ("AGENTS.md", "docs/page.mdx")],
+        )
+
+    def test_current_documentation_is_checked_and_dated_records_are_not(self) -> None:
+        checked = (
+            "README.md", "crates/x/src/AGENTS.md", "docs/dev/NOTES.md", "docs/services/A.md",
+            "plugins/labby/.apm/skills/s/SKILL.md", "tools/verification/README.md",
+        )
+        dated = (
+            "CHANGELOG.md", "docs/archive/A.md", "docs/plans/A.md", "docs/sessions/A.md",
+            "docs/superpowers/A.md", "plugins/labby/codex/skills/s/SKILL.md",
+        )
+        for name in (*checked, *dated):
+            self.write(name, "`just gone`\n")
+        self.assertEqual(
+            self.failures(), [f"{name}:1: just gone is not a Justfile recipe" for name in checked]
+        )
+
+    def test_the_command_line_check_reports_missing_recipes(self) -> None:
+        errors = io.StringIO()
+        with (
+            patch.object(MODULE, "ROOT", SCRIPT.parents[1]),
+            patch.object(MODULE, "documented_cli_invocations", return_value=[(1, ["gone"])]),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(MODULE.main(), 1)
+        self.assertIn("README.md:1: just gone is not a Justfile recipe", errors.getvalue())
 
 
 if __name__ == "__main__":

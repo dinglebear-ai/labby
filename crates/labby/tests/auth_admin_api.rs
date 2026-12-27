@@ -248,6 +248,7 @@ impl Harness {
                 azp: "client".to_string(),
                 identity_issuer: Some("https://accounts.google.com".to_string()),
                 identity_credential_id: None,
+                grant_family: None,
             })
             .unwrap()
     }

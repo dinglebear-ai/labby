@@ -511,6 +511,13 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/agent-host",
         crate::api::services::agent_host::descriptors(),
     ));
+    #[cfg(feature = "gateway")]
+    routes.extend(prefixed(
+        crate::dispatch::agent_host::relay::PATH,
+        crate::api::services::agent_host::relay::descriptors(),
+    ));
+    #[cfg(feature = "gateway")]
+    routes.extend(crate::api::services::agent_host::webhooks::public_descriptors());
     routes.extend(prefixed(
         "/v1/integration",
         crate::api::services::integration_identity::descriptors(),
@@ -671,6 +678,8 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
                     // integrated trusted host does not serve.
                     | "labby_server_card"
                     | "ai_catalog"
+                    // Mounted only on a standalone host, like the relay.
+                    | "agent_host_webhook"
             )
         })
         .collect()
@@ -828,6 +837,7 @@ mod tests {
             "/auth/upstream/callback",
             "/callback/{machine_id}",
             "/mcp",
+            "/webhooks/{address}",
             "/dev/mockup",
             "/apps",
         ] {

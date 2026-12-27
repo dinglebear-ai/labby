@@ -89,7 +89,8 @@ responses include UTF-8 charset metadata. The helper does not inspect contents.
 The immutable rule does not verify content hashes. It also applies to an HTML
 file whose basename is not `index.html`; do not infer cache policy from the
 HTML content type. Keep mutable bootstrap artifacts aligned with this explicit
-policy when adding exports. The product adapter preserves these headers.
+policy when adding exports. The product adapter preserves these headers
+and adds the [console response headers](../../docs/surfaces/HTTP_API.md#web-console-response-headers).
 
 ## Embedded bundle lifecycle
 

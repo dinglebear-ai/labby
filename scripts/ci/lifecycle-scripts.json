@@ -3,6 +3,7 @@
     "install.sh",
     "scripts/install.sh",
     "scripts/install-macos-service.sh",
+    "scripts/device-setup.sh",
     "scripts/with_timeout.sh",
     "scripts/bench-labby-slimming",
     "scripts/build-web.sh",
@@ -56,6 +57,7 @@
   ],
   "tests": [
     "scripts/tests/installers.sh",
+    "scripts/tests/device-setup.sh",
     "scripts/tests/install.ps1.Tests.ps1",
     "scripts/tests/n-minus-one-installers.sh",
     "scripts/ci/test_default_web_build.py",

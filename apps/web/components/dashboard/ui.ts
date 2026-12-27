@@ -22,8 +22,8 @@ export const DASH_METRIC = 'font-display text-[22px] leading-none font-extrabold
 export const DASH_METRIC_SM = 'font-display text-[19px] leading-none font-extrabold tabular-nums'
 
 /**
- * Pill-toggle tone driven by Aurora tokens, so it reads in light AND dark —
- * unlike the shared `pillTone` helper, whose gradients are hardcoded dark.
+ * Pill-toggle tone driven by Aurora tokens, so it reads in light AND dark.
+ * Flat, where the shared `pillTone` helper has a lifted fill.
  */
 export function dashPill(active: boolean): string {
   return active

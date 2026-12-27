@@ -4,6 +4,8 @@
 
 //! Authentication, authorization, OAuth, session, and token support for Labby services.
 
+#[cfg(all(test, feature = "http-axum"))]
+mod admin_scope_tests;
 pub mod at_rest;
 #[cfg(feature = "http-axum")]
 pub mod auth_context;

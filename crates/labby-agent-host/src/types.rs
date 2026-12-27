@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use ahp_types::state::SessionConfigPropertySchema;
 use serde::{Deserialize, Serialize};
@@ -193,6 +194,9 @@ pub struct SessionRecord {
     pub created_at: jiff::Timestamp,
     /// Last change.
     pub updated_at: jiff::Timestamp,
+    /// Its agent can look things up and change nothing. Kept with the session
+    /// itself, so that no session comes back without it.
+    pub read_only: bool,
 }
 
 /// A secret string whose `Debug` output is redacted. Never log or persist
@@ -219,6 +223,35 @@ impl fmt::Debug for SecretValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretValue(<redacted>)")
     }
+}
+
+/// What clients have to sign in to for an agent, with AHP's `authenticate`:
+/// `[agent_host.<name>.sign_in]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInSpec {
+    /// The resource the token is for, as its RFC 9728 metadata names it.
+    #[serde(deserialize_with = "crate::provider::not_blank")]
+    pub resource: String,
+    /// The environment variable that the agent reads the token from.
+    #[serde(deserialize_with = "crate::provider::not_blank")]
+    pub env: String,
+    /// The resource's name, for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The authorization servers that a client can get a token from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authorization_servers: Vec<String>,
+    /// The scopes a token needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// Whether the agent does nothing without a token.
+    #[serde(default = "yes")]
+    pub required: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What an account adds to an adapter's launch: its id and the environment
@@ -256,6 +289,8 @@ pub struct StartSession {
     pub account: AccountLaunch,
     /// Adapter working directory.
     pub cwd: PathBuf,
+    /// More folders the agent may work in, for one that takes them.
+    pub additional_directories: Vec<PathBuf>,
     /// MCP servers for `session/new`.
     pub mcp_servers: Vec<McpEndpoint>,
     /// Adapter session id to resume instead of creating a new one.
@@ -264,6 +299,19 @@ pub struct StartSession {
     pub fork: Option<ForkPoint>,
     /// What the client added to the session.
     pub extras: SessionExtras,
+}
+
+/// One of an agent's own sessions, open or not.
+#[derive(Debug, Clone, Copy)]
+pub struct StoredSession<'a> {
+    /// Which agent has it.
+    pub provider: ProviderKind,
+    /// The account it runs under.
+    pub account: &'a AccountLaunch,
+    /// The options a client gave it, which with Codex select its process.
+    pub options: &'a serde_json::Map<String, Value>,
+    /// The agent's own id for it.
+    pub id: &'a str,
 }
 
 /// Where a new session branches off another one (ACP `session/fork`).
@@ -285,10 +333,21 @@ pub struct ForkPoint {
 pub struct SessionExtras {
     /// ACP `McpServer` objects, sent beside the host's own.
     pub mcp_servers: Vec<Value>,
+    /// The names of the MCP servers, the host's own included, that a client
+    /// stopped: the agent is started without them.
+    pub stopped_mcp_servers: Vec<String>,
     /// ACP `systemPrompt`. An agent that does not advertise
     /// `sessionCapabilities.systemPrompt` gets an `append` prompt's text at
     /// the start of the session's first prompt instead.
     pub system_prompt: Option<Value>,
+    /// The agent's own options, as its adapter names them: the Claude Agent
+    /// SDK's for Claude, `config.toml` keys for Codex. Only those that
+    /// `check_agent_options` lets through.
+    pub agent_options: serde_json::Map<String, Value>,
+    /// Labby's own MCP server, when a client asked that the host approves its
+    /// tool calls, so that the agent goes on while no client is connected.
+    /// `None` when the client did not say.
+    pub approve_mcp_servers: Option<Vec<String>>,
     /// A prompt has carried the `systemPrompt`'s text to an agent that takes
     /// none, so a restarted host does not send it again.
     pub instructions_delivered: bool,
@@ -307,6 +366,97 @@ pub struct SessionExtras {
     /// when the host knows of none. The agent can say it again, at each start or
     /// at any time, and is ignored.
     pub replaced_title: Option<String>,
+    /// The webhook conversation it goes on for: later events of it come here.
+    pub conversation: Option<String>,
+    /// The agent reads what others wrote, so it can look things up and change
+    /// nothing, whoever goes on with it. Stored as [`SessionRecord::read_only`],
+    /// and for the agent session itself: see [`SessionStore::only_reads`].
+    #[serde(skip)]
+    pub read_only: bool,
+    /// The automation and run the session was started for.
+    pub automation: Option<ahp_types::state::AutomationSessionOrigin>,
+    /// The agent opened the session as a new one and has had no message in it
+    /// since, so it may have kept nothing of it.
+    pub unprompted: bool,
+    /// The comments clients left on files in the session.
+    pub annotations: Vec<ahp_types::state::Annotation>,
+    /// For a chat beside a session's first: the URI of the session that lists it.
+    pub parent: Option<String>,
+    /// The first chat's URI, kept once others can name it.
+    pub chat: Option<String>,
+    /// A session's chats in the order clients see them, once it had several.
+    pub chats: Vec<String>,
+    /// The AHP origin of a chat that `createChat` made.
+    pub origin: Option<Value>,
+    /// That chat names its own working directories, not its session's.
+    pub own_directories: bool,
+    /// The folders of the session that its first chat works in, once a client
+    /// chose them. None: all of them.
+    pub chat_directories: Vec<String>,
+    /// A client closed the first chat, and the session goes on without it.
+    pub first_closed: bool,
+    /// What a side chat's agent is told of the chat it was opened from. It goes
+    /// with the instructions, and counts as delivered with them.
+    pub context: Option<String>,
+    /// Replies whose words the agent may not have, oldest first: one that runs,
+    /// and those that were cut off.
+    pub replies: Vec<KeptReply>,
+    /// What clients wrote in the session's own chat that its agent does not
+    /// have yet.
+    pub waiting: WaitingInput,
+}
+
+/// What clients wrote in a chat that its agent does not have yet. A restarted
+/// Labby shows it again, and sends none of it until a client goes on.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WaitingInput {
+    /// The newest turn a client started, until its prompt goes out: with how it
+    /// ended if the agent never got it, and else with no response.
+    pub started: Option<ahp_types::state::Turn>,
+    /// The current steering message, unless the agent has taken it.
+    pub steering: Option<ahp_types::state::PendingMessage>,
+    /// The pending messages of both kinds, in their order.
+    pub pending: Vec<ahp_types::state::PendingMessage>,
+    /// What a client is still writing.
+    pub draft: Option<ahp_types::state::Message>,
+}
+
+impl WaitingInput {
+    /// Whether nothing waits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A reply as far as Labby has to give it back after a restart.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeptReply {
+    /// The turn's id in the chat. The agent does not know it.
+    pub turn_id: String,
+    /// The end of the message it answers, to know the agent's copy of it by.
+    pub asked: String,
+    /// That message had attachments, which the agent's copy has as text too.
+    pub attached: bool,
+    /// How many earlier messages that the agent got could be taken for it.
+    pub nth: usize,
+    /// How many later ones could.
+    pub later: usize,
+    /// It was cut off before, and went on.
+    pub goes_on: bool,
+    /// When it started, as an ISO 8601 timestamp.
+    pub started_at: String,
+    /// How long it ran, in milliseconds. None while it runs, and after a kill,
+    /// which leaves no time to say so.
+    pub duration: Option<i64>,
+    /// The person stopped it, not Labby.
+    pub stopped: bool,
+    /// The texts it had by then, after its last tool call.
+    pub words: Vec<String>,
+    /// The ends of the texts above those.
+    pub above: Vec<String>,
 }
 
 impl SessionExtras {
@@ -314,12 +464,29 @@ impl SessionExtras {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.mcp_servers.is_empty()
+            && self.stopped_mcp_servers.is_empty()
             && self.system_prompt.is_none()
+            && self.agent_options.is_empty()
+            && self.approve_mcp_servers.is_none()
             && self.settings.is_empty()
             && self.config.is_none()
             && !self.archived
             && !self.agent_archived
+            && !self.own_directories
+            && self.chat_directories.is_empty()
             && self.replaced_title.is_none()
+            && self.conversation.is_none()
+            && self.automation.is_none()
+            && !self.unprompted
+            && self.annotations.is_empty()
+            && self.parent.is_none()
+            && self.chat.is_none()
+            && !self.first_closed
+            && self.chats.is_empty()
+            && self.origin.is_none()
+            && self.context.is_none()
+            && self.replies.is_empty()
+            && self.waiting.is_empty()
     }
 }
 
@@ -328,13 +495,31 @@ impl fmt::Debug for SessionExtras {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionExtras")
             .field("mcp_servers", &self.mcp_servers.len())
+            .field("stopped_mcp_servers", &self.stopped_mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
+            .field("agent_options", &self.agent_options.len())
+            .field("approve_mcp_servers", &self.approve_mcp_servers)
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
             .field("config", &self.config.is_some())
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
             .field("replaced_title", &self.replaced_title.is_some())
+            .field("conversation", &self.conversation)
+            .field("read_only", &self.read_only)
+            .field("automation", &self.automation)
+            .field("unprompted", &self.unprompted)
+            .field("annotations", &self.annotations.len())
+            .field("parent", &self.parent)
+            .field("chat", &self.chat)
+            .field("chats", &self.chats.len())
+            .field("origin", &self.origin.is_some())
+            .field("own_directories", &self.own_directories)
+            .field("chat_directories", &self.chat_directories.len())
+            .field("first_closed", &self.first_closed)
+            .field("context", &self.context.is_some())
+            .field("replies", &self.replies.len())
+            .field("waiting", &!self.waiting.is_empty())
             .finish()
     }
 }
@@ -349,6 +534,12 @@ pub struct StartedSession {
     pub result: Value,
     /// Whether the adapter can open the session again after it stops.
     pub reopens: bool,
+    /// Whether the adapter takes more folders than its working directory.
+    pub takes_directories: bool,
+    /// The names of the MCP servers the adapter was given.
+    pub mcp_servers: Vec<String>,
+    /// Whether the adapter can call the tools clients lend the session.
+    pub takes_client_tools: bool,
 }
 
 /// Something an adapter sent the host, kept as raw ACP JSON-RPC parts.
@@ -455,6 +646,17 @@ pub trait ProviderRuntime: Send + Sync {
         std::future::ready(false)
     }
 
+    /// The provider refused the login that the session's adapter runs on. One
+    /// that reads its login only once takes no more starts, so that the next one
+    /// reads the login of then. Its open sessions stay in it until they close.
+    fn retire_login(&self, _session_id: &SessionId) {}
+
+    /// How long the agent is still left alone because it kept failing to
+    /// start, if it is.
+    fn left_alone(&self, _provider: ProviderKind, _account: &AccountId) -> Option<Duration> {
+        None
+    }
+
     /// Stop a session; the adapter exits when it has no sessions left. An
     /// error says that the session may still run in it.
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send;
@@ -470,6 +672,22 @@ pub trait ProviderRuntime: Send + Sync {
     /// kept for its next start.
     fn forget(&self, _session_id: &SessionId) {}
 
+    /// Give a session the tools its clients lend it, as MCP tools, before its
+    /// agent starts or while it runs.
+    fn set_client_tools(
+        &self,
+        _session_id: &SessionId,
+        _tools: Vec<Value>,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    /// Whether the session's agent goes by an older list of those tools, and
+    /// only takes a newer one when it opens the session again.
+    fn misses_client_tools(&self, _session_id: &SessionId) -> bool {
+        false
+    }
+
     /// The turn whose prompt carried the session's instructions, when they went
     /// that way and it is known.
     fn instructed_in(&self, _session_id: &SessionId) -> Option<String> {
@@ -480,6 +698,11 @@ pub trait ProviderRuntime: Send + Sync {
     /// `removed`, or any at all when `empty`. Send the session's instructions
     /// with the next prompt if one of those carried them; returns whether so.
     fn instruct_again(&self, _session_id: &SessionId, _removed: &[String], _empty: bool) -> bool {
+        false
+    }
+
+    /// Whether this provider's agent is known not to copy a session.
+    fn cannot_fork(&self, _provider: ProviderKind) -> bool {
         false
     }
 
@@ -494,9 +717,7 @@ pub trait ProviderRuntime: Send + Sync {
     /// session again takes it out of the agent's archive.
     fn set_archived(
         &self,
-        _provider: ProviderKind,
-        _account: &AccountLaunch,
-        _provider_session_id: &str,
+        _session: StoredSession<'_>,
         _archived: bool,
     ) -> impl Future<Output = Result<bool>> + Send {
         std::future::ready(Ok(false))
@@ -506,9 +727,7 @@ pub trait ProviderRuntime: Send + Sync {
     /// title the agent stored, or `None` when it takes none.
     fn set_title(
         &self,
-        _provider: ProviderKind,
-        _account: &AccountLaunch,
-        _provider_session_id: &str,
+        _session: StoredSession<'_>,
         _title: &str,
     ) -> impl Future<Output = Result<Option<String>>> + Send {
         std::future::ready(Ok(None))
@@ -518,9 +737,7 @@ pub trait ProviderRuntime: Send + Sync {
     /// `false` when the agent cannot, and nothing was changed.
     fn delete_session(
         &self,
-        _provider: ProviderKind,
-        _account: &AccountLaunch,
-        _provider_session_id: &str,
+        _session: StoredSession<'_>,
     ) -> impl Future<Output = Result<bool>> + Send {
         std::future::ready(Ok(false))
     }
@@ -571,6 +788,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         (**self).is_held_elsewhere(session_id)
     }
 
+    fn retire_login(&self, session_id: &SessionId) {
+        (**self).retire_login(session_id);
+    }
+
     fn close(&self, session_id: &SessionId) -> impl Future<Output = Result<()>> + Send {
         (**self).close(session_id)
     }
@@ -583,6 +804,18 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         (**self).forget(session_id);
     }
 
+    fn set_client_tools(
+        &self,
+        session_id: &SessionId,
+        tools: Vec<Value>,
+    ) -> impl Future<Output = Result<()>> + Send {
+        (**self).set_client_tools(session_id, tools)
+    }
+
+    fn misses_client_tools(&self, session_id: &SessionId) -> bool {
+        (**self).misses_client_tools(session_id)
+    }
+
     fn instructed_in(&self, session_id: &SessionId) -> Option<String> {
         (**self).instructed_in(session_id)
     }
@@ -591,37 +824,35 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         (**self).instruct_again(session_id, removed, empty)
     }
 
+    fn cannot_fork(&self, provider: ProviderKind) -> bool {
+        (**self).cannot_fork(provider)
+    }
+
     fn knows_offers(&self, provider: ProviderKind) -> bool {
         (**self).knows_offers(provider)
     }
 
     fn set_archived(
         &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
+        session: StoredSession<'_>,
         archived: bool,
     ) -> impl Future<Output = Result<bool>> + Send {
-        (**self).set_archived(provider, account, provider_session_id, archived)
+        (**self).set_archived(session, archived)
     }
 
     fn set_title(
         &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
+        session: StoredSession<'_>,
         title: &str,
     ) -> impl Future<Output = Result<Option<String>>> + Send {
-        (**self).set_title(provider, account, provider_session_id, title)
+        (**self).set_title(session, title)
     }
 
     fn delete_session(
         &self,
-        provider: ProviderKind,
-        account: &AccountLaunch,
-        provider_session_id: &str,
+        session: StoredSession<'_>,
     ) -> impl Future<Output = Result<bool>> + Send {
-        (**self).delete_session(provider, account, provider_session_id)
+        (**self).delete_session(session)
     }
 }
 
@@ -654,6 +885,11 @@ pub trait SessionStore: Send + Sync {
         provider_session_id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>>> + Send;
 
+    /// Whether an agent session was ever stored as
+    /// [`SessionRecord::read_only`], also once its host session is gone.
+    /// Whatever the provider: two of them can run the same agent.
+    fn only_reads(&self, provider_session_id: &str) -> impl Future<Output = Result<bool>> + Send;
+
     /// Keep what a client added to a session, so a restarted host starts the
     /// agent with it again. A store that cannot keep it sealed keeps nothing.
     fn put_extras(
@@ -672,6 +908,21 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<SessionExtras>> + Send {
         async { Ok(SessionExtras::default()) }
     }
+}
+
+/// What becomes of a chat whose account has reached its limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitReached {
+    /// The owner's name for the account.
+    pub account: String,
+    /// The owner's name for the pool it is in.
+    pub pool: String,
+    /// The account the chat goes on under, and its name. `None` when no other
+    /// one of the pool can take it.
+    pub next: Option<(AccountId, String)>,
+    /// Without a `next`: the name of the account that can be tried again first,
+    /// and when, if that is known.
+    pub first_free: Option<(String, jiff::Timestamp)>,
 }
 
 /// Chooses the account a session runs under. Implemented by accounts; the
@@ -695,6 +946,58 @@ pub trait AccountResolver: Send + Sync {
     ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
         async { Ok(None) }
     }
+
+    /// The `params` of an update, or of how a turn ended, from an agent that
+    /// runs under `account`, whose login was picked at `began`. They can say how
+    /// much of its plan is left. Called for every update, so it must not block.
+    fn note_update(&self, _account: &AccountId, _began: Instant, _params: &Value) {}
+
+    /// A turn under `account` was refused at a limit of its plan. Its agent
+    /// has the login picked at `began`. `None` leaves the chat where it is.
+    fn after_limit(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+        _began: Instant,
+    ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
+        async { Ok(None) }
+    }
+
+    /// The provider did not take the login of `account`; `why` is the agent's
+    /// reason, if it gave one. Answers with what to tell `owner`; `None` keeps
+    /// the agent's own words.
+    fn login_refused(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+        _why: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
+    /// The owner's other accounts that hold a copy of `session`, the agent's
+    /// own id, that nothing there needs any more. An error when a fork needs
+    /// the one with `account`, where it is now.
+    fn copies(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _account: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        async { Ok(Vec::new()) }
+    }
+
+    /// Let the agent find `session`, its own id for a stopped session, when it
+    /// starts under `to` instead of `from`.
+    fn copy_session(
+        &self,
+        _from: &AccountLaunch,
+        _to: &AccountId,
+        _session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
@@ -713,6 +1016,47 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         provider: ProviderKind,
     ) -> impl Future<Output = Result<Option<SessionConfigPropertySchema>>> + Send {
         (**self).session_config(owner, provider)
+    }
+
+    fn note_update(&self, account: &AccountId, began: Instant, params: &Value) {
+        (**self).note_update(account, began, params);
+    }
+
+    fn after_limit(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        began: Instant,
+    ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
+        (**self).after_limit(owner, account, began)
+    }
+
+    fn login_refused(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+        why: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        (**self).login_refused(owner, account, why)
+    }
+
+    fn copies(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
+        (**self).copies(owner, provider, account, session)
+    }
+
+    fn copy_session(
+        &self,
+        from: &AccountLaunch,
+        to: &AccountId,
+        session: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        (**self).copy_session(from, to, session)
     }
 }
 

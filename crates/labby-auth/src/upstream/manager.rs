@@ -176,6 +176,15 @@ impl UpstreamOauthManager {
         self
     }
 
+    /// The same manager, asking for SCOPES in place of the upstream's own.
+    #[must_use]
+    pub fn with_scopes(mut self, scopes: Vec<String>) -> Self {
+        if let Some(oauth) = self.upstream.oauth.as_mut() {
+            oauth.scopes = Some(scopes);
+        }
+        self
+    }
+
     /// Install a non-blocking notification for a successful refresh rejection CAS.
     #[must_use]
     pub fn with_refresh_rejection_handler(mut self, handler: OauthRefreshRejectionHandler) -> Self {

@@ -1,7 +1,8 @@
 import type { Gateway, DiscoveredTool } from '@/lib/types/gateway'
+import { gatewayDisplayName } from '@/lib/gateway-display-name'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 
-export type GatewayPrimaryLens = 'enabled' | 'configured' | 'healthy' | 'disconnected' | 'attention'
+export type GatewayPrimaryLens = 'enabled' | 'configured' | 'healthy' | 'disconnected' | 'degraded' | 'attention'
 export type GatewayStatusFacet = 'configured' | 'healthy' | 'disconnected' | 'enabled' | 'disabled'
 export type GatewayTransportFacet = 'stdio' | 'http'
 export type ToolsExposureFilter = 'all' | 'exposed' | 'hidden'
@@ -53,10 +54,15 @@ export function matchesGatewayStatusFacet(
   return selected.some((value) => actual.has(value))
 }
 
+/** Every name the console shows for a server: its identifier, that identifier spelled out, and its label. */
+function gatewaySearchNames(gateway: Pick<Gateway, 'name' | 'display_name'>): string[] {
+  return [gateway.name, gatewayDisplayName(gateway.name), gateway.display_name ?? '']
+}
+
 function toolMatchesSearch(tool: DiscoveredTool, gateway: Gateway, search: string): boolean {
   const normalizedSearch = search.trim().toLowerCase()
   if (!normalizedSearch) return true
-  const haystack = [tool.name, tool.description ?? '', gateway.name].join(' ').toLowerCase()
+  const haystack = [tool.name, tool.description ?? '', ...gatewaySearchNames(gateway)].join(' ').toLowerCase()
   return haystack.includes(normalizedSearch)
 }
 
@@ -73,7 +79,7 @@ export function aggregateToolsFromGateways(gateways: Gateway[]): ToolInventoryRo
         toolName: tool.name,
         description,
         exposed: tool.exposed,
-        searchText: [tool.name, description, gateway.name].join(' ').toLowerCase(),
+        searchText: [tool.name, description, ...gatewaySearchNames(gateway)].join(' ').toLowerCase(),
       }
     })
   })
@@ -83,27 +89,27 @@ export function filterGateways(gateways: Gateway[], state: GatewayFilterState): 
   const normalizedSearch = state.search.trim().toLowerCase()
   return gateways.filter((gateway) => {
     const enabled = gateway.enabled ?? true
-    // The "Enabled" primary lens (the default view) hides disabled servers —
-    // but an operator can also check the "Disabled" STATUS facet chip
-    // independently of which lens tab is active. Applying the lens gate
-    // unconditionally made that combination self-contradictory: the lens
-    // excluded every disabled row before the facet check below ever ran, so
-    // the chip always rendered "No matching servers" no matter what
-    // (bead lab-gz4gk). An explicit "Disabled" facet selection means the operator
-    // is deliberately asking to see disabled servers, so it takes priority
-    // over the lens's default exclusion.
+    // The "Enabled" primary lens hides disabled servers, but an operator can
+    // also check the "Disabled" STATUS facet chip, whichever lens is active.
+    // Applying the lens gate unconditionally made that combination
+    // self-contradictory: the lens excluded every disabled row before the facet
+    // check below ever ran, so the chip always rendered "No matching servers"
+    // no matter what (bead lab-gz4gk). An explicit "Disabled" facet selection
+    // means the operator is deliberately asking to see disabled servers, so it
+    // takes priority over the lens's default exclusion.
     if (state.primaryLens === 'enabled' && !enabled && !state.status.includes('disabled')) {
       return false
     }
     const operational = describeGatewayOperationalState(gateway)
     if (state.primaryLens === 'healthy' && operational.kind !== 'healthy') return false
     if (state.primaryLens === 'disconnected' && operational.kind !== 'disconnected') return false
+    if (state.primaryLens === 'degraded' && operational.kind !== 'degraded') return false
     if (state.primaryLens === 'attention' && !operational.needsAttention) return false
     if (state.primaryLens === 'configured' && !(gateway.configured ?? true)) return false
 
     if (normalizedSearch) {
       const haystack = [
-        gateway.name,
+        ...gatewaySearchNames(gateway),
         gateway.config.url ?? '',
         gateway.config.command ?? '',
         gateway.source ?? '',

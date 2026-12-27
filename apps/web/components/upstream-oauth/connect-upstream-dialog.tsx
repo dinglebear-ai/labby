@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { upstreamOauthApi } from '@/lib/api/upstream-oauth-client'
+import { isComposing } from '@/lib/composing'
 import { openIsolatedOauthPopup } from '@/lib/oauth-popup'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { useUpstreamOauthStatus } from '@/lib/hooks/use-upstream-oauth'
@@ -88,6 +89,9 @@ export function ConnectUpstreamDialog({ open, onOpenChange, onConnected }: Conne
   }
 
   async function handleAuthorize(upstream: string) {
+    // Closing the dialog aborts this, and what fails after that is not shown the next time it opens.
+    const ac = new AbortController()
+    abortRef.current = ac
     setPhase({ kind: 'authorizing', upstream })
 
     // Open a blank tab synchronously — must happen directly in the click handler
@@ -101,12 +105,14 @@ export function ConnectUpstreamDialog({ open, onOpenChange, onConnected }: Conne
     try {
       const { authorization_url } = await upstreamOauthApi.start(upstream)
       if (authTab.closed) {
+        if (ac.signal.aborted) return
         setPhase({ kind: 'error', message: 'Authorization tab was closed. Please try again.' })
         return
       }
       authTab.location.href = authorization_url
     } catch (err: unknown) {
       authTab.close()
+      if (ac.signal.aborted) return
       setPhase({ kind: 'error', message: err instanceof Error ? err.message : 'Failed to start authorization' })
     }
   }
@@ -130,8 +136,8 @@ export function ConnectUpstreamDialog({ open, onOpenChange, onConnected }: Conne
                 type="url"
                 placeholder="https://mcp.example.com"
                 value={url}
-                onChange={e => setUrl(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') void handleProbe() }}
+                onChange={e => { setUrl(e.target.value); setPhase({ kind: 'idle' }) }}
+                onKeyDown={e => { if (e.key === 'Enter' && !isComposing(e)) void handleProbe() }}
                 disabled={phase.kind === 'probing' || phase.kind === 'authorizing'}
               />
               <Button

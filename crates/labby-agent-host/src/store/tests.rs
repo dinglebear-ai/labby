@@ -11,6 +11,7 @@ fn record(id: &str, owner: &str, updated_s: i64) -> SessionRecord {
         title: Some("Example session".into()),
         created_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
         updated_at: jiff::Timestamp::from_second(1_700_000_000 + updated_s).unwrap(),
+        read_only: false,
     }
 }
 
@@ -19,6 +20,7 @@ async fn put_get_round_trips_every_field() {
     let store = SqliteSessionStore::memory().unwrap();
     let mut session = record("s1", "owner-a", 0);
     session.updated_at = jiff::Timestamp::now();
+    session.read_only = true;
     store.put_session(&session).await.unwrap();
     assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
     assert_eq!(
@@ -134,7 +136,7 @@ fn unreadable_rows_surface_as_errors() {
         .lock()
         .unwrap()
         .execute(
-            "INSERT INTO agent_sessions VALUES ('bad','a','codex',NULL,NULL,'not json',NULL,0,0)",
+            "INSERT INTO agent_sessions VALUES ('bad','a','codex',NULL,NULL,'not json',NULL,0,0,0)",
             [],
         )
         .unwrap();
@@ -178,7 +180,7 @@ async fn finds_the_host_session_running_an_agent_session_of_any_owner() {
 }
 
 /// Seals by tagging the AAD, so a row opened under another session fails.
-struct TagSealer;
+pub(crate) struct TagSealer;
 
 impl SecretSealer for TagSealer {
     fn seal(&self, aad: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
@@ -200,6 +202,7 @@ impl SecretSealer for TagSealer {
 
 fn extras() -> SessionExtras {
     SessionExtras {
+        read_only: false,
         config: serde_json::from_value(serde_json::json!({
             "schema": {"type": "object", "properties": {"mode": {"type": "string", "title": "Mode", "enum": ["plan"], "sessionMutable": true}}},
             "values": {"mode": "plan"},
@@ -208,15 +211,95 @@ fn extras() -> SessionExtras {
         mcp_servers: vec![
             serde_json::json!({"name": "browser", "command": "agent-browser", "args": [], "env": [{"name": "TOKEN", "value": "made-up-secret"}]}),
         ],
+        stopped_mcp_servers: vec!["browser".to_owned()],
         system_prompt: Some(
             serde_json::json!({"mode": "append", "content": [{"type": "text", "text": "Keep evidence."}]}),
         ),
+        agent_options: serde_json::Map::from_iter([(
+            "env".to_owned(),
+            serde_json::json!({"KEY": "made-up-secret"}),
+        )]),
+        approve_mcp_servers: Some(vec!["browser".into()]),
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
         archived: true,
         agent_archived: true,
         replaced_title: Some("Its own".into()),
+        conversation: Some("c".into()),
+        automation: Some(ahp_types::state::AutomationSessionOrigin {
+            automation: "ahp-automation:/a".into(),
+            run: "ahp-automation-run:/r".into(),
+        }),
+        unprompted: true,
+        annotations: vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "n1",
+                "origin": {"session": "ahp-session:/s1"},
+                "resource": "file:///a.rs",
+                "resolved": false,
+                "entries": [{"id": "e1", "text": "why?"}],
+            }))
+            .unwrap(),
+        ],
+        parent: Some("ahp-session:/s0".into()),
+        chat: Some("ahp-chat:/side".into()),
+        chats: vec!["ahp-chat:/side".into()],
+        origin: Some(serde_json::json!({"kind": "user"})),
+        own_directories: true,
+        chat_directories: vec!["file:///one".into()],
+        first_closed: true,
+        context: Some("What was said.".into()),
+        replies: vec![crate::KeptReply {
+            turn_id: "t1".into(),
+            asked: "made-up-secret".into(),
+            attached: true,
+            nth: 1,
+            later: 1,
+            above: vec!["above".into()],
+            goes_on: true,
+            started_at: "2026-12-25T00:00:00Z".into(),
+            duration: Some(5),
+            stopped: true,
+            words: vec!["made-up-secret".into()],
+        }],
+        waiting: serde_json::from_value(serde_json::json!({
+            "started": {"id": "t2", "message": message("do it"), "responseParts": [], "state": "error"},
+            "steering": {"id": "p1", "message": message("made-up-secret")},
+            "pending": [{"id": "q1", "message": message("made-up-secret")}],
+            "draft": message("made-up-secret"),
+        }))
+        .unwrap(),
     }
+}
+
+fn message(text: &str) -> serde_json::Value {
+    serde_json::json!({"text": text, "origin": {"kind": "user"}})
+}
+
+/// What an earlier Labby wrote has no messages that wait.
+#[tokio::test]
+async fn extras_without_waiting_messages_can_be_read() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let id = SessionId::new("s1");
+    let sealed = TagSealer
+        .seal(
+            format!("{EXTRAS_AAD}s1").as_bytes(),
+            br#"{"archived":true}"#,
+        )
+        .unwrap();
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_session_extras (id, sealed) VALUES ('s1', ?1)",
+            [sealed],
+        )
+        .unwrap();
+    let kept = store.get_extras(&id).await.unwrap();
+    assert!(kept.archived && kept.waiting.is_empty());
 }
 
 #[tokio::test]
@@ -230,7 +313,8 @@ async fn extras_are_kept_sealed_and_removed_with_their_session() {
     store.put_session(&session).await.unwrap();
     store.put_extras(&session.id, &extras()).await.unwrap();
 
-    // Never in the clear on disk.
+    // Never in the logs, or in the clear on disk.
+    assert!(!format!("{:?}", extras()).contains("made-up-secret"));
     let raw: Vec<u8> = Connection::open(&path)
         .unwrap()
         .query_row("SELECT sealed FROM agent_session_extras", [], |row| {
@@ -303,7 +387,7 @@ fn a_version_1_index_is_brought_forward() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 5);
     let tables: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'agent_session_extras'",
@@ -331,7 +415,7 @@ fn old_index(path: &Path, version: i64) {
         "CREATE TABLE agent_sessions (
             id TEXT PRIMARY KEY NOT NULL,
             owner TEXT NOT NULL,
-            provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
+            provider TEXT NOT NULL {check},
             account TEXT,
             provider_session_id TEXT,
             working_directories TEXT NOT NULL,
@@ -344,18 +428,29 @@ fn old_index(path: &Path, version: i64) {
          {extras}
          PRAGMA application_id = 1279346771;
          PRAGMA user_version = {version};",
-        extras = if version >= 2 {
-            "CREATE TABLE agent_session_extras (id TEXT PRIMARY KEY NOT NULL, sealed BLOB NOT NULL);"
+        check = if version < 3 {
+            "CHECK(provider IN ('claude','codex'))"
         } else {
             ""
         },
+        extras = [
+            "CREATE TABLE agent_session_extras (id TEXT PRIMARY KEY NOT NULL, sealed BLOB NOT NULL);",
+            schema::V4,
+            "INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
+                VALUES ('x', 'o', 'r', 1, NULL);",
+        ][..match version {
+            1 => 0,
+            2 => 1,
+            _ => 3,
+        }]
+            .concat(),
     ))
     .unwrap();
 }
 
 #[tokio::test]
 async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
-    for version in [1, 2] {
+    for version in [1, 2, 4] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.sqlite3");
         old_index(&path, version);
@@ -367,9 +462,137 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
             .unwrap();
         assert_eq!(old.provider, ProviderKind::Codex, "version {version}");
         assert_eq!(old.title.as_deref(), Some("Old"));
+        assert!(!old.read_only);
         let mut session = record("new", "owner-a", 0);
         session.provider = ProviderKind::from_name("happier").unwrap();
         store.put_session(&session).await.unwrap();
         assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
     }
+}
+
+/// The chat stays with its agent, so what is known of it stays too, and an index
+/// of an earlier build is no exception.
+#[tokio::test]
+async fn an_agent_session_that_only_read_is_known_after_its_row_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    for (id, agent, read_only) in [
+        ("a", Some("reads"), true),
+        ("b", Some("writes"), false),
+        ("c", None, true),
+        ("d", Some("earlier"), true),
+    ] {
+        let mut session = record(id, "jake", 0);
+        session.provider_session_id = agent.map(str::to_owned);
+        session.read_only = read_only;
+        store.put_session(&session).await.unwrap();
+    }
+    store.delete_session(&SessionId::new("a")).await.unwrap();
+    store.delete_session(&SessionId::new("b")).await.unwrap();
+    assert!(store.only_reads("reads").await.unwrap());
+    assert!(store.only_reads("READS").await.unwrap());
+    assert!(!store.only_reads("writes").await.unwrap());
+
+    // As a build before this table left it.
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch("DROP TABLE agent_read_only_sessions;")
+        .unwrap();
+    assert!(store.only_reads("earlier").await.is_err());
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    store.delete_session(&SessionId::new("d")).await.unwrap();
+    assert!(store.only_reads("earlier").await.unwrap());
+    assert!(!store.only_reads("writes").await.unwrap());
+
+    // Such a build went on with one of them as if it could write.
+    for (id, agent) in [("e", "earlier"), ("f", "writes")] {
+        let mut session = record(id, "jake", 0);
+        session.provider_session_id = Some(agent.to_owned());
+        store.put_session(&session).await.unwrap();
+    }
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    for (id, read_only) in [("e", true), ("f", false)] {
+        let found = store.get_session(&SessionId::new(id)).await.unwrap();
+        assert_eq!(found.unwrap().read_only, read_only, "{id}");
+    }
+}
+
+/// The others are there, and an operator can find out which one is not.
+#[tokio::test]
+async fn one_damaged_row_does_not_hide_the_other_sessions() {
+    let log = crate::test_log::TestLog::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path).unwrap();
+    for id in ["good", "bad"] {
+        store.put_session(&record(id, "jake", 0)).await.unwrap();
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE agent_sessions SET working_directories = '[' WHERE id = 'bad'",
+            [],
+        )
+        .unwrap();
+    let owner = OwnerId::new("jake");
+    let listed = store.list_sessions(&owner).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|record| record.id.as_str()).collect();
+    assert_eq!(ids, ["good"]);
+    log.line(&["WARN", "session=bad", "damaged"]);
+}
+
+/// serde_json's own text quotes the value, and these are secrets.
+#[tokio::test]
+async fn extras_of_another_shape_are_not_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    let store = SqliteSessionStore::open_at(&path)
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let id = SessionId::new("s1");
+    store.put_extras(&id, &extras()).await.unwrap();
+    let odd = br#"{"archived":"made-up-secret"}"#;
+    let aad = format!("{EXTRAS_AAD}s1");
+    let sealed = TagSealer.seal(aad.as_bytes(), odd).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE agent_session_extras SET sealed = ?1", [sealed])
+        .unwrap();
+    let error = store.get_extras(&id).await.unwrap_err().to_string();
+    assert!(error.contains("cannot be read"), "{error}");
+    assert!(!error.contains("made-up-secret"), "{error}");
+}
+
+#[tokio::test]
+async fn a_damaged_automation_does_not_take_the_others_with_it() {
+    let log = crate::test_log::TestLog::start();
+    let store = SqliteSessionStore::memory().unwrap();
+    let definition = serde_json::from_value(serde_json::json!({
+        "title": "T", "message": {"text": "go", "origin": {"kind": "automation"}},
+        "session": {}, "enabled": true, "triggers": [],
+    }))
+    .unwrap();
+    let record = crate::host::automations::AutomationRecord::create(
+        OwnerId::new("owner-a"),
+        "ahp-automation:/a".into(),
+        definition,
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    store.put_automation(&record).await.unwrap();
+    let damage =
+        "INSERT INTO agent_automations (owner, resource, record) VALUES ('o', 'r', '{\"secret');
+        INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
+        VALUES ('x', 'o', 'r', 0, '{\"secret')";
+    store
+        .run(move |db| Ok(db.execute_batch(damage)?))
+        .await
+        .unwrap();
+    // Here and not on the store's thread, whose lines the test cannot read.
+    let (records, runs) = automations::load(&store.db.lock().unwrap()).unwrap();
+    assert_eq!(records, [record]);
+    assert_eq!(runs, []);
+    log.line(&["ERROR", "resource=r", "create it again"]);
+    log.line(&["ERROR", "resource=x", "run its automation again"]);
+    assert!(!log.text().contains("secret"), "{}", log.text());
 }

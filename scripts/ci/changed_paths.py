@@ -518,7 +518,12 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
 def read_paths(path: Path) -> list[str]:
     if not path.exists():
         return []
-    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+    # Split on "\n" only: a file name may hold any other line-separator character.
+    return [line for line in os.fsdecode(path.read_bytes()).split("\n") if line]
+
+
+def write_paths(path: Path, paths: list[str]) -> None:
+    path.write_bytes(os.fsencode("".join(f"{line}\n" for line in paths)))
 
 
 def git_path_exists(rev: str) -> bool:
@@ -532,6 +537,20 @@ def git_path_exists(rev: str) -> bool:
 
 def git_output(*args: str) -> str:
     return subprocess.check_output(["git", *args], text=True, stderr=subprocess.DEVNULL).strip()
+
+
+def diff_paths(base: str, head: str) -> list[str]:
+    """Every path that differs between two commits, exactly as Git stores it.
+
+    `--no-renames` lists a moved file under its old path as well as its new one,
+    so the tree it left is routed too. `-z` keeps Git from quoting and escaping
+    names with non-ASCII or special characters, which would match no prefix.
+    """
+    raw = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", base, head],
+        stderr=subprocess.DEVNULL,
+    )
+    return [path for path in os.fsdecode(raw).split("\0") if path]
 
 
 def resolve_paths(event: str) -> list[str]:
@@ -562,11 +581,9 @@ def resolve_paths(event: str) -> list[str]:
         return []
 
     try:
-        raw = git_output("diff", "--name-only", base, head)
+        return diff_paths(base, head)
     except subprocess.CalledProcessError:
         return []
-
-    return [line.strip() for line in raw.splitlines() if line.strip()]
 
 
 def write_outputs(path: Path, values: dict[str, bool]) -> None:
@@ -585,7 +602,7 @@ def main() -> int:
 
     paths = read_paths(args.changed_files) if args.changed_files else resolve_paths(args.event)
     if args.write_changed_files:
-        args.write_changed_files.write_text("\n".join(paths) + ("\n" if paths else ""))
+        write_paths(args.write_changed_files, paths)
 
     values = classify(args.event, paths)
     write_outputs(args.output, values)

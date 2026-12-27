@@ -53,10 +53,13 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(element.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'))
 }
 
-/** Dialogs, menus, listboxes and popovers own their own keys, Escape included. */
+/**
+ * Dialogs, menus, listboxes and popovers own their own keys, Escape included.
+ * A menu marked `data-shell-keys` takes only the keys it handles itself.
+ */
 export function isInsideOverlay(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false
-  return Boolean((target as Element).closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]'))
+  return Boolean((target as Element).closest('[role="dialog"], [role="alertdialog"], [role="menu"]:not([data-shell-keys]), [role="listbox"], [data-radix-popper-content-wrapper]'))
 }
 
 /**

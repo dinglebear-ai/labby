@@ -449,7 +449,7 @@ mod tests {
         let owner = OwnerId::new("owner");
         let session = SessionId::new("s1");
         tokens.connected(&owner, "owner", true, &["lab:read".into()]);
-        let endpoint = tokens.issue(&owner, &session).unwrap();
+        let endpoint = tokens.issue(&owner, &session, false).unwrap();
         let authenticate = || async {
             let mut request = Request::builder()
                 .header(

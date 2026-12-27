@@ -7,6 +7,7 @@ import { useGatewayNotifications } from '@/lib/notification-acknowledgements'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 import { Cable, RotateCw, TriangleAlert } from 'lucide-react'
 
+import { useMayOpenPage } from '@/components/auth/page-access'
 import { OrbitButton, OrbitPageHead, type OrbitTone } from '@/components/orbit/orbit-page'
 import { formatCompactNumber, WINDOW_LABELS } from '@/lib/dashboard/dashboard-metrics'
 import type { LiveFleetStats } from '@/lib/dashboard/dashboard-metrics'
@@ -15,6 +16,7 @@ import {
   type MetricsWindow,
 } from '@/lib/types/metrics'
 import type { Gateway } from '@/lib/types/gateway'
+import type { MapRead } from '@/components/orbit/use-gateway-map-data'
 import { gatewaysNeedingAttention } from './attention-model'
 
 /**
@@ -98,6 +100,7 @@ function gatewayTone(gateway: Gateway): { color: string; state: string } {
 }
 
 function StatTile({ stat }: { stat: HeroStat }) {
+  const mayOpen = useMayOpenPage()
   const content = (
     <>
       <span className="hs-tile-label">{stat.label}</span>
@@ -106,16 +109,17 @@ function StatTile({ stat }: { stat: HeroStat }) {
       </span>
     </>
   )
-  if (stat.href) {
+  if (stat.href && mayOpen(stat.href)) {
     return <Link href={stat.href} title={`${stat.label} — open details`} className="hs-tile">{content}</Link>
   }
   return <div title={stat.label} className="hs-tile">{content}</div>
 }
 
-/** One square per server; the whole strip opens the Gateway space. */
+/** One square per server; the whole strip opens the Gateway space where the session may. */
 function FleetHealth({ gateways, healthy, total }: { gateways: Gateway[]; healthy: number; total: number }) {
-  return (
-    <Link href="/gateways" className="hs-fleet" title="Fleet health — one square per server. Click to open Gateway.">
+  const mayOpen = useMayOpenPage()
+  const content = (
+    <>
       <span className="hs-fleet-label">Fleet health</span>
       <span className="hs-fleet-squares">
         {gateways.map((gateway) => {
@@ -124,12 +128,16 @@ function FleetHealth({ gateways, healthy, total }: { gateways: Gateway[]; health
         })}
       </span>
       <span className="hs-fleet-count">{healthy}/{total} healthy</span>
-    </Link>
+    </>
   )
+  return mayOpen('/gateways')
+    ? <Link href="/gateways" className="hs-fleet" title="Fleet health — one square per server. Click to open Gateway.">{content}</Link>
+    : <div className="hs-fleet" title="Fleet health — one square per server.">{content}</div>
 }
 
 export function OverviewHead({
   gateways,
+  serversRead = 'ready',
   live,
   metrics,
   activeWindow,
@@ -139,6 +147,8 @@ export function OverviewHead({
   metricsStale = false,
 }: {
   gateways: Gateway[]
+  /** Until the server list is `ready`, server counts are unknown rather than zero. */
+  serversRead?: MapRead
   live: LiveFleetStats
   metrics: DashboardMetrics | undefined
   activeWindow: MetricsWindow
@@ -149,6 +159,7 @@ export function OverviewHead({
   metricsStale?: boolean
 }) {
   const secondsSinceLoad = useSecondsSince(loadedAt)
+  const mayOpen = useMayOpenPage()
 
   const { isDismissed } = useGatewayNotifications()
   const activeGatewayStates = gateways
@@ -167,7 +178,10 @@ export function OverviewHead({
       : allHealthy
         ? 'success'
         : 'neutral'
-  const pulseLabel = gateways.length === 0
+  const known = serversRead === 'ready'
+  const pulseLabel = !known
+    ? serversRead === 'failed' ? 'servers unavailable' : 'loading servers'
+    : gateways.length === 0
     ? 'no servers'
     : activeGatewayStates.length === 0
       ? 'no active servers'
@@ -187,11 +201,11 @@ export function OverviewHead({
   const partialCatalog = (live.incompleteTools ?? 0) > 0 || promptSummary.incomplete > 0 || resourceSummary.incomplete > 0
   const usageHref = `/usage/?window=${activeWindow}`
   const stats: HeroStat[] = [
-    { label: 'Connected', value: live.connectedServers, tone: 'success', href: '/gateways/' },
-    { label: 'Offline', value: live.offlineServers, tone: live.offlineServers > 0 ? 'warning' : 'success', href: '/gateways/' },
-    { label: 'Tools', value: live.exposedTools, tone: 'secondary', href: '/tools/' },
-    { label: 'Prompts', value: promptSummary.exposed, tone: 'info', href: '/gateways/' },
-    { label: 'Resources', value: resourceSummary.exposed, tone: 'info', href: '/gateways/' },
+    { label: 'Connected', value: known ? live.connectedServers : '—', tone: known ? 'success' : 'default', href: '/gateways/' },
+    { label: 'Offline', value: known ? live.offlineServers : '—', tone: !known ? 'default' : live.offlineServers > 0 ? 'warning' : 'success', href: '/gateways/' },
+    { label: 'Tools', value: known ? live.exposedTools : '—', tone: 'secondary', href: '/tools/' },
+    { label: 'Prompts', value: known ? promptSummary.exposed : '—', tone: 'info', href: '/gateways/' },
+    { label: 'Resources', value: known ? resourceSummary.exposed : '—', tone: 'info', href: '/gateways/' },
     {
       label: 'Upstream calls',
       value: metrics ? formatCompactNumber(metrics.tool_calls.total) : '—',
@@ -221,7 +235,7 @@ export function OverviewHead({
   // The prototype's heartbeat line: calls in the window, then fleet health.
   const sub = [
     metrics ? `${metrics.tool_calls.total.toLocaleString('en-US')} calls · ${WINDOW_LABELS[activeWindow].toLowerCase()}` : 'No usage sample for this window',
-    `${healthyCount} of ${live.totalServers} server${live.totalServers === 1 ? '' : 's'} healthy`,
+    known ? `${healthyCount} of ${live.totalServers} server${live.totalServers === 1 ? '' : 's'} healthy` : 'server health unknown',
   ].join(' · ')
 
   return (
@@ -250,10 +264,12 @@ export function OverviewHead({
                 Needs attention · {troubled.length}
               </Link>
             ) : null}
-            <Link href="/gateways" data-visible-label="1" className="orbit-btn orbit-btn-outline">
-              <Cable aria-hidden="true" />
-              Manage servers
-            </Link>
+            {mayOpen('/gateways') ? (
+              <Link href="/gateways" data-visible-label="1" className="orbit-btn orbit-btn-outline">
+                <Cable aria-hidden="true" />
+                Manage servers
+              </Link>
+            ) : null}
           </>
         }
       />
@@ -268,7 +284,7 @@ export function OverviewHead({
         </p>
       ) : null}
 
-      <FleetHealth gateways={gateways} healthy={healthyCount} total={live.totalServers} />
+      {known ? <FleetHealth gateways={gateways} healthy={healthyCount} total={live.totalServers} /> : null}
     </>
   )
 }

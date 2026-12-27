@@ -26,15 +26,7 @@ pub(super) async fn run_gateway_list(
     config: &LabConfig,
     format: OutputFormat,
 ) -> Result<ExitCode> {
-    let servers = match fetch_servers(manager, config).await {
-        Ok(s) => s,
-        Err(err) => {
-            return Err(anyhow::anyhow!(
-                "{}",
-                serde_json::to_string(&err).unwrap_or_else(|_| err.to_string())
-            ));
-        }
-    };
+    let servers = fetch_servers(manager, config).await?;
 
     if format.is_json() {
         #[allow(clippy::print_stdout)]

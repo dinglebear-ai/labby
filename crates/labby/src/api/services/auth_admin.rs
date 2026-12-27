@@ -594,6 +594,20 @@ async fn delete_allowed_email(
     let mut invalidated_runtime_sessions = 0;
     #[cfg(feature = "gateway")]
     if let Some(manager) = &gateway_manager {
+        let removed = |_: &str, filed: &crate::dispatch::agent_host::peers::Filed| {
+            revocation.subjects.contains(&filed.subject)
+        };
+        // The person is already removed, so a failure here is only reported.
+        if let Err(error) = crate::dispatch::agent_host::peers::forget(manager, removed).await {
+            tracing::error!(
+                surface = "api",
+                service = "auth",
+                action,
+                email_fp,
+                kind = error.kind(),
+                "a removed person's sign-ins to linked Labbys are still stored"
+            );
+        }
         for subject in &revocation.subjects {
             invalidated_runtime_sessions += manager
                 .invalidate_google_provider_subject_runtime_guarded(
@@ -1031,14 +1045,14 @@ mod tests {
         let owner = labby_agent_host::OwnerId::new("x-first-sub");
         let session = labby_agent_host::SessionId::new("x-session");
         tokens.connected(&owner, "x-sub", true, &["lab:admin".into()]);
-        tokens.issue(&owner, &session).unwrap();
+        tokens.issue(&owner, &session, false).unwrap();
 
         assert_eq!(
             fixture.delete("x@example.com").await,
             StatusCode::NO_CONTENT
         );
 
-        assert!(tokens.issue(&owner, &session).is_err());
+        assert!(tokens.issue(&owner, &session, false).is_err());
     }
 
     /// Finding 1: removing an allowlist entry must revoke the durable grants

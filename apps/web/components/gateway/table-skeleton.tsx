@@ -29,7 +29,7 @@ export function GatewayTableSkeleton({ rows = 5, presentation = 'table' }: Table
     <div role="status" aria-label="Loading servers" className={cn(AURORA_STRONG_PANEL, 'aurora-scrollbar min-w-0 overflow-x-auto')}>
       <Table>
         <TableHeader>
-          <TableRow className="border-b border-aurora-border-strong bg-[rgba(7,17,26,0.48)] hover:bg-[rgba(7,17,26,0.48)]">
+          <TableRow className="border-b border-aurora-border-strong bg-[var(--gw0-0_48)] hover:bg-[var(--gw0-0_48)]">
             <TableHead className="w-[200px] text-aurora-text-muted">Name</TableHead>
             <TableHead className="w-[100px] text-aurora-text-muted">Transport</TableHead>
             <TableHead className="w-[100px] text-aurora-text-muted">Status</TableHead>

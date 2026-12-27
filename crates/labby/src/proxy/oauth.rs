@@ -344,7 +344,7 @@ pub fn owner_fingerprint() -> String {
         .collect()
 }
 
-fn bounded_jitter(max: Duration) -> Duration {
+pub(crate) fn bounded_jitter(max: Duration) -> Duration {
     if max.is_zero() {
         return Duration::ZERO;
     }

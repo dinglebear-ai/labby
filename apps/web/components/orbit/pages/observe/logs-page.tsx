@@ -8,8 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   fieldValue,
   logDetailFields,
-  logLineText,
   logSource,
+  useLogLineCopy,
   useLogStream,
   type LogLevel,
 } from '@/components/logs/logs-page-content'
@@ -29,11 +29,11 @@ const LEVEL_CHIPS: Level[] = ['INFO', 'WARN', 'ERROR', 'DEBUG']
 export function LogsPage() {
   const {
     entries, query, setQuery, levels, setLevels, source, setSource, following, setFollowing, loading, error, meta, load,
-    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, sourceLabel, hasFilters,
+    streamRef, sourceOptions, observedSources, failures, levelCounts, streamEntries, streamKeys, sourceLabel, hasFilters,
     sourceFacetLabel, download,
   } = useLogStream({})
   const [expandedLine, setExpandedLine] = useState<string | null>(null)
-  const [copiedLine, setCopiedLine] = useState<string | null>(null)
+  const { copiedLine, copyLine } = useLogLineCopy()
 
   return <>
     <AppHeader breadcrumbs={[{ label: 'Logs' }]} />
@@ -100,7 +100,7 @@ export function LogsPage() {
             <span>Time</span><span>Level</span><span>Source</span><span>Message</span><span style={{ textAlign: 'right' }}>Took</span><span />
           </div>
           {streamEntries.map((entry, index) => {
-            const lineKey = `${entry.timestamp}-${index}`
+            const lineKey = streamKeys[index]
             const expanded = expandedLine === lineKey
             const level = entry.level?.toLowerCase()
             const elapsed = typeof entry.fields.elapsed_ms === 'number' && Number.isFinite(entry.fields.elapsed_ms) ? entry.fields.elapsed_ms : null
@@ -113,6 +113,8 @@ export function LogsPage() {
                   aria-expanded={expanded}
                   onClick={() => setExpandedLine(expanded ? null : lineKey)}
                   onKeyDown={(event) => {
+                    // Keys pressed on the copy button are the button's.
+                    if (event.target !== event.currentTarget) return
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault()
                       setExpandedLine(expanded ? null : lineKey)
@@ -132,10 +134,7 @@ export function LogsPage() {
                     className="observe-log-copy"
                     onClick={(event) => {
                       event.stopPropagation()
-                      void navigator.clipboard?.writeText(logLineText(entry)).then(
-                        () => setCopiedLine(lineKey),
-                        () => setCopiedLine(null),
-                      )
+                      void copyLine(lineKey, entry)
                     }}
                   >
                     {copiedLine === lineKey ? <Check size={12} /> : <Copy size={12} />}

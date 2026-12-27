@@ -9,22 +9,6 @@ pub(super) use unix::Terminal;
 #[cfg(not(unix))]
 pub(super) use unsupported::Terminal;
 
-/// What an official login may read from Labby's environment besides what an
-/// adapter gets: how to reach the network.
-#[cfg(unix)]
-const NETWORK_ENV: &[&str] = &[
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "https_proxy",
-    "http_proxy",
-    "all_proxy",
-    "no_proxy",
-    "SSL_CERT_FILE",
-    "NODE_EXTRA_CA_CERTS",
-];
-
 #[cfg(unix)]
 mod unix {
     use std::fs::File;
@@ -36,12 +20,12 @@ mod unix {
 
     use rustix::fs::{Mode, OFlags};
     use rustix::io::FdFlags;
-    use rustix::process::{Pid, Signal};
     use rustix::pty::OpenptFlags;
     use rustix::termios::Winsize;
-    use tokio::process::{Child, Command};
+    use tokio::process::Command;
     use tokio::sync::mpsc;
 
+    use crate::accounts::{Group, network_env};
     use crate::provider::inherited_env;
 
     const ROWS: NonZeroU16 = NonZeroU16::new(100).unwrap();
@@ -52,7 +36,7 @@ mod unix {
     const BACKLOG: usize = 16;
 
     pub(crate) struct Terminal {
-        child: Child,
+        child: Group,
         keyboard: Arc<File>,
         output: mpsc::Receiver<Vec<u8>>,
         screen: vt100::Parser,
@@ -84,15 +68,13 @@ mod unix {
                     ws_ypixel: 0,
                 },
             )?;
-            let network =
-                std::env::vars().filter(|(name, _)| super::NETWORK_ENV.contains(&name.as_str()));
             let mut command = Command::new(program);
             command
                 .args(args)
                 .current_dir(folder)
                 .env_clear()
                 .envs(inherited_env(std::env::vars()))
-                .envs(network)
+                .envs(network_env())
                 .env(variable, folder)
                 .env("TERM", "xterm-256color")
                 // The owner opens the link where they are, not on this host.
@@ -100,9 +82,8 @@ mod unix {
                 .stdin(Stdio::from(inside.try_clone()?))
                 .stdout(Stdio::from(inside.try_clone()?))
                 .stderr(Stdio::from(inside))
-                .process_group(0)
                 .kill_on_drop(true);
-            let child = command.spawn()?;
+            let child = Group::spawn(&mut command)?;
             // Only the program holds its side now, so its exit ends the reads.
             drop(command);
             let keyboard = Arc::new(File::from(master));
@@ -159,19 +140,7 @@ mod unix {
 
         /// Whether the program ended well, once its output has.
         pub(crate) async fn succeeded(&mut self) -> bool {
-            matches!(self.child.wait().await, Ok(status) if status.success())
-        }
-    }
-
-    impl Drop for Terminal {
-        /// Stop the program and all it started.
-        fn drop(&mut self) {
-            let running = self.child.id().and_then(|id| i32::try_from(id).ok());
-            if let Some(group) = running.and_then(Pid::from_raw) {
-                if let Err(error) = rustix::process::kill_process_group(group, Signal::KILL) {
-                    tracing::debug!(%error, "agent sign-in was not stopped");
-                }
-            }
+            matches!(self.child.0.wait().await, Ok(status) if status.success())
         }
     }
 }

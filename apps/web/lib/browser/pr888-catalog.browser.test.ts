@@ -63,7 +63,7 @@ for (const width of [1360, 390]) {
     await page.getByRole('heading', { name: 'Servers', exact: true }).waitFor()
     await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
     const palette = page.getByRole('dialog')
-    await palette.getByRole('textbox', { name: 'Search command palette' }).fill('> fixture')
+    await palette.getByRole('combobox', { name: 'Search command palette' }).fill('> fixture')
     // Catalog actions are flat rows under Actions; each opens its form.
     await palette.getByRole('option').filter({ hasText: 'fixture.inspect' }).click()
     const limit = palette.locator('#param-limit')
@@ -79,6 +79,8 @@ for (const width of [1360, 390]) {
     const sent = page.waitForResponse(response => response.url().endsWith('/v1/fixture'))
     await palette.getByRole('button', { name: 'Run', exact: true }).click()
     await sent
+    await palette.getByRole('region', { name: 'Result of fixture.inspect', exact: true }).getByText('"rows": []').waitFor()
+    await palette.getByRole('button', { name: 'Done', exact: true }).click()
     await palette.waitFor({ state: 'hidden' })
     assert.deepEqual(writes, [{ action: 'fixture.inspect', params: { limit: 7 } }])
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
@@ -102,14 +104,14 @@ test('malformed lazy catalog fails closed and reload accepts repaired data', { c
   await page.getByRole('heading', { name: 'Servers', exact: true }).waitFor()
   await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
   const palette = page.getByRole('dialog')
-  await palette.getByRole('textbox', { name: 'Search command palette' }).fill('> fixture')
+  await palette.getByRole('combobox', { name: 'Search command palette' }).fill('> fixture')
   await palette.getByText('Failed to load actions — check server connection', { exact: true }).waitFor()
   assert.equal(await palette.getByRole('option').filter({ hasText: 'fixture' }).count(), 0)
   assert.equal(executions, 0)
   repaired = true
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
-  await palette.getByRole('textbox', { name: 'Search command palette' }).fill('> fixture')
+  await palette.getByRole('combobox', { name: 'Search command palette' }).fill('> fixture')
   await palette.getByRole('option').filter({ hasText: 'fixture.inspect' }).click()
   // A parameterless action still opens its form; Run dispatches it.
   const sent = page.waitForResponse(response => response.url().endsWith('/v1/fixture'))
@@ -131,7 +133,7 @@ test('matching static navigation build retains document and survives reload', { 
   await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
   const palette = page.getByRole('dialog')
   // Pages are the palette's Go to group (the `/` prefix is gone); Snippets is a Catalog page.
-  await palette.getByRole('textbox', { name: 'Search command palette' }).fill('snippets')
+  await palette.getByRole('combobox', { name: 'Search command palette' }).fill('snippets')
   await palette.getByRole('option').filter({ hasText: 'Catalog · ⌘3' }).filter({ hasText: 'Snippets' }).click()
   await page.waitForURL(url => /^\/snippets\/?$/.test(url.pathname), { waitUntil: 'networkidle' })
   assert.equal(await page.evaluate(() => '__pr888NavigationMarker' in window), true, 'matching build must support client navigation')

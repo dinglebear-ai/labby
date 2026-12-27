@@ -4,6 +4,7 @@ import {
   Bot,
   Brain,
   Cable,
+  ChartColumn,
   CirclePlus,
   Cpu,
   Download,
@@ -126,6 +127,7 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
     items: [
       { id: 'Devices', label: 'Devices', href: '/devices', icon: RadioTower, capability: 'platform.manage', tooltipDetail: 'devices, agents and servers', map: 'fleet' },
       { id: 'Sessions', label: 'Sessions', href: '/agents', icon: Bot, capability: 'scope.operate', tooltipDetail: 'agent sessions' },
+      { id: 'AgentUsage', label: 'Agent usage', href: '/agent-usage', icon: ChartColumn, capability: 'scope.operate', tooltipDetail: 'sessions, tokens and cost of agent chats' },
       { id: 'Stash', label: 'Stash', href: '/stash', icon: Archive, capability: 'scope.read', tooltipDetail: 'shared files' },
     ],
   },
@@ -188,6 +190,17 @@ export function spaceForPath(pathname: string): SpaceId | null {
     if (space.alsoResolves.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) return space.id
   }
   return null
+}
+
+/** Names for routes that belong to no space. */
+const SPACELESS_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> = [
+  ['/settings', 'Settings'],
+  ['/docs', 'Docs'],
+  ['/design-system', 'Design system'],
+]
+
+export function spacelessTitle(pathname: string): string {
+  return SPACELESS_TITLES.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1] ?? 'Labby'
 }
 
 /**

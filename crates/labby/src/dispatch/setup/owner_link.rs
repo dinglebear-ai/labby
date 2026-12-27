@@ -10,7 +10,7 @@ pub(crate) async fn prepare(approval_file: PathBuf) -> anyhow::Result<Value> {
     let bytes = super::secure_file::read_private(&approval_file)?;
     let approval: OwnerLinkApproval = serde_json::from_slice(&bytes)?;
     // Existing identity must exist; preparing consent never bootstraps an installation.
-    let installation = super::access_bootstrap::existing_installation_id(&paths)?;
+    let installation = crate::installation::identity::existing_installation_id(&paths)?;
     anyhow::ensure!(
         approval.installation_id == installation,
         "approval installation mismatch"

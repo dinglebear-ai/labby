@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import React, { act } from 'react'
 import { __setBrowserSessionStateForTests } from '../../../../lib/auth/session-store.ts'
 import { installTestDom, renderClient } from '../../../../lib/testing/dom-test-utils.tsx'
@@ -42,6 +43,10 @@ test('Logs page has the prototype head, level chips, follow toggle and mono rows
     assert.ok(stream.querySelector('[data-log-header="1"]')?.classList.contains('sticky'))
     const row = stream.querySelector<HTMLElement>('[data-log-line="1"]'); assert.ok(row)
     assert.match(row.textContent ?? '', /ERROR.*gateway.*Request timed out.*250ms/)
+    // Every cell has a column of its own, so no line or header wraps onto a second row; phones hide the source.
+    const css = readFileSync(new URL('../../../../app/orbit/observe.css', import.meta.url), 'utf8')
+    const columns = [...css.matchAll(/\.observe-log-row \{[^}]*?grid-template-columns: ([^;!]+)/g)].map(([, tracks]) => tracks.trim().replace(/\([^)]*\)/g, '').split(/\s+/).length)
+    for (const cells of [stream.querySelector('[data-log-header="1"]')!, row]) assert.deepEqual(columns, [cells.children.length, cells.children.length - 1])
     await click(row)
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.match(stream.querySelector('[data-log-detail="1"]')?.textContent ?? '', /<script>not executable<\/script>/)

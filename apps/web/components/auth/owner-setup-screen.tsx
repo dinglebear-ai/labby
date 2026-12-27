@@ -57,7 +57,8 @@ const ADMIN_BLOCKED_REMEDIATION =
 // ACCESS_SETUP_OPERATOR_GUIDANCE says. `labby doctor` tells a pending bootstrap.
 const TOKEN_ONLY_REMEDIATION =
   'You are signed in, but this Labby is not ready for use yet. Ask its operator to run labby doctor on the machine ' +
-  'that runs Labby. If a bootstrap is pending, finish that; otherwise run labby setup and then restart Labby.'
+  'that runs Labby. If a bootstrap is pending, finish that; otherwise run labby setup --role server, as the ' +
+  'account that runs Labby and with its LABBY_HOME, and then restart Labby.'
 
 function noAccessMessage({
   authorityState,
@@ -113,6 +114,7 @@ export function OwnerSetupScreen({
 
   return (
     <div className={cn(AURORA_PAGE_SHELL, 'flex min-h-screen items-center justify-center px-6')}>
+      <title>{`${heading} - Labby`}</title>
       <div className={cn(AURORA_STRONG_PANEL, 'w-full max-w-md p-8')}>
         <div className="mb-6 flex items-center gap-3">
           <LabbyIcon size={40} />

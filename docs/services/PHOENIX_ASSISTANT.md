@@ -1,7 +1,7 @@
 ---
 title: Phoenix Assistant
 created: "2026-09-16"
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 # Phoenix Assistant
@@ -14,10 +14,60 @@ tool approval for the operator to answer, since the host never
 approves by itself. Sessions start in the working folder on the host that
 the operator sets in Phoenix settings, and Phoenix stops watching a session when
 it leaves it, so the host can stop idle adapters. A dropped connection is reopened
-with a new client id and fresh snapshots, not AHP reconnect replay, and a turn
-being sent when it drops fails.
+with a new client id and fresh snapshots, not AHP reconnect replay. A turn goes on in
+the host while the connection is down, so Phoenix looks for it by its id on the next one
+(see [When the connection drops](#when-the-connection-drops)).
 
-An agent's question can only be declined there so far. A link that the agent asks
+The approval card shows all of the input that the host sends with the call: a
+command, a path, the old and new text of an edit, each field in full. Long input
+scrolls inside the card, which then gives its length, and the answers stay below
+it. Input that its fields cannot show exactly, such as text that is not JSON or a
+number too large for the browser, shows as it was sent. The card also lists the
+file changes that a host announces for the call, with their old and new text when
+the announcement holds it, and says so when no input came at all. Everything on it
+is the agent's text and is never read as markup. Characters that draw nothing or
+change the direction of text show by their code, such as `[U+202E]`. The row of the call in the timeline stays a one-line summary.
+
+The buttons are the options that the host offers. An approval without options has
+Approve and Deny, which answer without naming an option. Only Deny is there when the
+host says that an approval [has to name an option](AGENT_HOST.md#answers-to-a-permission-question)
+and offers none, or when none of its options approves in a way that Phoenix knows. The
+card then says that the request can only be denied.
+When no option denies, the card adds Deny, so every approval can be turned down.
+
+An approval or a question comes into view once, a question first when both wait, and
+the conversation then stays where the operator scrolls it until the answer is given.
+A button points to another one that arrives meanwhile, of either kind. An approval
+goes from the panel while its answer is on the way. When the answer could not be
+sent, or the host refuses it, the approval comes back and the reason is reported in
+the chat it belongs to.
+
+The panel also shows the approvals and questions of the session's other chats, which
+are those of its subagents and any chat that another client added. Each says who asks:
+the subagent by its name, or the chat by its title. The answer goes to the chat that
+asked. They stand with the open chat's own, approvals before questions and each in the
+order they came. They also show while the open chat is idle, since a subagent can go
+on after the turn that started it, and they stay with that chat when a new one starts.
+Phoenix reads them from the session's `inputNeeded` list, so it does not subscribe to
+the other chats, and it does not show what is said in them.
+
+The open chat is live: a turn that another client of the host starts there shows
+as it runs, with its approvals and questions, and can be steered, stopped and
+answered in Phoenix. What another client answers goes from the panel. A chat that
+another client closes stops waiting for its turn, keeps its transcript and takes no
+more messages, also when other chats of its session go on.
+A closed panel watches the chat only while a turn it sent itself runs.
+
+Closing the panel gives the keyboard back to the control it was opened from, unless it
+has moved on. Up to 900 pixels wide, the panel covers the page, so its link to Labby's
+settings also closes it. The thread menu says that there are no threads only once the
+host has listed them. Until then it says that they are loading, or why they could not be
+read, next to the ones listed before.
+
+The operator answers an agent's question there: picks from its choices, or types an
+answer where the agent allows one, or declines. When an answer misses something the
+agent requires, the host asks again and says what, with the answers kept. When the host
+refuses an answer, the question stays open with what was typed and says why. A link that the agent asks
 to have opened shows its whole address and site, and the operator opens it and
 says so, or declines. Phoenix does not open one that is no web address or that
 has a name or password in it.
@@ -35,29 +85,77 @@ own. The names and choices are the agent's; Phoenix lists none itself.
   Phoenix shows the agent's reason. Picking another agent starts a new chat with
   the next message.
 
+Access in Phoenix settings is the agent's `mode` setting, by the agent's own name for
+it: the open chat's mode, or, while the next message starts a new chat, the mode that
+one starts with. It follows changes, also those the agent makes. It reads "Agent's
+default" when nothing is picked for a new chat and "Not reported" when the host gives
+no value for the open one. The row is left out when the agent has no `mode` setting or
+the host has not told of one yet.
+
+## When the connection drops
+
+While a chat is open, idle or not, Phoenix opens a dropped connection again by itself
+and then shows the chat as the host has it: what was said, what still waits for an
+answer, and whether a turn runs. Until then the panel shows what it last had.
+
+- It tries seven times, after waits that grow from half a second to 30 seconds, about a
+  minute in all. A connection that drops again within 20 seconds goes on with the same
+  tries. After the last one the panel says that the chat may be out of date. The next
+  thing Phoenix asks of the host, such as opening the panel again, tries once more.
+- Nothing is tried once the panel is closed, unless it waits for a turn it sent itself,
+  or once another identity signs in.
+- A message that was on its way stays in the transcript. When the host has its turn, the
+  panel goes on with it, and nothing is sent twice. When the chat does not have it, the
+  message goes back to the composer, and Phoenix asks to check the chat before it is sent
+  again: a Labby that was restarted meanwhile reads the chat back from its agent and names
+  the turns anew, so a message it has can look like one that never came. While the host
+  cannot be reached nobody knows which, so the message keeps waiting for the next connection.
+- An answer to an approval or a question is not sent again: the approval comes back with
+  the reason, and goes again if the host turns out to have the answer.
+
+## Commands while typing
+
+When the word at the cursor starts with `/` or `@`, Phoenix asks the agent host
+what completes it (AHP `completions`, see [Agent host](AGENT_HOST.md)) and lists the
+answer above the composer. It has no commands, files or agents of its own to
+offer. The host answers with the open chat's agent's own commands, for a `/` that starts the
+message, so there is no list for a new chat, for a path later in the message or,
+for now, after `@`. Messages over 16,384 characters are not completed.
+
+- Enter inserts the marked item, in place of the word at the cursor. The first item
+  that goes on from that word is marked; the up and down arrow keys mark another.
+- The host also lists names that only contain the typed text. None of those is marked
+  until an arrow key marks it, so Enter never swaps a word for a different one.
+- Once the word is a listed item in full, nothing is marked, and Enter sends the message.
+- Enter also sends when nothing is listed: no match, no answer yet, or no connection.
+- Escape closes the list and keeps the message. Typing opens it again.
+- While an input method composes text (Japanese, Chinese, Korean), Enter, Escape and the
+  arrow keys belong to it: accepting a suggestion neither sends nor inserts anything.
+
 ## When Phoenix is not available
 
-Phoenix never hides why it cannot run. The panel shows one of these reasons:
+Phoenix never hides why it cannot run. It asks again each time the panel opens, and
+says that it is connecting until it knows. The panel then shows one of these reasons:
 
 | Reason | What to do |
 | --- | --- |
 | Labby does not run the agent host | Configure API authentication, and use a build with the `gateway` feature |
 | The sign-in lacks `lab:admin` | Sign in as a Labby administrator |
-| The caller has no Claude or Codex account, and no other agent is configured | Add an account under Settings, Agent accounts, or configure an agent that brings its own login |
+| The caller has no Claude or Codex account, and no other agent is configured | Follow the panel's **Open Agent accounts** link, add an account there and reopen Phoenix, or configure an agent that brings its own login |
 | The caller's accounts could not be read | The panel shows the server's error |
 | The host has no agents | Install `claude-agent-acp` or `codex-acp` for the user that runs Labby |
 | The WebSocket was refused while ordinary requests work | Let the proxy in front of Labby pass WebSocket connections |
 | The host did not answer within 15 seconds | Check that it can start in the Labby server's logs |
 
-Phoenix cannot start code reviews, read account diagnostics, show MCP Apps inline,
-or answer an agent's question with text. A question waits until the operator
-declines it or stops the turn.
+Phoenix cannot start code reviews, read account diagnostics or show MCP Apps inline.
 
 ## Conversation invariants
 
 - The composer remains editable while a turn is running.
 - Submitting during an active turn steers that turn.
 - User guidance sent while a turn is active appears in the visible transcript.
+- A suggested prompt is sent at once and leaves the message being written in the composer.
+- A new chat starts without the name of the chat before it. Escape while renaming keeps the old name.
 - Attachment-only turns are valid.
 - Pasting files into the composer adds them to the attachment tray.
 - Assistant text, reasoning, tools, questions and errors appear at the point in the timeline where the host reported them.
@@ -67,7 +165,9 @@ declines it or stops the turn.
 
 `apps/web/lib/api/phoenix-agent-host-projection.ts` turns AHP chat state into the
 messages and events the panel renders, in the host's order. A tool invoked between
-two pieces of assistant text shows between them.
+two pieces of assistant text shows between them. A turn's start time comes from the
+clock of the client that sent it, so it is shown with the message but never moves a
+turn above an earlier one.
 
 ## Attachments
 
@@ -76,8 +176,8 @@ two pieces of assistant text shows between them.
 
 Unsupported binary files are rejected with a visible explanation rather than
 silently dropped. A turn requires text or at least one valid attachment, and takes
-at most four. The agent host refuses a message over 4 MiB, so Phoenix checks the
-size of the whole message before it sends it.
+at most four; Phoenix says when it leaves out more. The agent host refuses a message
+over 4 MiB, so Phoenix checks the size of the whole message before it sends it.
 
 ## Context meter
 
@@ -91,11 +191,21 @@ The focused suite covers:
 
 - multi-part assistant responses cannot lose their first chunk;
 - chronological `text -> tool -> text` rendering;
+- turns in the host's order, whatever clock their start times came from;
 - reasoning remains collapsed in its chronological slot;
 - consecutive identical calls group into one icon-only node;
 - context usage parsing;
 - attachment-only and text-file input conversion;
-- each unavailable reason in the table above.
+- Enter leaves a word alone unless the marked item goes on from it or an arrow key marked the item, and the menu lists only what the host answered;
+- an approval card that shows the whole input of its call, with hidden characters by their code;
+- a conversation that stays put while an approval or a question waits;
+- the open chat's mode as Access in Phoenix settings, and no such row without one (`phoenix-agent-switch.test.tsx`);
+- a chat title that is saved only when it was changed;
+- each unavailable reason in the table above;
+- turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
+- a dropped connection during a turn, in an idle chat, over and over, and to a host that stays away (same file);
+- approvals and questions of a subagent, answered in its own chat, refused, during a dropped connection and in an idle chat (same file);
+- approvals without options, or without one that denies (same file).
 
 Browser regression coverage should additionally exercise paste, steering while
 streaming, expansion and collapse, keyboard focus, and screenshot comparison

@@ -854,6 +854,7 @@ pub(super) async fn scoped_runtime_view(
         None => Default::default(),
     };
     view.capability_observation = Some(scoped.observation());
+    view.server_name = scoped.server_name.clone();
     view.connected = scoped.connected;
     view.tool_count = scoped.summary.discovered_tool_count;
     view.exposed_tool_count = scoped.summary.exposed_tool_count;

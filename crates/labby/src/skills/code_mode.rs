@@ -33,7 +33,7 @@ fn origin_allowed(origin: &str, scope: &ToolScope) -> bool {
 
 fn uri_allowed(uri: &str, scope: &ToolScope) -> Result<bool, ToolError> {
     let parsed = parse_skill_uri(uri).map_err(|error| ToolError::InvalidParam {
-        message: error.to_string(),
+        message: error.user_message().to_string(),
         param: "uri".to_string(),
     })?;
     Ok(origin_allowed(parsed.origin(), scope))

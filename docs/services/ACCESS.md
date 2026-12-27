@@ -1,7 +1,7 @@
 ---
 title: "Access Service"
 created: "2026-08-23"
-updated: "2026-12-23"
+updated: "2026-12-25"
 ---
 
 # Access Service
@@ -43,7 +43,8 @@ table here. In summary:
 | Reads | `access.team.list`, `access.project.effective.list`, `access.gateway_credential.list` | caller projection / `scope.read` |
 
 Surfaces: the `access` MCP tool and `POST /v1/access/admin`, both with the
-shared `action` plus `params` envelope. There is no CLI projection. Browser
+shared `action` plus `params` envelope. The web command palette runs these
+actions through the same endpoint. There is no CLI projection. Browser
 sessions must send `X-CSRF-Token` for every action except `help`, `schema`,
 `access.whoami`, `access.team.list`, and `access.project.effective.list`. Every
 action runs as the verified caller; `principal_id` and `team_id` parameters
@@ -152,7 +153,7 @@ Until the owner has finished setup, accounts that are not listed in
 but not the addresses in it. To let another account finish setup, change the
 setting, restart Labby and reload the page. Where people sign in only with a
 token, the note says to run `labby doctor` on the host, finish an offline bootstrap
-if one is pending or else run `labby setup`, and restart Labby.
+if one is pending or else run `labby setup --role server`, and restart Labby.
 
 A listed administrator sees this page instead of the setup form while an
 [offline bootstrap](../guides/LOCAL_ACCESS_BOOTSTRAP.md) is pending, or when the
@@ -231,7 +232,7 @@ Success is intentionally redacted:
 
 The response never returns Principal IDs, provider subjects, identity fingerprints, policy rows, or database details. All handler responses use `Cache-Control: private, no-store` and the canonical agent error envelope; authentication and CSRF rejections retain the shared auth-middleware envelope. A missing or invalid browser session returns `401`; a missing or invalid CSRF token, malformed JSON, or invalid name returns `422`; authorization failures return `403` (kind `forbidden`; the message currently distinguishes "caller is not the configured admin" from other denials); conflicts return `409`; unavailable, busy, or integrity-failing storage returns `503`. When OAuth browser mode is absent, the route is not mounted and the ordinary router fallback returns `404` before request-body validation.
 
-Setup and doctor inspect access-store health read-only. They do not call this endpoint or silently bootstrap/repair authorization state.
+Doctor inspects access-store health read-only. Setup of a token-only server creates its owner from the static credential when there is none; it never replaces an owner, and leaves a pending bootstrap or a blocked store as it is. Neither calls this endpoint or repairs authorization state.
 
 ### Offline proof bootstrap
 

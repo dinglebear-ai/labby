@@ -660,6 +660,7 @@ mod tests {
                 azp: "client".into(),
                 identity_issuer: identity_issuer.map(str::to_string),
                 identity_credential_id: credential.map(str::to_string),
+                grant_family: None,
             }
         };
         let external = verified_identity_from_access_claims(

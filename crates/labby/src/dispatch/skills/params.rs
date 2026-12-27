@@ -74,7 +74,7 @@ pub(crate) fn normalized_uri(uri: String) -> Result<String, ToolError> {
     }
     labby_runtime::skills::parse_skill_resource_uri(uri).map_err(|error| {
         ToolError::InvalidParam {
-            message: error.to_string(),
+            message: error.user_message().to_string(),
             param: "uri".to_string(),
         }
     })?;
@@ -110,5 +110,21 @@ mod tests {
         assert_eq!(normalized_query("  git  ").unwrap(), "git");
         assert!(normalized_uri(" ".to_string()).is_err());
         assert!(normalized_uri("not-a-uri".to_string()).is_err());
+    }
+
+    #[test]
+    fn rejected_uri_reports_one_readable_sentence() {
+        for (uri, why) in [
+            ("nope", "expected a `<scheme>://` prefix"),
+            ("skill://labby//SKILL.md", "path contains an empty segment"),
+        ] {
+            let error = normalized_uri(uri.to_string()).unwrap_err();
+            assert_eq!(error.kind(), "invalid_param");
+            assert_eq!(
+                error.user_message(),
+                format!("invalid skill URI `{uri}`: {why}")
+            );
+            assert_eq!(error.to_agent_value()["param"], "uri");
+        }
     }
 }

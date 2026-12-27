@@ -4,6 +4,7 @@
 //! owns the exclusive lifecycle lock for its entire lifetime; stopped-daemon
 //! setup and recovery commands acquire the same lock before inspecting state.
 
+pub(crate) mod identity;
 pub(crate) mod readiness;
 pub(crate) mod secure_file;
 
