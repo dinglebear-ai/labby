@@ -34,6 +34,7 @@ fn a_listen_address_that_cannot_be_one_is_refused() {
     for host in [
         "",
         "999.1.1.1",
+        "8765",
         "127.0.0.1:9000",
         "localhost:9000",
         "two words",

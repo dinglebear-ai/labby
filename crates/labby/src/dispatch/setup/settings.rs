@@ -1457,7 +1457,12 @@ fn validate_number_field(field: &SettingsFieldSpec, value: i64) -> Result<(), To
 /// Whether `value` can be a listen address: an IP address or a DNS host name,
 /// without a port or URL scheme.
 pub(crate) fn is_bind_host(value: &str) -> bool {
-    value.parse::<std::net::IpAddr>().is_ok() || url::Host::parse(value).is_ok()
+    value.parse::<std::net::IpAddr>().is_ok()
+        // As a URL host, a bare number such as `8765` is an IPv4 address too.
+        || matches!(
+            url::Host::parse(value),
+            Ok(url::Host::Domain(_) | url::Host::Ipv6(_))
+        )
 }
 
 fn validate_string_field(field: &SettingsFieldSpec, value: &str) -> Result<(), ToolError> {
