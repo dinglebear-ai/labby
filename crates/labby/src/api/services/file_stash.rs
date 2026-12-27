@@ -1595,6 +1595,7 @@ impl Drop for CancelOnDrop {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     mod regressions;
 
     use super::*;

@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(target_os = "linux")]
 fn capture_events() -> (
     crate::test_support::SharedBuf,
     tracing::dispatcher::DefaultGuard,
@@ -19,7 +18,6 @@ fn capture_events() -> (
 }
 
 /// Terminal download events as `(object_id, result, kind, byte_count)`.
-#[cfg(target_os = "linux")]
 fn download_events(
     logs: &crate::test_support::SharedBuf,
 ) -> Vec<(String, String, Option<String>, u64)> {
@@ -39,7 +37,6 @@ fn download_events(
         .collect()
 }
 
-#[cfg(target_os = "linux")]
 async fn wait_for_download_events(
     logs: &crate::test_support::SharedBuf,
     count: usize,
@@ -57,7 +54,6 @@ async fn wait_for_download_events(
     .expect("terminal download events")
 }
 
-#[cfg(target_os = "linux")]
 async fn store_file(
     service: &FileStashService,
     principal: &crate::access::AccessPrincipalId,
@@ -82,7 +78,6 @@ async fn store_file(
         .unwrap()
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn http_download_records_success_once_the_declared_bytes_are_handed_over() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -136,7 +131,6 @@ async fn http_download_records_success_once_the_declared_bytes_are_handed_over()
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn http_download_abandoned_by_the_client_records_cancelled() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -173,7 +167,6 @@ async fn http_download_abandoned_by_the_client_records_cancelled() {
 }
 
 /// One download slot and a one-second idle deadline.
-#[cfg(target_os = "linux")]
 fn one_slot_with_short_idle() -> crate::config::FileStashPreferences {
     crate::config::FileStashPreferences {
         max_concurrent_downloads: 1,
@@ -183,7 +176,6 @@ fn one_slot_with_short_idle() -> crate::config::FileStashPreferences {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn open_blob_files(root: &std::path::Path) -> usize {
     let blobs = std::fs::canonicalize(root).unwrap().join("stash/blobs");
     std::fs::read_dir("/proc/self/fd")
@@ -194,7 +186,6 @@ fn open_blob_files(root: &std::path::Path) -> usize {
 }
 
 /// Serve `router` over TCP the way the product does and request a download.
-#[cfg(target_os = "linux")]
 async fn request_download(
     router: Router,
     file_id: &str,
@@ -228,7 +219,6 @@ async fn request_download(
     (client, server)
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn http_download_whose_client_stops_reading_is_released_at_the_idle_deadline() {
     use tokio::io::AsyncReadExt as _;
@@ -285,7 +275,6 @@ async fn http_download_whose_client_stops_reading_is_released_at_the_idle_deadli
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn http_download_read_slowly_outlives_the_idle_deadline() {
     use tokio::io::AsyncReadExt as _;
@@ -321,7 +310,6 @@ async fn http_download_read_slowly_outlives_the_idle_deadline() {
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn download_gives_back_its_slot_file_and_tasks_with_the_last_byte() {
     use http_body_util::BodyExt as _;
@@ -358,7 +346,6 @@ async fn download_gives_back_its_slot_file_and_tasks_with_the_last_byte() {
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn download_body_dropped_before_the_last_byte_records_cancelled() {
     use http_body_util::BodyExt as _;
@@ -389,7 +376,6 @@ async fn download_body_dropped_before_the_last_byte_records_cancelled() {
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn download_whose_blob_length_changes_after_open_fails_with_integrity_error() {
     use http_body_util::BodyExt as _;
@@ -426,7 +412,6 @@ async fn download_whose_blob_length_changes_after_open_fails_with_integrity_erro
     }
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn download_past_its_deadline_records_timeout_only_while_bytes_are_owed() {
     use http_body_util::BodyExt as _;
@@ -461,7 +446,6 @@ async fn download_past_its_deadline_records_timeout_only_while_bytes_are_owed() 
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn download_never_hands_over_more_than_the_declared_bytes() {
     use http_body_util::BodyExt as _;
@@ -497,7 +481,6 @@ async fn download_never_hands_over_more_than_the_declared_bytes() {
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn compressed_download_records_success_with_the_uncompressed_size() {
     use http_body_util::BodyExt as _;
@@ -526,7 +509,6 @@ async fn compressed_download_records_success_with_the_uncompressed_size() {
     runtime.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn stash_action_params_must_be_an_object_or_absent() {
     use http_body_util::BodyExt as _;

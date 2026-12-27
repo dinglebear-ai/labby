@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(feature = "gateway")]
 async fn protected_route_app(
     name: &str,
     backend_uri: &str,
@@ -32,7 +31,6 @@ async fn protected_route_app(
 
 /// Any `Mcp-*` routing header the client sent reaches the backend, which
 /// checks it against the request body.
-#[cfg(feature = "gateway")]
 #[tokio::test]
 async fn protected_mcp_route_forwards_mcp_routing_headers() {
     let backend = MockServer::start().await;
@@ -89,7 +87,6 @@ async fn protected_mcp_route_forwards_mcp_routing_headers() {
 
 /// The backend redirect policy is the one of every other upstream: 307 and
 /// 308 on the same origin, nothing else.
-#[cfg(feature = "gateway")]
 #[tokio::test]
 async fn protected_mcp_route_follows_only_same_origin_redirects() {
     let other = MockServer::start().await;

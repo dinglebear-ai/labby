@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[cfg(unix)]
 fn env_permissions_finding_reports_the_mode_of_the_file_that_holds_the_secrets() {
     use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().expect("tempdir");

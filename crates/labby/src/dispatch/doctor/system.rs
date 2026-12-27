@@ -968,6 +968,7 @@ mod capability_findings_tests;
 
 #[cfg(test)]
 mod subsystem_finding_tests {
+    #[cfg(unix)]
     mod regressions;
 
     use super::*;

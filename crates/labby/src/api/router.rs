@@ -1495,6 +1495,7 @@ mod http2_tests;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "gateway")]
     mod regressions;
 
     use std::fs;
