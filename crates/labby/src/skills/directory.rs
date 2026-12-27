@@ -1,5 +1,6 @@
 //! Directory projection from already authorized, immutable skill manifests.
 
+use super::facade::invalid_cursor;
 use labby_runtime::error::ToolError;
 use labby_runtime::skills::wire::SkillsListResult;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use std::collections::BTreeMap;
 
 const PAGE_SIZE: usize = 128;
 const MAX_CHILDREN: usize = 16_384;
+const CURSOR_MESSAGE: &str = "skill directory cursor is invalid or stale";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +39,7 @@ pub(crate) struct DirectoryPage {
 
 fn invalid(param: &str) -> ToolError {
     ToolError::InvalidParam {
-        message: "unknown skill directory or invalid directory cursor".into(),
+        message: "unknown skill directory".into(),
         param: param.into(),
     }
 }
@@ -104,15 +106,15 @@ pub(crate) fn directory_page(
         None => 0,
         Some(cursor) => {
             if cursor.len() > 128 {
-                return Err(invalid("cursor"));
+                return Err(invalid_cursor(CURSOR_MESSAGE));
             }
             let prefix = format!("dir1:{digest}:");
             let offset = cursor
                 .strip_prefix(&prefix)
                 .and_then(|value| value.parse::<usize>().ok())
-                .ok_or_else(|| invalid("cursor"))?;
+                .ok_or_else(|| invalid_cursor(CURSOR_MESSAGE))?;
             if offset == 0 || offset % PAGE_SIZE != 0 || offset >= children.len() {
-                return Err(invalid("cursor"));
+                return Err(invalid_cursor(CURSOR_MESSAGE));
             }
             offset
         }
@@ -181,14 +183,24 @@ mod tests {
             "skill://labby/using-labby/../using-codemode",
             "skill://labby/using-labby/%2e%2e",
         ] {
-            assert!(
-                directory_page(&listing, &params(uri), "owner").is_err(),
+            assert_eq!(
+                directory_page(&listing, &params(uri), "owner")
+                    .unwrap_err()
+                    .kind(),
+                "invalid_param",
                 "{uri}"
             );
         }
         let mut forged = params("skill://labby/using-labby");
-        forged.cursor = Some("forged".into());
-        assert!(directory_page(&listing, &forged, "owner").is_err());
+        for cursor in ["forged".to_owned(), "x".repeat(129)] {
+            forged.cursor = Some(cursor);
+            assert_eq!(
+                directory_page(&listing, &forged, "owner")
+                    .unwrap_err()
+                    .kind(),
+                "invalid_cursor"
+            );
+        }
     }
 
     #[test]
@@ -212,11 +224,34 @@ mod tests {
                 .resources,
             Vec::<DirectoryChild>::new()
         );
-        assert!(directory_page(&listing, &second, "different-caller").is_err());
+        let issued = second.cursor.clone().unwrap();
+        let prefix = issued.rsplit_once(':').unwrap().0;
+        for offset in ["0", "1", "1280"] {
+            second.cursor = Some(format!("{prefix}:{offset}"));
+            assert_eq!(
+                directory_page(&listing, &second, "owner")
+                    .unwrap_err()
+                    .kind(),
+                "invalid_cursor",
+                "{offset}"
+            );
+        }
+        second.cursor = Some(issued);
+        assert_eq!(
+            directory_page(&listing, &second, "different-caller")
+                .unwrap_err()
+                .kind(),
+            "invalid_cursor"
+        );
         listing.skills[0].resources.as_mut().unwrap()[0]
             .digest
             .push('0');
-        assert!(directory_page(&listing, &second, "owner").is_err());
+        assert_eq!(
+            directory_page(&listing, &second, "owner")
+                .unwrap_err()
+                .kind(),
+            "invalid_cursor"
+        );
         second.uri = "skill://labby".into();
         assert!(directory_page(&listing, &second, "owner").is_err());
     }

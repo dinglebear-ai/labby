@@ -979,7 +979,7 @@ fn decode_list_cursor(
 }
 
 /// Match the error classification used by the other MCP list methods.
-fn invalid_cursor(message: &str) -> ToolError {
+pub(super) fn invalid_cursor(message: &str) -> ToolError {
     ToolError::Sdk {
         sdk_kind: "invalid_cursor".to_owned(),
         message: message.to_owned(),
@@ -1893,6 +1893,18 @@ mod tests {
                     .unwrap();
             assert!(bytes < NATIVE_CATALOG_CACHE_BYTES);
             assert_eq!(snapshot.listing.skills.len(), 0);
+            for cursor in [
+                "not-issued-by-labby".to_owned(),
+                encode_list_cursor(&context, "replaced", NATIVE_SKILLS_LIST_PAGE_SIZE),
+                encode_list_cursor(&context, "oversized", 1),
+                encode_list_cursor(&context, "oversized", origins * 256),
+            ] {
+                assert_eq!(
+                    snapshot.page(&context, Some(&cursor)).unwrap_err().kind(),
+                    "invalid_cursor",
+                    "{cursor}"
+                );
+            }
             let started = std::time::Instant::now();
             let mut cursor = None;
             let mut count = 0;
@@ -2125,8 +2137,16 @@ mod tests {
 
         let mut changed = listing;
         changed.skills.insert(0, entry(999));
-        let stale = paginate_visible_skills(&context, changed, Some(&cursor)).unwrap_err();
-        assert_eq!(stale.kind(), "invalid_cursor");
+        let digest = catalog_digest(&changed).unwrap();
+        for cursor in [
+            cursor,
+            "not-issued-by-labby".to_owned(),
+            encode_list_cursor(&context, &digest, changed.skills.len() + 1),
+        ] {
+            let error =
+                paginate_visible_skills(&context, changed.clone(), Some(&cursor)).unwrap_err();
+            assert_eq!(error.kind(), "invalid_cursor", "{cursor}");
+        }
     }
 
     #[test]
