@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::catalog::{Catalog, build_catalog};
+use crate::catalog::{Catalog, build_http_catalog};
 use crate::config::LabConfig;
 use crate::dispatch::clients::ServiceClients;
 use crate::registry::{ToolRegistry, build_default_registry};
@@ -158,7 +158,7 @@ impl AppState {
             .iter()
             .map(|e| e.name.to_string())
             .collect();
-        let catalog = Arc::new(build_catalog(&registry));
+        let catalog = Arc::new(build_http_catalog(&registry));
         let clients = Arc::new(ServiceClients::from_env());
         let protected_mcp_http_client = build_protected_mcp_http_client();
         Self {

@@ -32,6 +32,15 @@ reverse proxy can add a stricter policy, for example one with `frame-ancestors`.
 Browsers enforce every policy they receive, so a proxy cannot loosen this one by
 adding another; it would have to replace the header.
 
+## Action discovery
+
+`GET /v1/catalog` lists every enabled service with its actions, and
+`GET /v1/{service}/actions` lists the actions of one. An action that only this
+API runs carries `"http_only": true`: MCP and the CLI do not list it. The ones
+that exist are steps of the setup pages (`clients.session.*`, `readiness.*`, and
+`mcp.verification.*` of `setup`). They act for the signed-in person, and the web
+console's command palette leaves them out.
+
 ## Palette capability routes
 
 Authenticated callers browse compact entries through `GET /v1/palette/catalog` or explicit `GET /v1/palette/search?q=...&limit=...`. Search rows contain a `contractHash` but omit schemas.
