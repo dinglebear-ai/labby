@@ -131,3 +131,11 @@ test('the packaged Settings app sends no number outside its range', async () => 
   assert.match(app.status(), /^Label upstream_request_timeout_ms: /)
   assert.equal(app.control('upstream_request_timeout_ms').value, '5')
 })
+
+test('a save in the packaged Settings app replaces only values its form showed', async () => {
+  const app = await open((_, values) => ({ ok: true, data: { values: { ...values, LABBY_LOG: 'set elsewhere' }, sources: SOURCES } }))
+  app.type('web.assets_dir', '/srv/new')
+  app.type('LABBY_LOG', 'debug')
+  await app.save()
+  assert.deepEqual(app.updates.map((update) => update.entries[0].previous), ['/srv/assets', null])
+})

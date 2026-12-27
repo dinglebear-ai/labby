@@ -28,7 +28,7 @@
 <script>
 (()=>{"use strict";
 const host=window.LabbyAppHost,app=document.getElementById("app"),tabs=document.getElementById("tabs"),fields=document.getElementById("fields"),status=document.getElementById("status"),save=document.getElementById("save"),sectionTitle=document.getElementById("sectionTitle"),sectionDescription=document.getElementById("sectionDescription");
-let schema=null,state=null,section="features",draft=new Map(),busy=false,frame=null,disposed=false;
+let schema=null,state=null,section="features",draft=new Map(),busy=false,saving=false,frame=null,disposed=false;
 function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])}
 function norm(v){if(v==null||Array.isArray(v))return v;if(v.structuredContent!=null)return norm(v.structuredContent);if(v.ok===false)throw new Error(v.error&&v.error.message||"Settings request failed.");if(v.ok===true)return norm(v.data);if(v.data!=null)return norm(v.data);const text=Array.isArray(v.content)&&v.content[0]&&v.content[0].text;if(text){let parsed=null;try{parsed=JSON.parse(text)}catch(_){}if(parsed)return norm(parsed)}if(v.isError===true)throw new Error(text||"Settings request failed.");return v}
 function resize(){if(disposed||frame!==null)return;frame=requestAnimationFrame(()=>{frame=null;host.requestResize({height:Math.ceil(document.documentElement.scrollHeight)})})}
@@ -64,21 +64,21 @@ async function onSave(){
   const f=changed.find(item=>item.key===el.dataset.key);
   if(f&&!el.checkValidity()){setStatus(`${f.label}: ${el.validationMessage}`,true);el.focus();return}
  }
- busy=true;render();setStatus("Saving…");
+ // Taken before the first call: its answer brings values that this person has not seen.
+ const batches=[["config_toml","config.update","config.toml"],["env","env.update",".env"]].map(([backend,action,file])=>{const batch=changed.filter(f=>f.backend===backend);return {batch,action,file,entries:batch.map(entryOf)}}).filter(b=>b.batch.length);
+ busy=saving=true;render();setStatus("Saving…");
  let saved="",problem="";
  try{
   // Each file is written by its own call. What one of them saved is no longer a draft when the other fails.
-  for(const [backend,action,file] of [["config_toml","config.update","config.toml"],["env","env.update",".env"]]){
-   const batch=changed.filter(f=>f.backend===backend);
-   if(!batch.length)continue;
-   const answer=norm(await host.callAction("settings",action,{section,entries:batch.map(entryOf)})),next=answer&&answer.state||answer;
+  for(const {batch,action,file,entries} of batches){
+   const answer=norm(await host.callAction("settings",action,{section,entries})),next=answer&&answer.state||answer;
    if(!next||!next.values)throw new Error("Labby did not confirm the save.");
    state=next;batch.forEach(f=>draft.delete(f.key));saved=file;
   }
  }catch(e){problem=(saved?`${saved} was saved. `:"")+(e&&e.message||"Save failed.")}
- finally{busy=false;render();setStatus(problem||"Saved",!!problem)}
+ finally{busy=saving=false;render();setStatus(problem||"Saved",!!problem)}
 }
-tabs.addEventListener("click",e=>{const next=e.target&&e.target.dataset&&e.target.dataset.section;if(next&&next!==section)void load(next)});fields.addEventListener("input",onInput);fields.addEventListener("change",onInput);save.addEventListener("click",onSave);new ResizeObserver(resize).observe(app);window.addEventListener("pagehide",()=>{disposed=true},{once:true});void load();
+tabs.addEventListener("click",e=>{const next=e.target&&e.target.dataset&&e.target.dataset.section;if(next&&next!==section&&!saving)void load(next)});fields.addEventListener("input",onInput);fields.addEventListener("change",onInput);save.addEventListener("click",onSave);new ResizeObserver(resize).observe(app);window.addEventListener("pagehide",()=>{disposed=true},{once:true});void load();
 })();
 </script>
 </body>
