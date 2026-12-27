@@ -32,6 +32,7 @@ interface GatewayCustomConnectionFormProps {
   saving: boolean
   transport: TransportType
   name: string
+  lockedByRoute?: string
   onNameChange: (name: string) => void
   displayName: string
   onDisplayNameChange: (displayName: string) => void
@@ -150,8 +151,12 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
 
         <Field>
           <FieldLabel htmlFor="name">ID</FieldLabel>
-          <Input id="name" value={name} onChange={(event) => onNameChange(event.target.value)} placeholder="my-gateway" className={cn(inputClassName, errors.name && 'border-destructive')} />
-          {errors.name ? <p className="text-sm text-destructive">{errors.name}</p> : <FieldDescription>Stable identifier used in tool names and routes. Lowercase letters, digits, hyphens. Filled from the display name or host.</FieldDescription>}
+          <Input id="name" readOnly={Boolean(props.lockedByRoute)} value={name} onChange={(event) => onNameChange(event.target.value)} placeholder="my-gateway" className={cn(inputClassName, errors.name && 'border-destructive')} />
+          {errors.name ? <p className="text-sm text-destructive">{errors.name}</p> : <FieldDescription>
+            {props.lockedByRoute
+              ? `Protected route ${props.lockedByRoute} uses this ID. Change Display name to rename the server in Labby. To change the ID, update the route and restart Labby first.`
+              : 'Stable identifier used in tool names and routes. Lowercase letters, digits, hyphens. Filled from the display name or host.'}
+          </FieldDescription>}
         </Field>
 
         {adapterKind ? adapterFields : <>

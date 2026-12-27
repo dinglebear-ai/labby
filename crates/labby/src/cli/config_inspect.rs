@@ -71,6 +71,15 @@ fn startup_warnings(
         .into_iter()
         .map(|(key, message)| json!({"key": key, "message": message}))
         .collect();
+    #[cfg(feature = "skills")]
+    for source in crate::dispatch::artifact_sources::admit_host_sources(config).rejected {
+        if source.reason == crate::dispatch::artifact_sources::SourceRejection::RetiredKind {
+            warnings.push(json!({
+                "key": "artifacts.sources",
+                "message": format!("Artifact source `{}` is disabled. {}", source.id, source.reason),
+            }));
+        }
+    }
     let root = path.parent().unwrap_or(path);
     if let Some(problem) = crate::composition::config_check::installation_root_problem(root) {
         if problem.fatal {
