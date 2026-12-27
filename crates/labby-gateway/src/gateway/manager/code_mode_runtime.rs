@@ -523,8 +523,8 @@ impl GatewayManager {
                 name.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
             })
         }) {
-            let cfg = self.config.read().await.clone();
-            if cfg.code_mode.enabled {
+            let enabled = self.config.read().await.code_mode.enabled;
+            if enabled {
                 let pool = self.ensure_lazy_upstream_pool(owner).await;
                 let registry = self.builtin_service_registry();
                 pool.ensure_in_process_service_peers(registry.as_ref())
@@ -535,6 +535,7 @@ impl GatewayManager {
         // background when auto-reconnect is enabled. Once a real tool is
         // available, a request can use that catalog instead of waiting for an
         // unrelated slow upstream to consume the full refresh budget.
+        let config_generation = self.current_runtime_config_generation();
         let mut warm_global = None;
         let has_warm_catalog = if allow_cold_connect {
             let auto_reconnect = self.config.read().await.gateway.auto_reconnect;
@@ -590,7 +591,9 @@ impl GatewayManager {
             )
             .await?;
         }
-        let Some(pool) = self.current_pool().await else {
+        let publication = self.runtime.published_pool_snapshot();
+        let pool_generation = publication.generation();
+        let Some(pool) = publication.into_pool() else {
             return Ok((Vec::new(), None));
         };
         let (global, generation) = match warm_global {
@@ -604,9 +607,12 @@ impl GatewayManager {
                 .await;
         }
         let subject_scoped = if let Some(subject) = oauth_subject {
-            // Release the config lock before awaiting pool work: a writer
-            // queued behind a held read guard stalls every later reader.
-            let cfg = self.config.read().await.clone();
+            let (cfg, published_pool) = self.published_config_and_pool().await;
+            if !published_pool.is_some_and(|current| Arc::ptr_eq(&current, &pool))
+                || self.current_runtime_config_generation() != config_generation
+            {
+                return Ok((Vec::new(), None));
+            }
             if has_warm_catalog {
                 self.spawn_code_mode_upstream_connections(
                     Arc::clone(&pool),
@@ -617,15 +623,24 @@ impl GatewayManager {
                 )
                 .await;
             }
-            pool.subject_scoped_upstream_tools_allowed_with_deadline(
-                &cfg.upstream,
-                subject,
-                allowed_upstreams,
-                // Uncapped across upstreams; each is bounded at discovery.
-                usize::MAX,
-                CODE_MODE_SUBJECT_ENUMERATION_BUDGET,
-            )
-            .await
+            let tools = pool
+                .subject_scoped_upstream_tools_allowed_with_deadline(
+                    &cfg.upstream,
+                    subject,
+                    allowed_upstreams,
+                    // Uncapped across upstreams; each is bounded at discovery.
+                    usize::MAX,
+                    CODE_MODE_SUBJECT_ENUMERATION_BUDGET,
+                )
+                .await;
+            // Discovery can overlap an in-place reload or a pool replacement.
+            let _publication = self.publication_barrier.read().await;
+            if self.current_runtime_config_generation() != config_generation
+                || self.current_pool_publication_generation() != pool_generation
+            {
+                return Ok((Vec::new(), None));
+            }
+            tools
         } else {
             Vec::new()
         };
@@ -1642,6 +1657,9 @@ impl GatewayManager {
             .iter()
             .filter(|u| u.enabled && upstream_allowed(&u.name, allowed_upstreams))
         {
+            if admitted >= per_request_limit {
+                break;
+            }
             if upstream.oauth.is_some() && oauth_subject.is_none() {
                 continue;
             }
@@ -1657,9 +1675,6 @@ impl GatewayManager {
                 pool.has_healthy_tools_for_upstream(&upstream.name).await
             };
             if already_warm {
-                continue;
-            }
-            if admitted >= per_request_limit {
                 continue;
             }
             let warm_up_key = format!(

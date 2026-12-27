@@ -1390,7 +1390,54 @@ async fn warm_public_catalog_bounds_cold_oauth_subject_enumeration() {
             .expect("warm public catalog remains available");
         assert_eq!(tool_ids(&tools), vec!["public::ping"]);
     }
+
+    for replace_pool in [false, true] {
+        let catalog = manager.code_mode_catalog_tools(true, None, Some("alice"));
+        tokio::pin!(catalog);
+        assert!(futures::poll!(&mut catalog).is_pending());
+        if replace_pool {
+            manager.runtime.swap(None).await;
+        } else {
+            let cfg = manager.config.read().await.clone();
+            manager.seed_config_unchecked_for_tests(cfg).await;
+        }
+        assert!(
+            catalog
+                .await
+                .expect("discard superseded catalog")
+                .is_empty()
+        );
+    }
     drop(guard);
+}
+
+#[tokio::test]
+async fn full_warm_up_allowance_skips_later_public_catalog_read() {
+    let private = fixture_oauth_upstream("private", "http://127.0.0.1:9/mcp");
+    let (manager, pool) =
+        code_mode_manager_with_upstreams(vec![private.clone(), fixture_http_upstream("public")])
+            .await;
+    manager
+        .config
+        .write()
+        .await
+        .gateway
+        .upstream_discovery_concurrency = Some(1);
+    pool.register_upstream_config_for_tests(&private);
+    let _writer = pool.hold_catalog_writer_for_tests().await;
+    tokio::time::timeout(
+        Duration::from_millis(300),
+        manager.ensure_search_runtime_ready(false, None, Some("alice")),
+    )
+    .await
+    .expect("a full request must not await the next public cache check")
+    .expect("warm-up scheduled");
+    assert_eq!(
+        manager
+            .code_mode_warm_up_task_spawns
+            .load(Ordering::Relaxed),
+        1
+    );
 }
 
 #[tokio::test]
