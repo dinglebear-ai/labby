@@ -2431,6 +2431,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_says_nothing_was_sent_and_how_to_start_labby() {
+        ensure_tls_provider();
         // Free again once dropped, so nothing listens there.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

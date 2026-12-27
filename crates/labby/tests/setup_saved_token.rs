@@ -166,6 +166,7 @@ async fn serve(home: &Home, args: &[&str], port: u16) -> Serving {
 }
 
 async fn initialize_status(port: u16, token: Option<&str>) -> u16 {
+    drop(rustls::crypto::ring::default_provider().install_default());
     let mut request = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/mcp"))
         .header("content-type", "application/json")
