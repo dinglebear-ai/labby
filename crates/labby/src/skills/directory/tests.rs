@@ -88,7 +88,7 @@ fn directory_cursor_is_bound_to_uri_and_manifest_bytes() {
     );
     let issued = second.cursor.clone().unwrap();
     let prefix = issued.rsplit_once(':').unwrap().0;
-    for offset in ["0", "1", "1280"] {
+    for offset in ["0", "1", "+128", "0128", "1280"] {
         second.cursor = Some(format!("{prefix}:{offset}"));
         assert_eq!(
             directory_page(&listing, &second, "owner")

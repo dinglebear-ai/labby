@@ -108,10 +108,10 @@ pub(crate) fn directory_page(
             if cursor.len() > 128 {
                 return Err(invalid_cursor(CURSOR_MESSAGE));
             }
-            let prefix = format!("dir1:{digest}:");
             let offset = cursor
-                .strip_prefix(&prefix)
-                .and_then(|value| value.parse::<usize>().ok())
+                .rsplit_once(':')
+                .and_then(|(_, value)| value.parse::<usize>().ok())
+                .filter(|&offset| cursor == format!("dir1:{digest}:{offset}"))
                 .ok_or_else(|| invalid_cursor(CURSOR_MESSAGE))?;
             if offset == 0 || offset % PAGE_SIZE != 0 || offset >= children.len() {
                 return Err(invalid_cursor(CURSOR_MESSAGE));

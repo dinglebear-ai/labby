@@ -662,15 +662,7 @@ impl NativeCatalogSnapshot {
                 &self.digest,
             );
         }
-        let offset = cursor
-            .map(|value| decode_list_cursor(context, &self.digest, value))
-            .transpose()?
-            .unwrap_or(0);
-        if offset >= self.entry_count || !offset.is_multiple_of(NATIVE_SKILLS_LIST_PAGE_SIZE) {
-            return Err(invalid_cursor(
-                "skills/list cursor is outside the current catalog",
-            ));
-        }
+        let offset = decode_list_cursor(context, &self.digest, cursor, self.entry_count)?;
         let mut page = self.listing.clone();
         page.skills = Self::unpack(&self.packed_pages[offset / NATIVE_SKILLS_LIST_PAGE_SIZE])?;
         restrict_page_origins(&mut page);
@@ -916,19 +908,11 @@ fn paginate_visible_skills_with_digest(
     cursor: Option<&str>,
     digest: &str,
 ) -> Result<SkillsListResult, ToolError> {
-    let offset = match cursor {
-        None => 0,
-        Some(cursor) => decode_list_cursor(context, digest, cursor)?,
-    };
-    if offset > listing.skills.len() {
-        return Err(invalid_cursor(
-            "skills/list cursor is outside the current catalog",
-        ));
-    }
+    let total = listing.skills.len();
+    let offset = decode_list_cursor(context, digest, cursor, total)?;
     let end = offset
         .saturating_add(NATIVE_SKILLS_LIST_PAGE_SIZE)
         .min(listing.skills.len());
-    let total = listing.skills.len();
     let skills = listing.skills[offset..end].to_vec();
     let mut page = SkillsListResult {
         result_type: listing.result_type,
@@ -965,17 +949,21 @@ fn encode_list_cursor(context: &SkillRegistryContext, digest: &str, offset: usiz
 fn decode_list_cursor(
     context: &SkillRegistryContext,
     digest: &str,
-    cursor: &str,
+    cursor: Option<&str>,
+    total: usize,
 ) -> Result<usize, ToolError> {
-    let expected_prefix = format!("v2:{}:{digest}", context.generation_id());
-    if let Some((prefix, offset)) = cursor.rsplit_once(':') {
-        if prefix == expected_prefix {
-            if let Ok(offset) = offset.parse() {
-                return Ok(offset);
-            }
-        }
+    let Some(cursor) = cursor else { return Ok(0) };
+    let offset = cursor
+        .rsplit_once(':')
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .filter(|&offset| cursor == encode_list_cursor(context, digest, offset))
+        .ok_or_else(|| invalid_cursor("skills/list cursor is invalid or stale"))?;
+    if offset == 0 || offset >= total || !offset.is_multiple_of(NATIVE_SKILLS_LIST_PAGE_SIZE) {
+        return Err(invalid_cursor(
+            "skills/list cursor is outside the current catalog",
+        ));
     }
-    Err(invalid_cursor("skills/list cursor is invalid or stale"))
+    Ok(offset)
 }
 
 /// Match the error classification used by the other MCP list methods.

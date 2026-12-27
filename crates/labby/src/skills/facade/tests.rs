@@ -160,6 +160,7 @@ fn native_pages_from_oversized_catalog_only_inflate_the_requested_page() {
         for cursor in [
             "not-issued-by-labby".to_owned(),
             encode_list_cursor(&context, "replaced", NATIVE_SKILLS_LIST_PAGE_SIZE),
+            encode_list_cursor(&context, "oversized", 0),
             encode_list_cursor(&context, "oversized", 1),
             encode_list_cursor(&context, "oversized", origins * 256),
         ] {
@@ -394,6 +395,13 @@ fn native_cursor_rejects_changed_upstream_catalog_with_same_local_generation() {
             .len(),
         1
     );
+
+    let prefix = cursor.rsplit_once(':').unwrap().0;
+    for offset in ["0", "1", "+128", "0128", "129"] {
+        let invalid = format!("{prefix}:{offset}");
+        let error = paginate_visible_skills(&context, listing.clone(), Some(&invalid)).unwrap_err();
+        assert_eq!(error.kind(), "invalid_cursor", "{offset}");
+    }
 
     let mut changed = listing;
     changed.skills.insert(0, entry(999));
