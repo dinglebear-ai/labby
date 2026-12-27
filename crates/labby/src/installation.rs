@@ -3,6 +3,7 @@
 //! Product state must resolve through [`InstallationPaths`]. A running daemon
 //! owns the exclusive lifecycle lock for its entire lifetime; stopped-daemon
 //! setup and recovery commands acquire the same lock before inspecting state.
+//! While an interrupted restore is unsettled, only recovery commands get it.
 
 pub(crate) mod identity;
 pub(crate) mod readiness;
@@ -92,6 +93,19 @@ impl InstallationPaths {
         self.root.join(LOCK_FILE_NAME)
     }
 
+    /// Validate an existing root as [`Self::prepare_root`] does, changing
+    /// nothing. A missing root is fine: starting Labby creates it.
+    pub(crate) fn check_root(&self) -> Result<(), InstallationError> {
+        match fs::symlink_metadata(&self.root) {
+            Ok(metadata) => validate_root_metadata(&self.root, &metadata),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(InstallationError::InspectRoot {
+                path: self.root.clone(),
+                source,
+            }),
+        }
+    }
+
     /// Create and validate the root before any durable state is opened.
     pub fn prepare_root(&self) -> Result<(), InstallationError> {
         match fs::symlink_metadata(&self.root) {
@@ -138,6 +152,12 @@ impl InstallationLifecycleLock {
         Self::try_acquire(paths, LifecycleOwner::Offline)
     }
 
+    /// Acquire the lock for durable-state recovery, the one owner that may
+    /// hold it while an interrupted restore has yet to be settled.
+    pub(crate) fn acquire_recovery(paths: &InstallationPaths) -> Result<Self, InstallationError> {
+        Self::try_acquire(paths, LifecycleOwner::Recovery)
+    }
+
     fn try_acquire(
         paths: &InstallationPaths,
         owner: LifecycleOwner,
@@ -156,6 +176,13 @@ impl InstallationLifecycleLock {
                 source,
             })?;
         std::mem::forget(guard);
+        if !matches!(owner, LifecycleOwner::Recovery)
+            && crate::durable_state::restore_is_unfinished(paths)
+        {
+            return Err(InstallationError::RestoreUnfinished {
+                root: paths.root.clone(),
+            });
+        }
         Ok(Self {
             _lock: lock,
             paths: paths.clone(),
@@ -172,13 +199,14 @@ impl InstallationLifecycleLock {
 enum LifecycleOwner {
     Daemon,
     Offline,
+    Recovery,
 }
 
 impl LifecycleOwner {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Daemon => "daemon",
-            Self::Offline => "offline operation",
+            Self::Offline | Self::Recovery => "offline operation",
         }
     }
 }
@@ -191,7 +219,9 @@ pub enum InstallationError {
     RelativeRoot(PathBuf),
     #[error("failed to canonicalize Labby installation root {path}: {source}")]
     CanonicalizeRoot { path: PathBuf, source: io::Error },
-    #[error("Labby installation root is not a secure directory: {0}")]
+    #[error(
+        "Labby installation root is not a secure directory: {0}; it must be a real directory, owned by the account that runs Labby, that group and others cannot write to (chmod go-w)"
+    )]
     InsecureRoot(PathBuf),
     #[error("failed to inspect Labby installation root {path}: {source}")]
     InspectRoot { path: PathBuf, source: io::Error },
@@ -209,6 +239,10 @@ pub enum InstallationError {
         owner: &'static str,
         source: io::Error,
     },
+    #[error(
+        "a restore of {root} was interrupted, so its files are part old and part restored. Run `labby state restore --bundle DIR` again to finish it, or `labby state export --output DIR` to undo it and back up the result; then start Labby again"
+    )]
+    RestoreUnfinished { root: PathBuf },
 }
 
 fn validate_root_metadata(path: &Path, metadata: &fs::Metadata) -> Result<(), InstallationError> {

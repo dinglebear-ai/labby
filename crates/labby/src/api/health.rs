@@ -22,8 +22,8 @@
 //! ## Degraded state
 //!
 //! When every predicate passes but an optional subsystem is unavailable (a
-//! recorded startup degradation or a non-ready access store), `/ready` returns
-//! 200 with `status: "degraded"` and a `degraded` list of stable codes. It
+//! recorded startup degradation, a blocked File Stash, or a non-ready access
+//! store), `/ready` returns 200 with `status: "degraded"` and a `degraded` list of stable codes. It
 //! never returns plain `ready` in that state. Detail is not exposed on these
 //! public probes; `doctor system.checks` reports it.
 //!
@@ -35,6 +35,7 @@
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 
 use super::state::AppState;
+use crate::file_stash::FileStashStatus;
 
 /// Response body for health/readiness probes.
 #[cfg_attr(feature = "api-docs", derive(utoipa::ToSchema))]
@@ -98,6 +99,8 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 /// Stable codes for subsystems that are degraded but do not block serving.
 ///
 /// - recorded startup degradations (for example `artifacts_unavailable`);
+/// - `file_stash_unavailable`: File Stash is enabled but its store is blocked,
+///   which only an operator can repair;
 /// - `access_setup_pending`: the access store exists but is uninitialized or
 ///   has a prepared owner bootstrap/migration that has not completed;
 /// - `access_blocked`: the access store is insecure, corrupt, newer-schema,
@@ -114,6 +117,18 @@ async fn degraded_subsystems(state: &AppState) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect();
+    // Read live as well: recovery can block the store after startup, which has
+    // then recorded nothing.
+    let stash_code = crate::runtime_health::FILE_STASH_UNAVAILABLE;
+    if state.registry.service("stash").is_some()
+        && matches!(
+            state.file_stash_runtime.status().await,
+            FileStashStatus::Blocked(_)
+        )
+        && !degraded.iter().any(|code| code == stash_code)
+    {
+        degraded.push(stash_code.to_owned());
+    }
     match state.access_runtime.status().await {
         AccessRuntimeStatus::Ready
         | AccessRuntimeStatus::SetupRequired(AccessSetupReason::Missing) => {}
@@ -146,10 +161,14 @@ pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
     }
 
     // File Stash recovers persisted state asynchronously. Do not advertise
-    // readiness while its enabled routes still refuse requests. An omitted
-    // service (including unsupported platforms) must not gate the process.
+    // readiness while that is in progress. A blocked store never becomes ready
+    // by itself, so it degrades the process instead of gating it. An omitted
+    // service (including unsupported platforms) does neither.
     if state.registry.service("stash").is_some()
-        && state.file_stash_runtime.status().await != crate::file_stash::FileStashStatus::Ready
+        && matches!(
+            state.file_stash_runtime.status().await,
+            FileStashStatus::Recovering | FileStashStatus::Shutdown
+        )
     {
         pending.push("File Stash is not ready".to_string());
     }
@@ -344,13 +363,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ready_refuses_enabled_blocked_stash() {
+    async fn ready_reports_an_enabled_blocked_stash_as_degraded() {
         // The static registry lets every host exercise the enabled-service
-        // contract; production omits Stash on unsupported platforms.
-        let state = AppState::from_registry(crate::registry::build_docs_registry());
-        assert!(state.registry.service("stash").is_some());
-        let response = ready(State(state)).await.into_response();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // contract; production omits Stash on unsupported platforms. The
+        // default runtime is blocked.
+        for recorded_at_startup in [false, true] {
+            let health = Arc::new(crate::runtime_health::SubsystemHealth::default());
+            if recorded_at_startup {
+                health.record_degraded(
+                    crate::runtime_health::FILE_STASH_UNAVAILABLE,
+                    "blocked".into(),
+                );
+            }
+            let state = AppState::from_registry(crate::registry::build_docs_registry())
+                .with_subsystem_health(health);
+            assert!(state.registry.service("stash").is_some());
+            let (status, body) = ready_body(state).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["status"], "degraded");
+            assert_eq!(
+                body["degraded"],
+                serde_json::json!(["file_stash_unavailable", "access_blocked"])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_ignores_a_blocked_stash_that_is_not_enabled() {
+        let (_, body) = ready_body(ready_state_without_stash()).await;
+        assert_eq!(body["degraded"], serde_json::json!(["access_blocked"]));
     }
 
     #[cfg(feature = "gateway")]

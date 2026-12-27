@@ -105,6 +105,8 @@ pub const SYSTEM_STORE_ROOT_DENYLIST: &[&str] = &[
 const SHARED_HOME_DENYLIST: &[&str] = &[
     "/",
     "/home",
+    // Fedora Atomic and bootc hosts keep the homes here, with a link at /home.
+    "/var/home",
     "/var",
     "/var/cache",
     "/var/lib",
@@ -672,6 +674,7 @@ mod tests {
             "/data/artifacts",
             "/config/labby/artifacts",
             "/home/someone/.labby/artifacts",
+            "/var/home/someone/.labby/artifacts",
         ] {
             if root.starts_with("/root/") && !searchable("/root") {
                 continue;
@@ -742,6 +745,7 @@ mod tests {
             // Homes that are themselves directories the whole system shares.
             "/artifacts",
             "/home/artifacts",
+            "/var/home/artifacts",
             "/var/artifacts",
             "/var/lib/artifacts",
             "/var/log/artifacts",

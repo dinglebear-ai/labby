@@ -141,6 +141,12 @@ pub(super) fn remove(config_path: &Path, name: &str) -> Result<SkillsPreferences
             }
         }
     }
+    // A blank file beside a last good copy counts as a failed save, so removing
+    // the only entry must not leave one.
+    if document.to_string().trim().is_empty() {
+        document["config_version"] =
+            toml_edit::value(i64::from(crate::config::CURRENT_CONFIG_VERSION));
+    }
     commit(&lock, &document)
 }
 
@@ -208,6 +214,22 @@ mod tests {
         assert_eq!(prefs.sources, Vec::<GitSkillSourceConfig>::new());
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("skills"), "{raw}");
+    }
+
+    #[test]
+    fn removing_the_only_entry_is_not_taken_for_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[[skills.sources]]\nname = \"team\"\nurl = \"https://github.com/acme/skills.git\"\n",
+        )
+        .unwrap();
+        crate::config::remember_last_good_config(&path).unwrap();
+        remove(&path, "team").unwrap();
+        let config = crate::config::load_toml(std::slice::from_ref(&path)).unwrap();
+        assert_eq!(config.skills.sources, Vec::<GitSkillSourceConfig>::new());
+        crate::config::remember_last_good_config(&path).unwrap();
     }
 
     #[test]

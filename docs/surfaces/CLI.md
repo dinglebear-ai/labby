@@ -65,7 +65,7 @@ labby host service status
 labby host update --dry-run
 ```
 
-`server list` preserves the configured-upstream view. `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded.
+`server list` preserves the configured-upstream view: a server that nothing has tried yet reads `not contacted yet`, a failed attempt shows its error, and a list built from local configuration because no Labby server answered says so (on stderr with `--json`). `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded.
 
 `server set` and `loadout set` patch supplied fields. `route replace` retains the existing complete-replacement semantics, including existing project-preservation rules. Authentication to Labby (`auth login`) is distinct from an upstream OAuth flow (`server auth login NAME`). Central Google credential revocation is under `auth provider google revoke` because it also affects dependent grants and retains explicit confirmation.
 
@@ -89,7 +89,7 @@ labby auth logout --server https://example.invalid
 
 Contexts occupy only the `[cli]` table of the canonical host `config.toml`. Writes reuse its lock and atomic writer and preserve unrelated tables and comments. Names are bounded, URLs cannot contain credentials, query strings, or fragments, and plaintext HTTP is limited to loopback. Active contexts must be cleared or replaced before removal. Repeating the same selection is a no-op. `auth status` reports locally saved session presence without claiming online authentication; `auth logout` removes only that destination's saved session, not its provider account.
 
-`config show` emits a redacted snapshot; `config check` validates it without writing or loading environment overrides, names the key and line of a bad value without repeating the value, and lists keys Labby ignores under `warnings`. These and context reads work without a daemon. Explicit remote selectors on host-local operations are rejected rather than silently ignored. An implicit saved context does not retarget local host administration.
+`config show` emits a redacted snapshot; `config check` validates it without writing or loading environment overrides, fails when the gateway, OpenAPI or Artifact private-host validation or the installation-directory check would stop `labby serve`, names the key and line of a bad value without repeating the value, and lists keys Labby ignores under `warnings`. These and context reads work without a daemon. Explicit remote selectors on host-local operations are rejected rather than silently ignored. An implicit saved context does not retarget local host administration.
 
 Local snippet operations and local skill reads remain local. Private/shared artifact-backed skills still require the appropriate authenticated HTTP or MCP adapter. Renaming a command does not change its caller scope.
 

@@ -3,8 +3,9 @@
 //! These tests drive the real binary because the binding depends on where a
 //! value came from: the caller's environment or the `.env` loaded at startup.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 const TOKEN: &str = "LABBY_MCP_HTTP_TOKEN";
 const SERVER_URL: &str = "LABBY_SERVER_URL";
@@ -113,6 +114,71 @@ fn text(output: &Output) -> String {
     )
 }
 
+fn unused_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// An HTTPS origin nothing listens on, so sign-in fails without any network.
+fn unreachable_server() -> String {
+    format!("https://127.0.0.1:{}", unused_port())
+}
+
+struct Serving(std::process::Child);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+/// Start `labby serve` and wait until it listens on `port`.
+async fn serve(home: &Home, args: &[&str], port: u16) -> Serving {
+    let log_path = home.root.parent().unwrap().join("serve.log");
+    let log = std::fs::File::create(&log_path).unwrap();
+    let mut serving = Serving(
+        home.command(args)
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return serving;
+        }
+        let exited = serving.0.try_wait().unwrap();
+        assert!(
+            exited.is_none() && std::time::Instant::now() < deadline,
+            "serve did not listen on {port} (exit {exited:?}): {}",
+            std::fs::read_to_string(&log_path).unwrap_or_default()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn initialize_status(port: u16, token: Option<&str>) -> u16 {
+    let mut request = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/mcp"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        );
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    request.send().await.unwrap().status().as_u16()
+}
+
 #[test]
 fn client_setup_never_carries_a_saved_token_to_another_server() {
     // The token this computer's own server accepts.
@@ -146,6 +212,37 @@ fn client_setup_never_carries_a_saved_token_to_another_server() {
         Some("https://gateway-b.example")
     );
     assert_eq!(client.saved(TOKEN).as_deref(), Some("token-b"));
+}
+
+#[test]
+fn a_failed_sign_in_leaves_the_saved_connection_unchanged() {
+    let client = Home::new();
+    let first = client.connect_with_token("https://gateway-a.example", "token-a");
+    assert!(first.status.success(), "{}", text(&first));
+    let before = client.env_bytes().unwrap();
+    let failed = client.connect(&unreachable_server(), "google");
+    assert!(!failed.status.success(), "{}", text(&failed));
+    assert_eq!(client.env_bytes().unwrap(), before);
+
+    let fresh = Home::new();
+    let failed = fresh.connect(&unreachable_server(), "google");
+    assert!(!failed.status.success(), "{}", text(&failed));
+    assert!(fresh.env_bytes().is_none());
+}
+
+#[test]
+fn client_setup_never_replaces_a_local_servers_token() {
+    let home = Home::new();
+    assert!(home.configure_server(&[]).status.success());
+    let before = home.env_bytes().unwrap();
+    for output in [
+        home.connect(&unreachable_server(), "google"),
+        home.connect_with_token("https://gateway-a.example", "token-a"),
+    ] {
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(text(&output).contains("LABBY_HOME"), "{}", text(&output));
+        assert_eq!(home.env_bytes().unwrap(), before);
+    }
 }
 
 #[test]
@@ -201,4 +298,94 @@ fn an_invalid_saved_public_url_is_reported_with_its_key_and_file() {
         message.contains(home.env_path().to_str().unwrap()),
         "{message}"
     );
+}
+
+#[tokio::test]
+async fn serve_generates_a_token_when_the_existing_env_has_none() {
+    for body in [
+        "",
+        "# kept\nAPPRISE_URL=http://localhost\n",
+        "LABBY_MCP_HTTP_TOKEN=\n",
+    ] {
+        let home = Home::with_env(body);
+        let port = unused_port();
+        let flag = port.to_string();
+        let args = ["serve", "--host", "127.0.0.1", "--port", flag.as_str()];
+        let serving = serve(&home, &args, port).await;
+        assert_eq!(initialize_status(port, None).await, 401, "{body:?}");
+        let token = home.saved(TOKEN).expect("generated token");
+        assert_eq!(token.len(), 64);
+        assert_eq!(initialize_status(port, Some(&token)).await, 200, "{body:?}");
+        if body.contains("APPRISE_URL") {
+            let raw = std::fs::read_to_string(home.env_path()).unwrap();
+            assert!(raw.starts_with(body), "{raw}");
+        }
+        drop(serving);
+
+        // The next start keeps the same token.
+        let _serving = serve(&home, &args, port).await;
+        assert_eq!(home.saved(TOKEN).as_deref(), Some(token.as_str()));
+        assert_eq!(initialize_status(port, None).await, 401, "{body:?}");
+    }
+}
+
+#[test]
+fn serve_refuses_to_save_a_token_beside_another_servers_address() {
+    let connection = "LABBY_SERVER_URL=https://gateway-a.example\nLABBY_MCP_HTTP_TOKEN=\n";
+    let home = Home::with_env(connection);
+    let port = unused_port().to_string();
+    let mut child = home
+        .command(&["serve", "--host", "127.0.0.1", "--port", &port])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    while child.try_wait().unwrap().is_none() {
+        let started = std::time::Instant::now() > deadline || listens(&port);
+        if started {
+            child.kill().ok();
+            child.wait().ok();
+        }
+        assert!(
+            !started,
+            "serve must refuse to start without authentication"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains(SERVER_URL), "{}", text(&output));
+    assert_eq!(home.env_bytes().unwrap(), connection.as_bytes());
+}
+
+fn listens(port: &str) -> bool {
+    std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok()
+}
+
+#[tokio::test]
+async fn first_run_keeps_the_listener_that_config_toml_selects() {
+    let home = Home::with_env("");
+    std::fs::remove_file(home.env_path()).unwrap();
+    let port = unused_port();
+    write_config(
+        &home.root,
+        &format!("[mcp]\ntransport = \"http\"\nhost = \"127.0.0.1\"\nport = {port}\n"),
+    );
+    drop(serve(&home, &["serve"], port).await);
+    let token = home.saved(TOKEN).expect("generated token");
+    for key in [
+        "LABBY_MCP_TRANSPORT",
+        "LABBY_MCP_HTTP_HOST",
+        "LABBY_MCP_HTTP_PORT",
+    ] {
+        assert_eq!(home.saved(key), None, "{key}");
+    }
+    let _serving = serve(&home, &["serve"], port).await;
+    assert_eq!(initialize_status(port, None).await, 401);
+    assert_eq!(initialize_status(port, Some(&token)).await, 200);
+}
+
+fn write_config(root: &Path, body: &str) {
+    std::fs::write(root.join("config.toml"), body).unwrap();
 }

@@ -59,7 +59,9 @@ impl ServerAddress {
 pub struct SavedToken {
     path: PathBuf,
     token: Option<String>,
+    blank_token: bool,
     server_url: Option<String>,
+    auth_mode: Option<String>,
     configures_server: bool,
     address: ServerAddress,
 }
@@ -98,7 +100,10 @@ impl SavedToken {
         Ok(Self {
             path: env.to_path_buf(),
             token: value("LABBY_MCP_HTTP_TOKEN"),
+            blank_token: assigned("LABBY_MCP_HTTP_TOKEN")
+                .is_some_and(|token| token.trim().is_empty()),
             server_url: value("LABBY_SERVER_URL"),
+            auth_mode: value("LABBY_AUTH_MODE"),
             configures_server,
             address: ServerAddress {
                 host: value("LABBY_MCP_HTTP_HOST"),
@@ -117,6 +122,17 @@ impl SavedToken {
         self.token.as_deref()
     }
 
+    /// Whether the file assigns the token key without a value.
+    #[must_use]
+    pub const fn has_blank_token(&self) -> bool {
+        self.blank_token
+    }
+
+    #[must_use]
+    pub fn auth_mode(&self) -> Option<&str> {
+        self.auth_mode.as_deref().map(str::trim)
+    }
+
     /// The saved token, when it belongs to the server at `url`.
     #[must_use]
     pub fn token_for(&self, url: &str) -> Option<&str> {
@@ -126,6 +142,23 @@ impl SavedToken {
             None => self.address.answers_at(url),
         };
         self.token().filter(|_| bound)
+    }
+
+    /// Refuse a client connection whose credential would replace the one that
+    /// a server configured in the same file accepts.
+    pub fn ensure_client_token_replaceable(&self, new_token: &str) -> Result<(), ToolError> {
+        let server_owned =
+            self.configures_server || (self.token.is_some() && self.server_url.is_none());
+        if !server_owned || self.token.as_deref().unwrap_or("") == new_token {
+            return Ok(());
+        }
+        Err(ToolError::Sdk {
+            sdk_kind: "conflict".into(),
+            message: format!(
+                "{} also configures a Labby server on this computer, and this connection would replace that server's LABBY_MCP_HTTP_TOKEN. Set LABBY_HOME to another directory for the client connection, or first remove the server settings and LABBY_MCP_HTTP_TOKEN from that file. Nothing was changed",
+                self.path.display()
+            ),
+        })
     }
 
     /// The other server whose credential would change hands if the local server
@@ -230,6 +263,26 @@ mod tests {
             unreachable!("an invalid file must not read as empty")
         };
         assert!(!error.to_string().contains("secret-value"));
+    }
+
+    #[test]
+    fn a_client_connection_replaces_only_its_own_credential() {
+        let client = saved("LABBY_SERVER_URL=https://a.example\nLABBY_MCP_HTTP_TOKEN=t\n");
+        assert!(client.ensure_client_token_replaceable("").is_ok());
+        assert!(client.ensure_client_token_replaceable("new").is_ok());
+        for server in [
+            "LABBY_AUTH_MODE=bearer\nLABBY_MCP_HTTP_TOKEN=t\n",
+            "LABBY_MCP_HTTP_TOKEN=t\n",
+        ] {
+            let server = saved(server);
+            assert!(server.ensure_client_token_replaceable("").is_err());
+            assert!(server.ensure_client_token_replaceable("new").is_err());
+            assert!(server.ensure_client_token_replaceable("t").is_ok());
+        }
+        // An OAuth server without a static token must not gain a gateway's one.
+        let oauth = saved("LABBY_AUTH_MODE=oauth\nLABBY_MCP_HTTP_TOKEN=\n");
+        assert!(oauth.ensure_client_token_replaceable("").is_ok());
+        assert!(oauth.ensure_client_token_replaceable("new").is_err());
     }
 
     #[test]

@@ -186,7 +186,7 @@ Local host mutations are additionally constrained by the product's local-action 
 
 `setup check` and `setup repair` include a blocking `lab_home` check. It fails when the state root is missing, is not a directory, or lies in a directory that `labby serve` refuses for state, and names the path and the reason. `setup repair` creates a missing root, but never a refused one. See [Files and precedence](../runtime/CONFIG.md#files-and-precedence).
 
-`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
+`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the gateway's own validation of upstreams, Loadouts and protected routes, `[openapi]` specs, the authentication settings from `config.toml` and `.env`, the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal: <error chain>` (serve exits) or `degraded: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `config:startup-validation`.
 
 ### Access-store projection
 
@@ -271,13 +271,16 @@ selected port. Existing configuration keeps its recorded port, and explicit
 port choices remain authoritative.
 Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
 Client setup saves the selected gateway URL and uses browser OAuth or a bearer
-token.
+token. It saves the connection only after the browser sign-in succeeds, so a
+failed attempt leaves the previous settings unchanged.
 
 A saved `LABBY_MCP_HTTP_TOKEN` belongs to one server. Client setup takes a bearer
 token from the caller's environment or the prompt, and reuses the one saved in
 `.env` only for the server it was saved for. One `.env` cannot hold both a local
-server's token and a different token for another gateway: configuration-only
-server setup refuses a file that connects to another server. Use a separate `LABBY_HOME` for each. A managed native installation
+server's token and a different token for another gateway: client setup refuses to
+replace a local server's token, configuration-only server setup refuses a file
+that connects to another server, and `labby serve` does not save a generated
+token there. Use a separate `LABBY_HOME` for each. A managed native installation
 instead moves the local connection to the installed server.
 
 `--public-url` must be a full `https://` or `http://` URL. OAuth additionally

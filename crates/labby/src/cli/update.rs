@@ -10,7 +10,7 @@ use crate::output::{OutputFormat, print};
 
 #[derive(Debug, Args, Clone)]
 pub struct UpdateArgs {
-    /// Release channel; stable by default. Automatic checks retain the saved selection.
+    /// Release channel. Defaults to the one saved with the installation, or stable for a new one.
     #[arg(long, value_enum)]
     pub channel: Option<crate::self_update::UpdateChannel>,
     /// Install a newer selected-channel release on this host only (macOS Apple Silicon).
@@ -33,10 +33,13 @@ pub struct UpdateArgs {
 #[derive(Debug, serde::Serialize)]
 struct UpdateOutcome {
     channel: crate::self_update::UpdateChannel,
+    /// The requested release, which can be `latest`.
     version: String,
     /// The published release that a preview found for `version`.
     #[serde(skip_serializing_if = "Option::is_none")]
     release: Option<String>,
+    previous_version: Option<String>,
+    installed_version: Option<String>,
     install_dir: PathBuf,
     binary: PathBuf,
     dry_run: bool,
@@ -61,9 +64,9 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
         print(&outcome, format)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let channel = args.channel.unwrap_or_default();
-    crate::self_update::validate_requested_release(&args.version, channel)?;
     let install_dir = resolve_install_dir(args.install_dir.as_ref())?;
+    let channel = crate::self_update::requested_channel(&install_dir, args.channel)?;
+    crate::self_update::validate_requested_release(&args.version, channel)?;
     let binary = install_dir.join("labby");
 
     if args.dry_run {
@@ -72,6 +75,8 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
             channel,
             version: args.version,
             release: Some(release),
+            previous_version: None,
+            installed_version: None,
             install_dir,
             binary,
             dry_run: true,
@@ -81,12 +86,16 @@ pub async fn run(args: UpdateArgs, format: OutputFormat) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    crate::self_update::install_requested_release(&args.version, &install_dir, channel).await?;
+    let release =
+        crate::self_update::install_requested_release(&args.version, &install_dir, args.channel)
+            .await?;
 
     let outcome = UpdateOutcome {
-        channel,
+        channel: release.channel,
         version: args.version,
         release: None,
+        previous_version: release.previous,
+        installed_version: Some(release.version),
         install_dir,
         binary,
         dry_run: false,
@@ -112,15 +121,29 @@ fn render_outcome(outcome: UpdateOutcome, format: OutputFormat) -> Result<()> {
         print(&serde_json::to_value(outcome)?, format)?;
         return Ok(());
     }
+    println!("{}", outcome_text(&outcome));
+    Ok(())
+}
+
+fn outcome_text(outcome: &UpdateOutcome) -> String {
     if let Some(release) = &outcome.release {
-        println!(
+        return format!(
             "dry-run: would install labby {release} as {}; its download is verified during the installation",
             outcome.binary.display()
         );
-    } else {
-        println!("updated labby: {}", outcome.binary.display());
     }
-    Ok(())
+    let binary = outcome.binary.display();
+    let installed = outcome
+        .installed_version
+        .as_deref()
+        .unwrap_or(&outcome.version);
+    match outcome.previous_version.as_deref() {
+        Some(previous) if previous == installed => {
+            format!("reinstalled labby {installed}: {binary}")
+        }
+        Some(previous) => format!("updated labby from {previous} to {installed}: {binary}"),
+        None => format!("installed labby {installed}: {binary}"),
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +176,58 @@ mod tests {
         assert!(Fixture::try_parse_from(["labby", "--channel", "preview"]).is_err());
     }
 
+    #[test]
+    fn outcome_names_both_versions() {
+        let mut outcome = UpdateOutcome {
+            channel: crate::self_update::UpdateChannel::Dev,
+            version: "latest".into(),
+            release: None,
+            previous_version: Some("3.0.0-dev.2".into()),
+            installed_version: Some("3.0.0-dev.3".into()),
+            install_dir: "/bin".into(),
+            binary: "/bin/labby".into(),
+            dry_run: false,
+            installed: true,
+        };
+        assert_eq!(
+            outcome_text(&outcome),
+            "updated labby from 3.0.0-dev.2 to 3.0.0-dev.3: /bin/labby"
+        );
+        outcome.previous_version = outcome.installed_version.clone();
+        assert_eq!(
+            outcome_text(&outcome),
+            "reinstalled labby 3.0.0-dev.3: /bin/labby"
+        );
+        outcome.previous_version = None;
+        assert_eq!(
+            outcome_text(&outcome),
+            "installed labby 3.0.0-dev.3: /bin/labby"
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_run_uses_the_channel_saved_with_the_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".labby-update-channel"), "dev\n").unwrap();
+        let format = OutputFormat::from_json_flag(
+            true,
+            crate::output::ColorPolicy::Plain,
+            crate::output::RenderEnv::stdout(),
+        );
+        let args = |version: &str, channel| UpdateArgs {
+            channel,
+            automatic: false,
+            auto_update: None,
+            version: version.into(),
+            install_dir: Some(dir.path().to_path_buf()),
+            dry_run: true,
+        };
+        let stable = Some(crate::self_update::UpdateChannel::Stable);
+        assert!(run(args("v3.0.0-dev.3", None), format).await.is_ok());
+        assert!(run(args("v2.11.0", None), format).await.is_err());
+        assert!(run(args("v2.11.0", stable), format).await.is_ok());
+    }
+
     #[tokio::test]
     async fn dry_run_rejects_dev_tag_without_channel_opt_in() {
         use clap::Parser;
@@ -161,9 +236,12 @@ mod tests {
             #[command(flatten)]
             options: UpdateArgs,
         }
-        let args = Fixture::try_parse_from(["labby", "--version", "v1.2.3-dev.1", "--dry-run"])
+        let mut args = Fixture::try_parse_from(["labby", "--version", "v1.2.3-dev.1", "--dry-run"])
             .unwrap()
             .options;
+        // Not the default directory: this host's own installation can be on dev.
+        let dir = tempfile::tempdir().unwrap();
+        args.install_dir = Some(dir.path().to_path_buf());
         assert!(
             run(
                 args,

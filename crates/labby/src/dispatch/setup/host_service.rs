@@ -22,6 +22,7 @@ const WATCHDOG_TIMER_NAME: &str = "labby-watchdog.timer";
 const WATCHDOG_ESCALATION_NAME: &str = "labby-watchdog-escalation.service";
 const SERVICE_INSTALLATION_ROOT: &str = "/home/labby/.labby";
 const SYSTEM_UNIT_DIR: &str = "/etc/systemd/system";
+const SERVICE_DROPIN_DIR: &str = "/etc/systemd/system/labby.service.d";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(300);
@@ -31,6 +32,8 @@ const HOST_SERVICE_ROLLBACK_JOURNAL: &str = "/var/lib/labby/host-service-rollbac
 const HOST_SERVICE_RESTORED_GARBAGE: &str = "/var/lib/labby/host-service-restored-garbage";
 const HOST_SERVICE_PREVIOUS_GARBAGE: &str = "/var/lib/labby/host-service-previous-garbage";
 const UPGRADE_ACTIVATED_MARKER: &str = "upgrade-activated";
+/// Written once a failed change starts to put the journaled release back.
+const RESTORE_STARTED_MARKER: &str = "restore-started";
 const SYSTEM_BINARY: &str = "/usr/local/bin/labby";
 const HOST_SERVICE_TRANSACTION_LOCK: &str = "/var/lib/labby/host-service.transaction.lock";
 /// How long a lock without an owner counts as a starting installation.
@@ -279,6 +282,8 @@ pub(crate) struct HostServiceStatus {
     pub local_ready: Option<bool>,
     pub local_ready_error: Option<String>,
     pub ready_owned_by_service: Option<bool>,
+    /// Set while an upgrade or rollback runs, and after one was cut off.
+    pub unfinished_change: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -453,32 +458,19 @@ fn persist_full_recovery_journal_with_checkpoint(
             "watchdog-escalation.service",
             snapshot.watchdog_escalation.as_deref(),
         ),
-        ("service.env", snapshot.service_env.as_deref()),
     ] {
         restore_optional(&staging.join(name), bytes)?;
         checkpoint(name)?;
     }
-    let backups = snapshot
-        .env_backups
-        .iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let backups = serde_json::to_vec(&backups).map_err(|error| ToolError::Sdk {
-        sdk_kind: "host_service_state_capture_failed".into(),
-        message: format!("failed to encode service environment backups: {error}"),
-    })?;
-    atomic_write(&staging.join("env-backups.json"), &backups)?;
-    checkpoint("env-backups.json")?;
     let optional_hash = |bytes: Option<&[u8]>| bytes.map(sha256).unwrap_or_default();
     atomic_write(
         &staging.join("full-manifest"),
         format!(
-            "watchdog_service_present={}\nwatchdog_service_sha256={}\nwatchdog_timer_present={}\nwatchdog_timer_sha256={}\nwatchdog_escalation_present={}\nwatchdog_escalation_sha256={}\nwatchdog_active={}\nwatchdog_enabled={}\nservice_env_present={}\nservice_env_sha256={}\nenv_backups_sha256={}\n",
+            "watchdog_service_present={}\nwatchdog_service_sha256={}\nwatchdog_timer_present={}\nwatchdog_timer_sha256={}\nwatchdog_escalation_present={}\nwatchdog_escalation_sha256={}\nwatchdog_active={}\nwatchdog_enabled={}\n",
             snapshot.watchdog_service.is_some(), optional_hash(snapshot.watchdog_service.as_deref()),
             snapshot.watchdog_timer.is_some(), optional_hash(snapshot.watchdog_timer.as_deref()),
             snapshot.watchdog_escalation.is_some(), optional_hash(snapshot.watchdog_escalation.as_deref()),
             snapshot.watchdog_active.as_str(), snapshot.watchdog_enabled.as_str(),
-            snapshot.service_env.is_some(), optional_hash(snapshot.service_env.as_deref()), sha256(&backups),
         ).as_bytes(),
     )?;
     checkpoint("full-manifest")?;
@@ -582,44 +574,30 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     } else {
         (load_previous_host_release_at(root)?, None)
     };
-    let prior = retained.binary;
-    let desired_active = retained.active;
-    let desired_enabled = retained.enabled;
-    let destination = Path::new("/usr/local/bin/labby");
+    let destination = Path::new(SYSTEM_BINARY);
     let current = read_optional(destination)?;
     let unit_path = unit_path();
     let current_service = HostServiceSnapshot::capture(&unit_path).await?;
+    let message = release_rollback_message(&retained.dropins, &current_service.dropins)?;
     persist_full_recovery_journal(
         Path::new(HOST_SERVICE_ROLLBACK_JOURNAL),
         current.as_deref(),
         &current_service,
     )?;
-    let prior_unit = retained.unit;
-    let prior_dropins = retained.dropins;
     let activation = async {
         if let Some(snapshot) = retained_snapshot {
-            restore_executable(destination, prior.as_deref())?;
+            restore_executable(destination, retained.binary.as_deref())?;
             snapshot.rollback(&unit_path).await
         } else {
-            restore_retained_generation_files_at(
-                &RetainedHostRelease {
-                    binary: prior,
-                    unit: prior_unit,
-                    dropins: prior_dropins,
-                    active: desired_active,
-                    enabled: desired_enabled,
-                },
-                destination,
-                &unit_path,
-                Path::new("/etc/systemd/system/labby.service.d"),
-            )?;
+            restore_retained_generation_files_at(&retained, destination, &unit_path)?;
             run_systemctl(&["daemon-reload"]).await?;
-            restore_captured_unit_file_state(SERVICE_NAME, desired_enabled).await?;
-            restore_captured_active_state(SERVICE_NAME, desired_active).await
+            restore_captured_unit_file_state(SERVICE_NAME, retained.enabled).await?;
+            restore_captured_active_state(SERVICE_NAME, retained.active).await
         }
     }
     .await;
     if let Err(primary) = activation {
+        mark_restore_started();
         let binary_restore = restore_executable(destination, current.as_deref());
         let service_restore = current_service.rollback(&unit_path).await;
         let journal_cleanup = if binary_restore.is_ok() && service_restore.is_ok() {
@@ -642,7 +620,7 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     Ok(HostServiceOutcome {
         ok: true,
         changed: true,
-        message: "restored the retained previous host release".into(),
+        message,
         unit_path,
         stdout: String::new(),
         stderr: String::new(),
@@ -674,6 +652,19 @@ fn release_rollback_failure(
             primary.user_message()
         ),
     }
+}
+
+fn release_rollback_message(
+    retained: &DirectorySnapshot,
+    current: &DirectorySnapshot,
+) -> Result<String, ToolError> {
+    let mut message = "restored the retained previous host release; .env, config.toml and service drop-ins were left as they are".to_string();
+    if dropins_sha256(retained)? != dropins_sha256(current)? {
+        message.push_str(&format!(
+            "; the drop-ins in {SERVICE_DROPIN_DIR} changed since that release was replaced, so check that they still suit it"
+        ));
+    }
+    Ok(message)
 }
 
 fn parse_previous_host_manifest(
@@ -829,18 +820,6 @@ fn load_full_recovery_snapshot_at(
                 }),
             }
         };
-    let backup_bytes = std::fs::read(root.join("env-backups.json")).map_err(io_error)?;
-    if props.get("env_backups_sha256").copied().unwrap_or("") != sha256(&backup_bytes) {
-        return Err(ToolError::Sdk {
-            sdk_kind: "host_service_previous_generation_invalid".into(),
-            message: "environment backup set integrity mismatch".into(),
-        });
-    }
-    let backups: Vec<String> =
-        serde_json::from_slice(&backup_bytes).map_err(|error| ToolError::Sdk {
-            sdk_kind: "host_service_previous_generation_invalid".into(),
-            message: format!("invalid environment backup set: {error}"),
-        })?;
     let snapshot = HostServiceSnapshot {
         unit: retained.unit.clone(),
         watchdog_service: optional(
@@ -866,8 +845,6 @@ fn load_full_recovery_snapshot_at(
         watchdog_enabled: CapturedUnitFileState::parse(
             props.get("watchdog_enabled").copied().unwrap_or(""),
         )?,
-        service_env: optional("service.env", "service_env_present", "service_env_sha256")?,
-        env_backups: backups.into_iter().map(PathBuf::from).collect(),
         dropins: DirectorySnapshot {
             existed: retained.dropins.existed,
             files: retained.dropins.files.clone(),
@@ -910,44 +887,107 @@ fn restore_retained_generation_files_at(
     retained: &RetainedHostRelease,
     binary_path: &Path,
     unit_path: &Path,
-    dropins_path: &Path,
 ) -> Result<(), ToolError> {
     restore_executable(binary_path, retained.binary.as_deref())?;
-    restore_optional(unit_path, retained.unit.as_deref())?;
-    retained.dropins.restore(dropins_path)
+    restore_optional(unit_path, retained.unit.as_deref())
 }
 
-async fn recover_interrupted_host_service_rollback() -> Result<(), ToolError> {
+/// What the next command makes of a change that never finished.
+enum UnfinishedChange {
+    /// The installed release was never replaced; there is nothing to undo.
+    NotStarted,
+    /// The installed release was replaced. It stays, and the retained release
+    /// is the one that `labby host service rollback` returns to.
+    Kept,
+    /// The change had failed and its restore had put the binary back. The rest
+    /// of that restore is still due.
+    RestoreDue(Box<HostServiceSnapshot>),
+}
+
+/// Settle a journal without a completion marker. The cut can be weeks old, and
+/// the newer release may have served and upgraded its databases since, so the
+/// installed binary is never replaced here.
+fn settle_unfinished_change_at(
+    journal: &Path,
+    restored_garbage: &Path,
+    previous: &Path,
+    previous_garbage: &Path,
+    binary: &Path,
+) -> Result<UnfinishedChange, ToolError> {
+    let (journaled, snapshot) = load_full_recovery_snapshot_at(journal)?;
+    let installed = read_optional(binary)?;
+    if installed == journaled.binary {
+        if journal.join(RESTORE_STARTED_MARKER).exists() {
+            return Ok(UnfinishedChange::RestoreDue(Box::new(snapshot)));
+        }
+        retire_recovery_journal_at(journal, restored_garbage)?;
+        return Ok(UnfinishedChange::NotStarted);
+    }
+    if installed.is_some() {
+        // The cut can fall between the file replacement and its mode change.
+        set_executable_permissions(binary)?;
+    }
+    let rollback_began = installed.is_some()
+        && load_previous_host_release_at(previous)
+            .is_ok_and(|retained| retained.binary == installed);
+    if rollback_began {
+        // Keep the retained release, so that `rollback` can finish.
+        retire_recovery_journal_at(journal, restored_garbage)?;
+    } else {
+        commit_upgrade_journal_as_previous_at(journal, previous, previous_garbage)?;
+    }
+    Ok(UnfinishedChange::Kept)
+}
+
+/// Returns whether a cut-off change left its release installed.
+async fn settle_unfinished_change() -> Result<bool, ToolError> {
     let journal = Path::new(HOST_SERVICE_ROLLBACK_JOURNAL);
     if !journal.exists() {
-        return Ok(());
+        return Ok(false);
     }
     if journal.join("committed").exists() {
-        return finish_committed_host_service_rollback_at(
-            journal,
-            Path::new(PREVIOUS_HOST_RELEASE_DIR),
-        );
+        finish_committed_host_service_rollback_at(journal, Path::new(PREVIOUS_HOST_RELEASE_DIR))?;
+        return Ok(false);
     }
     if journal.join(UPGRADE_ACTIVATED_MARKER).exists() {
-        return commit_upgrade_journal_as_previous();
+        commit_upgrade_journal_as_previous()?;
+        return Ok(false);
     }
-    let (retained, snapshot) = load_full_recovery_snapshot_at(journal)?;
-    let live_unit_path = unit_path();
-    restore_executable(
-        Path::new("/usr/local/bin/labby"),
-        retained.binary.as_deref(),
-    )?;
-    snapshot.rollback(&live_unit_path).await?;
-    retire_recovery_journal()
+    match settle_unfinished_change_at(
+        journal,
+        Path::new(HOST_SERVICE_RESTORED_GARBAGE),
+        Path::new(PREVIOUS_HOST_RELEASE_DIR),
+        Path::new(HOST_SERVICE_PREVIOUS_GARBAGE),
+        Path::new(SYSTEM_BINARY),
+    )? {
+        UnfinishedChange::NotStarted => Ok(false),
+        UnfinishedChange::Kept => Ok(true),
+        UnfinishedChange::RestoreDue(snapshot) => {
+            snapshot.rollback(&unit_path()).await?;
+            retire_recovery_journal()?;
+            Ok(false)
+        }
+    }
 }
 
-async fn prepare_host_service_mutation() -> Result<(), ToolError> {
+/// A failed change is about to put the journaled release back. Without the
+/// marker, a later command would leave a half-finished restore as it is.
+fn mark_restore_started() {
+    drop(atomic_write(
+        &Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).join(RESTORE_STARTED_MARKER),
+        b"journaled-release-restoring\n",
+    ));
+}
+
+/// Returns whether a cut-off change left its release installed.
+async fn prepare_host_service_mutation() -> Result<bool, ToolError> {
     remove_directory_if_present(Path::new(HOST_SERVICE_RESTORED_GARBAGE))?;
     remove_directory_if_present(&recovery_journal_staging_path(Path::new(
         HOST_SERVICE_ROLLBACK_JOURNAL,
     )))?;
-    recover_interrupted_host_service_rollback().await?;
-    remove_directory_if_present(Path::new(HOST_SERVICE_PREVIOUS_GARBAGE))
+    let kept = settle_unfinished_change().await?;
+    remove_directory_if_present(Path::new(HOST_SERVICE_PREVIOUS_GARBAGE))?;
+    Ok(kept)
 }
 
 fn retire_recovery_journal() -> Result<(), ToolError> {
@@ -1065,14 +1105,17 @@ pub(crate) async fn install_self_transaction(
     source: &Path,
 ) -> Result<HostServiceOutcome, ToolError> {
     let _transactions = acquire_binary_transaction_locks()?;
-    prepare_host_service_mutation().await?;
+    let kept_unfinished = prepare_host_service_mutation().await?;
     let address = preflight_port_available("install").await?;
     let path = unit_path();
     let text = unit_text();
     std::fs::create_dir_all(unit_dir()).map_err(io_error)?;
     let snapshot = HostServiceSnapshot::capture(&path).await?;
-    let destination = Path::new("/usr/local/bin/labby");
+    let destination = Path::new(SYSTEM_BINARY);
     let prior_binary = read_optional(destination)?;
+    // Repeating an upgrade that was cut off: the retained release is already the
+    // one before it, and must not be replaced by the one being installed.
+    let finishes_unfinished = kept_unfinished && prior_binary == read_optional(source)?;
     let changed = snapshot.unit.as_deref() != Some(text.as_bytes());
     persist_full_recovery_journal(
         Path::new(HOST_SERVICE_ROLLBACK_JOURNAL),
@@ -1083,16 +1126,24 @@ pub(crate) async fn install_self_transaction(
         destination,
         prior_binary.as_deref(),
         async {
-            install_executable(source, destination)?;
-            let outcome = install_commit(&address, path.clone(), text, changed).await?;
-            Ok(outcome)
+            let outcome = async {
+                install_executable(source, destination)?;
+                install_commit(&address, path.clone(), text, changed).await
+            }
+            .await;
+            if outcome.is_err() {
+                mark_restore_started();
+            }
+            outcome
         },
         || snapshot.rollback(&path),
     )
     .await;
     match result {
         Ok(outcome) => {
-            if Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).exists() {
+            if finishes_unfinished {
+                retire_recovery_journal()?;
+            } else if Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).exists() {
                 atomic_write(
                     &Path::new(HOST_SERVICE_ROLLBACK_JOURNAL).join(UPGRADE_ACTIVATED_MARKER),
                     b"candidate-generation-active\n",
@@ -1221,24 +1272,21 @@ async fn install_commit(
     stdout.push_str(&enable.stdout);
     stderr.push_str(&enable.stderr);
     host_checkpoint("enable")?;
-    if std::env::var_os("LABBY_HOST_WATCHDOG").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        atomic_write(
-            &unit_dir().join(WATCHDOG_SERVICE_NAME),
-            watchdog_service_text().as_bytes(),
-        )?;
-        atomic_write(
-            &unit_dir().join(WATCHDOG_TIMER_NAME),
-            watchdog_timer_text().as_bytes(),
-        )?;
-        atomic_write(
-            &unit_dir().join(WATCHDOG_ESCALATION_NAME),
-            watchdog_escalation_text().as_bytes(),
-        )?;
+    adopt_earlier_watchdog_record().await?;
+    let watchdog_requested =
+        std::env::var_os("LABBY_HOST_WATCHDOG").as_deref() == Some(std::ffi::OsStr::new("1"));
+    if write_watchdog_units(
+        &unit_dir(),
+        Path::new(SERVICE_INSTALLATION_ROOT),
+        watchdog_requested,
+    )? {
         host_checkpoint("watchdog-units")?;
         let reload = run_systemctl(&["daemon-reload"]).await?;
         stdout.push_str(&reload.stdout);
         stderr.push_str(&reload.stderr);
         host_checkpoint("watchdog-reload")?;
+    }
+    if watchdog_requested {
         let watchdog = run_systemctl(&["enable", "--now", WATCHDOG_TIMER_NAME]).await?;
         stdout.push_str(&watchdog.stdout);
         stderr.push_str(&watchdog.stderr);
@@ -1291,6 +1339,13 @@ fn host_checkpoint_from(configured: Option<&str>, label: &str) -> Result<(), Too
     Ok(())
 }
 
+/// The release-owned service state that a rollback puts back.
+///
+/// The service `.env`, its backups and `config.toml` are not part of it: they
+/// belong to the operator and to the running service. Credentials can change at
+/// any time, and an encryption key that this transaction added may already
+/// protect stored provider credentials. Drop-ins hold settings as well. They are
+/// captured to report a difference, never to be written back.
 struct HostServiceSnapshot {
     unit: Option<Vec<u8>>,
     watchdog_service: Option<Vec<u8>>,
@@ -1300,8 +1355,6 @@ struct HostServiceSnapshot {
     enabled: CapturedUnitFileState,
     watchdog_active: CapturedActiveState,
     watchdog_enabled: CapturedUnitFileState,
-    service_env: Option<Vec<u8>>,
-    env_backups: BTreeSet<PathBuf>,
     dropins: DirectorySnapshot,
 }
 
@@ -1317,10 +1370,7 @@ impl HostServiceSnapshot {
         let watchdog_service = read_optional(&unit_dir().join(WATCHDOG_SERVICE_NAME))?;
         let watchdog_timer = read_optional(&unit_dir().join(WATCHDOG_TIMER_NAME))?;
         let watchdog_escalation = read_optional(&unit_dir().join(WATCHDOG_ESCALATION_NAME))?;
-        let service_env_path = Path::new(SERVICE_INSTALLATION_ROOT).join(".env");
-        let service_env = read_optional(&service_env_path)?;
-        let env_backups = matching_sibling_files(&service_env_path, ".env.bak.")?;
-        let dropins = DirectorySnapshot::capture(Path::new("/etc/systemd/system/labby.service.d"))?;
+        let dropins = DirectorySnapshot::capture(Path::new(SERVICE_DROPIN_DIR))?;
         let (active, enabled) = if unit.is_some() {
             capture_systemd_state(SERVICE_NAME).await?
         } else {
@@ -1346,8 +1396,6 @@ impl HostServiceSnapshot {
             enabled,
             watchdog_active,
             watchdog_enabled,
-            service_env,
-            env_backups,
             dropins,
         })
     }
@@ -1386,59 +1434,7 @@ impl HostServiceSnapshot {
                 );
             }
         }
-        collect_restore(
-            &mut failures,
-            "main unit",
-            restore_optional(path, self.unit.as_deref()),
-        );
-        let service_env_path = Path::new(SERVICE_INSTALLATION_ROOT).join(".env");
-        collect_restore(
-            &mut failures,
-            "service environment",
-            restore_optional(&service_env_path, self.service_env.as_deref()),
-        );
-        if self.service_env.is_some() {
-            collect_async(
-                &mut failures,
-                "service environment ownership",
-                run_command("chown", &["labby:labby", "/home/labby/.labby/.env"]).await,
-            );
-        }
-        collect_restore(
-            &mut failures,
-            "service environment backups",
-            remove_new_matching_siblings(&service_env_path, ".env.bak.", &self.env_backups),
-        );
-        collect_restore(
-            &mut failures,
-            "service drop-ins",
-            self.dropins
-                .restore(Path::new("/etc/systemd/system/labby.service.d")),
-        );
-        collect_restore(
-            &mut failures,
-            "watchdog service",
-            restore_optional(
-                &unit_dir().join(WATCHDOG_SERVICE_NAME),
-                self.watchdog_service.as_deref(),
-            ),
-        );
-        collect_restore(
-            &mut failures,
-            "watchdog escalation",
-            restore_optional(
-                &unit_dir().join(WATCHDOG_ESCALATION_NAME),
-                self.watchdog_escalation.as_deref(),
-            ),
-        );
-        collect_restore(
-            &mut failures,
-            "watchdog timer",
-            restore_optional(
-                &unit_dir().join(WATCHDOG_TIMER_NAME),
-                self.watchdog_timer.as_deref(),
-            ),
-        );
+        self.restore_unit_files_at(&unit_dir(), &mut failures);
         collect_async(
             &mut failures,
             "daemon reload",
@@ -1469,6 +1465,31 @@ impl HostServiceSnapshot {
             );
         }
         rollback_result(failures)
+    }
+
+    /// Writes only the units that Labby owns. Drop-ins and other files in the
+    /// directory keep their current contents.
+    fn restore_unit_files_at(&self, unit_dir: &Path, failures: &mut Vec<String>) {
+        for (action, name, prior) in [
+            ("main unit", SERVICE_NAME, &self.unit),
+            (
+                "watchdog service",
+                WATCHDOG_SERVICE_NAME,
+                &self.watchdog_service,
+            ),
+            (
+                "watchdog escalation",
+                WATCHDOG_ESCALATION_NAME,
+                &self.watchdog_escalation,
+            ),
+            ("watchdog timer", WATCHDOG_TIMER_NAME, &self.watchdog_timer),
+        ] {
+            collect_restore(
+                failures,
+                action,
+                restore_optional(&unit_dir.join(name), prior.as_deref()),
+            );
+        }
     }
 }
 
@@ -1633,37 +1654,6 @@ impl DirectorySnapshot {
         }
         Ok(())
     }
-}
-
-fn matching_sibling_files(path: &Path, prefix: &str) -> Result<BTreeSet<PathBuf>, ToolError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut matches = BTreeSet::new();
-    match std::fs::read_dir(parent) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(io_error)?;
-                if entry.file_name().to_string_lossy().starts_with(prefix) {
-                    matches.insert(entry.path());
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error(error)),
-    }
-    Ok(matches)
-}
-
-fn remove_new_matching_siblings(
-    path: &Path,
-    prefix: &str,
-    prior: &BTreeSet<PathBuf>,
-) -> Result<(), ToolError> {
-    for candidate in matching_sibling_files(path, prefix)? {
-        if !prior.contains(&candidate) {
-            std::fs::remove_file(candidate).map_err(io_error)?;
-        }
-    }
-    Ok(())
 }
 
 fn collect_restore(failures: &mut Vec<String>, action: &str, result: Result<(), ToolError>) {
@@ -1866,13 +1856,24 @@ async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
         local_ready,
         local_ready_error,
         ready_owned_by_service,
+        unfinished_change: unfinished_change_at(Path::new(HOST_SERVICE_ROLLBACK_JOURNAL)),
+    })
+}
+
+/// Reads no journal contents, so it works for an unprivileged caller too.
+fn unfinished_change_at(journal: &Path) -> Option<String> {
+    journal.exists().then(|| {
+        format!(
+            "an upgrade or rollback is running or was cut off (journal {}); if none is running, `labby host service install` keeps the installed release and `labby host service rollback` returns to the one before it",
+            journal.display()
+        )
     })
 }
 
 pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
     let path = unit_path();
     let address = configured_local_address()?;
-    if !unit_file_is_current(&path) || !Path::new("/usr/local/bin/labby").is_file() {
+    if !unit_file_is_current(&path) || !Path::new(SYSTEM_BINARY).is_file() {
         return Ok(false);
     }
 
@@ -1906,19 +1907,29 @@ pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
 
 pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
-    prepare_host_service_mutation().await?;
+    let kept_unfinished = prepare_host_service_mutation().await?;
     let address = preflight_port_available("restart").await?;
     let path = unit_path();
+    adopt_earlier_watchdog_record().await?;
+    // A changed listen address in config.toml takes effect with this restart.
+    if write_watchdog_units(&unit_dir(), Path::new(SERVICE_INSTALLATION_ROOT), false)? {
+        run_systemctl(&["daemon-reload"]).await?;
+    }
     provision_oauth_encryption_key_before_restart().await?;
     microsandbox_image::prepare_before_restart().await?;
     let restart = run_systemctl(&["restart", SERVICE_NAME]).await?;
     let mut stderr = restart.stderr;
+    let note = if kept_unfinished {
+        "; an earlier upgrade or rollback had been cut off, and the installed release was kept: `labby host service install` completes it, `labby host service rollback` returns to the retained release"
+    } else {
+        ""
+    };
     if let Err(err) = poll_ready(&address).await {
         stderr.push_str(&format!("\nreadiness failed: {err}"));
         return Err(ToolError::Sdk {
             sdk_kind: "internal_error".into(),
             message: format!(
-                "restarted {SERVICE_NAME}, but local readiness did not pass: {err}\nstdout:\n{}\nstderr:\n{stderr}",
+                "restarted {SERVICE_NAME}, but local readiness did not pass: {err}{note}\nstdout:\n{}\nstderr:\n{stderr}",
                 restart.stdout
             ),
         });
@@ -1926,7 +1937,7 @@ pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     Ok(HostServiceOutcome {
         ok: true,
         changed: true,
-        message: format!("{SERVICE_NAME} restarted"),
+        message: format!("{SERVICE_NAME} restarted{note}"),
         unit_path: path,
         stdout: restart.stdout,
         stderr,
@@ -2040,10 +2051,93 @@ WantedBy=multi-user.target
 "
 }
 
-fn watchdog_service_text() -> &'static str {
-    // `${...}` below is systemd/shell syntax, not a missing Rust formatting argument.
-    #[allow(clippy::literal_string_with_formatting_args)]
-    r#"[Unit]
+/// Hand over the escalation record that an earlier release kept, owned by root,
+/// inside the service's state directory.
+async fn adopt_earlier_watchdog_record() -> Result<(), ToolError> {
+    #[cfg(unix)]
+    {
+        if let Some(record) = earlier_watchdog_record(Path::new(SERVICE_INSTALLATION_ROOT), 0) {
+            // -P and -h: never follow a link out of the directory.
+            run_command("chown", &["-RPh", "labby:labby", path_to_str(&record)?]).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The record directory in `state_root` when `owner` holds it. The service
+/// account can replace `state_root` with a link, and then the directory behind
+/// it is not Labby's to hand over.
+#[cfg(unix)]
+fn earlier_watchdog_record(state_root: &Path, owner: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    let directory = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+    };
+    directory(state_root)?;
+    let record = state_root.join("watchdog");
+    (directory(&record)?.uid() == owner).then_some(record)
+}
+
+/// Write the watchdog units that are missing or out of date, and report whether
+/// any changed. Without `requested`, only a watchdog that is installed already
+/// is brought up to date.
+fn write_watchdog_units(
+    unit_dir: &Path,
+    service_root: &Path,
+    requested: bool,
+) -> Result<bool, ToolError> {
+    let watchdog = unit_dir.join(WATCHDOG_SERVICE_NAME);
+    if !requested && !watchdog.exists() {
+        return Ok(false);
+    }
+    let mcp = service_config_at(service_root)?.mcp;
+    let service = watchdog_service_text(
+        mcp.host.as_deref().unwrap_or("127.0.0.1"),
+        configured_local_port_from(None, mcp.port).map_err(|message| ToolError::InvalidParam {
+            message,
+            param: "mcp.port".into(),
+        })?,
+    )?;
+    let mut changed = false;
+    for (path, text) in [
+        (watchdog, service.as_str()),
+        (unit_dir.join(WATCHDOG_TIMER_NAME), watchdog_timer_text()),
+        (
+            unit_dir.join(WATCHDOG_ESCALATION_NAME),
+            watchdog_escalation_text(),
+        ),
+    ] {
+        if read_optional(&path)?.as_deref() != Some(text.as_bytes()) {
+            atomic_write(&path, text.as_bytes())?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// `host` and `port` come from config.toml. The unit reads the service `.env`
+/// on every run, so the variables there take precedence as in `labby serve`.
+fn watchdog_service_text(host: &str, port: u16) -> Result<String, ToolError> {
+    // The host becomes part of a root shell command and of a systemd unit.
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".:-_[]".contains(&byte))
+    {
+        return Err(ToolError::InvalidParam {
+            message: format!("the watchdog cannot probe the listen address {host:?}"),
+            param: "mcp.host".into(),
+        });
+    }
+    Ok(WATCHDOG_SERVICE_TEMPLATE
+        .replace("@HOST@", host)
+        .replace("@PORT@", &port.to_string()))
+}
+
+// `$${...}` is systemd and shell syntax. The host mapping matches `probe_host`.
+const WATCHDOG_SERVICE_TEMPLATE: &str = r#"[Unit]
 Description=Labby bounded readiness watchdog
 After=labby.service
 ConditionPathExists=!/run/labby-maintenance
@@ -2053,17 +2147,18 @@ OnFailure=labby-watchdog-escalation.service
 Type=oneshot
 TimeoutStartSec=60
 EnvironmentFile=-/home/labby/.labby/.env
-ExecStart=/bin/sh -c 'url="http://127.0.0.1:$${LABBY_MCP_HTTP_PORT:-8765}/ready"; /usr/bin/curl -fsS --max-time 3 "$url" && exit 0; sleep 5; systemctl restart labby.service || exit 1; for delay in 1 2 4 8; do sleep "$delay"; /usr/bin/curl -fsS --max-time 3 "$url" && exit 0; done; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager >&2; exit 1'
-"#
-}
+ExecStart=/bin/sh -c 'host="$${LABBY_MCP_HTTP_HOST:-@HOST@}"; case "$host" in 0.0.0.0|::|"[::]") host=127.0.0.1;; "["*) ;; *:*) host="[$host]";; esac; url="http://$host:$${LABBY_MCP_HTTP_PORT:-@PORT@}/ready"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; sleep 5; systemctl restart labby.service || exit 1; for delay in 1 2 4 8; do sleep "$delay"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; done; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager >&2; exit 1'
+"#;
 
+/// The escalation runs as root, so its record stays out of the service's state
+/// directory: export and restore read all of that as the service account.
 fn watchdog_escalation_text() -> &'static str {
     r#"[Unit]
 Description=Persist and escalate repeated Labby watchdog recovery failure
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'install -d -m 0700 /home/labby/.labby/watchdog; { date -u; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager; journalctl -u labby.service -n 100 --no-pager; } >>/home/labby/.labby/watchdog/recovery-failures.log; systemd-cat -t labby-watchdog-escalation echo "Labby recovery exhausted; notification owner must alert on this tag"'
+ExecStart=/bin/sh -c 'install -d -m 0700 /var/lib/labby/watchdog; { date -u; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager; journalctl -u labby.service -n 100 --no-pager; } >>/var/lib/labby/watchdog/recovery-failures.log; systemd-cat -t labby-watchdog-escalation echo "Labby recovery exhausted; notification owner must alert on this tag"'
 "#
 }
 
@@ -2996,10 +3091,10 @@ mod tests {
                 .unwrap();
             }
             let recovery = load_previous_host_release_at(&journal).unwrap();
-            restore_retained_generation_files_at(&recovery, &binary, &unit, &dropins).unwrap();
+            restore_retained_generation_files_at(&recovery, &binary, &unit).unwrap();
             assert!(!binary.exists());
             assert!(!unit.exists());
-            assert!(!dropins.exists());
+            assert_eq!(dropins.exists(), completed_phases >= 3);
             assert_eq!(recovery.active, CapturedActiveState::Inactive);
             assert_eq!(recovery.enabled, CapturedUnitFileState::Disabled);
         }
@@ -3033,8 +3128,8 @@ mod tests {
     }
 
     #[test]
-    fn first_install_journal_covers_watchdog_and_environment_crash_phases() {
-        for phase in ["watchdog-units", "watchdog-enable", "credential-provision"] {
+    fn first_install_journal_covers_watchdog_crash_phases() {
+        for phase in ["watchdog-units", "watchdog-enable"] {
             let dir = tempfile::tempdir().unwrap();
             let journal = dir.path().join("journal");
             let snapshot = HostServiceSnapshot {
@@ -3046,8 +3141,6 @@ mod tests {
                 enabled: CapturedUnitFileState::Disabled,
                 watchdog_active: CapturedActiveState::Inactive,
                 watchdog_enabled: CapturedUnitFileState::Disabled,
-                service_env: None,
-                env_backups: BTreeSet::new(),
                 dropins: DirectorySnapshot {
                     existed: false,
                     files: Vec::new(),
@@ -3060,8 +3153,6 @@ mod tests {
             assert!(recovery.watchdog_service.is_none());
             assert!(recovery.watchdog_timer.is_none());
             assert!(recovery.watchdog_escalation.is_none());
-            assert!(recovery.service_env.is_none());
-            assert!(recovery.env_backups.is_empty());
         }
     }
 
@@ -3072,8 +3163,6 @@ mod tests {
             "watchdog.service",
             "watchdog.timer",
             "watchdog-escalation.service",
-            "service.env",
-            "env-backups.json",
             "full-manifest",
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -3087,8 +3176,6 @@ mod tests {
                 enabled: CapturedUnitFileState::Disabled,
                 watchdog_active: CapturedActiveState::Active,
                 watchdog_enabled: CapturedUnitFileState::Enabled,
-                service_env: Some(b"SECRET=preserved".to_vec()),
-                env_backups: BTreeSet::from([PathBuf::from("/home/labby/.labby/.env.bak.1")]),
                 dropins: DirectorySnapshot {
                     existed: false,
                     files: Vec::new(),
@@ -3150,8 +3237,6 @@ mod tests {
             enabled: CapturedUnitFileState::Disabled,
             watchdog_active: CapturedActiveState::Inactive,
             watchdog_enabled: CapturedUnitFileState::Disabled,
-            service_env: None,
-            env_backups: BTreeSet::new(),
             dropins: DirectorySnapshot {
                 existed: false,
                 files: Vec::new(),
@@ -3388,14 +3473,16 @@ mod tests {
             }
 
             let recovery = load_previous_host_release_at(&journal).unwrap();
-            restore_retained_generation_files_at(&recovery, &binary, &unit, &dropins).unwrap();
+            restore_retained_generation_files_at(&recovery, &binary, &unit).unwrap();
             assert_eq!(std::fs::read(&binary).unwrap(), b"candidate binary");
             assert_eq!(std::fs::read(&unit).unwrap(), b"candidate unit");
-            assert_eq!(
-                std::fs::read(dropins.join("candidate.conf")).unwrap(),
-                b"candidate drop-in"
-            );
-            assert!(!dropins.join("previous.conf").exists());
+            // Drop-ins are operator settings: whatever is live stays live.
+            let live = if completed_phases >= 3 {
+                "previous.conf"
+            } else {
+                "candidate.conf"
+            };
+            assert!(dropins.join(live).exists());
         }
     }
 
@@ -3413,6 +3500,121 @@ mod tests {
         retire_recovery_journal_at(&journal, &garbage).unwrap();
         assert!(!journal.exists());
         assert!(!garbage.exists());
+    }
+
+    /// Settles an unfinished change with `journaled`, `installed` and
+    /// `retained` as binaries; reports the outcome and the retained binary.
+    fn settle_fixture(
+        journaled: Option<&[u8]>,
+        installed: Option<&[u8]>,
+        retained: Option<&[u8]>,
+        restore_started: bool,
+    ) -> (UnfinishedChange, Option<Vec<u8>>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let snapshot = HostServiceSnapshot {
+            unit: Some(b"journaled unit".to_vec()),
+            watchdog_service: None,
+            watchdog_timer: None,
+            watchdog_escalation: None,
+            active: CapturedActiveState::Active,
+            enabled: CapturedUnitFileState::Enabled,
+            watchdog_active: CapturedActiveState::Inactive,
+            watchdog_enabled: CapturedUnitFileState::Disabled,
+            dropins: DirectorySnapshot {
+                existed: false,
+                files: Vec::new(),
+            },
+        };
+        persist_full_recovery_journal(&path("journal"), journaled, &snapshot).unwrap();
+        if restore_started {
+            std::fs::write(path("journal").join(RESTORE_STARTED_MARKER), b"x").unwrap();
+        }
+        if let Some(retained) = retained {
+            persist_full_recovery_journal(&path("previous"), Some(retained), &snapshot).unwrap();
+        }
+        if let Some(installed) = installed {
+            // As left by a cut before the mode change.
+            std::fs::write(path("labby"), installed).unwrap();
+        }
+        assert!(unfinished_change_at(&path("journal")).is_some());
+        let change = settle_unfinished_change_at(
+            &path("journal"),
+            &path("restored-garbage"),
+            &path("previous"),
+            &path("previous-garbage"),
+            &path("labby"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_optional(&path("labby")).unwrap().as_deref(),
+            installed,
+            "settling must not replace the installed binary"
+        );
+        assert_eq!(
+            unfinished_change_at(&path("journal")).is_some(),
+            matches!(change, UnfinishedChange::RestoreDue(_)),
+            "only a due restore keeps its journal"
+        );
+        #[cfg(unix)]
+        if matches!(change, UnfinishedChange::Kept) && installed.is_some() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(path("labby")).unwrap().permissions();
+            assert_eq!(mode.mode() & 0o777, 0o755);
+        }
+        let retained = path("previous")
+            .exists()
+            .then(|| load_previous_host_release_at(&path("previous")).unwrap())
+            .and_then(|release| release.binary);
+        (change, retained)
+    }
+
+    #[test]
+    fn an_unfinished_upgrade_keeps_the_installed_release() {
+        for (installed, retained) in [
+            (Some(b"newer".as_slice()), None),
+            (Some(b"newer".as_slice()), Some(b"oldest".as_slice())),
+            // Replaced by hand since, or removed.
+            (Some(b"other".as_slice()), None),
+            (None, None),
+        ] {
+            let (change, retained) = settle_fixture(Some(b"older"), installed, retained, false);
+            assert!(matches!(change, UnfinishedChange::Kept));
+            assert_eq!(retained.as_deref(), Some(b"older".as_slice()));
+        }
+        // First installation: there was no release before it.
+        let (change, retained) = settle_fixture(None, Some(b"first"), None, false);
+        assert!(matches!(change, UnfinishedChange::Kept));
+        assert_eq!(retained, None);
+    }
+
+    #[test]
+    fn an_unfinished_change_that_replaced_nothing_is_dropped() {
+        let (change, retained) =
+            settle_fixture(Some(b"older"), Some(b"older"), Some(b"oldest"), false);
+        assert!(matches!(change, UnfinishedChange::NotStarted));
+        assert_eq!(retained.as_deref(), Some(b"oldest".as_slice()));
+    }
+
+    #[test]
+    fn an_unfinished_rollback_can_be_finished() {
+        let (change, retained) =
+            settle_fixture(Some(b"newer"), Some(b"older"), Some(b"older"), false);
+        assert!(matches!(change, UnfinishedChange::Kept));
+        assert_eq!(retained.as_deref(), Some(b"older".as_slice()));
+    }
+
+    #[test]
+    fn a_failed_change_finishes_its_restore() {
+        let (change, _) = settle_fixture(Some(b"older"), Some(b"older"), None, true);
+        let UnfinishedChange::RestoreDue(snapshot) = change else {
+            panic!("the restore had put the binary back and is still due");
+        };
+        assert_eq!(snapshot.unit.as_deref(), Some(b"journaled unit".as_slice()));
+        // The binary was never put back, or was replaced since.
+        let (change, retained) = settle_fixture(Some(b"older"), Some(b"newer"), None, true);
+        assert!(matches!(change, UnfinishedChange::Kept));
+        assert_eq!(retained.as_deref(), Some(b"older".as_slice()));
     }
 
     #[test]
@@ -3716,7 +3918,7 @@ mod tests {
 
     #[test]
     fn opt_in_watchdog_is_bounded_and_maintenance_aware() {
-        let service = watchdog_service_text();
+        let service = watchdog_service_text("127.0.0.1", 8765).unwrap();
         assert!(service.contains("ConditionPathExists=!/run/labby-maintenance"));
         assert!(service.contains("TimeoutStartSec=60"));
         assert!(service.contains("--max-time 3"));
@@ -3724,6 +3926,10 @@ mod tests {
         assert!(service.contains("Result,NRestarts,ActiveState"));
         assert!(service.contains("OnFailure=labby-watchdog-escalation.service"));
         assert!(watchdog_escalation_text().contains("recovery-failures.log"));
+        assert!(
+            !watchdog_escalation_text().contains(SERVICE_INSTALLATION_ROOT),
+            "a root-owned record inside the state directory breaks export and restore"
+        );
         assert!(watchdog_escalation_text().contains("systemd-cat -t labby-watchdog-escalation"));
         let timer = watchdog_timer_text();
         assert!(timer.contains("OnUnitActiveSec=30s"));
@@ -3794,11 +4000,13 @@ mod tests {
             "#!/bin/sh\necho systemctl:$* >>\"$CALLS\"; test \"${RESTART_OK:-1}\" = 1\n",
         );
         let sleep = write_exe("sleep", "#!/bin/sh\necho sleep:$1 >>\"$CALLS\"\n");
-        let line = watchdog_service_text()
+        let line = watchdog_service_text("127.0.0.1", 8765)
+            .unwrap()
             .lines()
             .find_map(|line| {
                 line.strip_prefix("ExecStart=/bin/sh -c '")
                     .and_then(|v| v.strip_suffix('\''))
+                    .map(ToOwned::to_owned)
             })
             .unwrap();
         let script = line
@@ -3868,6 +4076,110 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_probes_the_address_the_service_listens_on() {
+        let probed = |unit: &str, env: &[(&str, &str)]| {
+            let script = unit
+                .lines()
+                .find_map(|line| line.strip_prefix("ExecStart=/bin/sh -c '"))
+                .and_then(|line| line.split_once("; /usr/bin/curl"))
+                .unwrap()
+                .0
+                .replace("$$", "$");
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("{script}; printf %s \"$url\"")])
+                .env_clear()
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        for (host, port, env, expected) in [
+            ("127.0.0.1", 9321, vec![], "127.0.0.1:9321"),
+            ("192.168.1.10", 8765, vec![], "192.168.1.10:8765"),
+            ("0.0.0.0", 8765, vec![], "127.0.0.1:8765"),
+            ("::", 8765, vec![], "127.0.0.1:8765"),
+            ("[::]", 8765, vec![], "127.0.0.1:8765"),
+            ("fd00::5", 8765, vec![], "[fd00::5]:8765"),
+            ("[fd00::5]", 8765, vec![], "[fd00::5]:8765"),
+            (
+                "127.0.0.1",
+                9321,
+                vec![
+                    ("LABBY_MCP_HTTP_HOST", "192.168.1.10"),
+                    ("LABBY_MCP_HTTP_PORT", "9500"),
+                ],
+                "192.168.1.10:9500",
+            ),
+            (
+                "192.168.1.10",
+                9321,
+                vec![("LABBY_MCP_HTTP_HOST", "$(id)")],
+                "$(id):9321",
+            ),
+        ] {
+            let unit = watchdog_service_text(host, port).unwrap();
+            assert_eq!(probed(&unit, &env), format!("http://{expected}/ready"));
+            if env.is_empty() {
+                let mapped = probe_host(Some(host));
+                assert_eq!(format!("{mapped}:{port}"), expected);
+            }
+        }
+        for host in ["", "a b", "$(id)", "a'b", "a;b", "fe80::1%eth0", "a\nb"] {
+            assert!(watchdog_service_text(host, 8765).is_err(), "{host:?}");
+        }
+    }
+
+    #[test]
+    fn an_installed_watchdog_follows_the_configuration() {
+        let units = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let service = units.path().join(WATCHDOG_SERVICE_NAME);
+        let configure = |text: &str| std::fs::write(root.path().join("config.toml"), text).unwrap();
+        configure("[mcp]\nport = 9321\n");
+        let write = |requested| write_watchdog_units(units.path(), root.path(), requested);
+
+        assert!(!write(false).unwrap(), "the watchdog stays opt-in");
+        assert!(!service.exists());
+        assert!(write(true).unwrap());
+        assert!(
+            std::fs::read_to_string(&service)
+                .unwrap()
+                .contains(":-9321}/ready")
+        );
+        assert!(!write(false).unwrap(), "nothing changed");
+        configure("[mcp]\nport = 9400\nhost = \"192.168.1.10\"\n");
+        assert!(write(false).unwrap());
+        let text = std::fs::read_to_string(&service).unwrap();
+        assert!(text.contains(":-9400}/ready") && text.contains(":-192.168.1.10}"));
+        configure("[mcp]\nhost = \"$(id)\"\n");
+        assert!(write(false).is_err());
+        assert_eq!(std::fs::read_to_string(&service).unwrap(), text);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_earlier_watchdog_record_is_handed_over() {
+        use std::os::unix::fs::{MetadataExt as _, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let record = state.join("watchdog");
+        std::fs::create_dir(&state).unwrap();
+        let owner = std::fs::metadata(&state).unwrap().uid();
+        assert_eq!(earlier_watchdog_record(&state, owner), None);
+        std::fs::create_dir(&record).unwrap();
+        assert_eq!(earlier_watchdog_record(&state, owner), Some(record.clone()));
+        assert_eq!(earlier_watchdog_record(&state, owner + 1), None);
+
+        let linked_state = dir.path().join("linked");
+        symlink(&state, &linked_state).unwrap();
+        assert_eq!(earlier_watchdog_record(&linked_state, owner), None);
+        std::fs::remove_dir(&record).unwrap();
+        symlink(dir.path(), &record).unwrap();
+        assert_eq!(earlier_watchdog_record(&state, owner), None);
+    }
+
     #[test]
     fn optional_unit_restore_is_exact_and_removes_new_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -3893,17 +4205,129 @@ mod tests {
     }
 
     #[test]
-    fn rollback_backup_cleanup_preserves_prior_and_removes_new_backups() {
+    fn restoring_a_release_writes_only_its_own_units() {
         let root = tempfile::tempdir().unwrap();
-        let env = root.path().join(".env");
-        let prior = root.path().join(".env.bak.prior");
-        let created = root.path().join(".env.bak.created");
-        std::fs::write(&prior, b"prior").unwrap();
-        let before = matching_sibling_files(&env, ".env.bak.").unwrap();
-        std::fs::write(&created, b"created").unwrap();
-        remove_new_matching_siblings(&env, ".env.bak.", &before).unwrap();
-        assert!(prior.exists());
-        assert!(!created.exists());
+        let journal = root.path().join("journal");
+        let units = root.path().join("system");
+        let dropins = units.join("labby.service.d");
+        std::fs::create_dir_all(&dropins).unwrap();
+        std::fs::write(dropins.join("10-prior.conf"), b"prior setting").unwrap();
+        let snapshot = HostServiceSnapshot {
+            unit: Some(b"prior unit".to_vec()),
+            watchdog_service: Some(b"prior watchdog".to_vec()),
+            watchdog_timer: None,
+            watchdog_escalation: Some(b"prior escalation".to_vec()),
+            active: CapturedActiveState::Active,
+            enabled: CapturedUnitFileState::Enabled,
+            watchdog_active: CapturedActiveState::Inactive,
+            watchdog_enabled: CapturedUnitFileState::Disabled,
+            dropins: DirectorySnapshot::capture(&dropins).unwrap(),
+        };
+        persist_full_recovery_journal(&journal, Some(b"prior binary"), &snapshot).unwrap();
+
+        for name in [
+            SERVICE_NAME,
+            WATCHDOG_SERVICE_NAME,
+            WATCHDOG_TIMER_NAME,
+            WATCHDOG_ESCALATION_NAME,
+            "other.service",
+        ] {
+            std::fs::write(units.join(name), b"current").unwrap();
+        }
+        std::fs::write(dropins.join("10-prior.conf"), b"current setting").unwrap();
+        std::fs::write(dropins.join("20-added.conf"), b"added setting").unwrap();
+
+        let (_, retained) = load_full_recovery_snapshot_at(&journal).unwrap();
+        for restored in [&snapshot, &retained] {
+            let mut failures = Vec::new();
+            restored.restore_unit_files_at(&units, &mut failures);
+            assert_eq!(failures, Vec::<String>::new());
+            for (name, expected) in [
+                (SERVICE_NAME, Some(b"prior unit".as_slice())),
+                (WATCHDOG_SERVICE_NAME, Some(b"prior watchdog".as_slice())),
+                (WATCHDOG_TIMER_NAME, None),
+                (
+                    WATCHDOG_ESCALATION_NAME,
+                    Some(b"prior escalation".as_slice()),
+                ),
+                ("other.service", Some(b"current".as_slice())),
+                (
+                    "labby.service.d/10-prior.conf",
+                    Some(b"current setting".as_slice()),
+                ),
+                (
+                    "labby.service.d/20-added.conf",
+                    Some(b"added setting".as_slice()),
+                ),
+            ] {
+                assert_eq!(
+                    read_optional(&units.join(name)).unwrap().as_deref(),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn release_rollback_reports_changed_dropins() {
+        let dropins = |files: &[(&str, &str)]| DirectorySnapshot {
+            existed: true,
+            files: files
+                .iter()
+                .map(|(name, text)| (name.into(), text.as_bytes().to_vec()))
+                .collect(),
+        };
+        let retained = dropins(&[("10-a.conf", "A"), ("20-b.conf", "B")]);
+        for (current, changed) in [
+            (dropins(&[("20-b.conf", "B"), ("10-a.conf", "A")]), false),
+            (dropins(&[("10-a.conf", "A"), ("20-b.conf", "C")]), true),
+            (dropins(&[("10-a.conf", "A")]), true),
+        ] {
+            let message = release_rollback_message(&retained, &current).unwrap();
+            assert!(message.contains(".env, config.toml and service drop-ins were left"));
+            assert_eq!(message.contains(SERVICE_DROPIN_DIR), changed);
+        }
+    }
+
+    #[test]
+    fn retained_release_holds_no_service_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal");
+        let snapshot = HostServiceSnapshot {
+            unit: Some(b"prior unit".to_vec()),
+            watchdog_service: None,
+            watchdog_timer: None,
+            watchdog_escalation: None,
+            active: CapturedActiveState::Active,
+            enabled: CapturedUnitFileState::Enabled,
+            watchdog_active: CapturedActiveState::Inactive,
+            watchdog_enabled: CapturedUnitFileState::Disabled,
+            dropins: DirectorySnapshot {
+                existed: false,
+                files: Vec::new(),
+            },
+        };
+        persist_full_recovery_journal(&journal, Some(b"prior binary"), &snapshot).unwrap();
+        assert!(!journal.join("service.env").exists());
+        assert!(!journal.join("env-backups.json").exists());
+
+        // A release retained by an earlier Labby carries them. They are ignored.
+        std::fs::write(journal.join("service.env"), b"TOKEN=earlier").unwrap();
+        let manifest = std::fs::read_to_string(journal.join("full-manifest")).unwrap();
+        // An earlier Labby reads an absent marker as an error, not as an
+        // instruction to delete the live file.
+        assert!(!manifest.contains("service_env_present"));
+        std::fs::write(
+            journal.join("full-manifest"),
+            format!(
+                "{manifest}service_env_present=true\nservice_env_sha256=0\nenv_backups_sha256=0\n"
+            ),
+        )
+        .unwrap();
+        let (retained, snapshot) = load_full_recovery_snapshot_at(&journal).unwrap();
+        assert_eq!(retained.binary.as_deref(), Some(b"prior binary".as_slice()));
+        assert_eq!(snapshot.unit.as_deref(), Some(b"prior unit".as_slice()));
     }
 
     #[test]

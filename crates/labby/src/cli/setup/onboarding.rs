@@ -780,6 +780,8 @@ fn collect_client_plan(
     } else {
         None
     };
+    // Before any sign-in, and again when the connection is saved.
+    saved.ensure_client_token_replaceable(client_bearer_token.as_deref().unwrap_or(""))?;
 
     Ok(SetupPlan {
         preserve: PreserveDefaults::default(),
@@ -1252,11 +1254,13 @@ async fn apply_client(plan: &SetupPlan) -> Result<serde_json::Value> {
         .as_deref()
         .context("client setup requires a server URL")?;
     let env_path = invoking_installation_root(plan)?.join(".env");
-    configure_client_env(&env_path, server_url, plan.client_bearer_token.as_deref())?;
+    // Save the connection only after its sign-in succeeds, so a failed attempt
+    // leaves the previous connection usable.
     if matches!(plan.client_auth, Some(ClientAuth::OAuth)) {
         let server = crate::oauth::cli_session::server_url(server_url)?;
         crate::oauth::cli_session::login(&server, None).await?;
     }
+    configure_client_env(&env_path, server_url, plan.client_bearer_token.as_deref())?;
     Ok(json!({
         "ok": true,
         "role": "client",
@@ -1267,12 +1271,17 @@ async fn apply_client(plan: &SetupPlan) -> Result<serde_json::Value> {
 
 fn configure_client_env(path: &Path, server_url: &str, bearer: Option<&str>) -> Result<()> {
     // Credentials are bound to the selected server and auth mode. An old token
-    // must never override OAuth or be forwarded to a newly selected origin.
-    merge_env(
+    // must never override OAuth or be forwarded to a newly selected origin, and
+    // a connection must never replace the credential of a server in this file.
+    let bearer = bearer.unwrap_or("");
+    let checked_mtime = env_merge::snapshot_mtime(path);
+    SavedToken::read(path)?.ensure_client_token_replaceable(bearer)?;
+    merge_env_since(
         path,
+        checked_mtime,
         vec![
             EnvEntry::new("LABBY_SERVER_URL", server_url).force(),
-            EnvEntry::new("LABBY_MCP_HTTP_TOKEN", bearer.unwrap_or("")).force(),
+            EnvEntry::new("LABBY_MCP_HTTP_TOKEN", bearer).force(),
         ],
     )
 }
@@ -1693,12 +1702,21 @@ fn installation_root(
 }
 
 fn merge_env(path: &Path, entries: Vec<EnvEntry>) -> Result<()> {
+    merge_env_since(path, env_merge::snapshot_mtime(path), entries)
+}
+
+/// Merge only while `path` is unchanged since `expected_mtime` was taken.
+fn merge_env_since(
+    path: &Path,
+    expected_mtime: Option<std::time::SystemTime>,
+    entries: Vec<EnvEntry>,
+) -> Result<()> {
     env_merge::merge(
         path,
         MergeRequest {
             entries,
             force: false,
-            expected_mtime: env_merge::snapshot_mtime(path),
+            expected_mtime,
         },
     )
     .map_err(|e| anyhow::anyhow!("update {}: {e}", path.display()))?;

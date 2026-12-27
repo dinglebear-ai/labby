@@ -696,3 +696,112 @@ async fn explicit_remote_target_is_rejected_for_local_host_operations() {
     );
     assert_eq!(error["error"]["side_effects"], "none_expected");
 }
+
+/// A stopped installation holding one file, and what `labby state` needs.
+#[cfg(unix)]
+struct StateFixture {
+    home: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl StateFixture {
+    fn new() -> Self {
+        let fixture = Self {
+            home: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir(fixture.path(".labby")).unwrap();
+        fixture.set_mode(".labby", 0o700);
+        fixture.write(".labby/.env", "A=backup\n");
+        fixture
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.home.path().join(name)
+    }
+
+    fn set_mode(&self, name: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(self.path(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.path(name), text).unwrap();
+        self.set_mode(name, 0o600);
+    }
+
+    fn write_key(&self) {
+        self.write("recovery.key", "0123456789abcdef0123456789abcdef");
+    }
+
+    /// `Ok(stdout)` or `Err(stderr)`.
+    async fn run(&self, args: &[&str]) -> Result<String, String> {
+        let mut command = command(self.home.path(), args);
+        command.env("LABBY_RECOVERY_KEY_PATH", self.path("recovery.key"));
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("command must terminate without an interactive prompt")
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        if output.status.success() {
+            Ok(text(&output.stdout))
+        } else {
+            Err(text(&output.stderr))
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_export_takes_any_path_form_and_a_failure_leaves_nothing_in_the_way() {
+    let fixture = StateFixture::new();
+    let first = ["state", "export", "--output", "backup"];
+    let error = fixture.run(&first).await.expect_err("there is no key yet");
+    assert!(!fixture.path("backup").exists(), "{error}");
+
+    fixture.write_key();
+    for name in ["backup", "slash/", "./dot", "new/nested"] {
+        let args = ["state", "export", "--output", name];
+        fixture.run(&args).await.expect(name);
+        assert!(fixture.path(name).join("manifest.hmac").is_file(), "{name}");
+    }
+
+    let error = fixture.run(&first).await.expect_err("never overwritten");
+    assert!(
+        error.contains("already exists") && error.contains("backup"),
+        "{error}"
+    );
+    assert!(fixture.path("backup/manifest.hmac").is_file());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_restore_names_what_it_removes_and_waits_for_a_yes() {
+    let fixture = StateFixture::new();
+    fixture.write_key();
+    let export = ["state", "export", "--output", "backup"];
+    fixture.run(&export).await.unwrap();
+    fixture.write(".labby/.env", "A=backup\nB=newer\n");
+    fixture.write(".labby/newer.txt", "newer");
+    let dotenv = || std::fs::read_to_string(fixture.path(".labby/.env")).unwrap();
+
+    let mut restore = vec!["state", "restore", "--bundle", "backup"];
+    let error = fixture
+        .run(&restore)
+        .await
+        .expect_err("no terminal to ask on");
+    assert!(
+        error.contains("newer.txt") && error.contains("--yes"),
+        "{error}"
+    );
+    assert!(fixture.path(".labby/newer.txt").is_file());
+    assert_eq!(dotenv(), "A=backup\nB=newer\n");
+
+    let verify = ["state", "verify", "--bundle", "backup"];
+    let verified = fixture.run(&verify).await.unwrap();
+    restore.push("--yes");
+    let restored = fixture.run(&restore).await.unwrap();
+    assert_ne!(restored, verified);
+    assert!(restored.contains("removed 1"), "{restored}");
+    assert!(!fixture.path(".labby/newer.txt").exists());
+    assert_eq!(dotenv(), "A=backup\n");
+}

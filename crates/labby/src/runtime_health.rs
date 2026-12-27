@@ -35,9 +35,7 @@ pub(crate) const GATEWAY_IMPORT_DEGRADED: &str = "gateway_import_degraded";
 pub(crate) const OPENAPI_PROVIDER_DEGRADED: &str = "openapi_provider_degraded";
 /// Nested stdio recursion protection intentionally suppressed upstream spawning.
 pub(crate) const STDIO_UPSTREAM_RUNTIME_SUPPRESSED: &str = "stdio_upstream_runtime_suppressed";
-/// First-run bootstrap failed while the daemon continued serving.
-pub(crate) const BOOTSTRAP_DEGRADED: &str = "bootstrap_degraded";
-/// First-run bootstrap could not reload its generated environment file.
+/// First-run bootstrap could not export its generated token to this process.
 pub(crate) const BOOTSTRAP_ENV_RELOAD_DEGRADED: &str = "bootstrap_env_reload_degraded";
 /// This build cannot honor configured gateway upstreams.
 #[cfg(not(feature = "gateway"))]

@@ -14,12 +14,27 @@ use super::params::GatewayUpdatePatch;
 
 pub fn load_gateway_config(path: &Path) -> Result<GatewayConfig, ToolError> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => parse_gateway_config(&raw, path),
+        Ok(raw) => {
+            refuse_emptied_config(path, &raw)?;
+            parse_gateway_config(&raw, path)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GatewayConfig::default()),
         Err(e) => Err(ToolError::Sdk {
             sdk_kind: "internal_error".to_string(),
             message: format!("failed to read {}: {e}", path.display()),
         }),
+    }
+}
+
+/// Refuse the blank file a failed save leaves, so neither a reload nor a
+/// mutation takes it for a gateway without servers.
+pub(crate) fn refuse_emptied_config(path: &Path, raw: &str) -> Result<(), ToolError> {
+    match labby_runtime::gateway_config::emptied_config_problem(path, raw) {
+        Some(message) => Err(ToolError::InvalidParam {
+            message,
+            param: "config.toml".to_string(),
+        }),
+        None => Ok(()),
     }
 }
 
@@ -727,6 +742,13 @@ fn name_config_file(error: ToolError, path: &Path) -> ToolError {
         },
         other => other,
     }
+}
+
+/// The validation a gateway runs before it accepts a startup config, for hosts
+/// that must know the answer without starting one.
+pub fn validate_startup_config(mut cfg: GatewayConfig) -> Result<(), ToolError> {
+    normalize_config(&mut cfg)?;
+    validate_config(&cfg)
 }
 
 pub(crate) fn validate_config(cfg: &GatewayConfig) -> Result<(), ToolError> {

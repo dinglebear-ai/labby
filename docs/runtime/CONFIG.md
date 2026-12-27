@@ -30,7 +30,7 @@ The root may live wherever the host keeps persistent data, including `/root`,
 the user that runs Labby and must not be writable by group or others, and the
 root itself must not be a symbolic link. System directories (`/etc`, `/usr`,
 `/bin`, `/sbin`, `/lib`, `/lib64`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`)
-are refused after links are resolved. So are `/`, `/home`, `/var`, `/opt`, `/srv`,
+are refused after links are resolved. So are `/`, `/home`, `/var/home`, `/var`, `/opt`, `/srv`,
 `/mnt`, and `/media` themselves, and `/var/lib`, `/var/cache`, `/var/log`, and
 `/var/spool`, because the whole system shares them; use a private directory below. `labby serve` then exits with an error that names the
 path and the reason, and `labby setup check` reports the same reason under
@@ -94,12 +94,29 @@ finds one, from `gateway.reload` or `SIGUSR1`, fails with the key and the file,
 and the running gateway keeps its previous configuration.
 
 `labby serve` and `labby mcp` copy `config.toml` to `config.toml.last-good`,
-with the same private permissions, each time it loads cleanly: at startup and
-after every successful reload, whether a file save, `SIGUSR1`, `gateway.reload`
-or a gateway mutation started it. If `config.toml` is invalid when either one starts, it
+with the same private permissions, once they accepted it: at startup after the
+gateway validated it, and after every successful reload, whether a file save,
+`SIGUSR1`, `gateway.reload` or a gateway mutation started it. A start that fails
+leaves the copy alone. If `config.toml` is invalid when either one starts, it
 starts on that copy instead, prints a warning to stderr and logs one with the
-error. `config.toml` is left as it is until you fix it. Other commands, such as
-`labby doctor` and `labby config check`, still report the broken file.
+error. That includes a file that loads but that the gateway refuses, such as an
+upstream command outside the allowed list. `config.toml` is left as it is until
+you fix it. Other commands, such as `labby doctor` and `labby config check`,
+still report the broken file.
+
+A blank `config.toml` beside a `config.toml.last-good` with content counts as a
+failed save, for example on a full disk. It is invalid like any broken file: the
+running gateway keeps its servers, no command writes over it, and the copy stays.
+To start from defaults on purpose, delete `config.toml` or leave a comment line
+in it.
+
+An enabled protected route or a Loadout that still lists a built-in service an
+earlier release removed (`acp`, `acp_registry`, `agents`, `artifact_publish`,
+`bundles`, `depot_publish`, `deploy`, `dev_containers`, `device`, `fs`, `jobs`,
+`logs`, `marketplace`, `mcpregistry`, `projects`, `sources`, `tasks`,
+`uploads`) keeps working for the rest of what it lists. The name matches nothing; serve logs a
+warning at startup, and `config check`, `setup check` and Doctor report it. Any
+other unknown service in an enabled route is still an error.
 
 Gateway bearer-token mutations commit the selected `.env` key with their
 configuration transaction and restore that key on failure, preserving unrelated

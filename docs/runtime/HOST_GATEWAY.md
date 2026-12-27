@@ -127,6 +127,17 @@ enable, restart, or readiness failure restores that snapshot. A failed restore
 is reported together with the original activation error and requires operator
 reconciliation.
 
+Neither that restore nor a later rollback writes `.env`, its backups,
+`config.toml` or the service drop-ins. A failed activation can therefore leave a
+newly generated `LABBY_TOKEN_ENCRYPTION_KEY` or a pinned Microsandbox image in
+place. Both stay valid for the restored release, and stored provider credentials
+can already depend on the key.
+
+An older Labby can refuse the recovery journal of a newer one. When a rollback
+is cut off right after it put such a release back, `labby host service restart`
+stops with an error and changes nothing. Run `host service restart -y` once with
+the newer binary to settle the journal.
+
 A successful `--install-self` upgrade retains the verified prior binary and its
 exact service state. Roll it back through the same host-service transaction:
 
@@ -134,14 +145,24 @@ exact service state. Roll it back through the same host-service transaction:
 labby host service rollback -y
 ```
 
+An upgrade or rollback can be cut off, for example by a dropped SSH session.
+`labby host service status` then reports `unfinished_change`. The next host-service
+command does not undo it: the installed release stays, also after a plain
+`restart`, and the release before it is retained. `labby host service install -y`
+completes the change, and `labby host service rollback -y` returns to the retained
+release.
+
 Set `LABBY_HOST_WATCHDOG=1` during installation to opt into an external bounded
-readiness owner. Its three-second active probe runs every 30 seconds and pauses
+readiness owner. It probes the same listen address as the host-service commands:
+the unit reads `.env` on every run, and `labby host service install` and `restart`
+copy a changed `[mcp]` host or port from `config.toml` into an installed watchdog.
+Its three-second active probe runs every 30 seconds and pauses
 while `/run/labby-maintenance` exists. A failed probe waits five seconds,
 synchronously requests a restart, and probes completion with bounded 1, 2, 4,
 and 8 second backoff. Restart rejection, start-limit exhaustion, or continued
 unreadiness triggers `labby-watchdog-escalation.service`, which appends service
 state and the last 100 journal lines to
-`/home/labby/.labby/watchdog/recovery-failures.log` and emits the
+`/var/lib/labby/watchdog/recovery-failures.log` and emits the
 `labby-watchdog-escalation` journal tag. The deployment's external notification
 owner must alert on that tag. The main unit's five-crash start limit prevents an
 unbounded restart loop.
@@ -192,11 +213,22 @@ unset. This prevents stale processes from masking failed service restarts.
 readiness predicates pass. After that it returns 200 with `status: "ready"`
 only when nothing is degraded. It returns 200 with `status: "degraded"` and a
 `degraded` list of stable codes when an optional subsystem is unavailable. The
-codes are `artifacts_unavailable`, `access_setup_pending`, and
-`access_blocked`. `curl -f` accepts a degraded process. A gate that must refuse
-degraded deploys checks `status == "ready"`. For the cause, run
-`doctor system.checks` (`subsystem:<code>` findings) or `labby setup check`
-(`config` check).
+codes are:
+
+- `access_setup_pending` and `access_blocked`, read from the access store on
+  each probe;
+- `file_stash_unavailable`, for an enabled [File Stash](../services/STASH.md)
+  whose store is blocked. While its startup recovery runs, `/ready` is 503;
+- the codes recorded when a subsystem failed during startup, which are defined
+  in `crates/labby/src/runtime_health.rs`, for example `artifacts_unavailable`,
+  `access_unavailable`, `usage_telemetry_unavailable`, and
+  `gateway_import_degraded`.
+
+`curl -f` accepts a degraded process. A gate that must refuse degraded deploys
+checks `status == "ready"`. For the cause, run `doctor system.checks`
+(`capability:<code>` findings) or `labby setup check` (`config` check). A File
+Stash that recovery blocked after startup has no finding there; its cause is in
+the server log.
 
 ### Restarts
 
@@ -260,7 +292,9 @@ labby host update
 sudo "$HOME/.local/bin/labby" host service restart --install-self --yes
 ```
 
-Add `--channel dev` to the first command for the dev channel. The second command
+Add `--channel dev` to the first command for the dev channel. That choice is saved
+beside the binary, and later updates keep it until you pass another `--channel`.
+The second command
 copies that binary to `/usr/local/bin/labby`, restarts the service, waits for
 `/ready`, and restores the previous binary and unit if any step fails. After a
 successful update, `sudo labby host service rollback --yes` returns to the
