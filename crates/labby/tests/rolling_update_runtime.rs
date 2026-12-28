@@ -1,0 +1,317 @@
+//! Real-process negative qualification on an isolated configured installation.
+//! This is not release-pair qualification: the same compiled image is used
+//! for two process generations and automatic handoff is currently unsupported.
+#![cfg(all(target_os = "linux", feature = "gateway", feature = "proxy-testkit"))]
+#![allow(dead_code, clippy::panic)]
+
+#[path = "support/evidence.rs"]
+mod evidence;
+#[path = "support/live_labby.rs"]
+mod live_labby;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    path::Path,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+const TRANSACTION: &str = "owned-rolling-fixture";
+
+fn private_file(path: &Path, data: &[u8]) {
+    fs::write(path, data).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+async fn control(home: &Path, request: Value) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let socket = home.join("rolling-update.sock");
+        let metadata = fs::symlink_metadata(&socket).unwrap();
+        assert_eq!(metadata.mode() & 0o077, 0);
+        let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+        assert_eq!(
+            stream.peer_cred().unwrap().uid(),
+            fs::metadata(home).unwrap().uid()
+        );
+        let mut line = serde_json::to_vec(&request).unwrap();
+        line.push(b'\n');
+        stream.write_all(&line).await.unwrap();
+        let mut response = Vec::new();
+        BufReader::new(stream)
+            .take(4097)
+            .read_until(b'\n', &mut response)
+            .await
+            .unwrap();
+        assert!(response.len() <= 4096 && response.ends_with(b"\n"));
+        let value: Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["id"], request["id"]);
+        value
+    })
+    .await
+    .expect("owned control deadline")
+}
+
+async fn cli(server: &live_labby::LiveLabbyGuard, args: &[&str]) -> Value {
+    let home = server.root().join("client-home");
+    fs::create_dir_all(home.join("tmp")).unwrap();
+    let mut command = tokio::process::Command::from(live_labby::isolated_command(&home));
+    command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .args(args)
+        .arg("--json");
+    server.authorize_cli(&mut command);
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+        .await
+        .expect("CLI deadline")
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        evidence::sanitize(&String::from_utf8_lossy(&output.stderr))
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+async fn state(root: &Path, args: &[&str]) -> Value {
+    let mut command =
+        tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
+    command
+        .env("LABBY_HOME", root.join("labby-home"))
+        .env("LABBY_RECOVERY_KEY_PATH", root.join("recovery.key"))
+        .env("TMPDIR", root.join("tmp"))
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .arg("--json")
+        .arg("state")
+        .args(args);
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+        .await
+        .expect("state deadline")
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "state {args:?}: {}",
+        evidence::sanitize(&String::from_utf8_lossy(&output.stderr))
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+async fn call_fixture(server: &live_labby::LiveLabbyGuard, calls: &AtomicUsize, phase: &str) {
+    let before = calls.load(Ordering::SeqCst);
+    let code = format!(
+        "return await callTool('owned-rolling::echo', {{probe: {}}});",
+        serde_json::to_string(phase).unwrap()
+    );
+    let result = cli(server, &["code", "run", "--code", &code]).await;
+    assert_eq!(result["result"], json!({"reply": phase}));
+    assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+}
+
+#[tokio::test]
+async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
+    let owned_parent = std::env::temp_dir().join("labby-live-e2e");
+    fs::create_dir_all(&owned_parent).unwrap();
+    let fixture = tempfile::Builder::new()
+        .prefix("rolling-")
+        .tempdir_in(&owned_parent)
+        .unwrap();
+    let root = fixture.path();
+    let home = root.join("labby-home");
+    let upstream = wiremock::MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let invocation_count = calls.clone();
+    let request_count = requests.clone();
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            request_count.fetch_add(1, Ordering::SeqCst);
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let result = match body["method"].as_str().unwrap_or_default() {
+                "server/discover" => json!({"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"owned-rolling","version":"1"},"ttlMs":0,"cacheScope":"private"}),
+                "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"owned-rolling","version":"1"}}),
+                "notifications/initialized" => return wiremock::ResponseTemplate::new(202),
+                "tools/list" => json!({"tools":[{"name":"echo","description":"synthetic read-only echo","inputSchema":{"type":"object","properties":{"probe":{"type":"string"}},"required":["probe"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}}]}),
+                "tools/call" => {
+                    assert_eq!(body["params"]["name"], "echo");
+                    invocation_count.fetch_add(1, Ordering::SeqCst);
+                    let probe = body["params"]["arguments"]["probe"].as_str().unwrap();
+                    json!({"content":[{"type":"text","text":probe}],"structuredContent":{"reply":probe},"isError":false})
+                }
+                _ => return wiremock::ResponseTemplate::new(500),
+            };
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+        }).mount(&upstream).await;
+    let config = format!(
+        "gateway_import_mode = \"off\"\n[gateway]\nauto_reconnect = false\n[code_mode]\nenabled = true\n[[upstream]]\nname = \"owned-rolling\"\nenabled = true\nurl = \"{}/mcp\"\n",
+        upstream.uri()
+    );
+    let old = live_labby::LiveLabbyBuilder::new()
+        .existing_root(root)
+        .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .config(config)
+        .start()
+        .await
+        .expect("owned old generation");
+    old.bind_team_gateway_credential("owned-rolling")
+        .await
+        .unwrap();
+    call_fixture(&old, &calls, "before-prepare").await;
+    cli(
+        &old,
+        &[
+            "snippet",
+            "add",
+            "rolling-owned-state",
+            "--code",
+            "async () => ({ value: 'preserved' })",
+        ],
+    )
+    .await;
+    assert!(
+        cli(&old, &["snippet", "get", "rolling-owned-state"])
+            .await
+            .to_string()
+            .contains("preserved")
+    );
+    let digest = old.identity().binary_sha256.clone();
+    let port = reqwest::Url::parse(&old.connection().base_url)
+        .unwrap()
+        .port()
+        .unwrap();
+    let refused = control(
+        &home,
+        json!({"action":"prepare","id":TRANSACTION,"candidate_sha256":digest,"timeout_ms":1000}),
+    )
+    .await;
+    assert_eq!(refused["phase"], "unsupported");
+    assert_eq!(refused["active_work"], "unknown");
+    assert_eq!(refused["handoff_ready"], false);
+    assert_eq!(refused["binary_sha256"], digest);
+    call_fixture(&old, &calls, "after-refusal").await;
+
+    // The fixture owner explicitly stops its own disposable process for
+    // offline backup. This is not a committed rolling stop.
+    let cleanup = old.finish().await;
+    assert!(cleanup.is_clean(), "owned old cleanup: {cleanup:?}");
+    private_file(&root.join("recovery.key"), &[7; 32]);
+    let bundle = root.join("backup");
+    let bundle_arg = bundle.to_str().unwrap();
+    assert_eq!(
+        state(root, &["export", "--output", bundle_arg]).await["committed"],
+        true
+    );
+    let verified = state(root, &["verify", "--bundle", bundle_arg]).await;
+    assert_eq!(verified["operation"], "verify");
+    assert!(verified["entries_verified"].as_u64().unwrap() > 0);
+    let config_before = fs::read(home.join("config.toml")).unwrap();
+    let marker = home.join("rolling-update-quarantine.json");
+    private_file(
+        &marker,
+        &serde_json::to_vec(&json!({"version":1,"id":TRANSACTION,"expected_sha256":digest}))
+            .unwrap(),
+    );
+    let before = requests.load(Ordering::SeqCst);
+
+    let mut candidate =
+        tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
+    candidate
+        .env("LABBY_HOME", &home)
+        .env("TMPDIR", root.join("tmp"))
+        .env("LABBY_AUTH_MODE", "bearer")
+        .env("LABBY_MCP_HTTP_TOKEN", "synthetic-rolling-fixture")
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut candidate = candidate.spawn().unwrap();
+    let candidate_pid = candidate.id().unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            assert!(
+                candidate.try_wait().unwrap().is_none(),
+                "quarantined fixture exited"
+            );
+            if tokio::net::UnixStream::connect(home.join("rolling-update.sock"))
+                .await
+                .is_ok()
+            {
+                break control(&home, json!({"action":"status","id":TRANSACTION})).await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("candidate private control");
+    assert_eq!(status["pid"], candidate_pid);
+    assert_eq!(status["binary_sha256"], digest);
+    assert_eq!(status["phase"], "quarantined");
+    assert_eq!(status["application_ready"], false);
+    let release = control(
+        &home,
+        json!({"action":"release","id":TRANSACTION,"candidate_sha256":digest}),
+    )
+    .await;
+    assert_eq!(release["phase"], "quarantined");
+    assert_eq!(release["application_ready"], false);
+    assert!(marker.exists());
+    assert_eq!(requests.load(Ordering::SeqCst), before);
+    assert_eq!(fs::read(home.join("config.toml")).unwrap(), config_before);
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err(),
+        "candidate must not expose HTTP"
+    );
+
+    // This process is still fenced and has admitted no requests. Stop only
+    // the exact owned child and exercise offline maintenance restoration.
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(candidate_pid as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), candidate.wait())
+        .await
+        .expect("candidate exits")
+        .unwrap();
+    assert_eq!(
+        state(root, &["verify", "--bundle", bundle_arg]).await["operation"],
+        "verify"
+    );
+    assert_eq!(
+        state(root, &["restore", "--bundle", bundle_arg, "--yes"]).await["committed"],
+        true
+    );
+    assert_eq!(fs::read(home.join("config.toml")).unwrap(), config_before);
+    assert!(
+        marker.exists(),
+        "offline restore must not remove the controller marker"
+    );
+    // Explicit fixture-owner maintenance, not automated rollback/release.
+    fs::remove_file(marker).unwrap();
+    let restored = live_labby::LiveLabbyBuilder::new()
+        .existing_root(root)
+        .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .start()
+        .await
+        .expect("owned maintenance restart");
+    assert!(
+        cli(&restored, &["snippet", "get", "rolling-owned-state"])
+            .await
+            .to_string()
+            .contains("preserved")
+    );
+    call_fixture(&restored, &calls, "after-maintenance-restore").await;
+    let cleanup = restored.finish().await;
+    assert!(cleanup.is_clean(), "owned restored cleanup: {cleanup:?}");
+}
