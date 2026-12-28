@@ -341,6 +341,12 @@ async fn a_pool_that_switches_goes_on_to_the_next_account_with_some_left() {
     used(&accounts, c, "allowed");
     assert_eq!(after(a).await, Some(("a".into(), Some(c.clone()))));
     assert_eq!(runs().await.as_ref(), Some(c));
+    // A manual pick with unknown usage is still a last resort on rollover.
+    accounts
+        .update_pool(&jake, &pool.id, active(b))
+        .await
+        .unwrap();
+    assert_eq!(after(a).await, Some(("a".into(), Some(c.clone()))));
     // Another chat on a follows, though d has some left too.
     used(&accounts, d, "allowed");
     assert_eq!(after(a).await, Some(("a".into(), Some(c.clone()))));
@@ -688,6 +694,10 @@ async fn a_limit_shown_later_ends_when_the_provider_says() {
     let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
     let (name, at) = limit.unwrap().unwrap().first_free.unwrap();
     assert_eq!((name.as_str(), at.as_second()), ("a", now + 300));
+    // The next window has opened. The original wait must not block it.
+    used(&accounts, &a, "allowed");
+    let limit = accounts.after_limit(&jake, &b, Instant::now()).await;
+    assert_eq!(limit.unwrap().unwrap().next.map(|(id, _)| id), Some(a));
 }
 
 /// `on_a_machine` gives `user-jake` the machine's logins.

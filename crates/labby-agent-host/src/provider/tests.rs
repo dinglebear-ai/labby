@@ -496,6 +496,8 @@ while IFS= read -r line; do
     test/huge)
       head -c 16777300 /dev/zero | tr '\0' a; echo
       ok "$id" '{}' ;;
+    test/missing_outcome) printf '{"jsonrpc":"2.0","id":%s}\n' "$id" ;;
+    test/null_result) ok "$id" 'null' ;;
     test/die) exit 3 ;;
     test/last) ok "$id" '{"last":true}'; exit 0 ;;
     test/detach) sleep 300 & echo $! > "${LABBY_FAKE_PIDFILE:-/dev/null}.detached"; exit 0 ;;
@@ -1369,14 +1371,7 @@ async fn an_adapter_abandoned_during_initialize_is_stopped() {
                 .await
         })
     };
-    let pid = loop {
-        if let Ok(text) = std::fs::read_to_string(&pid_file)
-            && let Ok(pid) = text.trim().parse::<u32>()
-        {
-            break pid;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let pid = pid_in(&pid_file).await;
     starting.abort();
     let mut alive = true;
     for _ in 0..100 {
@@ -1559,6 +1554,31 @@ async fn an_adapter_exit_is_seen_while_a_tool_holds_its_output() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn an_adapter_reply_must_have_a_result_or_an_error() {
+    let h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let missing = h
+        .runtime
+        .request(&session, "test/missing_outcome", json!({}))
+        .await;
+    let null = h
+        .runtime
+        .request(&session, "test/null_result", json!({}))
+        .await;
+    h.runtime.shutdown().await;
+    assert!(
+        matches!(missing, Err(AgentHostError::Provider(_))),
+        "{missing:?}"
+    );
+    assert_eq!(null.unwrap(), Value::Null);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn an_answer_written_just_before_exit_is_delivered() {
     let h = harness();
     h.runtime
@@ -1596,14 +1616,7 @@ async fn a_cancelled_listing_still_stops_its_adapter() {
                 .await
         })
     };
-    let pid = loop {
-        if let Ok(text) = std::fs::read_to_string(&pid_file)
-            && let Ok(pid) = text.trim().parse::<u32>()
-        {
-            break pid;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let pid = pid_in(&pid_file).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     listing.abort();
     let mut alive = true;
@@ -2438,17 +2451,21 @@ fn harness_with_session(dir: &std::path::Path, program: &str) -> (Harness, PathB
 }
 
 /// The process whose id `file` holds, once it does.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 async fn pid_in(file: &std::path::Path) -> u32 {
-    loop {
-        if let Some(pid) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-        {
-            return pid;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(pid) = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await
+    .expect("adapter did not write its PID within 10 seconds")
 }
 
 #[cfg(target_os = "linux")]

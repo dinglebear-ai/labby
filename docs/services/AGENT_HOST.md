@@ -2160,6 +2160,3 @@ so the `ahp-types` crate's own tests cover them.
 
 The official client also runs against a whole Labby: see
 [Agent host conformance](../dev/TESTING.md#agent-host-conformance).
-
-Pools of lent logins and sharing with linked Labbys are later phases and are not
-part of this contract yet.

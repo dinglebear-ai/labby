@@ -130,6 +130,8 @@ fn cached_input_is_told_apart_whichever_way_an_agent_counts_it() {
     let beside = json!({"totalTokens": 1050, "inputTokens": 100, "cachedInputTokens": 900,
         "outputTokens": 50});
     assert_eq!(read(beside), wanted);
+    let partial = json!({"totalTokens": 950, "cachedReadTokens": 900, "outputTokens": 50});
+    assert_eq!(read(partial), Ok([None, Some(900), None, Some(50)]));
     // Reasoning is output, given in it or beside it.
     let inside =
         json!({"totalTokens": 30, "inputTokens": 10, "outputTokens": 20, "thoughtTokens": 5});
@@ -148,6 +150,7 @@ fn counts_that_make_no_sense_are_refused_and_not_guessed() {
         json!({"inputTokens": "10"}),
         json!({"inputTokens": 1e30}),
         json!({"totalTokens": 30, "inputTokens": 10, "outputTokens": 20, "cachedReadTokens": 11}),
+        json!({"totalTokens": 20, "outputTokens": 20, "cachedReadTokens": 10}),
         json!({"totalTokens": 5}),
         json!({}),
     ] {
