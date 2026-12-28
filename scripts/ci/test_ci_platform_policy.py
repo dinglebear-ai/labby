@@ -88,6 +88,8 @@ class CiPlatformPolicyTests(unittest.TestCase):
                                ("scripts/tests/test_npm_release_version.py", "installer")):
             steps = [step for step in job["steps"] if command in step.get("run", "")]
             self.assertEqual([step.get("if") for step in steps], [f"matrix.suite == '{suite}'"])
+            if suite == "recovery":
+                self.assertIn("-- --test-threads=1", steps[0]["run"])
 
     def test_heavy_rust_caches_have_one_main_only_writer(self) -> None:
         action = yaml.safe_load((ROOT / ".github/actions/setup-rust-kache/action.yml").read_text())
