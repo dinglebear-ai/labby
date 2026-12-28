@@ -85,6 +85,24 @@ pub(super) fn pending_journal() -> bool {
     pending_journal_at(Path::new(JOURNAL_ROOT), Path::new(GUARD_FILE))
 }
 
+/// The read-only status projection distinguishes a private journal that this
+/// caller cannot inspect from a confirmed pending transaction. Mutations keep
+/// the stricter fail-closed predicate above.
+pub(super) fn journal_status() -> Option<String> {
+    if nix::unistd::Uid::effective().is_root() {
+        return pending_journal().then(|| "rolling_update_recovery_required".to_owned());
+    }
+    match fs::symlink_metadata(GUARD_FILE) {
+        Ok(_) => return Some("rolling_update_recovery_required".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Some("rolling_update_journal_unverified".to_owned()),
+    }
+    match fs::symlink_metadata(JOURNAL_ROOT) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some("rolling_update_journal_unverified".to_owned()),
+    }
+}
+
 fn pending_journal_at(journal: &Path, guard: &Path) -> bool {
     match fs::symlink_metadata(guard) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

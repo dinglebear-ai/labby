@@ -1885,8 +1885,7 @@ async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
         ready_owned_by_service,
         unfinished_change: {
             #[cfg(target_os = "linux")]
-            let rolling =
-                rolling::pending_journal().then(|| "rolling_update_recovery_required".to_owned());
+            let rolling = rolling::journal_status();
             #[cfg(not(target_os = "linux"))]
             let rolling: Option<String> = None;
             rolling.or_else(|| unfinished_change_at(Path::new(HOST_SERVICE_ROLLBACK_JOURNAL)))
