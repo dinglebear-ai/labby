@@ -542,6 +542,7 @@ fn quarantined_readiness_proof(report: &Observation, pid: u32, expected: &str) -
         && report.recovery_precondition == Some(true)
         && report.storage_precondition == Some(true)
         && report.baseline_known == Some(true)
+        && report.bridge_excluded == Some(true)
         && report.active_work == "zero"
         && report.http_requests == Some(0)
         && report.upgraded_connections == Some(0)

@@ -220,6 +220,12 @@ impl GenerationOwner {
         })
     }
 
+    pub(super) fn root(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("generation journal has installation parent")
+    }
+
     pub(super) fn baseline_known(&self) -> bool {
         self.record.baseline_known && !self.uncertain
     }

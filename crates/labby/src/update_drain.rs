@@ -60,6 +60,10 @@ struct Inner {
     sources: HashMap<DrainSource, SourceState>,
     #[cfg(unix)]
     generation: Option<generation::GenerationOwner>,
+    #[cfg(target_os = "linux")]
+    maintenance_bridge_admission: Option<crate::installation::bridge_lock::TransitionLease>,
+    #[cfg(feature = "gateway")]
+    event_receipts_observed: Option<bool>,
     #[cfg(test)]
     synthetic_generation: bool,
 }
@@ -142,6 +146,7 @@ struct Observation {
     upgraded_connections: Option<usize>,
     active_work: ActiveWork,
     baseline_known: bool,
+    bridge_excluded: bool,
     application_ready: bool,
     #[cfg(unix)]
     recovery_precondition: bool,
@@ -508,41 +513,64 @@ impl DrainGate {
     /// but only if the current generation and all owners already prove idle.
     /// Busy/unknown installs continue ordinary shutdown, with no clean receipt.
     #[cfg(unix)]
-    pub(crate) fn begin_maintenance_shutdown(&self) {
-        let Ok(mut inner) = self.inner.lock() else {
-            return;
-        };
-        if inner.transaction.is_some()
-            || !self.startup_admitted()
-            || !self.work_proven(&inner)
-            || Self::busy(&inner)
+    pub(crate) async fn begin_maintenance_shutdown(&self) {
+        #[cfg(target_os = "linux")]
         {
-            return;
-        }
-        let Some(image) = inner
-            .generation
-            .as_ref()
-            .and_then(generation::GenerationOwner::known_image)
-        else {
-            return;
-        };
-        let id = format!("maintenance-{}", ulid::Ulid::new());
-        // Freeze first; an ambiguous persistence failure cannot reopen work
-        // or create a settled marker.
-        inner.transaction = Some(Transaction {
-            id: id.clone(),
-            candidate_sha256: image.clone(),
-            deadline: Instant::now(),
-            committed: true,
-            fence_recorded: false,
-            maintenance: true,
-        });
-        let recorded = inner
-            .generation
-            .as_mut()
-            .is_some_and(|owner| owner.maintenance_fence(&id, &image).is_ok());
-        if let Some(transaction) = inner.transaction.as_mut() {
-            transaction.fence_recorded = recorded;
+            let transition = {
+                let Ok(inner) = self.inner.lock() else { return };
+                if inner.transaction.is_some()
+                    || !self.startup_admitted()
+                    || !self.local_sources_proven(&inner)
+                    || Self::busy(&inner)
+                {
+                    return;
+                }
+                let Some(owner) = inner.generation.as_ref() else {
+                    return;
+                };
+                let Ok(guard) = crate::installation::bridge_lock::TransitionLease::acquire(
+                    owner.root(),
+                    nix::unistd::Uid::effective(),
+                ) else {
+                    return;
+                };
+                guard
+            };
+            self.refresh_application_readiness().await;
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            if inner.transaction.is_some()
+                || !self.startup_admitted()
+                || !self.work_proven(&inner)
+                || Self::busy(&inner)
+            {
+                return;
+            }
+            let Some(image) = inner
+                .generation
+                .as_ref()
+                .and_then(generation::GenerationOwner::known_image)
+            else {
+                return;
+            };
+            let id = format!("maintenance-{}", ulid::Ulid::new());
+            inner.maintenance_bridge_admission = Some(transition);
+            inner.transaction = Some(Transaction {
+                id: id.clone(),
+                candidate_sha256: image.clone(),
+                deadline: Instant::now(),
+                committed: true,
+                fence_recorded: false,
+                maintenance: true,
+            });
+            let recorded = inner
+                .generation
+                .as_mut()
+                .is_some_and(|owner| owner.maintenance_fence(&id, &image).is_ok());
+            if let Some(transaction) = inner.transaction.as_mut() {
+                transaction.fence_recorded = recorded;
+            }
         }
     }
 
@@ -558,6 +586,7 @@ impl DrainGate {
         };
         if !transaction.committed
             || !transaction.fence_recorded
+            || !Self::bridge_excluded(&inner)
             || Self::busy(&inner)
             || !self.required_sources.iter().all(|source| {
                 inner
@@ -581,7 +610,25 @@ impl DrainGate {
         self.inner.lock().unwrap().synthetic_generation = true;
     }
 
-    fn work_proven(&self, inner: &Inner) -> bool {
+    fn bridge_excluded(inner: &Inner) -> bool {
+        #[cfg(test)]
+        if inner.synthetic_generation {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            inner.generation.as_ref().is_some_and(|owner| {
+                crate::installation::bridge_lock::transition_excluded(owner.root())
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = inner;
+            false
+        }
+    }
+
+    fn local_sources_proven(&self, inner: &Inner) -> bool {
         Self::generation_known(inner)
             && self.required_sources.iter().all(|source| {
                 inner
@@ -591,7 +638,34 @@ impl DrainGate {
             })
     }
 
+    fn event_receipts_proven(&self, inner: &Inner) -> bool {
+        #[cfg(test)]
+        if inner.synthetic_generation {
+            return true;
+        }
+        #[cfg(feature = "gateway")]
+        {
+            !self.required_sources.contains(&DrainSource::AgentEvents)
+                || inner.event_receipts_observed.is_some()
+        }
+        #[cfg(not(feature = "gateway"))]
+        {
+            let _ = inner;
+            false
+        }
+    }
+
+    fn work_proven(&self, inner: &Inner) -> bool {
+        self.local_sources_proven(inner)
+            && Self::bridge_excluded(inner)
+            && self.event_receipts_proven(inner)
+    }
+
     fn busy(inner: &Inner) -> bool {
+        #[cfg(feature = "gateway")]
+        if inner.event_receipts_observed == Some(true) {
+            return true;
+        }
         inner.requests != 0
             || inner.upgraded != 0
             || inner.sources.values().any(|source| source.active != 0)
@@ -638,6 +712,7 @@ impl DrainGate {
             upgraded_connections: None,
             active_work: ActiveWork::Unknown,
             baseline_known: false,
+            bridge_excluded: false,
             application_ready: false,
             #[cfg(unix)]
             recovery_precondition: false,
@@ -660,6 +735,7 @@ impl DrainGate {
         result.upgraded_connections = Some(inner.upgraded);
         Self::expire(&mut inner);
         result.baseline_known = Self::generation_known(&inner);
+        result.bridge_excluded = Self::bridge_excluded(&inner);
         let proven = self.work_proven(&inner);
         let busy = Self::busy(&inner);
         result.application_ready = inner.application_ready;

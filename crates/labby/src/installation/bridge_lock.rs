@@ -22,6 +22,7 @@ use super::{
 pub(crate) const ADMISSION_FILE: &str = "bridge-admission.lock";
 pub(crate) const STORE_FILE: &str = "bridge-store.lock";
 
+#[derive(Debug)]
 struct OwnedLock {
     _lock: fd_lock::RwLock<File>,
 }
@@ -117,6 +118,7 @@ impl RecoveryLease {
 /// The Linux host service controller may run as root; open only an existing
 /// exact private service-user lock, never create or change its ownership.
 #[cfg(target_os = "linux")]
+#[derive(Debug)]
 pub(crate) struct TransitionLease {
     _admission: OwnedLock,
 }
@@ -144,6 +146,26 @@ impl TransitionLease {
             _admission: admission,
         })
     }
+}
+
+/// Exact participating-bridge exclusion observation. A successful shared
+/// lock proves admission is open, not excluded. Only the existing verified
+/// inode's WouldBlock result is evidence of an exclusive owner; missing or
+/// unreadable control files are unknown.
+#[cfg(target_os = "linux")]
+pub(crate) fn transition_excluded(root: &Path) -> bool {
+    let Ok(file) = open_service_file(root, ADMISSION_FILE, nix::unistd::Uid::effective()) else {
+        return false;
+    };
+    let mut lock = fd_lock::RwLock::new(file);
+    let excluded = match lock.try_read() {
+        Ok(guard) => {
+            drop(guard);
+            false
+        }
+        Err(error) => error.kind() == std::io::ErrorKind::WouldBlock,
+    };
+    excluded
 }
 
 #[cfg(target_os = "linux")]

@@ -58,18 +58,21 @@ fn independent_bridge_blocks_transition_and_recovery_without_nested_deadlock() {
     }
     let uid = nix::unistd::Uid::effective();
     assert!(TransitionLease::acquire(paths.root(), uid).is_err());
+    assert!(!transition_excluded(paths.root()));
     assert!(RecoveryLease::acquire(&paths).is_err());
     // A second ordinary bridge can coexist with the first.
     drop(BridgeLease::acquire(&paths).unwrap());
     fs::write(paths.root().join("fixture-release"), b"release").unwrap();
     assert!(child.0.wait().unwrap().success());
     let transition = TransitionLease::acquire(paths.root(), uid).unwrap();
+    assert!(transition_excluded(paths.root()));
     assert!(BridgeLease::acquire(&paths).is_err());
     // The offline child uses the distinct store lock while controller owns
     // the admission lock. No inheritance, bypass, or nested reacquire.
     let recovery = RecoveryLease::acquire(&paths).unwrap();
     drop(recovery);
     drop(transition);
+    assert!(!transition_excluded(paths.root()));
     assert!(BridgeLease::acquire(&paths).is_ok());
 
     // Missing service-owned proof never creates a file as controller root.

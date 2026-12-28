@@ -673,6 +673,16 @@ fn actual_generation_receipt_requires_each_explicit_shutdown_owner() {
     let next = "b".repeat(64);
     gate.begin_generation(&lifecycle, &installation, true, Some(old.clone()))
         .unwrap();
+    crate::installation::bridge_lock::prepare(&paths).unwrap();
+    let _bridge = crate::installation::bridge_lock::TransitionLease::acquire(
+        paths.root(),
+        nix::unistd::Uid::effective(),
+    )
+    .unwrap();
+    #[cfg(feature = "gateway")]
+    {
+        gate.inner.lock().unwrap().event_receipts_observed = Some(false);
+    }
     let owners: Vec<_> = REQUIRED_SOURCES
         .iter()
         .map(|source| {

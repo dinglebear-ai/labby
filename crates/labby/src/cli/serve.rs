@@ -2594,7 +2594,7 @@ async fn hosted_shutdown(
         () = crate::self_update::server_update_loop(stage_updates), if auto_update => Ok(()),
     };
     if result.is_ok() {
-        update_gate.begin_maintenance_shutdown();
+        update_gate.begin_maintenance_shutdown().await;
     }
     update_gate.clear_application_readiness();
     // Before the drain: systemd signals the agents together with Labby, and

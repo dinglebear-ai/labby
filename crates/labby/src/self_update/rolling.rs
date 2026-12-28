@@ -25,6 +25,8 @@ pub(crate) struct Observation {
     pub active_work: String,
     #[serde(default)]
     pub baseline_known: Option<bool>,
+    #[serde(default)]
+    pub bridge_excluded: Option<bool>,
     pub http_requests: Option<usize>,
     pub upgraded_connections: Option<usize>,
     pub pid: u32,
