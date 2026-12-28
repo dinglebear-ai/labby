@@ -36,10 +36,8 @@ async fn control(home: &Path, request: Value) -> Value {
         let metadata = fs::symlink_metadata(&socket).unwrap();
         assert_eq!(metadata.mode() & 0o077, 0);
         let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
-        assert_eq!(
-            stream.peer_cred().unwrap().uid(),
-            fs::metadata(home).unwrap().uid()
-        );
+        let peer = stream.peer_cred().unwrap();
+        assert_eq!(peer.uid(), fs::metadata(home).unwrap().uid());
         let mut line = serde_json::to_vec(&request).unwrap();
         line.push(b'\n');
         stream.write_all(&line).await.unwrap();
@@ -53,6 +51,7 @@ async fn control(home: &Path, request: Value) -> Value {
         let value: Value = serde_json::from_slice(&response).unwrap();
         assert_eq!(value["version"], 1);
         assert_eq!(value["id"], request["id"]);
+        assert_eq!(value["pid"].as_u64(), peer.pid().map(|pid| pid as u64));
         value
     })
     .await
@@ -85,7 +84,7 @@ async fn cli(server: &live_labby::LiveLabbyGuard, args: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-async fn state(root: &Path, args: &[&str]) -> Value {
+async fn state_output(root: &Path, args: &[&str]) -> std::process::Output {
     let mut command =
         tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
     command
@@ -97,10 +96,14 @@ async fn state(root: &Path, args: &[&str]) -> Value {
         .arg("--json")
         .arg("state")
         .args(args);
-    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+    tokio::time::timeout(Duration::from_secs(30), command.output())
         .await
         .expect("state deadline")
-        .unwrap();
+        .unwrap()
+}
+
+async fn state(root: &Path, args: &[&str]) -> Value {
+    let output = state_output(root, args).await;
     assert!(
         output.status.success(),
         "state {args:?}: {}",
@@ -201,12 +204,19 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     assert_eq!(refused["handoff_ready"], false);
     assert_eq!(refused["binary_sha256"], digest);
     call_fixture(&old, &calls, "after-refusal").await;
+    private_file(&root.join("recovery.key"), &[7; 32]);
+    let busy_bundle = root.join("busy-backup");
+    let busy = state_output(root, &["export", "--output", busy_bundle.to_str().unwrap()]).await;
+    assert!(
+        !busy.status.success(),
+        "backup must refuse while the old generation owns the installation"
+    );
+    assert!(!busy_bundle.exists());
 
     // The fixture owner explicitly stops its own disposable process for
     // offline backup. This is not a committed rolling stop.
     let cleanup = old.finish().await;
     assert!(cleanup.is_clean(), "owned old cleanup: {cleanup:?}");
-    private_file(&root.join("recovery.key"), &[7; 32]);
     let bundle = root.join("backup");
     let bundle_arg = bundle.to_str().unwrap();
     assert_eq!(
@@ -292,6 +302,12 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
         state(root, &["verify", "--bundle", bundle_arg]).await["operation"],
         "verify"
     );
+    // Inject a known offline fixture-only edit to prove that restoration
+    // actually recovers the verified prior bytes, not only reports success.
+    let mut changed_config = config_before.clone();
+    changed_config.extend_from_slice(b"\n# synthetic pre-admission offline change\n");
+    private_file(&home.join("config.toml"), &changed_config);
+    assert_ne!(fs::read(home.join("config.toml")).unwrap(), config_before);
     assert_eq!(
         state(root, &["restore", "--bundle", bundle_arg, "--yes"]).await["committed"],
         true
