@@ -128,7 +128,7 @@ pub use namespace_alias::{
     namespace_alias_key, resolve_namespace_alias, unknown_namespace_guidance,
 };
 pub use normalize::normalize_user_code;
-pub use pool::{RunnerPool, RunnerSpawn};
+pub use pool::{CodeModeReceiptOwner, RunnerPool, RunnerSpawn};
 /// Synchronous runner-subprocess entrypoint. Re-exported unchanged: the
 /// consuming binary wires this into its hidden `internal code-mode-runner`
 /// subcommand.

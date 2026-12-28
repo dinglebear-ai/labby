@@ -122,6 +122,8 @@ pub(crate) mod config;
 mod lease;
 pub(crate) use lease::RunnerLease;
 mod microsandbox;
+mod receipt_owner;
+pub use receipt_owner::CodeModeReceiptOwner;
 pub(crate) mod runner_handle;
 #[cfg(test)]
 mod test_support;
@@ -258,6 +260,12 @@ impl RunnerPool {
     /// No assertion of complete settlement is made by installing a tracker.
     pub fn set_rolling_source(&mut self, source: Arc<dyn RuntimeDrainSource>) {
         self.rolling_source = Some(source);
+    }
+
+    /// Observe a local execution's terminal record independently of its
+    /// runner lease (which may finish before persistence).
+    pub fn begin_receipt_owner(&self) -> CodeModeReceiptOwner {
+        CodeModeReceiptOwner::begin(self.rolling_source.clone())
     }
 
     fn enter_rolling(&self) -> Result<Option<Arc<dyn RuntimeDrainLease>>, ToolError> {

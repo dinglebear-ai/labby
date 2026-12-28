@@ -237,6 +237,12 @@ impl GatewayManager {
         self.code_mode_runner_pool.shutdown().await;
     }
 
+    /// Hold receipt observation across the run and final local persistence,
+    /// separate from the runner's process/retirement lease.
+    pub fn begin_code_mode_receipt_owner(&self) -> labby_codemode::CodeModeReceiptOwner {
+        self.code_mode_runner_pool.begin_receipt_owner()
+    }
+
     pub async fn record_code_mode_history(&self, owner: [u8; 32], entry: CodeModeHistoryEntry) {
         self.code_mode_history.lock().await.push(owner, entry);
     }
