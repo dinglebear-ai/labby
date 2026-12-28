@@ -566,7 +566,7 @@ async fn run_server(
             // lifecycle owner. The proof retains bridge/browser ownership
             // through this early hold; it does not open application admission.
             let _recovery_proof = recovery.as_ref().and_then(|reference| {
-                match crate::durable_state::verify_candidate_recovery(&_installation_lifecycle, reference) {
+                match crate::durable_state::verify_candidate_recovery(&_installation_lifecycle, reference).map(Arc::new) {
                     Ok(proof) if gate.record_candidate_recovery(&proof) => Some(proof),
                     _ => {
                         tracing::warn!("rolling candidate recovery precondition unverified; startup remains held");

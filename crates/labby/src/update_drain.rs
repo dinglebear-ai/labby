@@ -48,7 +48,7 @@ struct Inner {
     drained: bool,
     application_ready: bool,
     #[cfg(unix)]
-    recovery_precondition: bool,
+    recovery_precondition: Option<std::sync::Weak<crate::durable_state::CandidateRecoveryProof>>,
     #[cfg(unix)]
     readiness_state: Option<(u64, std::sync::Weak<crate::api::state::AppState>)>,
     #[cfg(unix)]
@@ -245,7 +245,7 @@ impl DrainGate {
     #[cfg(unix)]
     pub(crate) fn record_candidate_recovery(
         &self,
-        proof: &crate::durable_state::CandidateRecoveryProof,
+        proof: &Arc<crate::durable_state::CandidateRecoveryProof>,
     ) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
             return false;
@@ -259,7 +259,7 @@ impl DrainGate {
         {
             return false;
         }
-        inner.recovery_precondition = true;
+        inner.recovery_precondition = Some(Arc::downgrade(proof));
         true
     }
 
@@ -484,13 +484,18 @@ impl DrainGate {
             }
             result.phase = Phase::Quarantined;
             #[cfg(unix)]
+            let recovery_owner = inner
+                .recovery_precondition
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade);
+            #[cfg(unix)]
             {
-                result.recovery_precondition = inner.recovery_precondition;
+                result.recovery_precondition = recovery_owner.is_some();
             }
             result.candidate_sha256 = Some(marker.expected_sha256.clone());
             result.reason = Some("candidate_application_readiness_unproven");
             #[cfg(unix)]
-            let recovery_proven = marker.recovery.is_none() || inner.recovery_precondition;
+            let recovery_proven = marker.recovery.is_none() || recovery_owner.is_some();
             #[cfg(not(unix))]
             let recovery_proven = false;
             if result.application_ready
