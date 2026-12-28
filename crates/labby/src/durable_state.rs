@@ -401,13 +401,13 @@ fn require_bundle(bundle: &Path) -> Result<()> {
 }
 
 fn configured_recovery_key_path() -> Result<PathBuf> {
-    std::env::var_os(RECOVERY_KEY_ENV)
+    Ok(std::env::var_os(RECOVERY_KEY_ENV)
         .map(PathBuf::from)
         .ok_or_else(|| {
             invalid(
                 "LABBY_RECOVERY_KEY_PATH must name the separately stored recovery authentication key",
             )
-        })
+        })?)
 }
 
 /// Metadata and an actual same-user open, without reading key contents. This
@@ -417,7 +417,8 @@ pub(crate) fn preflight_recovery_key() -> Result<()> {
     ensure_supported_platform()?;
     let paths = InstallationPaths::resolve()?;
     let path = configured_recovery_key_path()?;
-    validate_recovery_key_location(&path, &paths, None)
+    open_recovery_key(&path, &paths, None)
+        .map(drop)
         .map_err(|error| path_input_error(RECOVERY_KEY_ENV, &path, error))
 }
 
@@ -429,32 +430,61 @@ fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
         .map_err(|error| path_input_error(RECOVERY_KEY_ENV, &path, error))
 }
 
-fn validate_recovery_key_location(
+fn open_recovery_key(
     path: &Path,
     paths: &InstallationPaths,
     bundle: Option<&Path>,
-) -> Result<()> {
+) -> Result<fs::File> {
     ensure!(
         path.is_absolute(),
         "recovery authentication key path must be absolute"
     );
+    validate_regular_source(path)?;
+    let resolved = fs::canonicalize(path)?;
+    let bundle = bundle
+        .map(canonicalize_external_allow_missing)
+        .transpose()?;
     ensure!(
-        !path.starts_with(paths.root()) && bundle.is_none_or(|bundle| !path.starts_with(bundle)),
+        !resolved.starts_with(paths.root())
+            && bundle
+                .as_ref()
+                .is_none_or(|bundle| !resolved.starts_with(bundle)),
         "recovery authentication key must be stored outside Labby state and the backup bundle"
     );
-    validate_regular_source(path)?;
-    validate_recovery_key_metadata(path)?;
-    let opened = fs::File::open(path).context("open recovery authentication key")?;
+    // The opened descriptor is the same file actually used for HMAC. Check
+    // its metadata and identity rather than reopening a mutable pathname.
+    let expected = fs::symlink_metadata(&resolved)?;
+    let opened = fs::File::open(&resolved).context("open recovery authentication key")?;
+    let metadata = opened.metadata()?;
     ensure!(
-        opened.metadata()?.len() >= 32,
+        metadata.is_file(),
+        "recovery authentication key is not a regular file"
+    );
+    validate_secure_metadata(&resolved, &metadata)?;
+    validate_recovery_key_metadata(&resolved, &metadata)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        ensure!(
+            expected.dev() == metadata.dev() && expected.ino() == metadata.ino(),
+            "recovery authentication key changed during open"
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = expected;
+    ensure!(
+        metadata.len() >= 32,
         "recovery authentication key must contain at least 32 bytes"
     );
-    Ok(())
+    Ok(opened)
 }
 
 fn read_recovery_key(path: &Path, paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
-    validate_recovery_key_location(path, paths, Some(bundle))?;
-    let key = fs::read(path).context("read recovery authentication key")?;
+    let mut opened = open_recovery_key(path, paths, Some(bundle))?;
+    let mut key = Vec::new();
+    opened
+        .read_to_end(&mut key)
+        .context("read recovery authentication key")?;
     ensure!(
         key.len() >= 32,
         "recovery authentication key must contain at least 32 bytes"
@@ -1428,11 +1458,10 @@ fn validate_secure_metadata(path: &Path, metadata: &fs::Metadata) -> Result<()> 
     Ok(())
 }
 
-fn validate_recovery_key_metadata(path: &Path) -> Result<()> {
+fn validate_recovery_key_metadata(path: &Path, metadata: &fs::Metadata) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        let metadata = fs::symlink_metadata(path)?;
         ensure!(
             metadata.uid() == nix::unistd::Uid::effective().as_raw()
                 && metadata.mode().trailing_zeros() >= 6,
@@ -1441,7 +1470,7 @@ fn validate_recovery_key_metadata(path: &Path) -> Result<()> {
         );
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = (path, metadata);
     Ok(())
 }
 fn reject_symlink_chain(path: &Path) -> Result<()> {

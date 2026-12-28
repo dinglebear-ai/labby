@@ -433,15 +433,11 @@ impl<'a> SystemdBackend<'a> {
         // post-release uncertainty; handoff must never restore over writes.
         let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         loop {
-            let (state, actual_pid) = systemctl_service_identity().await?;
-            ensure!(
-                state.as_deref() == Some("active")
-                    && actual_pid == Some(pid)
-                    && image_digest(pid).await? == expected
-                    && readiness_owner_matches(Some(pid), self.address.port).await?,
-                "released generation changed before public readiness"
-            );
+            self.verify_released_generation(pid, expected).await?;
             if verify_ready(&self.address, pid).await.is_ok() {
+                // Public health and ready are separate requests. Recheck
+                // exact ownership after both, not just before the probe.
+                self.verify_released_generation(pid, expected).await?;
                 return Ok(());
             }
             ensure!(
@@ -450,6 +446,18 @@ impl<'a> SystemdBackend<'a> {
             );
             tokio::time::sleep(READY_POLL_INTERVAL).await;
         }
+    }
+
+    async fn verify_released_generation(&self, pid: u32, expected: &str) -> Result<()> {
+        let (state, actual_pid) = systemctl_service_identity().await?;
+        ensure!(
+            state.as_deref() == Some("active")
+                && actual_pid == Some(pid)
+                && image_digest(pid).await? == expected
+                && readiness_owner_matches(Some(pid), self.address.port).await?,
+            "released generation ownership unverified"
+        );
+        Ok(())
     }
 
     async fn state_command(&self, operation: &str) -> Result<StateProof> {

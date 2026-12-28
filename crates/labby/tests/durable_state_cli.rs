@@ -122,6 +122,9 @@ fn service_user_recovery_preflight_checks_availability_without_bundle_or_key_out
     private_write(&too_short, &[8_u8; 31]);
     let in_root = home.join("inside.key");
     private_write(&in_root, &[9_u8; 32]);
+    let other = temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let alias_inside = other.join("..").join("home/inside.key");
     let broad = temp.path().join("broad.key");
     private_write(&broad, &[1_u8; 32]);
     fs::set_permissions(&broad, fs::Permissions::from_mode(0o644)).unwrap();
@@ -147,6 +150,7 @@ fn service_user_recovery_preflight_checks_availability_without_bundle_or_key_out
         None,
         Some(too_short.as_path()),
         Some(in_root.as_path()),
+        Some(alias_inside.as_path()),
         Some(broad.as_path()),
         Some(Path::new("relative.key")),
     ] {

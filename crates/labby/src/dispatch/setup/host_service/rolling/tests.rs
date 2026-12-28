@@ -131,7 +131,7 @@ fn state_helpers_carry_only_the_external_recovery_key_path() {
         command.get_args().collect::<Vec<_>>(),
         ["-u", "labby", "--", SYSTEM_BINARY]
     );
-    let envs: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    let envs: BTreeMap<_, _> = command.get_envs().collect();
     assert_eq!(
         envs.get(std::ffi::OsStr::new("LABBY_HOME"))
             .copied()
