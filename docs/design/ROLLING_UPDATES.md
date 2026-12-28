@@ -66,7 +66,7 @@ The current pre-initialization candidate quarantine never attaches this
 probe.
 
 The shared gate now has explicit owner registrations for Code Mode,
-upstream runtime, agent sessions, automations and terminals. Local resource
+upstream runtime, agent sessions, automations, terminals and AgentEvents. Local resource
 lease pruning, usage pruning and step-journal pruning also retain background
 work leases through the actual synchronous or blocking worker lifetime.
 These track owned execution but do not yet certify settlement across recovered
@@ -89,15 +89,40 @@ start gateway discovery before the listener binds.
 Selected startup effects now have an explicit listener-owned admission queue:
 the storage health watch, Skill Library follow reconciler, local skill watcher,
 gateway config watcher and initial relay connector start in their original
-order for an ordinary daemon. In a future quarantined application startup these callbacks wait for
-the exact initial admission release, after marker retirement; dropping the
-listener before release drops the held callbacks. This is a launch boundary,
-not a settlement claim for spawned workers or existing relay connections and
-loans. The Git skill-source startup also performs synchronous cache pruning and cached-root publication before
-requests, so that existing initialization remains unchanged until it can be
-split from external synchronization. The initial storage health probe also
-needs explicit candidate-time qualification; deferring its watch does not
-prove storage readiness. Early candidate quarantine remains unchanged.
+order for an ordinary daemon. In a future quarantined application startup
+these callbacks wait for the exact initial admission release, after marker
+retirement; dropping the listener before release drops the held callbacks.
+This is a launch boundary, not a settlement claim for spawned workers or
+existing relay connections and loans.
+
+Three additional owners now have narrower startup boundaries:
+
+- Git skill sources can publish the configured cached roots locally without
+  pruning the cache or starting remote synchronization. Ordinary startup
+  preserves its original prune, publication and sync sequence. A future
+  quarantined startup refuses a rejected cached publication and holds the
+  cache-pruning and synchronization callback. An unchanged root set is not a
+  proof of full application readiness or an accounted runtime.
+- File Stash can perform its existing local durable recovery independently
+  of recurring integrity scrub and janitor admission. Stash remains
+  recovering until the local recovery actually succeeds; the owned worker
+  waits for explicit release before janitor work. Shutdown cancels a parked
+  worker. Existing normal initialization starts both as before. This does
+  not certify outstanding uploads, preexisting processes or the durable
+  coverage of every recovery destination; external Stash roots remain
+  unsupported by the bundle.
+- AgentEvents still opens its local encrypted store/key before serving.
+  Its existing joined delivery worker waits for initial admission or
+  cancellation, with no post-cancellation startup. New claims require their
+  owning source lease; the lease lasts through local delivery and
+  settlement and is retained inside actual blocking SQLite work even when
+  the async waiter is cancelled. Prior durable claims, remote/DNS outcomes,
+  and unsuccessful settlements need separate proof. The source remains
+  unaccounted, including when worker absence has not been qualified.
+
+The initial storage health probe still needs explicit candidate-time
+qualification; deferring its watch does not prove storage readiness.
+Early candidate quarantine remains unchanged.
 
 A supported candidate needs an initialization boundary separating durable
 local setup from effects that can escape the process: provider recovery,

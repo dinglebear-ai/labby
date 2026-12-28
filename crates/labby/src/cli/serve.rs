@@ -318,19 +318,26 @@ async fn initialize_selected_file_stash_runtime(
     registry: &ToolRegistry,
     config: &LabConfig,
     health: &crate::runtime_health::SubsystemHealth,
+    defer_janitor: bool,
 ) -> Arc<crate::file_stash::FileStashRuntime> {
     if registry.service("stash").is_none() {
         return Arc::new(crate::file_stash::FileStashRuntime::blocked());
     }
     match crate::config::file_stash_root_path(config) {
         Ok(root) => {
-            let runtime = Arc::new(
+            let runtime = Arc::new(if defer_janitor {
+                crate::file_stash::FileStashRuntime::initialize_with_preferences_deferred(
+                    root,
+                    config.file_stash.clone(),
+                )
+                .await
+            } else {
                 crate::file_stash::FileStashRuntime::initialize_with_preferences(
                     root,
                     config.file_stash.clone(),
                 )
-                .await,
-            );
+                .await
+            });
             if let crate::file_stash::FileStashStatus::Blocked(reason) = runtime.status().await {
                 health.record_degraded(
                     crate::runtime_health::FILE_STASH_UNAVAILABLE,
@@ -650,8 +657,18 @@ async fn run_server(
             .await
             .context("bootstrap live-test static bearer authority")?;
     }
-    let file_stash_runtime =
-        initialize_selected_file_stash_runtime(&registry, config, capability_health.as_ref()).await;
+    let defer_stash_janitor = !startup_effects.initial_admission_open();
+    let file_stash_runtime = initialize_selected_file_stash_runtime(
+        &registry,
+        config,
+        capability_health.as_ref(),
+        defer_stash_janitor,
+    )
+    .await;
+    if defer_stash_janitor && registry.service("stash").is_some() {
+        let runtime = Arc::clone(&file_stash_runtime);
+        startup_effects.start_or_hold(move || runtime.start_janitor());
+    }
 
     let suppress_upstream_runtime = stdio_recursion_guard_active(stdio_mode, spawn_depth);
     #[cfg(feature = "gateway")]
@@ -749,10 +766,25 @@ async fn run_server(
         // Skills from `[[skills.sources]]` git repositories: serve the cached
         // checkouts now, then fetch on each source's interval.
         let on_source_change = Arc::clone(&notify_skills);
-        // Git source startup also publishes cached roots and prunes the
-        // configured cache. It is not just a background launch and needs a
-        // separate initialization/remote-sync split before quarantine startup.
-        crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
+        if startup_effects.initial_admission_open() {
+            // Ordinary startup preserves prune, cache publication and sync order.
+            crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
+        } else {
+            // Cached local publication precedes readiness. Cache pruning and
+            // remote sync remain held until release, and a rejected local
+            // generation cannot qualify candidate startup.
+            let (outcome, launch) =
+                crate::skills::git_sources::prepare_cached_sources(&config.skills, move || {
+                    on_source_change()
+                });
+            if matches!(
+                outcome,
+                Some(crate::skills::registry::LocalRescanOutcome::Rejected(_))
+            ) {
+                anyhow::bail!("rolling candidate cached skill publication refused");
+            }
+            startup_effects.start_or_hold(launch);
+        }
         startup_effects.start_or_hold(move || {
             crate::skills::watch::spawn(move || notify_skills());
         });
@@ -3999,7 +4031,8 @@ mod tests {
         config.file_stash.root = Some(stash_root.clone());
 
         let health = crate::runtime_health::SubsystemHealth::default();
-        let runtime = initialize_selected_file_stash_runtime(&registry, &config, &health).await;
+        let runtime =
+            initialize_selected_file_stash_runtime(&registry, &config, &health, false).await;
 
         assert!(!stash_root.exists());
         assert_eq!(health.degraded_codes(), Vec::<&str>::new());
