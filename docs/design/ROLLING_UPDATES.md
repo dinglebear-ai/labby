@@ -62,8 +62,10 @@ not ready; missing, replaced or withdrawn listener state is not ready. The
 integrated Core provider and Unix-socket topologies are not qualified by this
 probe. Application readiness is reported separately from work-settlement
 proof, which remains mandatory before a commit, stop or admission release.
-The current pre-initialization candidate quarantine never attaches this
-probe.
+A candidate with verified recovery, exact configuration, strict storage and
+supported local initialization may attach this same listener-owned predicate
+while public ingress remains closed. Legacy or unqualified markers still
+hold before application initialization.
 
 The shared gate now has explicit owner registrations for Code Mode,
 upstream runtime, agent sessions, automations, terminals and AgentEvents. Local resource
@@ -71,10 +73,10 @@ lease pruning, usage pruning and step-journal pruning also retain background
 work leases through the actual synchronous or blocking worker lifetime.
 These track owned execution but do not yet certify settlement across recovered
 or escaped processes, queue handoffs or all startup workers. Relay and the
-remaining background workers also require authoritative source coverage; the normal
-candidate startup still holds before durable initialization rather than
-claiming ready-in-quarantine. The controller capability remains disabled
-until these boundaries and the backup coverage have real qualification.
+remaining background workers also require authoritative source coverage.
+Local candidate readiness is now a distinct production startup boundary,
+not a declaration that any of those owners have settled. The controller
+capability remains disabled until the whole handoff is qualified.
 
 ## Next qualification boundary
 
@@ -89,7 +91,7 @@ start gateway discovery before the listener binds.
 Selected startup effects now have an explicit listener-owned admission queue:
 the storage health watch, Skill Library follow reconciler, local skill watcher,
 gateway config watcher and initial relay connector start in their original
-order for an ordinary daemon. In a future quarantined application startup
+order for an ordinary daemon. In fenced candidate application startup
 these callbacks wait for the exact initial admission release, after marker
 retirement; dropping the listener before release drops the held callbacks.
 This is a launch boundary, not a settlement claim for spawned workers or
@@ -157,9 +159,11 @@ The ordinary storage watcher now has an installation-owned launcher,
 cancellation and bounded join observation. Actual OS probe threads retain
 their leases through timeout or waiter cancellation, and disconnected
 observations remain degraded. A strict separate candidate-time storage
-observation is exercised in qualification tests for unknown or missing
-volumes, read-only/full state, timeout and late results; it is not compiled
-into the daemon until actual fenced candidate startup reaches that boundary. This is not a write-readiness or whole-background proof.
+observation now runs against the candidate's authenticated inventory
+parent directories, root and selected covered File Stash directory before
+local initialization. Unknown or missing directories, read-only/full state,
+timeout and late results withhold separate private storage proof; actual
+probe ownership is retained. This is not write-readiness or a whole-background proof.
 
 Config and local skill watcher bursts defer pending changes while admission
 is closed and retain their lease through actual local host/blocking work.
@@ -204,10 +208,33 @@ files rather than data; existing backup/restore behavior is unchanged)
 before any application initialization. A changed/missing/extra file, unknown
 storage location, active bridge or invalid authentication withholds the
 separate private recovery precondition. The candidate retains those owners
-through its early hold. Version-1 markers retain the pre-initialization hold
-without this evidence. A checked backup is not application readiness and
-cannot authorize admission; the controller now also requires this precondition
-in its exact private readiness observation.
+through verified local initialization and the listener's closed admission.
+The pre-lock loaded config and dotenv file generation must exactly match the
+held authenticated files. Terminal-only Access prepare journals and existing
+identity-bearing auth, Access and messaging files are required; first-run
+credential generation and external cleanup are not allowed. Strict storage
+observation is tied to the same proof owner. On exact marker retirement,
+recovery owners are released before the gate opens; an unclear release never
+authorizes replay or restore over admitted state. Version-1 markers retain the
+pre-initialization hold. A checked backup or storage observation is not
+application readiness: the controller requires both separately.
+
+For locally supported standalone configured lazy gateway startup, the
+candidate builds its actual local application, manager, access state, stores
+and listener with all normal features selected. Existing bearer identity or
+an exact same-provider OAuth record (kind, issuer, fingerprint, generation
+and existing signing key/SQLite state) is required. Candidate OAuth does
+not activate/switch providers, revoke grants, generate signing keys, perform
+remote discovery or run periodic auth cleanup until release; Authelia and
+other unqualified provider/initialization cases defer. Local covered schema
+work remains subject to authenticated rollback. Systemd/public readiness
+announcement, AgentHost/Relay, upstream recovery, event delivery and other
+startup effects wait for the existing admission latch. The closed listener
+refuses normal HTTP including public readiness; private application readiness
+uses the actual local state and does not claim remote peer health. Reload
+signals are refused while admission is closed; an uncertain detached reload
+withdraws background proof. These are local startup boundaries, not source
+settlement or a positive automatic handoff.
 
 Quarantined readiness uses exact private application readiness, zero work,
 image and listener ownership, not public HTTP through the closed gate.
@@ -280,9 +307,10 @@ Qualification order:
    notifications and replacement pools. A locally ended permit cannot prove
    an unfinished remote MCP call or task ended; resolve its terminal
    disposition or keep it unknown.
-6. Qualify actual fenced candidate initialization with local storage health,
-   exact durable-store and migration coverage, and real private application
-   readiness. Keep remote health separate from lazy manager readiness.
+6. Extend actual fenced local initialization beyond the current covered
+   standalone lazy topology, including all configured provider/storage
+   conditions; prove exact durable migrations and any owned effects before
+   release. Keep remote health separate from lazy manager readiness.
 7. Exercise an actual two-image supervised handoff with the configured
    installation, including verified pre-admission restoration and unknown
    release refusal, before advertising complete support.
