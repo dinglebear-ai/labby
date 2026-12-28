@@ -264,10 +264,9 @@ async fn labby_is_a_conforming_agent_host() {
         transcripts,
     };
     let report = &Report::default();
-    let ((), lifecycle, talking, asking, holding, recovering, contributing, terminals, optional) = tokio::join!(
+    let ((), lifecycle, asking, holding, recovering, contributing, terminals, optional) = tokio::join!(
         sessions::connections(host, report),
         sessions::lifecycle(host, report),
-        sessions::talking(host, report),
         sessions::asking(host, report),
         sessions::holding(host, report),
         sessions::recovering(host, report),
@@ -275,6 +274,9 @@ async fn labby_is_a_conforming_agent_host() {
         surfaces::terminals(host, report),
         surfaces::optional(host, report),
     );
+    // Talking toggles the host-wide ACP v2 setting. Recovery needs it enabled
+    // when it starts a fresh agent for session/fork.
+    let talking = sessions::talking(host, report).await;
     let cleanup = labby.finish().await;
 
     let gaps: BTreeMap<String, String> =

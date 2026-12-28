@@ -5,6 +5,9 @@
 //! session with a legacy initialize and fixed read-only scripts.
 #![cfg(feature = "gateway")]
 
+#[path = "codemode_programmatic_budget/artifact.rs"]
+mod artifact;
+
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 

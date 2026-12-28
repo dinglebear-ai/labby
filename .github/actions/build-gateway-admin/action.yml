@@ -8,7 +8,7 @@ inputs:
     description: CI runs checks and export in parallel. Release builds run both.
     default: all
   enable-cache:
-    description: Restore and save the pnpm download cache. Published builds pass "false".
+    description: Enable pnpm and CI export caching. Published builds pass "false".
     required: false
     default: "true"
 
@@ -19,7 +19,8 @@ runs:
       with:
         version: 9.15.9
 
-    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+    - id: node
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
       with:
         node-version: 22
         cache: ${{ inputs.enable-cache == 'true' && 'pnpm' || '' }}
@@ -43,18 +44,71 @@ runs:
       working-directory: apps/web
       run: pnpm run test:unit
 
+    - name: Generate Next.js route types for the independent typecheck
+      if: inputs.phase == 'checks'
+      shell: bash
+      working-directory: apps/web
+      run: pnpm exec next typegen
+
     - name: Typecheck gateway-admin
       if: inputs.phase != 'export'
       shell: bash
       working-directory: apps/web
       run: pnpm exec tsc --noEmit
 
+    - name: Restore the exact CI export and its validation inputs
+      id: export
+      if: inputs.enable-cache == 'true' && inputs.phase == 'export' && env.NEXT_BUILD_ID != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: gateway-export-${{ steps.node.outputs.node-version }}-${{ env.NEXT_BUILD_ID }}
+        path: |
+          apps/web/out
+          apps/web/.next/BUILD_ID
+          apps/web/.next/server/app/*.html
+          apps/web/.next/static
+
+    - name: Restore Turbopack compilation for changed inputs
+      id: turbo
+      if: inputs.enable-cache == 'true' && steps.export.outputs.cache-hit != 'true' && steps.export.outputs.cache-primary-key != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: gateway-turbo-${{ steps.node.outputs.node-version }}-${{ hashFiles('apps/web/pnpm-lock.yaml') }}
+        path: apps/web/.next/cache
+
     - name: Build gateway-admin
-      if: inputs.phase != 'checks'
+      if: inputs.phase != 'checks' && steps.export.outputs.cache-hit != 'true'
       shell: bash
       working-directory: apps/web
       run: pnpm build
 
+    - name: Recheck cached export, installer, route budgets and navigation ID
+      if: steps.export.outputs.cache-hit == 'true'
+      shell: bash
+      working-directory: apps/web
+      run: |
+        test "$(cat .next/BUILD_ID)" = "$NEXT_BUILD_ID"
+        pnpm run prebuild
+        pnpm run postbuild
+
     - name: Verify synced installer is committed
       shell: bash
       run: git diff --exit-code -- apps/web/public/install.sh
+
+    - name: Save Turbopack compilation
+      if: inputs.enable-cache == 'true' && github.ref == 'refs/heads/main' && steps.turbo.outputs.cache-primary-key != '' && steps.turbo.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: ${{ steps.turbo.outputs.cache-primary-key }}
+        path: apps/web/.next/cache
+
+    - name: Save the validated CI export
+      if: inputs.enable-cache == 'true' && github.ref == 'refs/heads/main' && steps.export.outputs.cache-primary-key != '' && steps.export.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: ${{ steps.export.outputs.cache-primary-key }}
+        path: |
+          apps/web/out
+          apps/web/.next/BUILD_ID
+          apps/web/.next/server/app/*.html
+          apps/web/.next/static
