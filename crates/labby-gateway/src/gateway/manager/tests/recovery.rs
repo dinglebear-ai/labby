@@ -383,3 +383,43 @@ async fn deferred_startup_token_cannot_arm_replaced_pool_or_config() {
     assert!(!manager.start_seeded_recovery(current).await);
     assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
 }
+
+#[tokio::test]
+async fn queued_pool_replacement_wins_before_deferred_startup_recovery() {
+    let name = "queued-replacement-startup";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = GatewayRuntimeHandle::default();
+    let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+    let cfg = recovery_config(name);
+    let pool = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(pool.clone())).await;
+    let prepared = manager.try_seed_config_deferred(cfg).await.unwrap();
+    let generation = runtime.published_pool_snapshot().generation();
+
+    // Tokio's publication lock gives the already queued replacement priority
+    // over the later activation. Hold a read lease to make the order explicit.
+    let (release, wait) = tokio::sync::oneshot::channel::<()>();
+    let held = runtime.apply_to_exact_pool_publication(generation, &pool, || async {
+        wait.await.unwrap();
+    });
+    tokio::pin!(held);
+    assert!(futures::poll!(&mut held).is_pending());
+    let replacement = Arc::new(UpstreamPool::new());
+    let swap = runtime.swap(Some(replacement.clone()));
+    tokio::pin!(swap);
+    assert!(futures::poll!(&mut swap).is_pending());
+    let activate = manager.start_seeded_recovery(prepared);
+    tokio::pin!(activate);
+    assert!(futures::poll!(&mut activate).is_pending());
+
+    release.send(()).unwrap();
+    assert!(held.await.is_some());
+    swap.await;
+    assert!(!activate.await);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+    assert!(Arc::ptr_eq(
+        &manager.current_pool().await.unwrap(),
+        &replacement
+    ));
+}
