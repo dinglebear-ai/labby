@@ -172,7 +172,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     readUsage(id)
   }
 
-  async function add(event: React.FormEvent): Promise<void> {
+  /** With `here`, Codex signs in by itself and on this machine only. */
+  async function add(event: React.SyntheticEvent, here = false): Promise<void> {
     event.preventDefault()
     const secret = token.current?.value.trim() ?? ''
     const name = label.trim()
@@ -181,7 +182,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       return
     }
     if (busy !== undefined || adding || !name) return
-    if (!byHand && !onMachine) return startSignIn({ provider, label: name }, `${PROVIDER_NAMES[provider]} ${name}`)
+    if (!byHand && !onMachine) return startSignIn({ provider, label: name, method: provider === 'codex' && !here ? 'chatgpt' : undefined }, `${PROVIDER_NAMES[provider]} ${name}`)
     if (byHand && provider === 'claude' && !secret) return
     setAdding(true)
     setAddError(undefined)
@@ -266,7 +267,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
               description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
                 <AgentUsageLines name={named(account)} usage={usage[account.id]} />
-                {account.shared && account.provider === 'codex' && !account.borrowed && !account.machine_login ? machines.filter(machine => !machine.connected || machine.codex_sign_in).map((machine) => (
+                {account.shared && account.provider === 'codex' && !account.chatgpt && !account.borrowed && !account.machine_login ? machines.filter(machine => !machine.connected || machine.codex_sign_in).map((machine) => (
                   <OrbitButton
                     key={machine.id}
                     aria-label={`Check and sign in to ${named(account)} on ${machine.name}`}
@@ -295,7 +296,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                       return { ok: health.ready, text: health.message }
                     })}
                   >Check</OrbitButton>
-                  {account.machine_login || (account.borrowed && account.provider === 'claude') ? null : <OrbitButton
+                  {account.machine_login || (account.borrowed && (account.provider === 'claude' || account.chatgpt)) ? null : <OrbitButton
                     aria-label={`Sign in to ${named(account)} again`}
                     disabled={busy !== undefined || adding || signIn !== undefined}
                     onClick={() => void startSignIn({ account_id: account.id }, named(account))}
@@ -309,7 +310,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                         await load()
                         return account.shared
                           ? { ok: true, text: 'Your other machines can start no more chats with it.' }
-                          : { ok: true, text: account.provider === 'codex' ? 'Shared. Approve the same ChatGPT account on each connected machine.' : 'Every machine that joined this Labby can use it now.' }
+                          : { ok: true, text: account.provider === 'codex' && !account.chatgpt ? 'Shared. Approve the same ChatGPT account on each connected machine.' : 'Every machine that joined this Labby can use it now.' }
                       })}
                     >{account.shared ? 'Stop sharing' : 'Share'}</OrbitButton>
                   )}
@@ -388,6 +389,9 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             description="Your name for this login, such as personal or work."
             control={<Input id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />}
           />
+          {!onMachine && !byHand && provider === 'codex' ? (
+            <SettingsRow label="Sign-in" description="With ChatGPT you sign in once: Labby keeps the login and every machine you share the account with can use it. Codex’s own sign-in stays on one machine, so each needs its own." />
+          ) : null}
           {onMachine ? (
             <SettingsRow label="Sign-in" description={`Sessions use the ${PROVIDER_NAMES[provider]} login and folder ${device ?? 'the gateway’s machine'} already has. The machine’s owner has to allow you first.`} />
           ) : !byHand ? null : provider === 'claude' ? (
@@ -417,9 +421,12 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                     Add account
                   </OrbitButton>
                 ) : (
-                  <OrbitButton type="submit" tone="primary" disabled={busy !== undefined || adding || !label.trim()} icon={adding ? <Loader2 className="animate-spin" /> : <KeyRound aria-hidden="true" />}>
-                    {adding ? 'Getting the link…' : `Sign in to ${PROVIDER_NAMES[provider]}`}
-                  </OrbitButton>
+                  <>
+                    {provider === 'codex' ? <OrbitButton disabled={busy !== undefined || adding || !label.trim()} onClick={(event) => void add(event, true)}>Sign in to Codex on one machine</OrbitButton> : null}
+                    <OrbitButton type="submit" tone="primary" disabled={busy !== undefined || adding || !label.trim()} icon={adding ? <Loader2 className="animate-spin" /> : <KeyRound aria-hidden="true" />}>
+                      {adding ? 'Getting the link…' : provider === 'codex' ? 'Continue with ChatGPT' : 'Sign in to Claude'}
+                    </OrbitButton>
+                  </>
                 )}
               </>
             }

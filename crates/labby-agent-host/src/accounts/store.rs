@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::borrowed::Mirrored;
-use super::{Account, BorrowedFrom, machine};
+use super::{Account, BorrowedFrom, chatgpt, machine};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -86,6 +86,7 @@ pub(super) fn migrate(
     tx.execute_batch(super::lending::SCHEMA)?;
     tx.execute_batch(super::borrowed::SCHEMA)?;
     tx.execute_batch(HOMES_SCHEMA)?;
+    tx.execute_batch(chatgpt::SCHEMA)?;
     if version == 0 {
         for home in found() {
             tx.execute(
@@ -157,6 +158,7 @@ pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
         id: row.id.clone(),
         owner: row.owner.clone(),
         provider: row.provider,
+        chatgpt: row.provider == ProviderKind::Codex && row.sealed.is_some(),
         label: row.label.clone(),
         is_default,
         machine_login,
@@ -244,6 +246,21 @@ pub(super) fn set_default_in(tx: &Connection, owner: &OwnerId, id: &AccountId) -
     )?;
     account.is_default = true;
     Ok(account)
+}
+
+/// Replace the sealed secret `before` of an account with its renewed one. One
+/// that its owner signed in to again meanwhile keeps that login.
+pub(super) fn renew(
+    connection: &mut Connection,
+    id: &AccountId,
+    before: Option<&[u8]>,
+    sealed: &[u8],
+) -> Result<()> {
+    connection.execute(
+        "UPDATE accounts SET sealed = ?3 WHERE id = ?1 AND sealed = ?2",
+        params![id.as_str(), before, sealed],
+    )?;
+    Ok(())
 }
 
 /// Replace the sealed secret of an account the owner has.
@@ -378,9 +395,15 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     let machine_login = machine::is(&AccountId::new(id.as_str()));
     // The machine's own login stays there, also when its pool is shared.
     let shared = row.get::<_, bool>(14)? && !machine_login;
+    // Codex keeps the login of any other Codex account itself.
+    let has_login = match &mirrored {
+        Some(mirrored) => chatgpt::is_version(&mirrored.version),
+        None => sealed.is_some(),
+    };
     Ok(parsed.map(|(provider, created_at)| StoredAccount {
         account: Account {
             machine_login,
+            chatgpt: provider == ProviderKind::Codex && has_login,
             id: AccountId::new(id),
             owner: OwnerId::new(owner),
             provider,

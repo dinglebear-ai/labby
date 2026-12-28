@@ -49,8 +49,16 @@ default keeps it.
   it, and OpenAI says not to share the file between machines. A shared Codex
   account shows up on the machine, where its owner signs in once with the same
   ChatGPT account; Labby compares a hash of the two and refuses another one.
-- **Labby refreshes no provider login.** The token of `claude setup-token` lasts
-  a year, and Codex renews its own. So two machines never race over a refresh.
+- **A ChatGPT login stays on the main Labby, and its token of the hour moves.**
+  An account added with "Continue with ChatGPT" is a Codex account whose login
+  Labby holds. `borrow` answers with the access token and when it ends, as the
+  JSON in `token`. The machine writes it to a file that only its user can read,
+  because Codex has a command read it there. The renewal token never leaves.
+  Such an account has a `version` that starts with `chatgpt-`. A Labby that does
+  not know this kind shows it as a Codex account to sign in to by itself.
+- **Only one place renews a login.** The token of `claude setup-token` lasts a
+  year, Codex renews its own, and the main Labby renews ChatGPT's, one call at a
+  time. So two machines never race over a refresh.
   "Refresh" below means that a loan gets more time.
 - **An account keeps its id** on every machine, so chats, pools, usage and the
   account choice work as they do for an account of the machine's own.

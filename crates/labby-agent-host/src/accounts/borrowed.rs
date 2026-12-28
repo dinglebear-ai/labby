@@ -95,7 +95,8 @@ pub type Asking<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// The way to the Labbys that accounts are borrowed from.
 pub trait Lender: Send + Sync {
-    /// The login of a borrowed Claude account, for an agent that starts now.
+    /// The login of a borrowed account that comes with one, for an agent that
+    /// starts now: Claude's token, or [`super::chatgpt`]'s for its hour.
     fn borrow<'a>(&'a self, owner: &'a OwnerId, account: &'a Account) -> Asking<'a, SecretValue>;
 
     /// An agent starts under a borrowed account that signs in here by itself.
@@ -348,6 +349,18 @@ impl Accounts {
         Ok(())
     }
 
+    /// The way to the Labby that `account` is borrowed from.
+    pub(super) fn lender(&self, account: &Account) -> Result<&Arc<dyn Lender>> {
+        self.lender.get().ok_or_else(|| {
+            let from = account.borrowed.as_ref().map(|from| from.name.as_str());
+            AgentHostError::Unavailable(format!(
+                "`{}` is borrowed from {}, and this Labby has not started its connection to it; restart Labby",
+                account.label,
+                from.unwrap_or("another Labby")
+            ))
+        })
+    }
+
     /// How to start an agent under a borrowed account.
     pub(super) async fn launch_borrowed(
         &self,
@@ -361,17 +374,16 @@ impl Accounts {
                 &mirrored.from.name,
             )));
         }
-        let Some(lender) = self.lender.get() else {
-            return Err(AgentHostError::Unavailable(format!(
-                "`{}` is borrowed from {}, and this Labby has not started its connection to it; restart Labby",
-                account.label, mirrored.from.name
-            )));
-        };
+        let lender = self.lender(account)?;
         if account.provider == ProviderKind::Claude {
             let token = lender.borrow(&account.owner, account).await?;
             return Ok(super::claude_launch(account.id.clone(), token));
         }
         let home = codex::home(&self.codex_root, &account.id)?;
+        if account.chatgpt {
+            self.chatgpt_ready(account).await?;
+            return Ok(super::codex_launch(account.id.clone(), &home));
+        }
         if let Some(why) = self.codex_not_ready(account, mirrored).await? {
             return Err(AgentHostError::Unavailable(why));
         }
@@ -414,7 +426,7 @@ impl Accounts {
         let account = &record.account;
         let (ready, message) = if mirrored.from.withdrawn {
             (false, withdrawn(&account.label, &mirrored.from.name))
-        } else if account.provider == ProviderKind::Claude {
+        } else if account.provider == ProviderKind::Claude || account.chatgpt {
             let message = format!("borrowed from {}: {}", mirrored.from.name, mirrored.message);
             (mirrored.ready, message)
         } else if let Some(why) = self.codex_not_ready(account, mirrored).await? {
@@ -447,6 +459,7 @@ impl Accounts {
             };
             let missing = match &record.mirrored {
                 Some(mirrored) if mirrored.from.withdrawn => true,
+                Some(_) if record.account.chatgpt => false,
                 Some(mirrored) if record.account.provider == ProviderKind::Codex => self
                     .codex_not_ready(&record.account, mirrored)
                     .await?

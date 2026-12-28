@@ -1640,6 +1640,9 @@ Options:
       --no-browser
           Skip the browser sign-in. Claude: give a token from `claude setup-token` or an op://vault/item/field reference, typed into a hidden prompt or piped to standard input. Codex: prints the command to run on the server
 
+      --chatgpt
+          Codex only: sign in with ChatGPT once for every machine the account is shared with. Labby then keeps and renews the login
+
       --color <COLOR>
           Control human-readable CLI styling
 

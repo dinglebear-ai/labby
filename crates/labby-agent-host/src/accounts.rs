@@ -9,6 +9,8 @@
 //!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
 //! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
 //!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
+//!   One made with "Continue with ChatGPT" is held and renewed by Labby
+//!   instead ([`chatgpt`]), so its owner signs in once for all machines.
 //! - **The machine's own login** (`machine`): what `claude` or `codex` use
 //!   here without Labby, for the owners the configuration names.
 //!
@@ -19,6 +21,7 @@
 //! Team accounts are a later phase.
 
 mod borrowed;
+mod chatgpt;
 mod codex;
 mod homes;
 mod lending;
@@ -138,6 +141,10 @@ pub struct Account {
     pub is_default: bool,
     /// Whether it is the login this machine already has, not one of its own.
     pub machine_login: bool,
+    /// Whether it is a Codex account whose ChatGPT login the Labby that holds
+    /// it renews and lends, so that no other machine signs in to it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chatgpt: bool,
     /// When it was added.
     pub created_at: jiff::Timestamp,
     /// Where it is from, when another of the owner's Labbys holds it.
@@ -185,6 +192,7 @@ pub struct Accounts {
     /// Told when something that can be shared changed.
     changed: tokio::sync::watch::Sender<()>,
     in_use: homes::InUse,
+    chatgpt: chatgpt::ChatGpt,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -232,6 +240,7 @@ impl Accounts {
             lender: Arc::new(OnceLock::new()),
             changed: tokio::sync::watch::Sender::new(()),
             in_use: homes::InUse::default(),
+            chatgpt: chatgpt::ChatGpt::default(),
         })
     }
 
@@ -398,6 +407,9 @@ impl Accounts {
             // it again.
             self.clear_removed(account).await;
         }
+        if removed.chatgpt {
+            self.revoke_chatgpt(&record);
+        }
         log(&removed, "removed an agent account");
         Ok(removed)
     }
@@ -406,9 +418,9 @@ impl Accounts {
     pub async fn codex_login(&self, owner: &OwnerId, account: &AccountId) -> Result<CodexLogin> {
         let record = self.owned(owner, account).await?;
         refuse_machine_login(&record.account)?;
-        if record.account.provider != ProviderKind::Codex {
+        if record.account.provider != ProviderKind::Codex || record.account.chatgpt {
             return Err(AgentHostError::InvalidRequest(format!(
-                "only Codex has a login command to run on Labby's host; for the Claude account `{}`, {}",
+                "`{}` has no login command to run on Labby's host; {}",
                 record.account.label,
                 login::sign_in_again(&record.account)
             )));
@@ -448,6 +460,18 @@ impl Accounts {
                 Err(AgentHostError::Conflict(why)) => (false, why),
                 Err(error) => return Err(error),
             },
+            ProviderKind::Codex if record.account.chatgpt => {
+                match self.chatgpt_access(account).await {
+                    Ok(_) => (
+                        true,
+                        "signed in with ChatGPT; Labby renews the login for every machine that uses it".into(),
+                    ),
+                    Err(AgentHostError::Conflict(why) | AgentHostError::Unavailable(why)) => {
+                        (false, why)
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             ProviderKind::Codex => {
                 codex::status(
                     &self.codex_program,
@@ -482,6 +506,14 @@ impl Accounts {
         let asked = Instant::now();
         let ((windows, message), hidden) = match record.account.provider {
             ProviderKind::Claude => (self.claude_reports.read(account), false),
+            // OpenAI tells an app that shares a plan only when it is used up.
+            ProviderKind::Codex if record.account.chatgpt => (
+                (
+                    Vec::new(),
+                    Some("not known; ChatGPT shows it under Settings, Usage".into()),
+                ),
+                false,
+            ),
             // Asking starts another Codex, which may refresh the login and is
             // stopped when it takes too long. Stopped between the two, it
             // would sign the machine out.
@@ -911,6 +943,9 @@ impl Accounts {
         if provider == ProviderKind::Claude {
             let token = self.claude_token(&record)?;
             return Ok(claude_launch(record.account.id, token));
+        }
+        if record.account.chatgpt {
+            self.chatgpt_ready(&record.account).await?;
         }
         let home = codex::home(&self.codex_root, &record.account.id)?;
         Ok(codex_launch(record.account.id, &home))

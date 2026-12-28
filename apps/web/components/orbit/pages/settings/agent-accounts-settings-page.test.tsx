@@ -146,6 +146,37 @@ test('signing in to Claude opens its page, takes the code once and never shows i
   } finally { await page.unmount() }
 })
 
+test('Codex continues with ChatGPT once, and takes the address its page ends on', async () => {
+  const plan = { ...codex, chatgpt: true, shared: true }
+  let listed: unknown[] = []
+  machines = [{ name: 'laptop', id: 'm1', connected: true, accounts_only: true, codex_sign_in: true, loans: [], joined_at: later, seen_at: later }]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json(listed)
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: later, sign_in_id: 's-4', provider: 'codex', url: 'https://openai.example/authorize', needs_code: true })
+    return Response.json({ status: 'done', account: plan })
+  })
+  try {
+    const mouse = (kind: string) => new window.PointerEvent(kind, { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event
+    await act(async () => { document.getElementById('agent-account-provider')!.dispatchEvent(mouse('pointerdown')) })
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === 'Codex')!.click())
+    await page.type('agent-account-label', 'work')
+    assert.ok(page.button('Sign in to Codex on one machine'))
+    await page.click('Continue with ChatGPT')
+    if (!document.getElementById('agent-sign-in-code')) await page.submit()
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in')?.params, { provider: 'codex', label: 'work', method: 'chatgpt' })
+    assert.match(page.container.textContent ?? '', /Paste the address/)
+
+    listed = [plan]
+    const address = 'http://127.0.0.1:1455/auth/callback?code=made-up&state=x'
+    await page.type('agent-sign-in-code', address)
+    await page.submit()
+    assert.deepEqual(page.calls.find((call) => call.action === 'agent_host.accounts.sign_in_finish')?.params, { sign_in_id: 's-4', code: address })
+    assert.match(page.container.textContent ?? '', /Signed in to Codex work/)
+    // Nothing is left to do on the other machine.
+    assert.equal(page.button('Check and sign in to Codex work on laptop'), undefined)
+  } finally { await page.unmount() }
+})
+
 test('signing in to Codex again shows its code and waits until it is approved', async () => {
   const statuses = [{ status: 'waiting' }, { status: 'done', account: codex }]
   const page = await open((call) => {
