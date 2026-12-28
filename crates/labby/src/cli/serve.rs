@@ -559,6 +559,8 @@ async fn run_server(
     };
     #[cfg(not(unix))]
     let update_gate = crate::update_drain::DrainGate::unsupported();
+    let mut startup_effects =
+        crate::update_drain::startup_effects::StartupEffects::new(Arc::clone(&update_gate));
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::set_update_drain_gate(Arc::clone(&update_gate));
     // Only the three locally owned prune loops below are instrumented. Other
@@ -583,10 +585,13 @@ async fn run_server(
     if registry.service("stash").is_some() {
         state_directories.extend(crate::config::file_stash_root_path(config).ok());
     }
-    tokio::spawn(crate::storage_health::watch(
-        state_directories,
-        Arc::clone(&capability_health),
-    ));
+    let storage_health = Arc::clone(&capability_health);
+    startup_effects.start_or_hold(move || {
+        tokio::spawn(crate::storage_health::watch(
+            state_directories,
+            storage_health,
+        ));
+    });
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
             capability_health.record_degraded(problem.code, problem.message.clone());
@@ -722,7 +727,11 @@ async fn run_server(
     }
     #[cfg(feature = "skills")]
     if let Some(runtime) = skill_library_runtime.as_ref() {
-        crate::dispatch::skill_library::follow_reconciler::start(&access_runtime, runtime);
+        let access = Arc::clone(&access_runtime);
+        let runtime = Arc::clone(runtime);
+        startup_effects.start_or_hold(move || {
+            crate::dispatch::skill_library::follow_reconciler::start(&access, &runtime);
+        });
     }
     #[cfg(feature = "skills")]
     if skill_library_runtime.is_some() || skills_selected {
@@ -740,8 +749,13 @@ async fn run_server(
         // Skills from `[[skills.sources]]` git repositories: serve the cached
         // checkouts now, then fetch on each source's interval.
         let on_source_change = Arc::clone(&notify_skills);
+        // Git source startup also publishes cached roots and prunes the
+        // configured cache. It is not just a background launch and needs a
+        // separate initialization/remote-sync split before quarantine startup.
         crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
-        crate::skills::watch::spawn(move || notify_skills());
+        startup_effects.start_or_hold(move || {
+            crate::skills::watch::spawn(move || notify_skills());
+        });
     }
     config
         .artifact_private_hosts()
@@ -761,6 +775,7 @@ async fn run_server(
         oauth_theme,
         Arc::clone(&update_gate),
         background_drain.clone(),
+        &mut startup_effects,
     )
     .await?;
     #[cfg(feature = "gateway")]
@@ -1310,6 +1325,7 @@ async fn run_server(
         args.stage_updates,
         update_gate,
         background_drain,
+        startup_effects,
     )
     .await;
     file_stash_runtime.shutdown().await;
@@ -1614,6 +1630,7 @@ async fn run_http(
     stage_updates: bool,
     update_gate: Arc<crate::update_drain::DrainGate>,
     background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    startup_effects: crate::update_drain::startup_effects::StartupEffects,
 ) -> Result<ExitCode> {
     #[cfg(feature = "gateway")]
     let code_mode_shutdown = state.gateway_manager.clone();
@@ -1817,6 +1834,17 @@ async fn run_http(
             Transport::Stdio => {
                 anyhow::bail!("stdio transport reached hosted listener startup unexpectedly")
             }
+        }
+    };
+    // A future qualified quarantine can reach the listener with selected
+    // startup effects still held. The listener owns this waiter: exit before
+    // release discards the callbacks instead of launching them after shutdown.
+    let hosted_listener = async move {
+        tokio::pin!(hosted_listener);
+        tokio::select! {
+            biased;
+            result = &mut hosted_listener => result,
+            () = startup_effects.start_after_admission() => hosted_listener.await,
         }
     };
     #[cfg(feature = "gateway")]
@@ -2825,6 +2853,7 @@ async fn build_gateway_runtime(
     oauth_theme: CliTheme,
     update_gate: Arc<crate::update_drain::DrainGate>,
     background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    startup_effects: &mut crate::update_drain::startup_effects::StartupEffects,
 ) -> Result<Arc<GatewayManager>> {
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
@@ -3107,10 +3136,11 @@ async fn build_gateway_runtime(
     if !suppress_upstream_runtime {
         // A saved edit to config.toml or .env reloads this gateway, with no
         // SIGUSR1 needed. Recursive stdio children leave that to their parent.
-        crate::config::watch::spawn(
-            Arc::clone(&gateway_manager),
-            gateway_manager.config_path().to_path_buf(),
-        );
+        let manager = Arc::clone(&gateway_manager);
+        let config_path = gateway_manager.config_path().to_path_buf();
+        startup_effects.start_or_hold(move || {
+            crate::config::watch::spawn(manager, config_path);
+        });
     }
     if !suppress_upstream_runtime {
         match config.gateway_import_mode {

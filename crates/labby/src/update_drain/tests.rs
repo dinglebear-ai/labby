@@ -9,6 +9,7 @@ fn request_only_fixture() -> Arc<DrainGate> {
         required_sources: &[],
         quarantine: None,
         marker_path: None,
+        initial_startup_admitted: initial_startup_admission(true),
     })
 }
 fn prepare(gate: &DrainGate, id: &str) -> Observation {

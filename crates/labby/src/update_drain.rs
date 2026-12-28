@@ -7,6 +7,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) mod startup_effects;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +59,7 @@ pub(crate) struct DrainGate {
     required_sources: &'static [DrainSource],
     quarantine: Option<Quarantine>,
     marker_path: Option<PathBuf>,
+    initial_startup_admitted: CancellationToken,
 }
 
 /// Fixed inventory. Each owning runtime must explicitly register and account
@@ -166,6 +170,17 @@ fn valid_digest(digest: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
+/// A one-way initial-startup latch, not a general work lease. Normal
+/// startup is already admitted; quarantined startup opens this only after
+/// the exact marker is durably retired by a successful release.
+fn initial_startup_admission(open: bool) -> CancellationToken {
+    let admitted = CancellationToken::new();
+    if open {
+        admitted.cancel();
+    }
+    admitted
+}
+
 impl DrainGate {
     pub(crate) fn unsupported() -> Arc<Self> {
         Arc::new(Self {
@@ -173,6 +188,7 @@ impl DrainGate {
             required_sources: REQUIRED_SOURCES,
             quarantine: None,
             marker_path: None,
+            initial_startup_admitted: initial_startup_admission(true),
         })
     }
 
@@ -182,7 +198,16 @@ impl DrainGate {
             required_sources: REQUIRED_SOURCES,
             quarantine: Some(marker),
             marker_path,
+            initial_startup_admitted: initial_startup_admission(false),
         })
+    }
+
+    fn startup_admitted(&self) -> bool {
+        self.initial_startup_admitted.is_cancelled()
+    }
+
+    async fn wait_for_startup_admission(&self) {
+        self.initial_startup_admitted.cancelled().await;
     }
 
     /// Retire the exact marker before admission opens. A failed or uncertain
@@ -419,6 +444,7 @@ impl DrainGate {
                 {
                     if self.retire_marker(marker) {
                         inner.released = true;
+                        self.initial_startup_admitted.cancel();
                         result.phase = Phase::Open;
                     } else {
                         result.reason = Some("candidate_marker_retirement_unconfirmed");
