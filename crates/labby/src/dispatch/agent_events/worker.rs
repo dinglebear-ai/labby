@@ -354,6 +354,16 @@ impl AgentEvents {
         cancel: CancellationToken,
         drain: Option<Arc<dyn RuntimeDrainSource>>,
     ) {
+        if let Some(source) = &drain
+            && let Err(error) = self.store.observe_event_receipts(source.clone()).await
+        {
+            source.mark_unknown();
+            tracing::warn!(
+                subsystem = "agent_events",
+                kind = error.kind(),
+                "durable receipt evidence unavailable; rolling proof withheld"
+            );
+        }
         let mut pending = JoinSet::new();
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -421,12 +431,8 @@ impl AgentEvents {
         lease: Option<&DeliveryLease>,
         work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
     ) -> Result<T, NoticeError> {
-        let retained = lease.cloned();
         self.store
-            .run_event_settled(move |db| {
-                let _lease = retained;
-                work(db)
-            })
+            .run_event_settled_retaining(lease.cloned(), work)
             .await
     }
 

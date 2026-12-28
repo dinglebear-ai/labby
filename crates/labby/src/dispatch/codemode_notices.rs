@@ -23,7 +23,9 @@ pub(crate) const SCHEMA_VERSION: i64 = 6;
 const MAX_CONVERSATION_INBOXES_PER_ACTOR: i64 = 32;
 const MESSAGE_INBOX_SCOPE: &str = "message_session";
 pub(super) const MESSAGE_RETENTION_MS: i64 = 86_400_000;
+mod receipt_observer;
 mod schema;
+use receipt_observer::{ReceiptObserver, ReceiptWork};
 const APPLICATION_ID: i64 = 0x4c4e_5446;
 const DB_BUDGET: Duration = Duration::from_millis(250);
 
@@ -289,6 +291,7 @@ pub(crate) struct NoticeStore {
     /// wakes only the streams reading the inboxes it wrote to.
     inbox_signals: Arc<Mutex<HashMap<String, Weak<tokio::sync::Notify>>>>,
     installation_root: Option<Arc<Path>>,
+    receipt_observer: ReceiptObserver,
 }
 
 impl Default for NoticeStore {
@@ -312,6 +315,7 @@ impl NoticeStore {
             published: Arc::new(tokio::sync::Notify::new()),
             inbox_signals: Arc::default(),
             installation_root: None,
+            receipt_observer: ReceiptObserver::default(),
         }
     }
 
@@ -330,6 +334,7 @@ impl NoticeStore {
             published: Arc::new(tokio::sync::Notify::new()),
             inbox_signals: Arc::default(),
             installation_root: None,
+            receipt_observer: ReceiptObserver::default(),
         })
     }
 
@@ -473,7 +478,8 @@ impl NoticeStore {
         work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
     ) -> Result<T, NoticeError> {
         let admitted = self.admission().await?;
-        self.run_admitted(admitted, work, Some(DB_BUDGET)).await
+        self.run_admitted(admitted, work, Some(DB_BUDGET), None)
+            .await
     }
 
     /// Alias of `run` for the Events and joined session presence workers. A
@@ -494,7 +500,42 @@ impl NoticeStore {
         work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
     ) -> Result<T, NoticeError> {
         let admitted = self.admission().await?;
-        self.run_admitted(admitted, work, None).await
+        self.run_admitted(admitted, work, None, None).await
+    }
+
+    /// Attach the worker source under the same permit as clone-store work,
+    /// then inspect durable pre-existing receipt evidence. This is not global
+    /// proof: independent processes can open the same installation inbox.
+    pub(super) async fn observe_event_receipts(
+        &self,
+        source: Arc<dyn labby_runtime::RuntimeDrainSource>,
+    ) -> Result<(), NoticeError> {
+        let permit = self.admission().await?;
+        self.receipt_observer.bind(source.clone());
+        self.run_admitted(
+            permit,
+            move |db| {
+                let evidence = receipt_observer::read(db)?;
+                if evidence.unknown || evidence.open {
+                    source.mark_unknown();
+                }
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// The caller already owns an admitted event attempt. A closed gate
+    /// must not prevent that attempt's durable offer/settlement from finishing.
+    pub(super) async fn run_event_settled_retaining<T: Send + 'static>(
+        &self,
+        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+        work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
+    ) -> Result<T, NoticeError> {
+        let admitted = self.admission().await?;
+        self.run_admitted(admitted, work, None, lease).await
     }
 
     /// Wait at most `DB_BUDGET` for the store's single operation permit.
@@ -510,14 +551,17 @@ impl NoticeStore {
         permit: OwnedSemaphorePermit,
         work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
         deadline: Option<Duration>,
+        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
     ) -> Result<T, NoticeError> {
         let db = self.connection.clone().ok_or(NoticeError::Unavailable)?;
+        let observer = self.receipt_observer.clone();
         #[cfg(windows)]
         let guard = self.windows_guard.clone();
         // A deadline bounds response latency, not the durable write. The worker
         // retains its permit so a timeout cannot grow an unbounded work queue.
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let mut proof = ReceiptWork::begin(observer.source(), lease);
             #[cfg(windows)]
             // Tuple fields drop in order, including on early errors/unwinding.
             let resources = (db, guard);
@@ -526,6 +570,7 @@ impl NoticeStore {
             #[cfg(not(windows))]
             let mut connection = db.lock().map_err(|_| NoticeError::Unavailable)?;
             let result = work(&mut connection);
+            proof.observe(&connection, result.is_ok());
             drop(connection);
             // Close the worker's last connection before releasing Windows pins.
             #[cfg(windows)]
