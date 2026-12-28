@@ -1138,6 +1138,8 @@ mod tests {
                 "LABBY_OIDC_CLIENT_ID",
                 "LABBY_OIDC_ISSUER_URL",
                 "LABBY_MCP_HTTP_TOKEN",
+                "LABBY_MCP_TEAM_ISSUER_URL",
+                "LABBY_MCP_TEAM_UPSTREAM",
                 "LABBY_PUBLIC_URL",
                 "LABBY_TOKEN_ENCRYPTION_KEY",
             ])
