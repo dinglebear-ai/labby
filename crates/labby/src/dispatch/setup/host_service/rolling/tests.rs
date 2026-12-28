@@ -91,6 +91,8 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
             active_work: "zero".into(),
             baseline_known: Some(true),
             bridge_excluded: Some(true),
+            accounted_sources: Vec::new(),
+            unaccounted_sources: Vec::new(),
             http_requests: Some(0),
             upgraded_connections: Some(0),
             pid: 42,

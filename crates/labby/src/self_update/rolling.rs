@@ -27,6 +27,10 @@ pub(crate) struct Observation {
     pub baseline_known: Option<bool>,
     #[serde(default)]
     pub bridge_excluded: Option<bool>,
+    #[serde(default)]
+    pub accounted_sources: Vec<crate::update_drain::DrainSource>,
+    #[serde(default)]
+    pub unaccounted_sources: Vec<crate::update_drain::DrainSource>,
     pub http_requests: Option<usize>,
     pub upgraded_connections: Option<usize>,
     pub pid: u32,

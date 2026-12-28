@@ -79,7 +79,8 @@ pub(crate) struct DrainGate {
 
 /// Fixed inventory. Each owning runtime must explicitly register and account
 /// for its work; missing or withdrawn evidence is never assumed to be zero.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum DrainSource {
     CodeMode,
     AgentHost,
@@ -147,6 +148,8 @@ struct Observation {
     active_work: ActiveWork,
     baseline_known: bool,
     bridge_excluded: bool,
+    accounted_sources: Vec<DrainSource>,
+    unaccounted_sources: Vec<DrainSource>,
     application_ready: bool,
     #[cfg(unix)]
     recovery_precondition: bool,
@@ -762,6 +765,8 @@ impl DrainGate {
             active_work: ActiveWork::Unknown,
             baseline_known: false,
             bridge_excluded: false,
+            accounted_sources: Vec::new(),
+            unaccounted_sources: self.required_sources.to_vec(),
             application_ready: false,
             #[cfg(unix)]
             recovery_precondition: false,
@@ -785,6 +790,13 @@ impl DrainGate {
         Self::expire(&mut inner);
         result.baseline_known = Self::generation_known(&inner);
         result.bridge_excluded = Self::bridge_excluded(&inner);
+        (result.accounted_sources, result.unaccounted_sources) =
+            self.required_sources.iter().copied().partition(|source| {
+                inner
+                    .sources
+                    .get(source)
+                    .is_some_and(|state| state.registered && state.accounted && !state.unknown)
+            });
         let proven = self.work_proven(&inner);
         let busy = Self::busy(&inner);
         result.application_ready = inner.application_ready;

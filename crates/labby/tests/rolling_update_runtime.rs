@@ -225,6 +225,18 @@ async fn configured_gateway_candidate(oauth: bool) {
         .unwrap()
         .port()
         .unwrap();
+    let before_bridge = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+    assert_eq!(before_bridge["bridge_excluded"], false);
+    // Actual fixture-owned controller admission file, held exclusively across
+    // drain/backup/candidate. No live service or privileged controller used.
+    let mut bridge_admission = fd_lock::RwLock::new(
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(home.join("bridge-admission.lock"))
+            .unwrap(),
+    );
+    let bridge_exclusive = bridge_admission.try_write().unwrap();
     let refused = control(
         &home,
         json!({"action":"prepare","id":TRANSACTION,"candidate_sha256":digest,"timeout_ms":1000}),
@@ -233,6 +245,13 @@ async fn configured_gateway_candidate(oauth: bool) {
     assert_eq!(refused["phase"], "unsupported");
     assert_eq!(refused["active_work"], "unknown");
     assert_eq!(refused["baseline_known"], true);
+    assert_eq!(refused["bridge_excluded"], true);
+    assert!(
+        refused["accounted_sources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("agent_events"))
+    );
     assert_eq!(refused["handoff_ready"], false);
     assert_eq!(refused["binary_sha256"], digest);
     call_fixture(&old, &calls, "after-refusal").await;
@@ -322,6 +341,8 @@ async fn configured_gateway_candidate(oauth: bool) {
     assert_eq!(status["application_ready"], true);
     assert_eq!(status["active_work"], "unknown");
     assert_eq!(status["baseline_known"], false);
+    assert_eq!(status["bridge_excluded"], true);
+    assert!(status["accounted_sources"].as_array().unwrap().is_empty());
     assert_eq!(status["recovery_precondition"], true);
     let release = control(
         &home,
@@ -388,6 +409,7 @@ async fn configured_gateway_candidate(oauth: bool) {
     );
     // Explicit fixture-owner maintenance, not automated rollback/release.
     fs::remove_file(marker).unwrap();
+    drop(bridge_exclusive);
     let mut restored_builder = live_labby::LiveLabbyBuilder::new()
         .existing_root(root)
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1");
