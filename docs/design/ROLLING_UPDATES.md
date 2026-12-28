@@ -225,14 +225,21 @@ Qualification order:
    claim cancellation/error, failed webhook callbacks, and missing or pruned
    terminal writes instead of treating local restart recovery as proof.
    Its existing scheduler, retries and UI state remain unchanged. AgentEvents
-   still needs exact per-attempt durable evidence: record claim identity
-   before dispatch, distinguish never offered from acknowledged delivery,
-   retain unknown outcomes across retries, lease expiry and pruning, and
-   require real terminal evidence to clear uncertainty. Delivery acknowledgment
-   is not proof of remote application work. Old pruned history cannot be
-   reconstructed or silently cleared. A new receipt schema is deferred until
-   verified prior-state recovery and compatibility are proven; the first
-   capable release requires ordinary verified maintenance transition.
+   schema v6 now records exact claim identity before dispatch, distinguishes
+   never offered from matching acknowledged delivery, and atomically retains
+   unknown outcomes across retries, lease expiry and pruning. The attached
+   local store observer retains actual SQLite work and withdraws source proof
+   on prior unknown receipts, failed writes or committed sticky uncertainty
+   before releasing its lease. Other processes can still open the installation
+   inbox via a local MCP bridge; that needs a cross-process owner exclusion
+   contract before whole-source proof or offline copy can be relied upon.
+   Delivery acknowledgment is not proof of remote application work. Old
+   pruned v2+ history remains unknown, including empty surviving history;
+   no ordinary retry or GC clears it. The isolated two-build recovery
+   fixture verifies authenticated v5 backup, actual v6 migration, prior
+   image refusal of v6 and restoration/reopen of prior v5 state. This is
+   local schema recovery evidence, not signed release qualification. The
+   first capable release requires ordinary verified maintenance transition.
 5. Complete upstream lifecycle ownership for discovery, recovery,
    notifications and replacement pools. A locally ended permit cannot prove
    an unfinished remote MCP call or task ended; resolve its terminal
