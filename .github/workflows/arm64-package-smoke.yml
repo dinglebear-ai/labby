@@ -37,7 +37,13 @@ env:
 
 jobs:
   package-smoke:
-    name: Build and smoke native ARM64 archive
+    name: Native ARM64 benchmark (${{ matrix.units }} codegen units)
+    strategy:
+      fail-fast: false
+      matrix:
+        units: [1, 16]
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.units }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -99,7 +105,7 @@ jobs:
       - name: Upload qualified archive and receipt
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: arm64-package-${{ github.event.pull_request.head.sha || github.sha }}
+          name: arm64-benchmark-${{ matrix.units }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             dist/lab-aarch64-unknown-linux-gnu.tar.gz
             dist/lab-aarch64-unknown-linux-gnu.tar.gz.sha256
