@@ -19,7 +19,7 @@ const FIRST_WAIT: Duration = Duration::from_mins(15);
 const LONGEST_WAIT: Duration = Duration::from_hours(4);
 
 /// An account that is left alone for a while.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Refused {
     pub(super) until: Timestamp,
     /// How often it refused before, each time after its wait.
@@ -397,7 +397,16 @@ impl Accounts {
             };
             if usage.limit_reached {
                 passed(id, "it is at its limit");
-                let at = resets(&usage).or_else(|| waits(id, Some(&usage)));
+                let shown = resets(&usage);
+                // A provider reset supersedes the earlier estimate, but not a
+                // newer refusal recorded while this lookup was in progress.
+                if shown.is_some() && refused.contains_key(id) {
+                    let mut live = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+                    if live.get(id) == refused.get(id) {
+                        live.remove(id);
+                    }
+                }
+                let at = shown.or_else(|| waits(id, Some(&usage)));
                 free.extend(at.map(|at| (at, id)));
                 continue;
             }
@@ -409,7 +418,7 @@ impl Accounts {
             let used_up = usage.windows.iter().any(|window| window.limit_reached);
             // A message says what is not known, or that it is from earlier.
             let known = usage.message.is_none();
-            if !used_up && (known || current == Some(id)) {
+            if !used_up && known {
                 next = Some(id);
                 break;
             }
