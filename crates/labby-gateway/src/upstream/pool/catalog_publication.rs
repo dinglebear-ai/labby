@@ -504,10 +504,13 @@ impl CatalogState {
     ) -> bool {
         self.published.as_ref().is_ok_and(|snapshot| {
             snapshot.generation() == generation
-                && snapshot.routes().iter().any(|route| {
-                    route.upstream_name.as_ref() == upstream
-                        && route.tool_name.as_ref() == native_name
-                })
+                && snapshot
+                    .routes()
+                    .binary_search_by(|route| {
+                        (route.upstream_name.as_ref(), route.tool_name.as_ref())
+                            .cmp(&(upstream, native_name))
+                    })
+                    .is_ok()
         })
     }
 

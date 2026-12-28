@@ -420,6 +420,11 @@ pub(super) async fn slow_response_pool(upstream_name: &str) -> Arc<UpstreamPool>
 }
 
 impl UpstreamPool {
+    #[cfg(test)]
+    pub(crate) async fn hold_catalog_writer_for_tests(&self) -> impl Drop + '_ {
+        self.catalog.write().await
+    }
+
     /// Register a hermetic skills-capable MCP peer for downstream facade tests.
     ///
     /// The peer returns `list_result` from `skills/list`, `get_entry` from

@@ -63,6 +63,8 @@ Every page shares one socket, so a message about one page never ends the connect
 
 `browser.sessions` returns metadata-only pages of at most 100 sessions and an opaque `next_cursor`; it never expands stored tool schemas. Its `catalog_fingerprint` is a fixed-size digest of the fingerprint the browser reported, which `browser.session.get` returns as reported. The shipped extension reports the SHA-256 of the canonical catalog; an older one reports the catalog itself. Use `browser.session.get` with an exact `session_id` when an operator needs the bounded catalog detail for one document. Browser SQLite work runs through a bounded blocking executor so database contention does not occupy Tokio request workers. The store applies numbered migrations transactionally and refuses databases created by a newer Labby version. The v3-to-v4 credential migration fails closed on ambiguous reused public keys by revoking all duplicated active identities, closing their sessions, invalidating their challenges, and expiring duplicated pending approvals before installing the new credential-uniqueness indexes.
 
+The v4-to-v5 migration adds a partial index for invocations still marked `started`. Recovery uses the index to mark interrupted invocations `abandoned` without scanning completed audits. Builds that support only schema v4 cannot reopen a migrated database.
+
 Use the generated [service catalog](../generated/service-catalog.md) and [action catalog](../generated/action-catalog.md) for the exact registered surfaces, parameters, and scope requirements.
 
 ## Extension checks

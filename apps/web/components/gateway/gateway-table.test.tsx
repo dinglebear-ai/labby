@@ -44,9 +44,10 @@ const gateway: Gateway = {
 }
 
 test('gateway table uses aurora lifted surfaces and muted operational pills', () => {
-  const markup = renderToStaticMarkup(
+  const render = (presentation: 'table' | 'cards') => renderToStaticMarkup(
     React.createElement(GatewayTable, {
       gateways: [gateway],
+      presentation,
       density: 'comfortable',
       onEdit: () => {},
       onTest: () => {},
@@ -57,13 +58,15 @@ test('gateway table uses aurora lifted surfaces and muted operational pills', ()
       onDelete: () => {},
     }),
   )
+  const markup = render('table')
+  const cards = render('cards')
 
-  assert.match(markup, /bg-aurora-panel-strong/)
+  assert.match(cards, /bg-aurora-panel-strong/)
   assert.match(markup, /text-aurora-text-primary/)
-  assert.match(markup, /data-mobile-metric="tools"/)
-  assert.match(markup, /data-mobile-metric="resources"/)
-  assert.match(markup, /data-mobile-metric="prompts"/)
-  assert.match(markup, /data-mobile-metric="runtime"/)
+  assert.match(cards, /data-mobile-metric="tools"/)
+  assert.match(cards, /data-mobile-metric="resources"/)
+  assert.match(cards, /data-mobile-metric="prompts"/)
+  assert.match(cards, /data-mobile-metric="runtime"/)
   assert.match(markup, />14</)
   assert.match(markup, /prompts/)
   assert.match(markup, /Needs attention/)
@@ -79,10 +82,12 @@ test('server table, list and card modes each have a distinct visible presentatio
   const table = render('table')
   const list = render('list')
   const cards = render('cards')
-  assert.match(table, /aria-label="Server inventory cards" class="[^"]*hidden/)
-  const tableSectionClass = (markup: string) => markup.match(/<section aria-label="Server inventory"[^>]*class="([^"]*)"/)?.[1]?.split(' ') ?? []
-  assert.ok(!tableSectionClass(table).includes('hidden'))
-  assert.ok(tableSectionClass(list).includes('hidden'))
+  assert.match(table, /aria-label="Server inventory"/)
+  assert.doesNotMatch(table, /aria-label="Server inventory cards"/)
+  for (const markup of [list, cards]) {
+    assert.match(markup, /aria-label="Server inventory cards"/)
+    assert.doesNotMatch(markup, /aria-label="Server inventory"/)
+  }
   assert.match(list, /14\/18 tools/)
   assert.doesNotMatch(list, /data-mobile-metric="tools"/)
   assert.match(cards, /data-mobile-metric="tools"/)
@@ -281,9 +286,13 @@ test('scoped observations distinguish unavailable, stale and known empty catalog
     scope: 'credential', tools: {state:'known',discovered:91,exposed:91},
     resources: unknown, prompts: {state:'stale',discovered:2,exposed:1}, skills: {state:'known',discovered:0,exposed:0},
   } } }
+  const empty = { state: 'known' as const, discovered: 0, exposed: 0 }
+  const emptyRow: Gateway = { ...gateway, id: 'empty', status: { ...gateway.status, capability_observation: {
+    scope: 'credential', tools: empty, resources: empty, prompts: empty, skills: empty,
+  } } }
   for (const presentation of ['table','cards','list'] as const) {
     const markup = renderToStaticMarkup(React.createElement(GatewayTable, {
-      gateways:[row], presentation, density:'comfortable', onEdit:()=>{},onTest:()=>{},onReload:()=>{},
+      gateways:[row, emptyRow], presentation, density:'comfortable', onEdit:()=>{},onTest:()=>{},onReload:()=>{},
       onCleanup:()=>{},onClearCleanupHistory:()=>{},onToggleEnabled:()=>{},onDelete:()=>{},
     }))
     assert.match(markup,/Credential catalog/)
