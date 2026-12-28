@@ -216,6 +216,12 @@ fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<Durabl
     let mut sources = Vec::new();
     collect_files(paths.root(), paths.root(), &mut sources)?;
     for external in configured_external_files(paths, Unreadable::Refuse)? {
+        ensure!(
+            !external
+                .strip_prefix(paths.root())
+                .is_ok_and(rolling_control_path),
+            "configured durable state conflicts with rolling-update admission control"
+        );
         if external.exists() && !external.starts_with(paths.root()) {
             validate_regular_source(&external)?;
             sources.push(external);
@@ -910,6 +916,13 @@ fn recover_interrupted_restore_with_hook(
             entry.target != paths.root().join("browser/browser.db.lock"),
             "restore journal targets browser ownership lock"
         );
+        ensure!(
+            !entry
+                .target
+                .strip_prefix(paths.root())
+                .is_ok_and(rolling_control_path),
+            "restore journal targets rolling-update admission control"
+        );
         if entry.target.starts_with(paths.root()) {
             reject_symlinks_below(paths.root(), &entry.target)?;
         } else {
@@ -1246,7 +1259,9 @@ fn trusted_restore_destinations(
             entry.source.strip_prefix(&manifest.installation_root)
         {
             ensure!(
-                safe_relative(relative) && relative != Path::new("browser/browser.db.lock"),
+                safe_relative(relative)
+                    && relative != Path::new("browser/browser.db.lock")
+                    && !rolling_control_path(relative),
                 "unsafe installation-relative restore path"
             );
             paths.root().join(relative)
@@ -1283,14 +1298,37 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
             "durable state contains symlink: {}",
             path.display()
         );
+        let relative = path.strip_prefix(root)?;
+        // The local drain socket and quarantine fence are control-plane state,
+        // not durable data. A stopped/crashed daemon may leave a stale socket.
+        // Never export, remove or restore those exact reserved paths.
+        if rolling_control_path(relative) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+                let correct_kind = if relative == Path::new("rolling-update.sock") {
+                    metadata.file_type().is_socket()
+                } else {
+                    metadata.is_file() && metadata.nlink() == 1
+                };
+                ensure!(
+                    correct_kind
+                        && metadata.uid() == nix::unistd::Uid::effective().as_raw()
+                        && metadata.mode() & 0o077 == 0,
+                    "insecure rolling-update control path"
+                );
+                continue;
+            }
+            #[cfg(not(unix))]
+            bail!("rolling-update control path is unsupported on this platform");
+        }
         if metadata.is_dir() {
             validate_secure_metadata(&path, &metadata)?;
-            if !is_recreated(path.strip_prefix(root)?) {
+            if !is_recreated(relative) {
                 collect_files(root, &path, out)?;
             }
         } else {
             validate_regular_source(&path)?;
-            let relative = path.strip_prefix(root)?;
             if relative != Path::new("lifecycle.lock")
                 && relative != Path::new("browser/browser.db.lock")
                 && relative != Path::new(RESTORE_JOURNAL)
@@ -1301,6 +1339,11 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
         }
     }
     Ok(())
+}
+
+fn rolling_control_path(relative: &Path) -> bool {
+    relative == Path::new("rolling-update.sock")
+        || relative == Path::new("rolling-update-quarantine.json")
 }
 
 /// Folders whose content is not durable state: agents' working files, logs, and

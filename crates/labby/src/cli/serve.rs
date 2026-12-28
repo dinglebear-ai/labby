@@ -34,8 +34,6 @@ use crate::dispatch::gateway::manager::{
 };
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::types::CatalogChangeNotifier;
-#[cfg(test)]
-use crate::http_connections::bounded_service;
 use crate::http_connections::{
     BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service_with_drain,
 };

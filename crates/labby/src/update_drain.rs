@@ -391,7 +391,7 @@ pub(crate) mod local {
             let listener =
                 UnixListener::bind(&path).context("bind local rolling-update control")?;
             if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) {
-                let _ = fs::remove_file(&path);
+                drop(fs::remove_file(&path));
                 return Err(error.into());
             }
             let metadata = fs::symlink_metadata(&path)?;
@@ -401,11 +401,13 @@ pub(crate) mod local {
                 while let Ok((stream, _)) = listener.accept().await {
                     // A single bounded request at a time; a stalled local peer
                     // cannot hold this control task forever.
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        handle(stream, &gate, uid, binary.clone()),
-                    )
-                    .await;
+                    drop(
+                        tokio::time::timeout(
+                            Duration::from_secs(2),
+                            handle(stream, &gate, uid, binary.clone()),
+                        )
+                        .await,
+                    );
                 }
             });
             Ok(Self {
@@ -422,7 +424,7 @@ pub(crate) mod local {
             if fs::symlink_metadata(&self.path).is_ok_and(|meta| {
                 meta.file_type().is_socket() && (meta.dev(), meta.ino()) == self.identity
             }) {
-                let _ = fs::remove_file(&self.path);
+                drop(fs::remove_file(&self.path));
             }
         }
     }

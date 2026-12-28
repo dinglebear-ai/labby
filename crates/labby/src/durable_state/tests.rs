@@ -1557,3 +1557,47 @@ fn logs_are_left_out_of_export_and_kept_by_restore() {
         b"before\nrestoring\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn rolling_control_paths_are_not_durable_data_or_restore_destinations() {
+    use std::os::unix::{
+        fs::{FileTypeExt as _, PermissionsExt as _},
+        net::UnixListener,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("installation");
+    private_dir(&root).unwrap();
+    let socket = root.join("rolling-update.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    drop(listener); // stopped daemon's stale socket
+    let marker = root.join("rolling-update-quarantine.json");
+    write_private(&marker, b"test quarantine fence").unwrap();
+    write_private(&root.join("state.db"), b"before").unwrap();
+    let paths = InstallationPaths::from_root(&root).unwrap();
+    let _lock = InstallationLifecycleLock::acquire_offline(&paths).unwrap();
+    let bundle = temp.path().join("backup");
+    private_dir(&bundle).unwrap();
+    private_dir(&bundle.join("payload")).unwrap();
+    let mut manifest = export_locked(&paths, &bundle).unwrap();
+    assert!(
+        !manifest
+            .entries
+            .iter()
+            .any(|entry| entry.source == socket || entry.source == marker)
+    );
+    fs::write(root.join("state.db"), b"after").unwrap();
+    restore_bundle_locked(&paths, &bundle).unwrap();
+    assert_eq!(fs::read(root.join("state.db")).unwrap(), b"before");
+    assert!(
+        fs::symlink_metadata(&socket)
+            .unwrap()
+            .file_type()
+            .is_socket()
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"test quarantine fence");
+    // Even a manifest entry for a reserved control path must not authorize restore.
+    manifest.entries[0].source = marker;
+    assert!(trusted_restore_destinations(&paths, &manifest, &[]).is_err());
+}

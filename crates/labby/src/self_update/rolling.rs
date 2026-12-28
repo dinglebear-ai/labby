@@ -84,6 +84,102 @@ async fn control(root: &Path, request: &ControlRequest<'_>) -> Result<Observatio
     Ok(response)
 }
 
+#[cfg(unix)]
+async fn prepare_control(
+    root: &Path,
+    stage: &StagedRelease,
+    id: &str,
+    budget: Duration,
+) -> (Option<Observation>, &'static str) {
+    let status = ControlRequest {
+        action: "status",
+        id,
+        candidate_sha256: None,
+        timeout_ms: None,
+    };
+    let Some(initial) = tokio::time::timeout(Duration::from_secs(2), control(root, &status))
+        .await
+        .ok()
+        .and_then(Result::ok)
+    else {
+        return (
+            None,
+            "No authenticated update control observation; activation deferred",
+        );
+    };
+    // An update for a different binary (e.g. another install directory) must not
+    // even close the selected daemon's admission gate.
+    if stage.previous_sha256.is_none() || initial.binary_sha256 != stage.previous_sha256 {
+        return (
+            Some(initial),
+            "Running binary generation cannot be matched to the staged update; activation deferred",
+        );
+    }
+    if initial.phase == "unsupported" {
+        return (
+            Some(initial),
+            "The running gateway cannot prove every active work source is fenced; activation deferred",
+        );
+    }
+    if initial.phase != "open" || initial.active_work == "unknown" {
+        return (
+            Some(initial),
+            "Gateway admission or work state is unverified; activation deferred",
+        );
+    }
+
+    let expected_pid = initial.pid;
+    let same_generation = |report: &Observation| {
+        report.pid == expected_pid && report.binary_sha256 == stage.previous_sha256
+    };
+    let request = ControlRequest {
+        action: "prepare",
+        id,
+        candidate_sha256: Some(&stage.sha256),
+        timeout_ms: Some(u64::try_from(budget.as_millis()).unwrap_or(30_000)),
+    };
+    let deadline = tokio::time::Instant::now() + budget;
+    let observation = tokio::time::timeout_at(deadline, async {
+        let mut report = control(root, &request).await.ok()?;
+        loop {
+            if !same_generation(&report) {
+                return None;
+            }
+            if report.phase != "draining" {
+                return Some(report);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            report = control(root, &status).await.ok()?;
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    // Preparation is reversible. Cancel the exact lease even if the response
+    // was lost; a bounded daemon lease is the fallback if this client vanishes.
+    let cancel = ControlRequest {
+        action: "cancel",
+        id,
+        candidate_sha256: None,
+        timeout_ms: None,
+    };
+    drop(tokio::time::timeout(Duration::from_secs(2), control(root, &cancel)).await);
+
+    let reason = match &observation {
+        Some(report) if report.phase == "unsupported" => {
+            "The running gateway cannot prove every active work source is fenced; activation deferred"
+        }
+        Some(report) if report.active_work != "zero" || report.phase != "drained" => {
+            "Gateway work is busy or unverified; activation deferred"
+        }
+        Some(_) => {
+            "No verified application quarantine and durable rollback contract; activation deferred"
+        }
+        None => "Drain deadline elapsed or generation could not be verified; activation deferred",
+    };
+    (observation, reason)
+}
 /// Request a reversible prepare from the local daemon. A current installation
 /// may report authenticated ingress observations but cannot yet prove every
 /// detached runtime is fenced, a ready candidate is quarantined, or restore
@@ -98,39 +194,8 @@ pub(crate) async fn prepare(
     {
         let paths = crate::installation::InstallationPaths::resolve()?;
         let id = uuid::Uuid::new_v4().to_string();
-        let request = ControlRequest {
-            action: "prepare",
-            id: &id,
-            candidate_sha256: Some(&stage.sha256),
-            timeout_ms: Some(30_000),
-        };
-        let observation =
-            tokio::time::timeout(Duration::from_secs(35), control(paths.root(), &request))
-                .await
-                .ok()
-                .and_then(Result::ok);
-        // Preparation is reversible. Always send cancel for our exact ID, even
-        // if the observation was lost; the daemon's bounded lease is the
-        // fallback if this controller vanishes or the socket becomes unavailable.
-        let cancel = ControlRequest {
-            action: "cancel",
-            id: &id,
-            candidate_sha256: None,
-            timeout_ms: None,
-        };
-        let _ = tokio::time::timeout(Duration::from_secs(2), control(paths.root(), &cancel)).await;
-        let reason = match &observation {
-            Some(report) if report.phase == "unsupported" => {
-                "The running gateway cannot prove every active work source is fenced; activation deferred"
-            }
-            Some(report) if report.active_work != "zero" || report.phase != "drained" => {
-                "Gateway work is busy or unverified; activation deferred"
-            }
-            Some(_) => {
-                "No verified application quarantine and durable rollback contract; activation deferred"
-            }
-            None => "No authenticated update control observation; activation deferred",
-        };
+        let (observation, reason) =
+            prepare_control(paths.root(), &stage, &id, Duration::from_secs(30)).await;
         Ok(Preparation {
             stage,
             observation,

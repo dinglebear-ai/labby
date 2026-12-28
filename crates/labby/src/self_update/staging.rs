@@ -45,7 +45,7 @@ fn digest(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..count]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn read_small_private_file(path: &Path) -> Result<Vec<u8>> {
@@ -189,9 +189,14 @@ async fn stage_with_catalog(
             sha256
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let stage = tempfile::Builder::new()
-                .prefix(STAGED_PREFIX)
-                .tempdir_in(directory)?;
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(STAGED_PREFIX);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            let stage = builder.tempdir_in(directory)?;
             install(stage.path(), &tag, update_lock.try_clone()?, channel).await?;
             let sha256 = verified_receipt(stage.path(), &tag)?;
             fs::write(
