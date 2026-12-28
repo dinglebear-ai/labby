@@ -251,6 +251,14 @@ impl McpLogin {
         }
     }
 
+    fn identity_label(&self) -> &'static str {
+        if self.mcp_staff.is_some() {
+            "MCP staff"
+        } else {
+            "Linear"
+        }
+    }
+
     // Endpoints must stay on the upstream's own origin so the metadata
     // document cannot send the browser or the code to another host.
     fn same_origin(&self, url: &Url) -> Result<(), AuthError> {
@@ -563,7 +571,7 @@ impl McpLogin {
         )
         .await
         .unwrap_or_else(|_| {
-            tracing::warn!(upstream = %self.upstream, kind = "timeout", "no answer about a signed-in MCP user");
+            tracing::warn!(upstream = %self.upstream, kind = "timeout", "no answer about a signed-in {} user", self.identity_label());
             Recheck::NoAnswer
         });
         let resumed = last
@@ -576,7 +584,7 @@ impl McpLogin {
         if overdue && matches!(result, Recheck::NoAnswer) {
             let since = *last.unanswered_since.get_or_insert(asked);
             if since.elapsed() >= RECHECK_OUTAGE_LIMIT {
-                tracing::warn!(upstream = %self.upstream, "still no answer about a signed-in MCP user; only a new sign-in can prove them");
+                tracing::warn!(upstream = %self.upstream, "still no answer about a signed-in {} user; only a new sign-in can prove them", self.identity_label());
                 result = Recheck::NoGrant;
             }
         }
@@ -621,7 +629,7 @@ impl McpLogin {
                 }
                 Ok(_) => {}
                 Err(kind) => {
-                    tracing::warn!(upstream = %self.upstream, kind, shared = credential == GATEWAY_SUBJECT, "no answer about a signed-in MCP user");
+                    tracing::warn!(upstream = %self.upstream, kind, shared = credential == GATEWAY_SUBJECT, "no answer about a signed-in {} user", self.identity_label());
                     outcome = Recheck::NoAnswer;
                 }
             }
@@ -666,7 +674,7 @@ impl McpLogin {
         match asked.await {
             Ok(user) => user.map(Some).map_err(|error| error.kind()),
             Err(error @ OauthError::NeedsReauth(_)) => {
-                tracing::warn!(upstream = %self.upstream, kind = error.kind(), shared = credential == GATEWAY_SUBJECT, "a stored MCP login grant is no longer usable");
+                tracing::warn!(upstream = %self.upstream, kind = error.kind(), shared = credential == GATEWAY_SUBJECT, "a stored {} grant is no longer usable", self.identity_label());
                 Ok(None)
             }
             Err(error) => Err(error.kind()),
