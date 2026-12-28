@@ -1338,6 +1338,11 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "22"
+          cache: ${{ matrix.lane == 'protocol' && 'npm' || '' }}
+          cache-dependency-path: |
+            tools/verification/conformance/package-lock.json
+            tools/verification/conformance/extensions/events-fixture/package-lock.json
+            tools/verification/conformance/extensions/pins.json
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:

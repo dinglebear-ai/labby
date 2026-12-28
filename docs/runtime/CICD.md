@@ -449,6 +449,9 @@ this budget separation does not waive any declared shard or evidence check.
 MCP conformance details, exact reproducibility pins, and the strict extension
 gap baseline are documented in
 [MCP_CONFORMANCE.md](../surfaces/MCP_CONFORMANCE.md).
+The protocol lane shares npm's download cache across the dated and extension
+suites. The two fixture lockfiles and pinned runner revisions key the cache.
+Each fixture still runs `npm ci --prefer-offline` in its own directory.
 
 That job also checks the complete dated specification inventory against the
 immutable source revision in `tools/verification/conformance/mcp-spec-sources.json`, then executes

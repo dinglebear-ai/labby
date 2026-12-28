@@ -286,10 +286,10 @@ fixture_locks="${repo_root}/tools/verification/conformance"
 mkdir -p "${work_dir}/js"
 cp "${fixture_locks}"/package{,-lock}.json "${work_dir}/js/"
 if [[ "$MCP_CONFORMANCE_VERSION" == "$(node -p "require(process.argv[1]).dependencies['@modelcontextprotocol/conformance']" "${fixture_locks}/package.json")" ]]; then
-  npm_config_cache="${work_dir}/npm-cache" npm ci --prefix "${work_dir}/js" --ignore-scripts --no-audit --no-fund
+  npm ci --prefer-offline --prefix "${work_dir}/js" --ignore-scripts --no-audit --no-fund
 else
   # Explicit local qualification against a different runner version.
-  npm_config_cache="${work_dir}/npm-cache" npm install --prefix "${work_dir}/js" --ignore-scripts --no-audit --no-fund "@modelcontextprotocol/conformance@${MCP_CONFORMANCE_VERSION}"
+  npm install --prefix "${work_dir}/js" --ignore-scripts --no-audit --no-fund "@modelcontextprotocol/conformance@${MCP_CONFORMANCE_VERSION}"
 fi
 
 cp "${fixture_locks}/dated-sdk.Cargo.lock" "${work_dir}/rust-sdk/Cargo.lock"
