@@ -693,8 +693,9 @@ impl McpLogin {
         use rmcp::transport::auth::{CredentialStore, OAuthTokenResponse, StoredCredentials};
 
         let subject = credential_subject(subject, scope);
-        let token: OAuthTokenResponse = serde_json::from_value(grant.token)
-            .map_err(|_| AuthError::Decode("invalid Linear MCP token response".into()))?;
+        let token: OAuthTokenResponse = serde_json::from_value(grant.token).map_err(|_| {
+            AuthError::Decode(format!("invalid {} token response", self.provider_label()))
+        })?;
         let granted_scopes = oauth2::TokenResponse::scopes(&token)
             .map(|scopes| scopes.iter().map(|scope| scope.to_string()).collect())
             .unwrap_or_default();
@@ -713,7 +714,9 @@ impl McpLogin {
                 .with_issuer(grant.issuer),
         )
         .await
-        .map_err(|error| AuthError::Storage(format!("save Linear MCP grant: {error}")))
+        .map_err(|error| {
+            AuthError::Storage(format!("save {} grant: {error}", self.provider_label()))
+        })
     }
 }
 

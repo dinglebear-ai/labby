@@ -236,8 +236,8 @@ email entry. Domain-wide admission and automatic Viewer-by-domain admission
 are not available for this provider. The durable access store must be
 available; suspended accounts and unresolved approved identity moves remain
 subject to its existing controls. Each renewal rechecks the staff identity
-through the same worker grant; an unavailable check cannot renew the
-session. Browser sign-in is bounded by the existing 24-hour maximum.
+through an available grant for that same subject at the configured worker
+resource; an unavailable check cannot renew the session. Browser sign-in is bounded by the existing 24-hour maximum.
 
 Use `labby doctor auth` for the local configuration checks. Those checks do
 not verify a staff identity or perform upstream consent. The OIDC
