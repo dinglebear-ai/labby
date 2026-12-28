@@ -42,6 +42,7 @@ pub mod mcp_tokens;
 pub mod peers;
 pub mod pulse;
 pub mod relay;
+mod startup;
 pub mod usage;
 
 use devices::sharing;
@@ -1183,26 +1184,53 @@ pub async fn dispatch_unbound(action: &str, params: Value) -> Result<Value, Tool
     }
 }
 
+static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
+static ACCOUNT_STARTUP: startup::StartupOwner = startup::StartupOwner::new();
+
 /// The installation's accounts, opened once under `<root>/agent-host/`, so a
 /// change to who may use the machine's login needs a restart.
 pub async fn installation_accounts(
     preferences: &AgentHostPreferences,
 ) -> Result<Arc<Accounts>, ToolError> {
-    static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
+    installation_accounts_under_startup(preferences, None).await
+}
+
+async fn installation_accounts_under_startup(
+    preferences: &AgentHostPreferences,
+    admitted: Option<labby_agent_host::host::UpdateLease>,
+) -> Result<Arc<Accounts>, ToolError> {
+    let owners = preferences.machine_login_owners.clone();
+    ACCOUNT_STARTUP
+        .ensure(
+            || ACCOUNTS.get().is_some(),
+            || {
+                let admitted = match admitted {
+                    Some(lease) => Some(lease),
+                    None => enter_installation_startup()?,
+                };
+                Ok(async move {
+                    let _admitted = admitted;
+                    ACCOUNTS
+                        .get_or_try_init(|| async {
+                            tokio::task::spawn_blocking(move || {
+                                let paths = crate::installation::InstallationPaths::resolve()
+                                    .map_err(open_failed)?;
+                                paths.prepare_root().map_err(open_failed)?;
+                                open_accounts(&paths.root().join("agent-host"), &owners)
+                            })
+                            .await
+                            .map_err(|_| open_failed("the work broke off"))?
+                        })
+                        .await
+                        .map(|_| ())
+                })
+            },
+        )
+        .await?;
     ACCOUNTS
-        .get_or_try_init(|| async {
-            let owners = preferences.machine_login_owners.clone();
-            tokio::task::spawn_blocking(move || {
-                let paths =
-                    crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
-                paths.prepare_root().map_err(open_failed)?;
-                open_accounts(&paths.root().join("agent-host"), &owners)
-            })
-            .await
-            .map_err(|_| open_failed("the work broke off"))?
-        })
-        .await
+        .get()
         .cloned()
+        .ok_or_else(|| open_failed("account initialization was unavailable"))
 }
 
 /// The installation's session index, opened once.
@@ -1280,13 +1308,38 @@ type InstallationHost = (
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
-static UPDATE_DRAIN_GATE: std::sync::OnceLock<Arc<crate::update_drain::DrainGate>> =
-    std::sync::OnceLock::new();
+static HOST_STARTUP: startup::StartupOwner = startup::StartupOwner::new();
 
-/// Install before any host starts. The host registers only its actual owned
-/// work sources; incomplete process containment remains unknown.
+struct HostUpdateAdmissions {
+    agent_host: labby_agent_host::host::UpdateAdmission,
+    terminals: labby_agent_host::host::UpdateAdmission,
+    automations: labby_agent_host::host::UpdateAdmission,
+}
+static UPDATE_DRAIN_GATE: std::sync::OnceLock<HostUpdateAdmissions> = std::sync::OnceLock::new();
+
+/// Install before any host or account opening starts. The owner does not
+/// assert that prior process work or detached persistence has settled.
 pub(crate) fn set_update_drain_gate(gate: Arc<crate::update_drain::DrainGate>) {
-    drop(UPDATE_DRAIN_GATE.set(gate));
+    let _ = UPDATE_DRAIN_GATE.get_or_init(|| {
+        use crate::update_drain::DrainSource;
+        HostUpdateAdmissions {
+            agent_host: update_admission(&gate, DrainSource::AgentHost),
+            terminals: update_admission(&gate, DrainSource::Terminals),
+            automations: update_admission(&gate, DrainSource::Automations),
+        }
+    });
+}
+
+fn enter_installation_startup() -> Result<Option<labby_agent_host::host::UpdateLease>, ToolError> {
+    UPDATE_DRAIN_GATE
+        .get()
+        .map(|admissions| {
+            (admissions.agent_host)().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "agent host update admission is closed".into(),
+            })
+        })
+        .transpose()
 }
 
 fn update_admission(
@@ -1312,8 +1365,32 @@ pub async fn installation_host(
     oauth: Option<&Arc<labby_auth::state::AuthState>>,
     gate: automations::AdministratorGate,
 ) -> Result<(LabbyHost, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
+    let preferences = preferences.clone();
+    let oauth = oauth.cloned();
+    HOST_STARTUP
+        .ensure(
+            || HOST.get().is_some(),
+            || {
+                let admitted = enter_installation_startup()?;
+                Ok(async move {
+                    initialize_installation_host(&preferences, oauth.as_ref(), gate, admitted).await
+                })
+            },
+        )
+        .await?;
+    HOST.get()
+        .map(|(host, tokens, ..)| (host.clone(), tokens.clone()))
+        .ok_or_else(|| host_failed("installation initialization was unavailable"))
+}
+
+async fn initialize_installation_host(
+    preferences: &AgentHostPreferences,
+    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    gate: automations::AdministratorGate,
+    admitted: Option<labby_agent_host::host::UpdateLease>,
+) -> Result<(), ToolError> {
     HOST.get_or_try_init(|| async {
-        let accounts = installation_accounts(preferences).await?;
+        let accounts = installation_accounts_under_startup(preferences, admitted.clone()).await?;
         let store = installation_sessions().await?;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
@@ -1351,8 +1428,8 @@ pub async fn installation_host(
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let mut runtime = AcpProviderRuntime::new(config, events.clone());
-        if let Some(gate) = UPDATE_DRAIN_GATE.get() {
-            runtime = runtime.with_update_admission(update_admission(gate, crate::update_drain::DrainSource::AgentHost));
+        if let Some(admissions) = UPDATE_DRAIN_GATE.get() {
+            runtime = runtime.with_update_admission(admissions.agent_host.clone());
         }
         let runtime = Arc::new(runtime.with_accounts(Accounts::clone(&accounts)));
         let usage = installation_usage(preferences).await;
@@ -1364,9 +1441,8 @@ pub async fn installation_host(
             accounts,
             AcpMapper::new(events),
         );
-        if let Some(gate) = UPDATE_DRAIN_GATE.get() {
-            use crate::update_drain::DrainSource;
-            host.set_update_admission(update_admission(gate, DrainSource::Terminals), update_admission(gate, DrainSource::Automations));
+        if let Some(admissions) = UPDATE_DRAIN_GATE.get() {
+            host.set_update_admission(admissions.terminals.clone(), admissions.automations.clone());
         }
         for (provider, agent) in &preferences.agents {
             if let Some(sign_in) = &agent.sign_in {
@@ -1414,7 +1490,7 @@ pub async fn installation_host(
         Ok((host, tokens, runtime, scheduler, webhooks))
     })
     .await
-    .map(|(host, tokens, ..)| (host.clone(), tokens.clone()))
+    .map(|_| ())
 }
 
 /// The webhooks of the installation's agent host, once that runs.
@@ -1512,6 +1588,22 @@ pub async fn resume_installation_host(
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
+    // Host initialization may need the account store, so join it before closing
+    // account admission. No cancellation of active migrations or replay.
+    if let Err(error) = HOST_STARTUP.close_and_join().await {
+        tracing::warn!(
+            service = SERVICE,
+            kind = error.kind(),
+            "agent host startup did not settle cleanly"
+        );
+    }
+    if let Err(error) = ACCOUNT_STARTUP.close_and_join().await {
+        tracing::warn!(
+            service = SERVICE,
+            kind = error.kind(),
+            "agent host account startup did not settle cleanly"
+        );
+    }
     if let Some((host, _, runtime, scheduler, _)) = HOST.get() {
         let dispatcher = host.dispatcher();
         // What is due now waits for the next start.
