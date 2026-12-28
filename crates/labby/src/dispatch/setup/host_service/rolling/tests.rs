@@ -59,3 +59,23 @@ fn pending_journal_blocks_mutation_until_terminal_and_guard_retired() {
     fs::write(&path, b"invalid").unwrap();
     assert!(pending_journal_at(&journal, &guard));
 }
+
+#[test]
+fn unprivileged_status_does_not_warn_for_absent_journal_and_private_installer() {
+    use std::io::{Error, ErrorKind};
+    assert_eq!(
+        unprivileged_journal_status(
+            Err(Error::from(ErrorKind::NotFound)),
+            Err(Error::from(ErrorKind::PermissionDenied))
+        ),
+        None
+    );
+    assert_eq!(
+        unprivileged_journal_status(Ok(()), Err(Error::from(ErrorKind::PermissionDenied))),
+        Some("rolling_update_journal_unverified")
+    );
+    assert_eq!(
+        unprivileged_journal_status(Err(Error::from(ErrorKind::NotFound)), Ok(())),
+        Some("rolling_update_recovery_required")
+    );
+}

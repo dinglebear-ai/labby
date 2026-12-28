@@ -92,15 +92,27 @@ pub(super) fn journal_status() -> Option<String> {
     if nix::unistd::Uid::effective().is_root() {
         return pending_journal().then(|| "rolling_update_recovery_required".to_owned());
     }
-    match fs::symlink_metadata(GUARD_FILE) {
-        Ok(_) => return Some("rolling_update_recovery_required".to_owned()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Some("rolling_update_journal_unverified".to_owned()),
+    unprivileged_journal_status(
+        fs::symlink_metadata(JOURNAL_ROOT).map(|_| ()),
+        fs::symlink_metadata(GUARD_FILE).map(|_| ()),
+    )
+    .map(str::to_owned)
+}
+
+fn unprivileged_journal_status(
+    journal: std::io::Result<()>,
+    guard: std::io::Result<()>,
+) -> Option<&'static str> {
+    if guard.is_ok() {
+        return Some("rolling_update_recovery_required");
     }
-    match fs::symlink_metadata(JOURNAL_ROOT) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        _ => Some("rolling_update_journal_unverified".to_owned()),
+    // The controller creates the journal before the guard. An absent journal
+    // is normal, and an unprivileged status caller may not traverse the
+    // legacy install metadata directory. This is not mutation authorization.
+    if journal.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return None;
     }
+    Some("rolling_update_journal_unverified")
 }
 
 fn pending_journal_at(journal: &Path, guard: &Path) -> bool {
