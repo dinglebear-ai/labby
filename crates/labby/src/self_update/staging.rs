@@ -283,6 +283,7 @@ pub(crate) async fn requested(
     .context("No requested release candidate was staged")
 }
 
+#[cfg(unix)]
 pub(crate) async fn automatic_probe(binary: &Path) -> Result<Value> {
     let directory = install_directory(binary)?;
     match stage_with_catalog(

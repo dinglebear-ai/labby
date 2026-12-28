@@ -5,6 +5,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[cfg(unix)]
 #[derive(Debug, Serialize)]
 struct ControlRequest<'a> {
     action: &'a str,
