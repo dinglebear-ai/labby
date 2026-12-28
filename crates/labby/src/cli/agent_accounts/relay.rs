@@ -80,6 +80,12 @@ pub struct RemoveArgs {
 
 #[derive(Debug, Args)]
 pub struct JoinArgs {
+    /// Also add the main Labby as a trusted MCP upstream, including skills.
+    /// Requires LABBY_PUBLIC_URL and LABBY_OAUTH_ENCRYPTION_KEY on this server.
+    /// Restart and run `labby server auth login NAME` here after joining.
+    /// Leaving the relay does not remove this separate OAuth connection.
+    #[arg(long, value_name = "NAME", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub main_upstream: Option<String>,
     /// The main Labby's address, when the code does not hold it.
     #[arg(long)]
     pub url: Option<String>,
@@ -114,16 +120,55 @@ pub async fn run(
         RelayCommand::Leave(args) => args.yes,
         _ => false,
     };
+    let main_upstream = match &command {
+        RelayCommand::Join(args) => args.main_upstream.clone(),
+        _ => None,
+    };
+    if main_upstream.is_some() {
+        let status = live
+            .dispatch_agent_host_action("agent_host.relay.status", json!({}))
+            .await?;
+        if status["can_add_oauth_upstream"] != true {
+            return Err(ToolError::InvalidParam {
+                param: "main_upstream".into(),
+                message: "Before joining with --main-upstream, update this device's Labby, configure its LABBY_PUBLIC_URL and LABBY_OAUTH_ENCRYPTION_KEY and restart it. No code was used.".into(),
+            }.into());
+        }
+    }
     let (action, params) = request(command, accounts, &pools, || read_code(live.server_url()))?;
     let action = format!("{SERVICE}.relay.{action}");
     let send = |action: String, params: Value| async move {
-        let result = live.dispatch_agent_host_action(&action, params).await?;
+        let mut result = live.dispatch_agent_host_action(&action, params).await?;
+        if let Some(name) = main_upstream {
+            let add = main_upstream_params(&result, &name)?;
+            live.dispatch_action("gateway.add", add).await.inspect_err(|_| {
+                eprintln!("The relay joined successfully. Check the upstream separately before retrying. The join code is spent.");
+            })?;
+            result["main_upstream"] = json!({"name": name, "requires_sign_in": true});
+            eprintln!(
+                "Restart this device's Labby, then run `labby server auth login {name}` on this device to authorize the main gateway."
+            );
+        }
         if let Some(next) = next_step(&action, &result) {
             eprintln!("{next}");
         }
         Ok(result)
     };
     run_confirmable_action_command(SERVICE, ACTIONS, action, params, yes, format, send).await
+}
+
+fn main_upstream_params(result: &Value, name: &str) -> Result<Value, ToolError> {
+    // Only the normalized address of the successful join, never the invite or key.
+    let address = result["joined"]["url"].as_str().ok_or_else(|| {
+        ToolError::internal_message(
+            "The relay joined without reporting its address. No upstream was added.",
+        )
+    })?;
+    Ok(json!({"spec": {
+        "name": name, "url": format!("{address}/mcp"), "proxy_skills": true,
+        "oauth": {"mode": "authorization_code_pkce", "scopes": ["lab"],
+                  "registration": {"strategy": "dynamic"}}
+    }}))
 }
 
 fn request(
@@ -224,6 +269,9 @@ fn read_code(server: &str) -> Result<String, ToolError> {
     }
     Ok(code.trim().to_owned())
 }
+
+#[cfg(test)]
+mod upstream_tests;
 
 #[cfg(test)]
 mod tests {

@@ -176,6 +176,9 @@ pub struct Catalog {
 /// One shared account, without its login.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SharedAccount {
+    /// The main Labby's choice when a machine has no default of its own.
+    #[serde(default)]
+    pub is_default: bool,
     /// Its id, the same on every machine.
     pub id: AccountId,
     /// Which agent it signs in to.
@@ -581,6 +584,7 @@ impl Accounts {
                 }
             };
             catalog.accounts.push(SharedAccount {
+                is_default: account.is_default,
                 id: account.id,
                 provider: account.provider,
                 label: account.label,

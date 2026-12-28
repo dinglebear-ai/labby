@@ -699,7 +699,15 @@ impl Relay {
             })
             .collect::<Result<Vec<_>, ToolError>>()?;
         let joined = self.link(owner).map(|link| link.view());
-        Ok(json!({ "name": self.name, "machines": machines, "joined": joined }))
+        // A first OAuth upstream is loaded only after restart. Check this
+        // daemon's prerequisites before a client persists one on joining.
+        let can_add_oauth_upstream = self.public_url.is_some()
+            && std::env::var("LABBY_OAUTH_ENCRYPTION_KEY")
+                .is_ok_and(|key| labby_auth::upstream::encryption::load_key(&key).is_ok());
+        Ok(
+            json!({ "name": self.name, "machines": machines, "joined": joined,
+            "can_add_oauth_upstream": can_add_oauth_upstream }),
+        )
     }
 }
 

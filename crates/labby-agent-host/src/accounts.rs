@@ -364,6 +364,7 @@ impl Accounts {
         let (owner, account) = (owner.clone(), account.clone());
         self.blocking(move |connection| store::set_default(connection, &owner, &account))
             .await
+            .inspect(|_| self.changed.send_replace(()))
             .inspect(|account| log(account, "made an agent account the default"))
     }
 

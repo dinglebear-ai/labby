@@ -50,6 +50,7 @@ fn id() -> AccountId {
 
 fn account(id: &AccountId, provider: ProviderKind, label: &str) -> SharedAccount {
     SharedAccount {
+        is_default: false,
         id: id.clone(),
         provider,
         label: label.into(),
@@ -120,6 +121,27 @@ fn sign_in(dir: &tempfile::TempDir, account: &AccountId, user: &str) -> String {
 
 const CLAUDE: ProviderKind = ProviderKind::Claude;
 const CODEX: ProviderKind = ProviderKind::Codex;
+
+#[tokio::test]
+async fn shared_defaults_follow_the_main_labby_until_a_local_account_is_chosen() {
+    let (_dir, accounts, _) = joined().await;
+    let jake = owner("jake");
+    let mut list = [account(&id(), CLAUDE, "a"), account(&id(), CLAUDE, "b")];
+    list[1].is_default = true;
+    mirror(&accounts, &list, &[]).await;
+    assert_eq!(accounts.list(&jake, None).await.unwrap()[0].id, list[1].id);
+    list[1].is_default = false;
+    list[0].is_default = true;
+    mirror(&accounts, &list, &[]).await;
+    assert_eq!(accounts.list(&jake, None).await.unwrap()[0].id, list[0].id);
+    let local = accounts
+        .add_claude(&jake, "local", SecretValue::new("example"))
+        .await
+        .unwrap();
+    accounts.set_default(&jake, &local.id).await.unwrap();
+    mirror(&accounts, &list, &[]).await;
+    assert_eq!(accounts.list(&jake, None).await.unwrap()[0].id, local.id);
+}
 
 #[tokio::test]
 async fn a_borrowed_claude_account_starts_with_the_login_the_lender_gives() {

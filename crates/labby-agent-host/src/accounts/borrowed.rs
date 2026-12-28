@@ -540,6 +540,7 @@ fn mirror_accounts(
     changes: &mut Changes,
 ) -> Result<HashSet<AccountId>> {
     let mut mine = HashSet::new();
+    let mut defaults = Vec::new();
     for account in accounts {
         let label = plain(&account.label);
         // The id names a folder here, and nothing but an account of this owner
@@ -644,9 +645,13 @@ fn mirror_accounts(
                 account.message,
             ],
         )?;
+        if account.is_default {
+            defaults.push((account.provider, account.id.clone()));
+        }
         mine.insert(account.id);
     }
-    for known in store::list(tx, &joined.owner, None)? {
+    let local = store::list(tx, &joined.owner, None)?;
+    for known in &local {
         if known.borrowed.is_some() && !known.is_withdrawn() && !mine.contains(&known.id) {
             tx.execute(
                 "UPDATE accounts SET is_default = 0 WHERE id = ?1",
@@ -656,7 +661,17 @@ fn mirror_accounts(
                 "UPDATE borrowed_accounts SET withdrawn = 1 WHERE account_id = ?1",
                 [known.id.as_str()],
             )?;
-            changes.withdrawn.push(known.label);
+            changes.withdrawn.push(known.label.clone());
+        }
+    }
+    // Follow the main Labby's choice only for accounts accepted above.
+    // An existing local default, including a machine login, wins.
+    for (provider, id) in defaults {
+        let current = local
+            .iter()
+            .find(|a| a.provider == provider && a.is_default);
+        if current.is_none_or(|a| a.borrowed.is_some() && a.id != id) {
+            store::set_default_in(tx, &joined.owner, &id)?;
         }
     }
     Ok(mine)

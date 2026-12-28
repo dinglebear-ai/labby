@@ -221,7 +221,13 @@ pub(super) fn set_default(
     id: &AccountId,
 ) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut account = owned(&tx, owner, id)?;
+    let account = set_default_in(&tx, owner, id)?;
+    tx.commit()?;
+    Ok(account)
+}
+
+pub(super) fn set_default_in(tx: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
+    let mut account = owned(tx, owner, id)?;
     if let Some(borrowed) = account.borrowed.as_ref().filter(|from| from.withdrawn) {
         return Err(AgentHostError::InvalidRequest(super::borrowed::withdrawn(
             &account.label,
@@ -236,7 +242,6 @@ pub(super) fn set_default(
         "UPDATE accounts SET is_default = 1 WHERE id = ?1",
         [id.as_str()],
     )?;
-    tx.commit()?;
     account.is_default = true;
     Ok(account)
 }
