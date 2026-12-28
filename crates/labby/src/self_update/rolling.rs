@@ -255,11 +255,12 @@ pub(crate) async fn prepare(
     channel: Option<UpdateChannel>,
     activate: bool,
 ) -> Result<Preparation> {
-    let mut stage = staging::requested(directory, tag, channel).await?;
+    let stage = staging::requested(directory, tag, channel).await?;
     if activate {
         #[cfg(target_os = "linux")]
         {
             if local_capability().supports_handoff() {
+                let mut stage = stage;
                 let outcome =
                     crate::dispatch::setup::host_service::rolling_activate(directory, &stage).await;
                 let reason = match &outcome {
