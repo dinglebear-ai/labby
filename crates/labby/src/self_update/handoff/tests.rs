@@ -253,7 +253,10 @@ async fn uncertain_prepare_persistence_requires_recovery_without_stop() {
     };
     assert!(matches!(
         execute(&mut backend).await,
-        Outcome::RecoveryRequired { phase: Phase::Prepared, .. }
+        Outcome::RecoveryRequired {
+            phase: Phase::Prepared,
+            ..
+        }
     ));
     assert_eq!(backend.calls, ["prepare", "cancel"]);
 }
