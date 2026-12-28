@@ -167,10 +167,22 @@ impl StepJournalStore {
     /// backlog doesn't hold SQLite's writer lock in one shot. Returns the total
     /// number of deleted rows.
     pub async fn prune_older_than(&self, cutoff_unix: i64) -> Result<usize, ToolError> {
+        self.prune_with_lease(cutoff_unix, None).await
+    }
+
+    async fn prune_with_lease(
+        &self,
+        cutoff_unix: i64,
+        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    ) -> Result<usize, ToolError> {
         let mut total_deleted: usize = 0;
         loop {
+            // The actual blocking SQLite worker owns its share even when the
+            // async pruning task is dropped while waiting for it.
+            let worker_lease = lease.clone();
             let deleted = self
                 .with_conn(ConnectionAccess::Write, move |conn| {
+                    let _worker_lease = worker_lease;
                     let deleted = conn
                         .execute(
                             "DELETE FROM step_journal WHERE rowid IN (
@@ -190,12 +202,35 @@ impl StepJournalStore {
         Ok(total_deleted)
     }
 
+    async fn prune_with_admission(
+        &self,
+        cutoff: i64,
+        drain: Option<&dyn labby_runtime::RuntimeDrainSource>,
+    ) -> Option<Result<usize, ToolError>> {
+        let lease = match drain {
+            Some(source) => Some(source.enter()?),
+            None => None,
+        };
+        Some(self.prune_with_lease(cutoff, lease).await)
+    }
+
     /// Spawn a background loop that periodically prunes journal rows older than
     /// `retention_secs`. Ticks every `interval`; missed ticks are skipped (not
     /// backlogged) so a slow prune never causes a burst of catch-up runs. A
     /// sustained failure (disk full, permissions) escalates to `error` after
     /// three consecutive failures. Mirrors `UsageStore::spawn_prune_loop`.
     pub fn spawn_prune_loop(self: Arc<Self>, retention_secs: i64, interval: std::time::Duration) {
+        self.spawn_prune_loop_with_drain(retention_secs, interval, None);
+    }
+
+    /// Register each admitted pruning pass with the owning runtime gate.
+    /// This does not claim that any other background worker is accounted for.
+    pub fn spawn_prune_loop_with_drain(
+        self: Arc<Self>,
+        retention_secs: i64,
+        interval: std::time::Duration,
+        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -207,7 +242,10 @@ impl StepJournalStore {
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
                 let cutoff = now_unix.saturating_sub(retention_secs);
-                match self.prune_older_than(cutoff).await {
+                let Some(result) = self.prune_with_admission(cutoff, drain.as_deref()).await else {
+                    continue;
+                };
+                match result {
                     Ok(deleted) => {
                         consecutive_failures = 0;
                         if deleted > 0 {
@@ -771,3 +809,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600, "journal db must be 0600");
     }
 }
+
+#[cfg(test)]
+#[path = "rolling_prune_tests.rs"]
+mod rolling_prune_tests;

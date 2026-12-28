@@ -561,6 +561,10 @@ async fn run_server(
     let update_gate = crate::update_drain::DrainGate::unsupported();
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::set_update_drain_gate(Arc::clone(&update_gate));
+    // Only the three locally owned prune loops below are instrumented. Other
+    // startup and detached background workers remain unaccounted.
+    let background_drain =
+        update_gate.runtime_source(crate::update_drain::DrainSource::BackgroundWorkers);
     remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
@@ -756,6 +760,7 @@ async fn run_server(
         integrated_trusted_host,
         oauth_theme,
         Arc::clone(&update_gate),
+        background_drain.clone(),
     )
     .await?;
     #[cfg(feature = "gateway")]
@@ -1304,6 +1309,7 @@ async fn run_server(
         args.auto_update,
         args.stage_updates,
         update_gate,
+        background_drain,
     )
     .await;
     file_stash_runtime.shutdown().await;
@@ -1607,6 +1613,7 @@ async fn run_http(
     auto_update: bool,
     stage_updates: bool,
     update_gate: Arc<crate::update_drain::DrainGate>,
+    background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Result<ExitCode> {
     #[cfg(feature = "gateway")]
     let code_mode_shutdown = state.gateway_manager.clone();
@@ -1812,7 +1819,7 @@ async fn run_http(
     let hosted_result = if let Some(registry) = resource_registry {
         tokio::select! {
             result = hosted_listener => result,
-            never = prune_resource_leases(registry) => match never {},
+            never = prune_resource_leases(registry, background_drain) => match never {},
         }
     } else {
         hosted_listener.await
@@ -1888,11 +1895,19 @@ mod finish_code_mode_runs_tests;
 
 async fn prune_resource_leases(
     registry: labby_auth::resource_registry::ResourceRegistry,
+    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> std::convert::Infallible {
     let mut interval = tokio::time::interval(Duration::from_secs(30));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
+        let _lease = match drain.as_ref() {
+            Some(source) => match source.enter() {
+                Some(lease) => Some(lease),
+                None => continue,
+            },
+            None => None,
+        };
         let pruned = registry.prune_expired_resource_leases(std::time::SystemTime::now());
         if pruned > 0 {
             tracing::debug!(
@@ -2784,6 +2799,7 @@ async fn build_gateway_runtime(
     integrated_trusted_host: bool,
     oauth_theme: CliTheme,
     update_gate: Arc<crate::update_drain::DrainGate>,
+    background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Result<Arc<GatewayManager>> {
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
@@ -3155,14 +3171,22 @@ async fn build_gateway_runtime(
     const USAGE_PRUNE_INTERVAL: Duration = Duration::from_hours(6);
     const USAGE_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = usage_store.clone() {
-        store.spawn_prune_loop(USAGE_RETENTION_SECS, USAGE_PRUNE_INTERVAL);
+        store.spawn_prune_loop_with_drain(
+            USAGE_RETENTION_SECS,
+            USAGE_PRUNE_INTERVAL,
+            background_drain.clone(),
+        );
     }
     // Retention/cadence policy for the durable Code Mode step journal; mirrors
     // the usage-store cadence above.
     const JOURNAL_PRUNE_INTERVAL: Duration = Duration::from_hours(6);
     const JOURNAL_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = step_journal.clone() {
-        store.spawn_prune_loop(JOURNAL_RETENTION_SECS, JOURNAL_PRUNE_INTERVAL);
+        store.spawn_prune_loop_with_drain(
+            JOURNAL_RETENTION_SECS,
+            JOURNAL_PRUNE_INTERVAL,
+            background_drain,
+        );
     }
     Ok(gateway_manager)
 }
