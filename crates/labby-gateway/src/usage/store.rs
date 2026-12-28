@@ -187,12 +187,8 @@ impl UsageStore {
     ) -> Result<u64, ToolError> {
         let mut total_deleted: u64 = 0;
         loop {
-            // The actual blocking SQLite worker owns its share even when the
-            // async pruning task is dropped while waiting for it.
-            let worker_lease = lease.clone();
             let deleted = self
-                .with_conn(move |conn| {
-                    let _worker_lease = worker_lease;
+                .with_prune_conn(lease.clone(), move |conn| {
                     let deleted = conn
                         .execute(
                             "DELETE FROM upstream_calls WHERE id IN (
@@ -210,6 +206,24 @@ impl UsageStore {
             }
         }
         Ok(total_deleted)
+    }
+
+    /// The actual SQLite worker holds its share until the operation returns,
+    /// including when the async prune waiter is cancelled.
+    async fn with_prune_conn<T, F>(
+        &self,
+        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+        op: F,
+    ) -> Result<T, ToolError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, ToolError> + Send + 'static,
+    {
+        self.with_conn(move |conn| {
+            let _worker_lease = lease;
+            op(conn)
+        })
+        .await
     }
 
     async fn prune_with_admission(

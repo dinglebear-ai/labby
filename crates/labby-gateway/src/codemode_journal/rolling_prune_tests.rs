@@ -57,3 +57,43 @@ async fn background_prune_obeys_admission_and_releases_only_after_work() {
     assert_eq!(source.completed.load(Ordering::SeqCst), 1);
     assert_eq!(store.prune_older_than(100).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn cancelled_prune_waiter_retains_lease_until_sqlite_worker_exits() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StepJournalStore::open(dir.path().join("journal.db"))
+        .await
+        .unwrap();
+    let completed = Arc::new(AtomicUsize::new(0));
+    let lease: Arc<dyn labby_runtime::RuntimeDrainLease> = Arc::new(Lease(Arc::clone(&completed)));
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let (finish, wait) = std::sync::mpsc::channel();
+    let waiter = tokio::spawn(async move {
+        store
+            .with_prune_conn(Some(lease), move |_conn| {
+                started.send(()).expect("test waiter present");
+                wait.recv_timeout(Duration::from_secs(5))
+                    .expect("test releases worker");
+                Ok(())
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    assert_eq!(completed.load(Ordering::SeqCst), 0);
+
+    finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while completed.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("actual worker released its lease");
+    assert_eq!(completed.load(Ordering::SeqCst), 1);
+}
