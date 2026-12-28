@@ -106,9 +106,9 @@ class CiPlatformPolicyTests(unittest.TestCase):
             self.assertEqual(setup[reader], {"cache-key": "labby-test-build", "save-cache": "false"})
         self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}")
         self.assertEqual(setup["doctests"]["cache-key"], "labby-test-build")
-        self.assertEqual(setup["test-build"]["cache-targets"], "${{ steps.minio.outputs.bucket == '' }}")
+        self.assertEqual(setup["test-build"]["cache-targets"], "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}")
         self.assertEqual(setup["test-build"]["cache-key"],
-                         "${{ steps.minio.outputs.bucket != '' && 'labby-archive-registry' || 'labby-test-build' }}")
+                         "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'labby-archive-registry' || 'labby-test-build' }}")
         keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
         self.assertEqual(len(keys), 3)
 

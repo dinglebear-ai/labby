@@ -1493,13 +1493,13 @@ jobs:
             echo "::warning::Could not add extra swap; continuing with the runner default"
           fi
           free -h
-      - *select-minio
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:
-          cache-targets: ${{ steps.minio.outputs.bucket == '' }}
-          cache-key: ${{ steps.minio.outputs.bucket != '' && 'labby-archive-registry' || 'labby-test-build' }}
+          cache-targets: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+          cache-key: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'labby-archive-registry' || 'labby-test-build' }}
           save-cache: ${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}
+      - *select-minio
       - *cache-compilations
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
