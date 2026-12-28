@@ -3,11 +3,28 @@ use crate::access::{
     AccessStore,
     domain::{ProjectRole, TeamRole},
     team::{AddTeamMemberInput, AssignTeamProjectInput, CreateTeamInput},
-    test_support::{fixture, signed_in_at},
+    test_support::fixture,
 };
 
 fn member(name: &str) -> VerifiedIdentity {
-    signed_in_at("https://login.example.test", name)
+    let config = labby_auth::config::AuthConfig {
+        mode: labby_auth::config::AuthMode::OAuth,
+        inbound_provider: Some(labby_auth::config::InboundProviderKind::McpTeam),
+        mcp_team: Some(
+            serde_json::from_value(serde_json::json!({
+                "mcp":{"upstream":"fixture","url":"https://login.example.test/mcp/team"},
+                "issuer_url":"https://login.example.test/"
+            }))
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    labby_auth::verified_browser_session_identity(
+        "https://login.example.test",
+        &format!("mcp-team:https://login.example.test/mcp/team:{name}"),
+        &config,
+    )
+    .unwrap()
 }
 
 fn allowed() -> AllowlistAdmission {

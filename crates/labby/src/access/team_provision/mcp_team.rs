@@ -9,7 +9,7 @@ use crate::access::{
     store::map_sqlite_error,
     team,
 };
-use labby_auth::{AllowedUserRole, PrincipalLink, VerifiedIdentity};
+use labby_auth::{AllowedUserRole, Authenticator, PrincipalLink, VerifiedIdentity};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
@@ -46,7 +46,9 @@ pub(in crate::access) fn provision(
     team_id: &str,
     admitted_by: &AllowlistAdmission,
 ) -> AccessStoreResult<TeamMemberProvisionOutcome> {
-    if !matches!(admitted_by, AllowlistAdmission::AllowlistEntry { .. }) {
+    if identity.authenticator() != Authenticator::BrowserSession
+        || !matches!(admitted_by, AllowlistAdmission::AllowlistEntry { .. })
+    {
         return Err(AccessStoreError::NotAuthorized);
     }
     let PrincipalLink::External { issuer, subject } = identity.principal_link() else {

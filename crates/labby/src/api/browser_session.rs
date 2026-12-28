@@ -720,6 +720,18 @@ async fn admit_allowlisted_identity(state: &AppState, caller: &SessionCaller) ->
             {
                 return false;
             }
+            // Bind the policy to this browser's exact verified current issuer
+            // and resource namespace, not merely the active provider name.
+            let Ok(expected) =
+                labby_auth::verified_browser_session_identity(issuer, subject, config)
+            else {
+                return false;
+            };
+            if expected.principal_link() != caller.identity.principal_link()
+                || caller.identity.authenticator() != labby_auth::Authenticator::BrowserSession
+            {
+                return false;
+            }
             Some(onboarding.team_id.clone())
         }
         None => None,
