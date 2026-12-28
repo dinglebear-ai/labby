@@ -319,25 +319,24 @@ async fn initialize_selected_file_stash_runtime(
     config: &LabConfig,
     health: &crate::runtime_health::SubsystemHealth,
     defer_janitor: bool,
+    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Arc<crate::file_stash::FileStashRuntime> {
     if registry.service("stash").is_none() {
         return Arc::new(crate::file_stash::FileStashRuntime::blocked());
     }
     match crate::config::file_stash_root_path(config) {
         Ok(root) => {
-            let runtime = Arc::new(if defer_janitor {
-                crate::file_stash::FileStashRuntime::initialize_with_preferences_deferred(
+            let runtime = Arc::new(
+                crate::file_stash::FileStashRuntime::initialize_with_preferences_deferred_and_drain(
                     root,
                     config.file_stash.clone(),
+                    drain,
                 )
                 .await
-            } else {
-                crate::file_stash::FileStashRuntime::initialize_with_preferences(
-                    root,
-                    config.file_stash.clone(),
-                )
-                .await
-            });
+            );
+            if !defer_janitor {
+                runtime.start_janitor();
+            }
             if let crate::file_stash::FileStashStatus::Blocked(reason) = runtime.status().await {
                 health.record_degraded(
                     crate::runtime_health::FILE_STASH_UNAVAILABLE,
@@ -683,6 +682,7 @@ async fn run_server(
         config,
         capability_health.as_ref(),
         defer_stash_janitor,
+        background_drain.clone(),
     )
     .await;
     if defer_stash_janitor && registry.service("stash").is_some() {
@@ -739,6 +739,7 @@ async fn run_server(
         );
     }
     let notifier = PeerNotifier::default();
+    notifier.peers.set_catalog_drain(background_drain.clone());
     // WIRING (SEC): tighten loose ~/.labby/.env permissions at every startup so a
     // freshly-created file (which may be 0644) is corrected to 0600 before any
     // secrets are read.  heal_env_file_permissions is idempotent and a no-op on
@@ -4189,7 +4190,7 @@ mod tests {
 
         let health = crate::runtime_health::SubsystemHealth::default();
         let runtime =
-            initialize_selected_file_stash_runtime(&registry, &config, &health, false).await;
+            initialize_selected_file_stash_runtime(&registry, &config, &health, false, None).await;
 
         assert!(!stash_root.exists());
         assert_eq!(health.degraded_codes(), Vec::<&str>::new());
