@@ -402,6 +402,9 @@ shards use the CLI from the matching integration build. The
 target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
+Nextest uses Zstandard long-distance matching across linked test binaries.
+In both integration suites four slices share the six long lifecycle waits.
+Five slices run the complementary set with the same harness exclusions.
 The macOS updater step reports peak memory with `/usr/bin/time -l`.
 The CI web export uses a build ID derived from the web sources, Markdown
 docs and installer script. This keeps the embedded assets stable across

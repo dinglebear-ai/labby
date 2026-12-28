@@ -1546,7 +1546,7 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         serde_json::json!([{"suite": "labby", "archive": "libraries", "targets": "--exclude labby --lib"}])
     );
     for required in [
-        "cargo nextest archive --locked --timings",
+        "cargo nextest archive --locked --timings --zstd-long",
         "target/cargo-timings/cargo-timing.html",
         "(matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace'",
         "matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features'",
@@ -1910,7 +1910,9 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         "package(labby) & kind(lib) & test(mcp::handlers_tools::tests)",
         "package(labby) & (kind(bin) | kind(test)) &",
         "not package(labby) & (kind(bin) | kind(test))",
-        "--partition \"slice:${index}/${labby_integration_shards}\"",
+        "slices=$((labby_integration_shards - 4))",
+        "waits=\"not ($waits)\"",
+        "--partition \"slice:${index}/${slices}\"",
     ] {
         assert!(
             shard_runner.contains(required),

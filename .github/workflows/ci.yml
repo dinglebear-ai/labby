@@ -1507,7 +1507,7 @@ jobs:
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          cargo nextest archive --locked --timings \
+          cargo nextest archive --locked --timings --zstd-long \
             ${{ (matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace' }} \
             ${{ matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features' }} \
             ${{ matrix.targets }} \
