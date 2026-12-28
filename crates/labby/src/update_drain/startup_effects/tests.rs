@@ -41,6 +41,8 @@ fn quarantine_fixture() -> (
             version: 1,
             id: "candidate".into(),
             expected_sha256: digest.clone(),
+            #[cfg(unix)]
+            recovery: None,
         },
         Some(path),
     );

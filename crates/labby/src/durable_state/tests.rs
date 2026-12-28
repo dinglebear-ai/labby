@@ -1631,3 +1631,46 @@ fn offline_recovery_refuses_active_bridge_even_without_daemon() {
     drop(transition);
     assert!(BridgeLease::acquire(&paths).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn candidate_recovery_requires_exact_authenticated_live_inventory_under_lifecycle() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, bundle) = installation_and_bundle(
+        temp.path(),
+        &[("config.toml", "# fixture")],
+        &[("config.toml", "# fixture")],
+    );
+    let key = temp.path().join("recovery.key");
+    write_private(&key, &[7; 32]).unwrap();
+    write_bundle_authentication(&bundle, &[7; 32]).unwrap();
+    let reference = CandidateRecoveryReference {
+        bundle: fs::canonicalize(&bundle).unwrap(),
+        manifest_sha256: digest_file(&bundle.join("manifest.json")).unwrap().1,
+        key_path: key,
+    };
+    let lifecycle = InstallationLifecycleLock::acquire_daemon(&paths).unwrap();
+    let proof = verify_candidate_recovery(&lifecycle, &reference).unwrap();
+    assert_eq!(proof.reference, reference);
+    #[cfg(feature = "gateway")]
+    assert!(crate::installation::bridge_lock::BridgeLease::acquire(&paths).is_err());
+    drop(proof);
+    let mut wrong = reference.clone();
+    wrong.manifest_sha256 = "0".repeat(64);
+    assert!(verify_candidate_recovery(&lifecycle, &wrong).is_err());
+    write_private(&paths.root().join("extra-local-state"), b"extra").unwrap();
+    assert!(verify_candidate_recovery(&lifecycle, &reference).is_err());
+    fs::remove_file(paths.root().join("extra-local-state")).unwrap();
+    fs::write(paths.root().join("config.toml"), b"# changed").unwrap();
+    assert!(verify_candidate_recovery(&lifecycle, &reference).is_err());
+    fs::write(paths.root().join("config.toml"), b"# fixture").unwrap();
+    assert!(verify_candidate_recovery(&lifecycle, &reference).is_ok());
+    #[cfg(feature = "gateway")]
+    {
+        let bridge = crate::installation::bridge_lock::BridgeLease::acquire(&paths).unwrap();
+        assert!(verify_candidate_recovery(&lifecycle, &reference).is_err());
+        drop(bridge);
+    }
+    fs::write(&reference.key_path, &[8; 32]).unwrap();
+    assert!(verify_candidate_recovery(&lifecycle, &reference).is_err());
+}

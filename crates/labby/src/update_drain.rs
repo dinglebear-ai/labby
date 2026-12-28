@@ -48,6 +48,8 @@ struct Inner {
     drained: bool,
     application_ready: bool,
     #[cfg(unix)]
+    recovery_precondition: bool,
+    #[cfg(unix)]
     readiness_state: Option<(u64, std::sync::Weak<crate::api::state::AppState>)>,
     #[cfg(unix)]
     readiness_generation: u64,
@@ -117,6 +119,9 @@ pub(crate) struct Quarantine {
     version: u8,
     id: String,
     expected_sha256: String,
+    #[cfg(unix)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<crate::durable_state::CandidateRecoveryReference>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -128,6 +133,8 @@ struct Observation {
     upgraded_connections: Option<usize>,
     active_work: ActiveWork,
     application_ready: bool,
+    #[cfg(unix)]
+    recovery_precondition: bool,
     handoff_ready: bool,
     candidate_sha256: Option<String>,
     reason: Option<&'static str>,
@@ -231,6 +238,29 @@ impl DrainGate {
         if !cancel.is_cancelled() {
             worker.await;
         }
+    }
+
+    /// Bind exact independently verified recovery precondition to the
+    /// quarantined generation. It is not application readiness or work proof.
+    #[cfg(unix)]
+    pub(crate) fn record_candidate_recovery(
+        &self,
+        proof: &crate::durable_state::CandidateRecoveryProof,
+    ) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        if inner.released
+            || self
+                .quarantine
+                .as_ref()
+                .and_then(|marker| marker.recovery.as_ref())
+                != Some(&proof.reference)
+        {
+            return false;
+        }
+        inner.recovery_precondition = true;
+        true
     }
 
     /// Retire the exact marker before admission opens. A failed or uncertain
@@ -424,6 +454,8 @@ impl DrainGate {
             upgraded_connections: None,
             active_work: ActiveWork::Unknown,
             application_ready: false,
+            #[cfg(unix)]
+            recovery_precondition: false,
             handoff_ready: false,
             candidate_sha256: None,
             reason: Some("work_proof_unavailable"),
@@ -451,9 +483,18 @@ impl DrainGate {
                 return result;
             }
             result.phase = Phase::Quarantined;
+            #[cfg(unix)]
+            {
+                result.recovery_precondition = inner.recovery_precondition;
+            }
             result.candidate_sha256 = Some(marker.expected_sha256.clone());
             result.reason = Some("candidate_application_readiness_unproven");
+            #[cfg(unix)]
+            let recovery_proven = marker.recovery.is_none() || inner.recovery_precondition;
+            #[cfg(not(unix))]
+            let recovery_proven = false;
             if result.application_ready
+                && recovery_proven
                 && proven
                 && !busy
                 && result.binary_sha256.as_ref() == Some(&marker.expected_sha256)
@@ -801,10 +842,25 @@ pub(crate) mod local {
         let marker: Quarantine =
             serde_json::from_slice(&bytes).context("invalid rolling-update quarantine marker")?;
         ensure!(
-            marker.version == 1 && valid_id(&marker.id) && valid_digest(&marker.expected_sha256),
+            valid_id(&marker.id)
+                && valid_digest(&marker.expected_sha256)
+                && match (marker.version, marker.recovery.as_ref()) {
+                    (1, None) => true,
+                    (2, Some(reference)) =>
+                        reference.bundle.is_absolute()
+                            && reference.key_path.is_absolute()
+                            && valid_digest(&reference.manifest_sha256),
+                    _ => false,
+                },
             "invalid rolling-update quarantine marker"
         );
         Ok(Some(marker))
+    }
+
+    pub(crate) fn recovery_reference(
+        marker: &Quarantine,
+    ) -> Option<&crate::durable_state::CandidateRecoveryReference> {
+        marker.recovery.as_ref()
     }
 
     pub(crate) fn quarantine(root: &Path) -> Result<Option<Quarantine>> {

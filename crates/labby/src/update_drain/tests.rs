@@ -140,6 +140,8 @@ fn startup_quarantine_never_fakes_application_readiness_or_releases() {
             version: 1,
             id: "candidate".into(),
             expected_sha256: "a".repeat(64),
+            #[cfg(unix)]
+            recovery: None,
         },
         None,
     );
@@ -489,6 +491,8 @@ fn candidate_requires_application_and_source_readiness_before_release() {
             version: 1,
             id: "candidate".into(),
             expected_sha256: digest.clone(),
+            #[cfg(unix)]
+            recovery: None,
         },
         Some(path.clone()),
     );
@@ -531,6 +535,8 @@ fn candidate_never_opens_when_marker_retirement_is_unconfirmed() {
             version: 1,
             id: "candidate".into(),
             expected_sha256: digest.clone(),
+            #[cfg(unix)]
+            recovery: None,
         },
         Some(path.clone()),
     );

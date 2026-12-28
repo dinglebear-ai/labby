@@ -31,6 +31,8 @@ pub(crate) struct Observation {
     #[serde(default)]
     pub application_ready: Option<bool>,
     #[serde(default)]
+    pub recovery_precondition: Option<bool>,
+    #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
     pub handoff_ready: Option<bool>,

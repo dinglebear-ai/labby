@@ -215,7 +215,7 @@ fn lock_for_recovery(
     Ok((lifecycle, bridges, browser))
 }
 
-fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<DurableStateManifest> {
+fn durable_sources(paths: &InstallationPaths) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
     collect_files(paths.root(), paths.root(), &mut sources)?;
     for external in configured_external_files(paths, Unreadable::Refuse)? {
@@ -232,11 +232,14 @@ fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<Durabl
     }
     sources.sort();
     sources.dedup();
+    sources.retain(|source| *source != paths.lifecycle_lock());
+    Ok(sources)
+}
+
+fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<DurableStateManifest> {
+    let sources = durable_sources(paths)?;
     let mut entries = Vec::new();
     for (index, source) in sources.into_iter().enumerate() {
-        if source == paths.lifecycle_lock() {
-            continue;
-        }
         let payload = PathBuf::from("payload").join(format!("{index:08}"));
         let target = destination.join(&payload);
         let (size, sha256, mode) = secure_copy_and_digest(&source, &target)?;
@@ -282,10 +285,20 @@ fn verify_bundle_locked(
     reject_symlink_chain(bundle)?;
     validate_secure_metadata(bundle, &fs::symlink_metadata(bundle)?)?;
     validate_regular_source(&bundle.join("manifest.json"))?;
-    let canonical_payload_root = fs::canonicalize(bundle.join("payload"))?;
     let raw = fs::read(bundle.join("manifest.json")).context("read durable-state manifest")?;
+    verify_manifest_payloads(bundle, expected_root, &raw)
+}
+
+fn verify_manifest_payloads(
+    bundle: &Path,
+    expected_root: Option<&Path>,
+    raw: &[u8],
+) -> Result<DurableStateManifest> {
+    reject_symlink_chain(bundle)?;
+    validate_secure_metadata(bundle, &fs::symlink_metadata(bundle)?)?;
+    let canonical_payload_root = fs::canonicalize(bundle.join("payload"))?;
     let manifest: DurableStateManifest =
-        serde_json::from_slice(&raw).context("parse durable-state manifest")?;
+        serde_json::from_slice(raw).context("parse durable-state manifest")?;
     ensure!(
         manifest.manifest_version == MANIFEST_VERSION,
         "unsupported durable-state manifest version {}",
@@ -345,6 +358,71 @@ fn verify_bundle_locked(
         "bundle has missing or extra payload files"
     );
     Ok(manifest)
+}
+
+/// Non-secret, exact bundle reference from the rolling controller's private marker.
+#[cfg(unix)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CandidateRecoveryReference {
+    pub(crate) bundle: PathBuf,
+    pub(crate) manifest_sha256: String,
+    pub(crate) key_path: PathBuf,
+}
+
+/// Holds the same extra storage owners used by offline recovery. The daemon
+/// already owns the installation lifecycle; never reacquire or bypass it.
+#[cfg(unix)]
+pub(crate) struct CandidateRecoveryProof {
+    pub(crate) reference: CandidateRecoveryReference,
+    _bridges: crate::installation::bridge_lock::RecoveryLease,
+    _browser: Option<labby_browser::BrowserStorageLock>,
+}
+
+#[cfg(unix)]
+pub(crate) fn verify_candidate_recovery(
+    lifecycle: &InstallationLifecycleLock,
+    reference: &CandidateRecoveryReference,
+) -> Result<CandidateRecoveryProof> {
+    ensure_supported_platform()?;
+    let paths = lifecycle.paths();
+    let bundle = &reference.bundle;
+    require_bundle(bundle)?;
+    check_bundle_location("rolling backup", bundle, paths)?;
+    ensure!(
+        bundle.is_absolute() && fs::canonicalize(bundle)? == *bundle,
+        "candidate backup must be canonical"
+    );
+    let bridges = crate::installation::bridge_lock::RecoveryLease::acquire(paths)?;
+    let browser = labby_browser::BrowserStorageLock::acquire_existing(
+        &paths.root().join("browser/browser.db"),
+    )?;
+    let key = read_recovery_key(&reference.key_path, paths, bundle)?;
+    let raw = authenticated_manifest(bundle, &key)?;
+    ensure!(
+        hex::encode(Sha256::digest(&raw)) == reference.manifest_sha256,
+        "candidate backup manifest differs from controller proof"
+    );
+    let manifest = verify_manifest_payloads(bundle, Some(paths.root()), &raw)?;
+    let sources = durable_sources(paths)?;
+    let expected: BTreeSet<_> = manifest.entries.iter().map(|entry| &entry.source).collect();
+    ensure!(
+        sources.iter().collect::<BTreeSet<_>>() == expected,
+        "candidate durable inventory differs from verified backup"
+    );
+    for entry in manifest.entries {
+        validate_regular_source(&entry.source)?;
+        let (size, digest) = digest_file(&entry.source)?;
+        ensure!(
+            size == entry.size && digest == entry.sha256 && file_mode(&entry.source)? == entry.mode,
+            "candidate durable state differs from verified backup"
+        );
+    }
+    Ok(CandidateRecoveryProof {
+        reference: reference.clone(),
+        _bridges: bridges,
+        _browser: browser,
+    })
 }
 
 /// Restore a bundle. `confirm` sees what will happen after everything has been
@@ -503,11 +581,17 @@ fn write_bundle_authentication(bundle: &Path, key: &[u8]) -> Result<()> {
 }
 
 fn verify_bundle_authentication(bundle: &Path, key: &[u8]) -> Result<()> {
+    authenticated_manifest(bundle, key).map(drop)
+}
+
+fn authenticated_manifest(bundle: &Path, key: &[u8]) -> Result<Vec<u8>> {
     validate_regular_source(&bundle.join("manifest.hmac"))?;
     let signature = fs::read_to_string(bundle.join("manifest.hmac"))?;
     let signature = hex::decode(signature.trim()).context("invalid recovery authentication tag")?;
+    validate_regular_source(&bundle.join("manifest.json"))?;
     let manifest = fs::read(bundle.join("manifest.json"))?;
-    verify_authentication(key, &manifest, &signature)
+    verify_authentication(key, &manifest, &signature)?;
+    Ok(manifest)
 }
 
 fn authentication_tag(key: &[u8], manifest: &[u8]) -> Result<Vec<u8>> {

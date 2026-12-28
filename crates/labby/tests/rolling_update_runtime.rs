@@ -10,6 +10,7 @@ mod evidence;
 mod live_labby;
 
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::{
     fs,
     os::unix::fs::{MetadataExt as _, PermissionsExt as _},
@@ -230,7 +231,10 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     let marker = home.join("rolling-update-quarantine.json");
     private_file(
         &marker,
-        &serde_json::to_vec(&json!({"version":1,"id":TRANSACTION,"expected_sha256":digest}))
+        &serde_json::to_vec(&json!({"version":2,"id":TRANSACTION,"expected_sha256":digest,
+            "recovery":{"bundle":fs::canonicalize(&bundle).unwrap(),
+                "manifest_sha256":hex::encode(Sha256::digest(fs::read(bundle.join("manifest.json")).unwrap())),
+                "key_path":root.join("recovery.key")}}))
             .unwrap(),
     );
     let before = requests.load(Ordering::SeqCst);
@@ -259,7 +263,10 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
                 .await
                 .is_ok()
             {
-                break control(&home, json!({"action":"status","id":TRANSACTION})).await;
+                let report = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+                if report["recovery_precondition"] == true {
+                    break report;
+                }
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -270,6 +277,7 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     assert_eq!(status["binary_sha256"], digest);
     assert_eq!(status["phase"], "quarantined");
     assert_eq!(status["application_ready"], false);
+    assert_eq!(status["recovery_precondition"], true);
     let release = control(
         &home,
         json!({"action":"release","id":TRANSACTION,"candidate_sha256":digest}),

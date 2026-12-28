@@ -45,6 +45,7 @@ fn pending_journal_blocks_mutation_until_terminal_and_guard_retired() {
         candidate_sha256: "b".repeat(64),
         candidate: journal.join("candidate"),
         backup: journal.join("backup"),
+        backup_manifest_sha256: None,
     };
     let path = journal.join("transaction.json");
     fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -93,6 +94,7 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
             pid: 42,
             binary_sha256: Some("a".repeat(64)),
             application_ready: Some(true),
+            recovery_precondition: Some(true),
             reason: None,
             handoff_ready: Some(false),
             candidate_sha256: Some("a".repeat(64)),
@@ -108,6 +110,9 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
     ));
     let mut report = observation();
     report.phase = "open".into();
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+    report = observation();
+    report.recovery_precondition = None;
     assert!(!quarantined_readiness_proof(&report, 42, &digest));
     report = observation();
     report.application_ready = None;

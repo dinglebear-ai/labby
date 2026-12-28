@@ -537,6 +537,10 @@ async fn run_server(
     let (update_gate, _update_control) = {
         let marker = crate::update_drain::local::quarantine(installation_paths.root())?;
         let quarantined = marker.is_some();
+        let recovery = marker
+            .as_ref()
+            .and_then(crate::update_drain::local::recovery_reference)
+            .cloned();
         if quarantined && stdio_mode {
             anyhow::bail!("rolling-update candidate is quarantined; stdio startup refused");
         }
@@ -559,6 +563,18 @@ async fn run_server(
             }
         };
         if quarantined {
+            // Exact, read-only local state precondition, under the existing
+            // lifecycle owner. The proof retains bridge/browser ownership
+            // through this early hold; it does not open application admission.
+            let _recovery_proof = recovery.as_ref().and_then(|reference| {
+                match crate::durable_state::verify_candidate_recovery(&_installation_lifecycle, reference) {
+                    Ok(proof) if gate.record_candidate_recovery(&proof) => Some(proof),
+                    _ => {
+                        tracing::warn!("rolling candidate recovery precondition unverified; startup remains held");
+                        None
+                    }
+                }
+            });
             wait_for_shutdown_signal("rolling_update_quarantine").await?;
             return Ok(ExitCode::SUCCESS);
         }

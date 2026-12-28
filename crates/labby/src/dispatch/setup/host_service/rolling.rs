@@ -31,6 +31,8 @@ struct Journal {
     candidate_sha256: String,
     candidate: PathBuf,
     backup: PathBuf,
+    #[serde(default)]
+    backup_manifest_sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -39,6 +41,8 @@ struct Marker {
     version: u8,
     id: String,
     expected_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<crate::durable_state::CandidateRecoveryReference>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +78,7 @@ struct SystemdBackend<'a> {
     gid: nix::unistd::Gid,
     id: String,
     backup: Option<PathBuf>,
+    backup_manifest_sha256: Option<String>,
     ready_pid: Option<u32>,
 }
 
@@ -298,6 +303,7 @@ impl<'a> SystemdBackend<'a> {
             gid: user.gid,
             id: uuid::Uuid::new_v4().to_string(),
             backup: None,
+            backup_manifest_sha256: None,
             ready_pid: None,
         })
     }
@@ -351,7 +357,8 @@ impl<'a> SystemdBackend<'a> {
         );
         let marker: Marker = serde_json::from_slice(&fs::read(path)?)?;
         ensure!(
-            marker.version == 1 && marker.id == self.id,
+            marker.id == self.id
+                && matches!((marker.version, &marker.recovery), (1, None) | (2, Some(_))),
             "foreign quarantine marker"
         );
         Ok(Some(marker))
@@ -363,12 +370,24 @@ impl<'a> SystemdBackend<'a> {
         let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
         fs::set_permissions(file.path(), fs::Permissions::from_mode(0o600))?;
         nix::unistd::chown(file.path(), Some(self.uid), Some(self.gid))?;
+        let recovery = self
+            .backup_manifest_sha256
+            .as_ref()
+            .map(|digest| {
+                Ok::<_, anyhow::Error>(crate::durable_state::CandidateRecoveryReference {
+                    bundle: self.backup.clone().context("backup path missing")?,
+                    manifest_sha256: digest.clone(),
+                    key_path: self.recovery_key_path.clone(),
+                })
+            })
+            .transpose()?;
         serde_json::to_writer(
             &mut file,
             &Marker {
-                version: 1,
+                version: if recovery.is_some() { 2 } else { 1 },
                 id: self.id.clone(),
                 expected_sha256: expected.to_owned(),
+                recovery,
             },
         )?;
         file.as_file_mut().sync_all()?;
@@ -520,6 +539,7 @@ fn quarantined_readiness_proof(report: &Observation, pid: u32, expected: &str) -
         && report.candidate_sha256.as_deref() == Some(expected)
         && report.phase == "quarantined"
         && report.application_ready == Some(true)
+        && report.recovery_precondition == Some(true)
         && report.active_work == "zero"
         && report.http_requests == Some(0)
         && report.upgraded_connections == Some(0)
@@ -594,6 +614,7 @@ impl Backend for SystemdBackend<'_> {
             candidate_sha256: self.stage.sha256.clone(),
             candidate: self.stage.candidate.clone(),
             backup,
+            backup_manifest_sha256: self.backup_manifest_sha256.clone(),
         };
         atomic_write(
             &journal.join("transaction.json"),
@@ -648,12 +669,19 @@ impl Backend for SystemdBackend<'_> {
                 && exported.manifest_version == verified.manifest_version,
             "backup verification mismatch"
         );
+        let bundle = self.backup.as_ref().context("backup path missing")?;
+        self.backup_manifest_sha256 =
+            Some(staging::digest_async(bundle.join("manifest.json")).await?);
         Ok(())
     }
 
     async fn start_candidate(&mut self) -> Result<()> {
         self.stopped().await?;
         staging::revalidate(self.directory, self.stage).await?;
+        ensure!(
+            self.backup_manifest_sha256.is_some(),
+            "verified backup manifest reference unavailable"
+        );
         self.write_marker(&self.stage.sha256)?;
         install_executable(&self.stage.candidate, Path::new(SYSTEM_BINARY))?;
         ensure!(
