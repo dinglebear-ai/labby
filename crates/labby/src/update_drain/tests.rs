@@ -193,3 +193,148 @@ fn malformed_quarantine_marker_is_refused_before_startup() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(local::quarantine(root.path()).is_err());
 }
+
+#[tokio::test]
+async fn actual_listener_keeps_body_and_upgrade_leases_until_finished() {
+    use crate::http_connections::{
+        BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service_with_drain,
+    };
+    use axum::{Router, body::Body, extract::Request, http::StatusCode, routing::get};
+    use std::convert::Infallible;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::Notify;
+
+    let gate = request_only_fixture();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/stream",
+            get({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move || {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    async move {
+                        entered.notify_one();
+                        Body::from_stream(futures::stream::once(async move {
+                            release.notified().await;
+                            Ok::<_, Infallible>("fixture stream done")
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/echo",
+            get(|request: Request| async move {
+                tokio::spawn(async move {
+                    if let Ok(upgraded) = hyper::upgrade::on(request).await {
+                        let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                        let mut byte = [0];
+                        while io.read_exact(&mut byte).await.is_ok() {
+                            if io.write_all(&byte).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                });
+                axum::http::Response::builder()
+                    .status(StatusCode::SWITCHING_PROTOCOLS)
+                    .header("connection", "upgrade")
+                    .header("upgrade", "echo")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/work",
+            get({
+                let calls = Arc::clone(&calls);
+                move || {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        "unexpected"
+                    }
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = bounded_service_with_drain(router, Arc::clone(&gate));
+    let task = tokio::spawn(async move {
+        axum::serve(
+            BoundedListener::new(LoggedTcpListener(listener), ConnectionLimits::for_process()),
+            service,
+        )
+        .await
+    });
+
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut echo = TcpStream::connect(address).await.unwrap();
+        echo.write_all(
+            b"GET /echo HTTP/1.1\r\nHost: fixture\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut response = Vec::new();
+        while !response.ends_with(b"\r\n\r\n") {
+            response.push(echo.read_u8().await.unwrap());
+        }
+        assert!(String::from_utf8_lossy(&response).contains("101"));
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        entered.notified().await;
+
+        let proof = gate.observe(
+            Command::Prepare {
+                id: "candidate".into(),
+                candidate_sha256: "a".repeat(64),
+                timeout_ms: 30_000,
+            },
+            None,
+        );
+        assert_eq!(proof.phase, Phase::Draining);
+        assert_eq!(proof.http_requests, Some(1));
+        assert_eq!(proof.upgraded_connections, Some(1));
+
+        let mut refused = TcpStream::connect(address).await.unwrap();
+        refused
+            .write_all(b"GET /work HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut denied = Vec::new();
+        refused.read_to_end(&mut denied).await.unwrap();
+        assert!(String::from_utf8_lossy(&denied).contains("503"));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        release.notify_one();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("fixture stream done"));
+        drop(stream);
+        assert_eq!(status(&gate, "candidate").phase, Phase::Draining);
+        echo.write_all(b"!").await.unwrap();
+        assert_eq!(echo.read_u8().await.unwrap(), b'!');
+        drop(echo);
+        loop {
+            if status(&gate, "candidate").phase == Phase::Drained {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(status(&gate, "candidate").upgraded_connections, Some(0));
+        assert_eq!(cancel(&gate, "candidate").phase, Phase::Open);
+    })
+    .await;
+    task.abort();
+    result.expect("isolated listener drain completed");
+}
