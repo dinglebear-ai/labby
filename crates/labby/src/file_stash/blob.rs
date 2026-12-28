@@ -10,7 +10,9 @@ use std::{
     task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+#[cfg(test)]
+use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +35,23 @@ pub(crate) struct BlobStore {
     #[cfg(test)]
     orphan_snapshot_pause: Arc<Mutex<Option<OrphanSnapshotPause>>>,
 }
+
+/// Retain actual file operations after cancellation of the awaiting future.
+async fn upload_io<T: Send + 'static>(
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
+    op: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        op()
+    })
+    .await
+    .map_err(|_| FileStashStoreError::Unavailable)?
+}
+
+#[cfg(test)]
+#[path = "blob/drain_tests.rs"]
+mod drain_tests;
 
 /// Bounded retries for releasing an abandoned reservation's metadata row
 /// before the janitor takes over. See [`BlobStore::release_reserved_metadata`].
@@ -125,7 +144,7 @@ impl BlobStore {
         }
     }
 
-    pub(super) fn with_drain_lease(mut self, lease: Option<Arc<dyn RuntimeDrainLease>>) -> Self {
+    pub(crate) fn with_drain_lease(mut self, lease: Option<Arc<dyn RuntimeDrainLease>>) -> Self {
         self.store = self.store.with_drain_lease(lease.clone());
         self.drain_lease = lease;
         self
@@ -199,7 +218,7 @@ impl BlobStore {
         }
         let temp_name = format!("{}.part", upload_id);
         let mut file = match create_regular_exclusive(&self.tmp, &temp_name) {
-            Ok(file) => tokio::fs::File::from_std(file),
+            Ok(file) => file,
             Err(error) => {
                 self.release_reserved_metadata(&upload_id).await;
                 return Err(error);
@@ -225,17 +244,23 @@ impl BlobStore {
                 if written > reservation.reserved_bytes {
                     return Err(FileStashStoreError::LengthMismatch);
                 }
-                file.write_all(&buffer[..read])
-                    .await
-                    .map_err(|_| FileStashStoreError::Unavailable)?;
+                // A cancelled async waiter cannot stop a kernel write. The
+                // actual blocking worker owns the file, buffer and drain lease.
+                (file, buffer) = upload_io(self.drain_lease.clone(), move || {
+                    std::io::Write::write_all(&mut file, &buffer[..read])
+                        .map_err(|_| FileStashStoreError::Unavailable)?;
+                    Ok((file, buffer))
+                })
+                .await?;
             }
             if written != reservation.reserved_bytes {
                 return Err(FileStashStoreError::LengthMismatch);
             }
-            file.sync_all()
-                .await
-                .map_err(|_| FileStashStoreError::Unavailable)?;
-            drop(file);
+            upload_io(self.drain_lease.clone(), move || {
+                file.sync_all()
+                    .map_err(|_| FileStashStoreError::Unavailable)
+            })
+            .await?;
             publish_exclusive(&self.tmp, &temp_name, &self.blobs, &upload_id)?;
             sync_directory(&self.blobs)?;
             sync_directory(&self.tmp)?;
@@ -400,6 +425,7 @@ impl BlobStore {
             cancellation_wait,
             idle_timeout,
             read_deadline: None,
+            drain_lease: self.drain_lease.clone(),
         })
     }
 
@@ -876,9 +902,13 @@ pub(crate) struct OpenedBlob {
     /// Armed only while a disk read is pending. The pause between two reads is
     /// the consumer's and is bounded by whoever feeds that consumer.
     read_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
 }
 
 impl OpenedBlob {
+    pub(crate) fn drain_lease(&self) -> Option<Arc<dyn RuntimeDrainLease>> {
+        self.drain_lease.clone()
+    }
     pub(crate) fn release_handle(&self) -> DownloadRelease {
         self.admission.0.clone()
     }

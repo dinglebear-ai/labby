@@ -296,7 +296,7 @@ impl FileStashStore {
     }
     /// A pass-specific clone, retaining the already-admitted work through
     /// every blocking database closure even if its async waiter disappears.
-    pub(super) fn with_drain_lease(mut self, lease: Option<Arc<dyn RuntimeDrainLease>>) -> Self {
+    pub(crate) fn with_drain_lease(mut self, lease: Option<Arc<dyn RuntimeDrainLease>>) -> Self {
         self.drain_lease = lease;
         self
     }

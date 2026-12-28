@@ -3,7 +3,7 @@ use super::{
     store::{FileStashStore, FileStashStoreError},
 };
 use crate::config::FileStashPreferences;
-use labby_runtime::RuntimeDrainSource;
+use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 #[cfg(unix)]
 use std::io::{Read, Seek, Write};
 use std::{
@@ -48,6 +48,7 @@ pub(crate) struct FileStashRuntime {
     _root_handle: Option<Arc<File>>,
     state: Arc<Mutex<State>>,
     blobs: Option<BlobStore>,
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
     janitor_admission: Arc<Semaphore>,
     janitor_start: Arc<Notify>,
     janitor_cancel: tokio_util::sync::CancellationToken,
@@ -64,6 +65,7 @@ impl FileStashRuntime {
                 FileStashBlockedReason::Unavailable,
             ))),
             blobs: None,
+            drain: None,
             janitor_admission: Arc::new(Semaphore::new(1)),
             janitor_start: Arc::new(Notify::new()),
             janitor_cancel: tokio_util::sync::CancellationToken::new(),
@@ -124,6 +126,7 @@ impl FileStashRuntime {
                     FileStashBlockedReason::UnsafeRoot,
                 ))),
                 blobs: None,
+                drain: None,
                 janitor_admission: Arc::new(Semaphore::new(1)),
                 janitor_start: Arc::new(Notify::new()),
                 janitor_cancel: tokio_util::sync::CancellationToken::new(),
@@ -153,7 +156,7 @@ impl FileStashRuntime {
                             std::time::Duration::from_secs(preferences.janitor_interval_seconds),
                             std::time::Duration::from_secs(preferences.janitor_backoff_max_seconds),
                         ),
-                        drain,
+                        drain.clone(),
                     );
                     (state, Some(Arc::new(handle)), Some(blob_store), Some(task))
                 }
@@ -172,6 +175,7 @@ impl FileStashRuntime {
                 _root_handle: root_handle,
                 state,
                 blobs,
+                drain,
                 janitor_admission: admission,
                 janitor_start: start,
                 janitor_cancel: cancel,
@@ -187,6 +191,18 @@ impl FileStashRuntime {
     pub(crate) fn start_janitor(&self) {
         if !self.janitor_cancel.is_cancelled() {
             self.janitor_start.notify_one();
+        }
+    }
+
+    /// Enter before starting an owned File Stash operation. Existing admitted
+    /// work carries the same lease through settlement instead of re-entering
+    /// while a reversible drain is in progress.
+    pub(crate) fn admit_work(
+        &self,
+    ) -> Result<Option<Arc<dyn RuntimeDrainLease>>, FileStashStoreError> {
+        match &self.drain {
+            Some(source) => source.enter().map(Some).ok_or(FileStashStoreError::Busy),
+            None => Ok(None),
         }
     }
 
@@ -328,9 +344,16 @@ fn spawn_recovery_and_janitor(
 ) -> tokio::task::JoinHandle<()> {
     let (interval, max_backoff) = timing;
     tokio::spawn(async move {
-        let recovery = tokio::select! {
-            () = cancel.cancelled() => return,
-            result = blobs.recover() => result,
+        // Ordinary startup recovery participates in the local work census.
+        // Quarantined startup must still reconcile local durable state before
+        // readiness, but a closed source cannot prove that generation settled.
+        let recovery = {
+            let recovery_lease = drain.as_ref().and_then(|source| source.enter());
+            let recovery_blobs = blobs.clone().with_drain_lease(recovery_lease);
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                result = recovery_blobs.recover() => result,
+            }
         };
         match recovery {
             Ok(()) => {

@@ -977,3 +977,84 @@ async fn stash_checkpoint_reports_busy_result_until_reader_releases() {
     store.checkpoint().await.unwrap();
     runtime.shutdown().await;
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stash_admitted_service_settles_existing_upload_while_drain_refuses_new_work() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    struct Lease(Arc<AtomicUsize>);
+    impl RuntimeDrainLease for Lease {}
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    struct Source {
+        open: AtomicBool,
+        active: Arc<AtomicUsize>,
+    }
+    impl RuntimeDrainSource for Source {
+        fn enter(&self) -> Option<Arc<dyn RuntimeDrainLease>> {
+            if !self.open.load(Ordering::SeqCst) {
+                return None;
+            }
+            self.active.fetch_add(1, Ordering::SeqCst);
+            Some(Arc::new(Lease(self.active.clone())))
+        }
+        fn mark_accounted(&self) -> bool {
+            false
+        }
+        fn mark_unknown(&self) {}
+    }
+    let temp = tempfile::TempDir::new().unwrap();
+    let source = Arc::new(Source {
+        open: AtomicBool::new(true),
+        active: Arc::new(AtomicUsize::new(0)),
+    });
+    let runtime = Arc::new(
+        FileStashRuntime::initialize_with_preferences_deferred_and_drain(
+            root(&temp, "stash"),
+            FileStashPreferences::default(),
+            Some(source.clone()),
+        )
+        .await,
+    );
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    let service = crate::dispatch::file_stash::FileStashService::new(
+        runtime.clone(),
+        Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
+        50,
+        1024,
+    );
+    let owner = super::super::PrincipalId::for_test("owner");
+    let admitted = service.admitted().unwrap();
+    let (reservation, admission) = admitted.reserve_upload(&owner, "a.txt", 4).await.unwrap();
+    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    source.open.store(false, Ordering::SeqCst);
+    assert!(service.admitted().is_err());
+    let id = admitted
+        .finalize_upload(
+            reservation,
+            admission,
+            &b"kept"[..],
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let (_, opened) = admitted.open_download(&owner, &id, false).await.unwrap();
+    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    drop(admitted);
+    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    drop(opened);
+    assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    assert!(
+        !runtime
+            .store()
+            .await
+            .unwrap()
+            .has_pending_durable_work()
+            .await
+            .unwrap()
+    );
+    runtime.shutdown().await;
+}
