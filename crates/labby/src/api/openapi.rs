@@ -1491,7 +1491,7 @@ pub fn build_auth_admin_paths() -> Vec<(String, PathItem)> {
         .tag("auth")
         .summary(Some("Allow an email to sign in with a first-sign-in role"))
         .description(Some(
-            "Adds an allowlist entry. The email is trimmed and lowercased; `role` is `member` (default) or `admin` and is validated once by the auth store. On the identity's first session read the server provisions the matching Initial Team, default-Project, and platform-administration grants.",
+            "Adds an allowlist entry. The email is trimmed and lowercased; `role` is `member` (default) or `admin` and is validated once by the auth store. On the identity's first session read the server provisions the configured admission grants. The default is Initial Team, default Project and, for admin, platform administration; optional host-only MCP Team onboarding for new members adds only the chosen Team Member grant.",
         ))
         .description(Some(GATES))
         .parameter(csrf())
@@ -1530,7 +1530,7 @@ pub fn build_auth_admin_paths() -> Vec<(String, PathItem)> {
         .tag("auth")
         .summary(Some("Remove an allowlisted email and revoke what it granted"))
         .description(Some(
-            "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. The Principal row is kept; Team owner authority is never touched.",
+            "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. For optional MCP Team onboarding, only the original automatic Member grant is revoked (audited as access.mcp_team_onboarding.revoke); separately assigned grants and manually changed Team roles remain. The Principal row is kept; Team owner authority is never touched.",
         ))
         .parameter(
             ParameterBuilder::new()

@@ -208,7 +208,7 @@ refuses this login.
 
 To explicitly onboard newly verified, individually allowlisted Members to a
 particular existing local Team instead of the ordinary initial grants, see
-[host-only Team onboarding](CONFIG.md#auth). The option is absent by default
+[host-only Team onboarding](CONFIG.md#inbound-oauth-configuration). The option is absent by default
 and never uses an upstream workspace role to select a local role.
 
 The worker, not Labby, verifies the linked human team identity and the

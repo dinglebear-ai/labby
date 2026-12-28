@@ -109,6 +109,14 @@ Access actions use the canonical agent error envelope
 
 ## Onboard a teammate ("No access yet")
 
+The default onboarding below is unchanged. An operator may explicitly configure
+a different active local Team for new individually allowlisted ordinary members
+of the verified MCP Team login; see [host-only onboarding](../runtime/CONFIG.md#inbound-oauth-configuration).
+That path grants only its selected Team Member role and inherited Project access,
+not a direct default-Project or platform grant. Removing the allowlist entry revokes
+only the automatic grant, not later manual role changes or separate manual grants.
+
+
 1. **Add the email.** In **Settings → Authentication → Allowed users**, enter
    the teammate's email and choose a role: **Member** (Initial Team member,
    default Project member) or **Admin** (Initial Team admin, default Project
