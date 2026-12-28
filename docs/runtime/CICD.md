@@ -402,7 +402,9 @@ shards use the CLI from the matching integration build. The
 target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
-The macOS updater step reports peak memory with `/usr/bin/time -l`.
+The macOS updater builds the full Labby library test harness with 256 codegen
+units to reduce the amount of work per LLVM module on the 7 GB runner. The
+step reports peak memory with `/usr/bin/time -l`.
 The integration build runs the Code Mode smoke test when routed and shares
 its all-feature `target/debug/labby` executable with the four Labby unit
 shards and generated docs. The offline snippet harness runs in parallel.
@@ -546,9 +548,12 @@ integration build populates `labby-test-build`, which both library builds,
 gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
 read-only. Clippy and Rustdoc use separate keys.
 
-After Cargo restore, all five Linux test archive builders on same-repository
-PRs use Kache 2.6.1 with [anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
-and uploads disabled. Each suite and archive has its own prefetch manifest.
+After Cargo restore, the five Linux test archive builders and the native
+macOS updater and recovery jobs on same-repository PRs use Kache 2.6.1 with
+[anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
+and uploads disabled. Each has its own prefetch manifest. The Linux
+integration builds allow up to 12 seconds for a requested cache entry to
+arrive before compiling it locally. Other builds use Kache's three seconds.
 The dedicated MinIO bucket allows public GetObject under
 `labby-ci-kache/rust/main/` only. Anyone with an object path can download it.
 Keep secrets and private build inputs out of this cache. Objects expire after

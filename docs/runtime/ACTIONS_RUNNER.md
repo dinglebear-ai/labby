@@ -33,9 +33,10 @@ the pinned Rust toolchain and Linux build dependencies, then selects the cache
 path for the current hosted runner:
 
 - Repository workflows deliberately clear shared MinIO credentials and use
-  the GitHub Actions Cargo cache on Linux. All five test archive builds on
-  same-repository PRs also use [anonymous Kache reads](CICD.md) from the
-  dedicated Labby MinIO bucket. Fork PRs use GitHub storage only.
+  the GitHub Actions Cargo cache on Linux. The five Linux test archive builds
+  and the macOS updater and recovery jobs on same-repository PRs also use
+  [anonymous Kache reads](CICD.md) from the dedicated Labby MinIO bucket.
+  Fork PRs use GitHub storage only.
 - The composite retains a conditional Kache path requiring credentials,
   writable tool cache, and `KACHE_S3_PREFIX_ENFORCED=true`; repository secrets
   must not enable that path for branch-controlled PR jobs.
