@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest as _, http}
 use tokio_util::sync::CancellationToken;
 
 use super::breaker::{Breaker, Open, seconds, wait_after};
-use super::local_tasks::LocalTasks;
+use super::local_tasks::{LocalAdmission, LocalTasks};
 use super::{
     FromMachine, Heard, JoinAnswer, JoinRequest, KEY_MISSING, KEY_REFUSED, LimitAnswer,
     MAX_MESSAGE_BYTES, OpenHost, OpenUsage, OtherMachine, PATH, SyncAnswer, SyncRequest,
@@ -363,6 +363,7 @@ impl Link {
         open_host: OpenHost,
         open_usage: OpenUsage,
         local_tasks: Arc<LocalTasks>,
+        admission: &LocalAdmission<'_>,
     ) -> Arc<Self> {
         let phase = match &joined.ended {
             Some(reason) => Phase::Ended {
@@ -398,10 +399,12 @@ impl Link {
         });
         if link.joined.ended.is_none() {
             let (connecting, syncing) = (Arc::clone(&link), Arc::clone(&link));
-            link.spawn(connecting.keep_connected());
-            link.spawn(syncing.keep_synced());
+            let (stop, stopped) = (link.cancel.clone(), link.cancel.clone());
+            admission.spawn(stop.run_until_cancelled_owned(connecting.keep_connected()));
+            admission.spawn(stopped.run_until_cancelled_owned(syncing.keep_synced()));
             let copying = Arc::clone(&link);
-            link.spawn(copying.keep_usage_copied());
+            let stop = link.cancel.clone();
+            admission.spawn(stop.run_until_cancelled_owned(copying.keep_usage_copied()));
         }
         link
     }

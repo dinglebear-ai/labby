@@ -2,7 +2,7 @@
 //! does not establish remote execution, tunnel, or loan settlement.
 
 use std::future::Future;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -15,20 +15,29 @@ pub(super) struct LocalTasks {
 }
 
 impl LocalTasks {
-    /// Register before a local future can start. Closing and task admission
-    /// share one lock, so wait cannot miss a late registration.
-    pub(super) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) -> bool {
-        let _admission = self
+    /// A synchronous owner operation may register workers and publish their
+    /// owning state before close can drain it. Never hold across an await.
+    pub(super) fn admit(&self) -> Option<LocalAdmission<'_>> {
+        let lock = self
             .admission
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if self.tasks.is_closed() {
-            return false;
+            return None;
         }
-        drop(
-            self.tasks
-                .spawn(self.stop.clone().run_until_cancelled_owned(future)),
-        );
+        Some(LocalAdmission {
+            owner: self,
+            _lock: lock,
+        })
+    }
+
+    /// Register before a local future can start. Closing and task admission
+    /// share one lock, so wait cannot miss a late registration.
+    pub(super) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) -> bool {
+        let Some(admission) = self.admit() else {
+            return false;
+        };
+        admission.spawn(future);
         true
     }
 
@@ -48,6 +57,27 @@ impl LocalTasks {
         tokio::time::timeout(budget, self.tasks.wait())
             .await
             .is_ok()
+    }
+}
+
+/// Proof that the local owner cannot close admission while its synchronous
+/// publication/registration is in progress.
+pub(super) struct LocalAdmission<'a> {
+    owner: &'a LocalTasks,
+    _lock: MutexGuard<'a, ()>,
+}
+
+impl LocalAdmission<'_> {
+    pub(super) fn spawn<F>(&self, future: F)
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        drop(
+            self.owner
+                .tasks
+                .spawn(self.owner.stop.clone().run_until_cancelled_owned(future)),
+        );
     }
 }
 

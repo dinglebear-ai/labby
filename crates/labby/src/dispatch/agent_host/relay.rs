@@ -406,7 +406,7 @@ impl Relay {
                     "this machine is not connected to the Labby it joined; join it again"
                 );
             }
-            self.connect(joined);
+            self.connect(joined)?;
             count += 1;
         }
         Ok(count)
@@ -443,7 +443,12 @@ impl Relay {
         self.links().get(owner).cloned()
     }
 
-    fn connect(&self, joined: Joined) -> Arc<Link> {
+    fn connect(&self, joined: Joined) -> Result<Arc<Link>, ToolError> {
+        // Hold admission until the link's workers and its owning map entry
+        // are both registered. Shutdown closes admission before draining.
+        let admission = self.local_tasks.admit().ok_or_else(|| {
+            tool_error(AgentHostError::Unavailable("the relay is closing".into()))
+        })?;
         let owner = joined.owner.clone();
         let link = Link::start(
             joined,
@@ -452,11 +457,12 @@ impl Relay {
             Arc::clone(&self.open_host),
             Arc::clone(&self.open_usage),
             Arc::clone(&self.local_tasks),
+            &admission,
         );
         if let Some(before) = self.links().insert(owner, Arc::clone(&link)) {
             before.close();
         }
-        link
+        Ok(link)
     }
 
     /// The agent host of `machine`, one of the owner's: one that joined this
@@ -620,7 +626,7 @@ impl Relay {
             accounts_only,
             "this machine joined another Labby"
         );
-        let link = self.connect(joined);
+        let link = self.connect(joined)?;
         link.settled(Duration::from_secs(8)).await;
         self.status(owner).await
     }

@@ -53,3 +53,37 @@ async fn local_relay_join_deadline_does_not_claim_a_blocked_worker_settled() {
     finish.send(()).unwrap();
     assert!(tasks.close_and_wait(Duration::from_secs(5)).await);
 }
+
+#[tokio::test]
+async fn admitted_local_link_publication_precedes_shutdown_drain() {
+    let tasks = std::sync::Arc::new(LocalTasks::default());
+    let published = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let admitted = tasks.admit().unwrap();
+    let (closing, started) = std::sync::mpsc::channel();
+    let (drained, observed) = std::sync::mpsc::channel();
+    let shutdown = std::thread::spawn({
+        let tasks = std::sync::Arc::clone(&tasks);
+        let published = std::sync::Arc::clone(&published);
+        move || {
+            closing.send(()).unwrap();
+            tasks.close();
+            drained
+                .send(std::mem::take(&mut *published.lock().unwrap()))
+                .unwrap();
+        }
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Insertion and worker registration are one admitted operation. Shutdown
+    // cannot drain the owning map before both have been published.
+    admitted.spawn(std::future::pending::<()>());
+    published.lock().unwrap().push(1);
+    drop(admitted);
+    assert_eq!(
+        observed.recv_timeout(Duration::from_secs(5)).unwrap(),
+        vec![1]
+    );
+    shutdown.join().unwrap();
+    assert!(tasks.admit().is_none());
+    assert!(published.lock().unwrap().is_empty());
+    assert!(tasks.close_and_wait(Duration::from_secs(5)).await);
+}
