@@ -453,10 +453,7 @@ jobs:
           python3 scripts/tests/test_npm_release_version.py
       - name: Run macOS updater tests
         if: matrix.suite == 'updater'
-        # Split the large test harness into smaller LLVM units on 7 GB runners.
-        run: >-
-          /usr/bin/time -l cargo test -p labby --all-features --lib --locked self_update::tests
-          --config profile.test.package.labby.codegen-units=256
+        run: /usr/bin/time -l cargo test -p labby --all-features --lib --locked self_update::tests
       - name: Run macOS recovery lifecycle tests
         if: matrix.suite == 'recovery'
         run: cargo test -p labby --all-features --locked --test gateway_auto_reconnect
@@ -479,6 +476,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/build-gateway-admin
+        # Rust embeds this export. Keep it identical across backend-only commits.
+        env:
+          NEXT_BUILD_ID: ${{ hashFiles('apps/web/**', 'docs/**/*.md', 'scripts/install.sh') }}
         with:
           phase: export
       - name: Upload gateway-admin export
@@ -1453,10 +1453,8 @@ jobs:
             targets: --bins --test '*'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env: &test-build-env
+    env:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
-      # The integration builds saw p95 pack downloads of up to 11.8s.
-      KACHE_DEMAND_TIMEOUT_SECS: ${{ matrix.archive == 'integration' && '12' || '3' }}
     if: needs.changes.outputs.rust_test == 'true'
     needs: [changes, frontend-assets]
     steps: &archive-steps
@@ -1560,7 +1558,8 @@ jobs:
     timeout-minutes: 60
     needs: [changes, frontend-assets]
     if: needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true'
-    env: *test-build-env
+    env:
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     strategy:
       fail-fast: false
       matrix:

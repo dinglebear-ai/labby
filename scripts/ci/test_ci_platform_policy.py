@@ -61,6 +61,9 @@ class CiPlatformPolicyTests(unittest.TestCase):
             self.assertEqual(jobs[job]["needs"], "changes")
             step = next(s for s in jobs[job]["steps"] if s.get("uses") == action_path)
             self.assertEqual(step["with"]["phase"], phase)
+            if phase == "export":
+                self.assertEqual(step["env"]["NEXT_BUILD_ID"],
+                                 "${{ hashFiles('apps/web/**', 'docs/**/*.md', 'scripts/install.sh') }}")
         action = yaml.safe_load((ROOT / action_path / "action.yml").read_text())
         self.assertEqual(action["inputs"]["phase"]["default"], "all")
         commands = {s["run"]: s.get("if") for s in action["runs"]["steps"] if "run" in s}
