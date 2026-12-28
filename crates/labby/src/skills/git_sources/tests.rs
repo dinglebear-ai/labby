@@ -624,3 +624,55 @@ fn prunes_only_unconfigured_source_caches() {
     assert!(!base.join("gone").exists());
     assert!(base.join("unrelated").is_dir());
 }
+
+#[test]
+fn cached_source_preparation_publishes_without_pruning_or_starting_sync() {
+    let home = tempfile::tempdir().unwrap();
+    let configured = source(Path::new("/fixture-unreachable-git-source"));
+    let layout = Layout::new(home.path(), &configured.name);
+    let current = Current {
+        commit: "a".repeat(40),
+        url: url_key(&configured.url),
+        git_ref: ref_key(&configured),
+    };
+    write(&layout.current(), &current.encode());
+    write(
+        &layout
+            .checkouts()
+            .join(&current.commit)
+            .join("skills/alpha/SKILL.md"),
+        &skill_md("alpha", "cached"),
+    );
+    // A real but unconfigured cache, which the activation would prune.
+    let obsolete = home.path().join(SOURCES_DIR).join("obsolete/repo.git");
+    std::fs::create_dir_all(&obsolete).unwrap();
+    let manager: &'static FirstPartyGenerationManager = Box::leak(Box::new(
+        FirstPartyGenerationManager::new(home.path().join("skills"), Default::default()),
+    ));
+    let prefs = SkillsPreferences {
+        sources: vec![configured],
+    };
+    let original = std::fs::read(layout.current()).unwrap();
+    let (outcome, deferred) =
+        prepare_cached_sources_at(home.path().to_path_buf(), &prefs, manager, || {
+            panic!("no notification during local preparation")
+        });
+    assert!(matches!(
+        outcome,
+        Some(LocalRescanOutcome::Published { .. })
+    ));
+    let uri = first_party_skill_uri("alpha", SKILL_MD_FILE);
+    assert!(
+        manager
+            .generation()
+            .providers
+            .discover()
+            .iter()
+            .any(|entry| entry.descriptor().id.source_id() == uri)
+    );
+    assert!(obsolete.is_dir());
+    assert_eq!(std::fs::read(layout.current()).unwrap(), original);
+    drop(deferred);
+    assert!(obsolete.is_dir());
+    assert_eq!(std::fs::read(layout.current()).unwrap(), original);
+}

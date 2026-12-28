@@ -46,7 +46,9 @@ use serde::Serialize;
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 
 use super::local::SkillRoot;
-use super::registry::{FirstPartyGenerationManager, first_party_generation_manager};
+use super::registry::{
+    FirstPartyGenerationManager, LocalRescanOutcome, first_party_generation_manager,
+};
 
 /// Directory under `$LABBY_HOME` that holds every source's cache.
 const SOURCES_DIR: &str = "skill-sources";
@@ -1192,18 +1194,69 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
     });
 }
 
+/// Publish configured, usable cached checkouts in memory, without altering
+/// the cache or contacting a git source. None means the root set did not
+/// change; it is not a certificate of overall application readiness.
+fn publish_cached_roots(
+    home: &Path,
+    prefs: &SkillsPreferences,
+    manager: &FirstPartyGenerationManager,
+) -> Option<LocalRescanOutcome> {
+    manager
+        .set_source_roots(cached_roots(home, prefs))
+        .then(|| manager.rescan_local_skills())
+}
+
+/// Separate cached publication from effectful startup. The owning startup
+/// coordinator may retain the returned callback until admission opens.
+pub(crate) fn prepare_cached_sources(
+    prefs: &SkillsPreferences,
+    on_change: impl Fn() + Send + Sync + 'static,
+) -> (Option<LocalRescanOutcome>, impl FnOnce() + Send + 'static) {
+    prepare_cached_sources_at(
+        labby_runtime::lab_home(),
+        prefs,
+        first_party_generation_manager(),
+        on_change,
+    )
+}
+
+fn prepare_cached_sources_at(
+    home: PathBuf,
+    prefs: &SkillsPreferences,
+    manager: &'static FirstPartyGenerationManager,
+    on_change: impl Fn() + Send + Sync + 'static,
+) -> (Option<LocalRescanOutcome>, impl FnOnce() + Send + 'static) {
+    let outcome = publish_cached_roots(&home, prefs, manager);
+    let prefs = prefs.clone();
+    let activate = move || {
+        prune_unconfigured(&home, &prefs);
+        start_sync(home, &prefs, manager, on_change);
+    };
+    (outcome, activate)
+}
+
 /// Serve every source's cached checkout now, then keep each source in sync.
 ///
-/// Call once at startup, after the skill generation manager exists and before
-/// requests are served. Blocking: it scans the cached checkouts.
+/// Call once at ordinary startup, after the skill generation manager exists
+/// and before requests are served. Preserve the original prune, publication,
+/// and sync ordering.
 pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Sync + 'static) {
     let home = labby_runtime::lab_home();
     prune_unconfigured(&home, prefs);
     let manager = first_party_generation_manager();
-    if manager.set_source_roots(cached_roots(&home, prefs)) {
-        // Startup: nobody is connected yet, so there is nobody to notify.
-        let _outcome = manager.rescan_local_skills();
-    }
+    let _outcome = publish_cached_roots(&home, prefs, manager);
+    start_sync(home, prefs, manager, on_change);
+}
+
+/// Install the process-wide sync runtime and start configured network workers.
+/// Only called after startup admission.
+fn start_sync(
+    home: PathBuf,
+    prefs: &SkillsPreferences,
+    manager: &'static FirstPartyGenerationManager,
+    on_change: impl Fn() + Send + Sync + 'static,
+) {
     let runtime = Runtime {
         home,
         manager,
