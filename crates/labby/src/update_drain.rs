@@ -134,6 +134,8 @@ struct Observation {
     application_ready: bool,
     #[cfg(unix)]
     recovery_precondition: bool,
+    #[cfg(unix)]
+    storage_precondition: bool,
     handoff_ready: bool,
     candidate_sha256: Option<String>,
     reason: Option<&'static str>,
@@ -455,6 +457,8 @@ impl DrainGate {
             application_ready: false,
             #[cfg(unix)]
             recovery_precondition: false,
+            #[cfg(unix)]
+            storage_precondition: false,
             handoff_ready: false,
             candidate_sha256: None,
             reason: Some("work_proof_unavailable"),
@@ -489,12 +493,17 @@ impl DrainGate {
                 .and_then(std::sync::Weak::upgrade);
             #[cfg(unix)]
             {
-                result.recovery_precondition = recovery_owner.is_some();
+                result.recovery_precondition = recovery_owner
+                    .as_ref()
+                    .is_some_and(|proof| proof.owners_live());
+                result.storage_precondition = recovery_owner
+                    .as_ref()
+                    .is_some_and(|proof| proof.owners_live() && proof.storage_verified());
             }
             result.candidate_sha256 = Some(marker.expected_sha256.clone());
             result.reason = Some("candidate_application_readiness_unproven");
             #[cfg(unix)]
-            let recovery_proven = marker.recovery.is_none() || recovery_owner.is_some();
+            let recovery_proven = marker.recovery.is_none() || result.storage_precondition;
             #[cfg(not(unix))]
             let recovery_proven = false;
             if result.application_ready
@@ -511,6 +520,13 @@ impl DrainGate {
                     && candidate_sha256 == marker.expected_sha256
                 {
                     if self.retire_marker(marker) {
+                        #[cfg(unix)]
+                        if let Some(owner) = recovery_owner.as_ref()
+                            && !owner.release_owners()
+                        {
+                            result.reason = Some("candidate_recovery_owner_release_unconfirmed");
+                            return result;
+                        }
                         inner.released = true;
                         self.initial_startup_admitted.cancel();
                         result.phase = Phase::Open;

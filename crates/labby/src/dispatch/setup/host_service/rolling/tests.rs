@@ -95,6 +95,7 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
             binary_sha256: Some("a".repeat(64)),
             application_ready: Some(true),
             recovery_precondition: Some(true),
+            storage_precondition: Some(true),
             reason: None,
             handoff_ready: Some(false),
             candidate_sha256: Some("a".repeat(64)),
@@ -113,6 +114,9 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
     assert!(!quarantined_readiness_proof(&report, 42, &digest));
     report = observation();
     report.recovery_precondition = None;
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+    report = observation();
+    report.storage_precondition = None;
     assert!(!quarantined_readiness_proof(&report, 42, &digest));
     report = observation();
     report.application_ready = None;

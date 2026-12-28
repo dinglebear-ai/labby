@@ -396,10 +396,111 @@ pub(crate) struct CandidateRecoveryReference {
 #[cfg(unix)]
 pub(crate) struct CandidateRecoveryProof {
     pub(crate) reference: CandidateRecoveryReference,
+    root: PathBuf,
+    storage_directories: BTreeSet<PathBuf>,
+    storage_started: std::sync::atomic::AtomicBool,
+    storage_verified: std::sync::atomic::AtomicBool,
+    owners: std::sync::Mutex<Option<CandidateRecoveryOwners>>,
+}
+
+#[cfg(unix)]
+struct CandidateRecoveryOwners {
     _bridges: crate::installation::bridge_lock::RecoveryLease,
     _browser: Option<labby_browser::BrowserStorageLock>,
-    _config: crate::config::host_write::HostConfigLock,
-    _dotenv: crate::config::host_write::HostConfigLock,
+    config: crate::config::host_write::HostConfigLock,
+    dotenv: crate::config::host_write::HostConfigLock,
+}
+
+#[cfg(unix)]
+pub(crate) struct CandidateStorageQualification {
+    owner: std::sync::Arc<CandidateRecoveryProof>,
+    probe: crate::storage_health::CandidateStorageProbe,
+}
+
+#[cfg(unix)]
+impl CandidateRecoveryProof {
+    /// The server loaded configuration and environment before lifecycle
+    /// acquisition. Ensure its selected startup generation is exactly the
+    /// still-owned, authenticated file generation, without exposing contents.
+    pub(crate) fn matches_startup_config(&self, config: &crate::config::LabConfig) -> Result<bool> {
+        let owners = self
+            .owners
+            .lock()
+            .map_err(|_| anyhow!("candidate recovery owner unavailable"))?;
+        let owner = owners
+            .as_ref()
+            .context("candidate recovery owner unavailable")?;
+        let checked = crate::config::load_toml_from_held_lock(&owner.config)?;
+        Ok(
+            serde_json::to_value(checked)? == serde_json::to_value(config)?
+                && crate::config::candidate_dotenv_matches(owner.dotenv.path())?,
+        )
+    }
+
+    pub(crate) fn owners_live(&self) -> bool {
+        self.owners.lock().is_ok_and(|owners| owners.is_some())
+    }
+
+    /// Only called by the exact gate after durable marker retirement and
+    /// immediately before admitting new requests/startup effects. The
+    /// failed/uncertain marker path never releases these owners.
+    pub(crate) fn release_owners(&self) -> bool {
+        let Ok(mut owners) = self.owners.lock() else {
+            return false;
+        };
+        let Some(owners) = owners.take() else {
+            return false;
+        };
+        drop(owners);
+        true
+    }
+
+    /// Probe each actual covered directory and an explicitly selected local
+    /// Stash root. A missing/aliased/uncovered directory cannot qualify.
+    pub(crate) fn start_storage(
+        self: &std::sync::Arc<Self>,
+        selected_stash: Option<&Path>,
+    ) -> Result<CandidateStorageQualification> {
+        use std::sync::atomic::Ordering;
+        ensure!(
+            !self.storage_started.swap(true, Ordering::AcqRel),
+            "candidate storage observation was already attempted"
+        );
+        let mut directories = self.storage_directories.clone();
+        if let Some(stash) = selected_stash {
+            ensure!(
+                stash.is_absolute() && stash.starts_with(&self.root),
+                "selected File Stash storage is not covered by candidate recovery"
+            );
+            directories.insert(stash.to_path_buf());
+        }
+        let probe =
+            crate::storage_health::CandidateStorageProbe::start(directories.into_iter().collect())?;
+        Ok(CandidateStorageQualification {
+            owner: self.clone(),
+            probe,
+        })
+    }
+
+    pub(crate) fn storage_verified(&self) -> bool {
+        self.storage_verified
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(unix)]
+impl CandidateStorageQualification {
+    /// A timeout is sticky. Retain this owner and actual probe through hold;
+    /// a late OS observation never promotes the candidate.
+    pub(crate) async fn observe(&mut self) -> bool {
+        let verified = self.probe.observe().await.is_ok();
+        if verified {
+            self.owner
+                .storage_verified
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        verified
+    }
 }
 
 #[cfg(unix)]
@@ -442,6 +543,20 @@ pub(crate) fn verify_candidate_recovery(
         !external.iter().any(|path| is_control(path)),
         "configured external durable state conflicts with host lock"
     );
+    let mut storage_directories = BTreeSet::from([paths.root().to_path_buf()]);
+    for source in external
+        .iter()
+        .chain(manifest.entries.iter().map(|entry| &entry.source))
+    {
+        if !is_control(source) {
+            storage_directories.insert(
+                source
+                    .parent()
+                    .context("covered storage missing parent")?
+                    .to_path_buf(),
+            );
+        }
+    }
     let sources = durable_sources_with_external(paths, external)?;
     let expected: BTreeSet<_> = manifest
         .entries
@@ -470,10 +585,16 @@ pub(crate) fn verify_candidate_recovery(
     }
     Ok(CandidateRecoveryProof {
         reference: reference.clone(),
-        _bridges: bridges,
-        _browser: browser,
-        _config: config_lock,
-        _dotenv: dotenv_lock,
+        root: paths.root().to_path_buf(),
+        storage_directories,
+        storage_started: std::sync::atomic::AtomicBool::new(false),
+        storage_verified: std::sync::atomic::AtomicBool::new(false),
+        owners: std::sync::Mutex::new(Some(CandidateRecoveryOwners {
+            _bridges: bridges,
+            _browser: browser,
+            config: config_lock,
+            dotenv: dotenv_lock,
+        })),
     })
 }
 

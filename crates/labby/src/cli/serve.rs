@@ -528,12 +528,11 @@ async fn run_server(
                 error
             }
         })?;
-    // An explicitly staged candidate must not open/migrate any durable
-    // store or launch background work until its generation can be certified.
-    // A current full gateway cannot establish application-ready quarantine:
-    // hold at the private control boundary and never advertise readiness.
+    // A staged candidate first proves exact recoverability, storage and
+    // configuration under the current lifecycle owner. Only the local
+    // initialization boundary may proceed; ordinary ingress/effects stay held.
     #[cfg(unix)]
-    let (update_gate, _update_control) = {
+    let (update_gate, _update_control, _candidate_storage) = {
         let marker = crate::update_drain::local::quarantine(installation_paths.root())?;
         let quarantined = marker.is_some();
         let recovery = marker
@@ -574,13 +573,63 @@ async fn run_server(
                     }
                 }
             });
-            wait_for_shutdown_signal("rolling_update_quarantine").await?;
-            return Ok(ExitCode::SUCCESS);
+            // Strict observation is tied to this exact checked recovery owner.
+            // The handle stays alive even if the actual OS probe outlives its
+            // bounded observation; no late success can qualify this candidate.
+            let _storage = if let Some(proof) = _recovery_proof.as_ref() {
+                let selected_stash = if registry.service("stash").is_some() {
+                    crate::config::file_stash_root_path(config).map(Some)
+                } else {
+                    Ok(None)
+                };
+                match selected_stash.and_then(|stash| proof.start_storage(stash.as_deref())) {
+                    Ok(mut storage) => {
+                        if !storage.observe().await {
+                            tracing::warn!(
+                                "rolling candidate storage precondition unverified; startup remains held"
+                            );
+                        }
+                        Some(storage)
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "rolling candidate selected storage unavailable; startup remains held"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let local_startup = _recovery_proof.as_ref().is_some_and(|proof| {
+                proof.storage_verified() && proof.matches_startup_config(config).unwrap_or(false)
+            }) && candidate_local_startup_is_supported(
+                config,
+                transport,
+                integrated_trusted_host,
+                args.auto_update,
+                args.agent_messages,
+                &_installation_lifecycle,
+            )
+            .is_ok();
+            if !local_startup {
+                tracing::warn!(
+                    "rolling candidate local initialization unqualified; startup remains held"
+                );
+                wait_for_shutdown_signal("rolling_update_quarantine").await?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            (gate, control, _storage)
+        } else {
+            (gate, control, None)
         }
-        (gate, control)
     };
     #[cfg(not(unix))]
     let update_gate = crate::update_drain::DrainGate::unsupported();
+    #[cfg(unix)]
+    let candidate_fenced = _candidate_storage.is_some();
+    #[cfg(not(unix))]
+    let candidate_fenced = false;
     crate::installation::bridge_lock::prepare(&installation_paths)
         .context("prepare local bridge durable-state ownership")?;
     let mut startup_effects =
@@ -595,9 +644,13 @@ async fn run_server(
             .context("background update admission owner unavailable")?,
     );
     remove_abandoned_temporary_files(installation_paths.root());
-    crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
-        .await
-        .context("reconcile access-bootstrap prepare journal before serving")?;
+    if !candidate_fenced {
+        crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
+            .await
+            .context("reconcile access-bootstrap prepare journal before serving")?;
+    }
+    // Candidate preflight requires all prepares already terminal; do not
+    // activate/revoke/delete prepared outputs during fenced startup.
     // Reconcile first: an existing journal with a missing identity must remain
     // a recovery error, not cause a new identity to be invented before refusal.
     let installation_id = crate::installation::identity::installation_id(&installation_paths)
@@ -1256,7 +1309,12 @@ async fn run_server(
         crate::oauth::public_relay::set_public_relay_manager(None);
     }
     if credential_auth_configured {
-        match crate::observability::activity::ActorKeyDeriver::load_or_create() {
+        let deriver = if candidate_fenced {
+            crate::observability::activity::ActorKeyDeriver::load_existing()
+        } else {
+            crate::observability::activity::ActorKeyDeriver::load_or_create()
+        };
+        match deriver {
             Ok(deriver) => {
                 state = state.with_actor_key_deriver(deriver);
             }
@@ -1392,6 +1450,60 @@ async fn run_server(
     #[cfg(feature = "gateway")]
     upstream_shutdown.shutdown_upstream_pool().await;
     result
+}
+
+#[cfg(unix)]
+fn candidate_local_startup_is_supported(
+    config: &LabConfig,
+    transport: Transport,
+    integrated_trusted_host: bool,
+    auto_update: bool,
+    agent_messages: bool,
+    lifecycle: &crate::installation::InstallationLifecycleLock,
+) -> Result<()> {
+    #[cfg(all(target_os = "linux", feature = "gateway"))]
+    {
+        require_local_gateway_startup(
+            config,
+            transport,
+            false,
+            integrated_trusted_host,
+            std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref()
+                == Some(std::ffi::OsStr::new("1")),
+        )?;
+        anyhow::ensure!(!auto_update, "candidate updater effects unsupported");
+        let auth = resolve_auth_for_config(config)?;
+        anyhow::ensure!(
+            matches!(auth.mode, AuthMode::Bearer) && http_token().is_some(),
+            "candidate authentication initialization unqualified"
+        );
+        crate::config::validate_for_serve(config)?;
+        crate::dispatch::setup::access_bootstrap::check_candidate_prepare_journals(lifecycle)?;
+        crate::observability::activity::ActorKeyDeriver::load_existing()?;
+        if agent_messages {
+            anyhow::ensure!(
+                lifecycle
+                    .paths()
+                    .root()
+                    .join("agent-notifications/messaging.key")
+                    .is_file(),
+                "existing messaging identity unavailable"
+            );
+        }
+        Ok(())
+    }
+    #[cfg(not(all(target_os = "linux", feature = "gateway")))]
+    {
+        let _ = (
+            config,
+            transport,
+            integrated_trusted_host,
+            auto_update,
+            agent_messages,
+            lifecycle,
+        );
+        anyhow::bail!("candidate local startup unsupported")
+    }
 }
 
 async fn finish_storage_watch(owner: &crate::storage_health::StorageWatchOwner) {
@@ -1825,7 +1937,6 @@ async fn run_http(
         bearer_token_configured,
         "building http router"
     );
-    #[cfg(feature = "gateway")]
     let mut startup_effects = startup_effects;
     #[cfg(feature = "gateway")]
     if state.trusted_host_verifier.is_none()
@@ -1926,6 +2037,11 @@ async fn run_http(
                 .await;
             })
             .await;
+    }
+    if let Some(listener) = tcp_listener.as_ref() {
+        let addr = listener.local_addr()?.to_string();
+        let status = listener_status.clone();
+        startup_effects.start_or_hold(move || announce_tcp_ready(addr, status));
     }
     let hosted_listener = async move {
         match transport {
@@ -2550,19 +2666,13 @@ mod listener_host_tests {
 #[cfg(unix)]
 const FIRST_REQUEST_GRACE: Duration = Duration::from_secs(1);
 
-async fn serve_tcp_listener(
-    listener: tokio::net::TcpListener,
-    router: axum::Router,
-    status: HostedListenerStatus,
-    #[cfg(unix)] readiness_state: Arc<AppState>,
-) -> Result<()> {
+fn announce_tcp_ready(addr: String, status: HostedListenerStatus) {
     let HostedListenerStatus {
         web_assets_enabled,
         bearer_token_configured,
         mount_http_mcp,
         ..
     } = status.clone();
-    let addr = listener.local_addr()?.to_string();
     notify_systemd_ready("http");
     tracing::info!(
         subsystem = "api_server",
@@ -2604,7 +2714,14 @@ async fn serve_tcp_listener(
         mcp_server_enabled = mount_http_mcp,
         "labby serve ready"
     );
+}
 
+async fn serve_tcp_listener(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    status: HostedListenerStatus,
+    #[cfg(unix)] readiness_state: Arc<AppState>,
+) -> Result<()> {
     // Install a listener-owned local predicate, not a permanent ready bit.
     #[cfg(unix)]
     let _readiness = status.update_gate.attach_readiness_state(&readiness_state);
