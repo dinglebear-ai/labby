@@ -23,7 +23,9 @@ impl StartupEffects {
     /// This is not an active-work settlement proof; each spawned runtime
     /// still needs its own lifecycle and admission accounting.
     pub(crate) fn start_or_hold(&mut self, launch: impl FnOnce() + Send + 'static) {
-        if self.gate.startup_admitted() {
+        // If admission opened while registrations were still being built,
+        // preserve the order of callbacks already held.
+        if self.held.is_empty() && self.gate.startup_admitted() {
             launch();
         } else {
             self.held.push(Box::new(launch));

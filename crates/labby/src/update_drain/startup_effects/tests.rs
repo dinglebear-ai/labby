@@ -135,3 +135,29 @@ async fn abandoned_listener_drops_held_effects_without_delayed_launch() {
     tokio::task::yield_now().await;
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_late_registration_cannot_overtake_already_held_effects() {
+    use super::super::{Command, Phase};
+
+    let (_root, gate, _owners, digest) = quarantine_fixture();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut effects = StartupEffects::new(Arc::clone(&gate));
+    let first = Arc::clone(&seen);
+    effects.start_or_hold(move || first.lock().unwrap().push(1));
+    assert!(gate.mark_application_ready());
+    let report = gate.observe(
+        Command::Release {
+            id: "candidate".into(),
+            candidate_sha256: digest.clone(),
+        },
+        Some(digest),
+    );
+    assert_eq!(report.phase, Phase::Open);
+    let second = Arc::clone(&seen);
+    effects.start_or_hold(move || second.lock().unwrap().push(2));
+    assert!(seen.lock().unwrap().is_empty());
+    effects.start_after_admission().await;
+    assert_eq!(*seen.lock().unwrap(), [1, 2]);
+}
