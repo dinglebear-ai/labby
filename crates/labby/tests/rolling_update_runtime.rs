@@ -124,8 +124,32 @@ async fn call_fixture(server: &live_labby::LiveLabbyGuard, calls: &AtomicUsize, 
     assert_eq!(calls.load(Ordering::SeqCst), before + 1);
 }
 
+const OAUTH_FIXTURE_ENV: [(&str, &str); 6] = [
+    ("LABBY_AUTH_MODE", "oauth"),
+    ("LABBY_PUBLIC_URL", "http://127.0.0.1:7777"),
+    ("LABBY_AUTH_ADMIN_EMAIL", "owner@fixture.example"),
+    ("LABBY_GOOGLE_CLIENT_ID", "owned-rolling-fixture-client"),
+    (
+        "LABBY_GOOGLE_CLIENT_SECRET",
+        "owned-rolling-synthetic-secret",
+    ),
+    (
+        "LABBY_TOKEN_ENCRYPTION_KEY",
+        "1111111111111111111111111111111111111111111111111111111111111111",
+    ),
+];
+
 #[tokio::test]
 async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
+    configured_gateway_candidate(false).await;
+}
+
+#[tokio::test]
+async fn configured_oauth_gateway_initializes_same_provider_while_fenced() {
+    configured_gateway_candidate(true).await;
+}
+
+async fn configured_gateway_candidate(oauth: bool) {
     let owned_parent = std::env::temp_dir().join("labby-live-e2e");
     fs::create_dir_all(&owned_parent).unwrap();
     let fixture = tempfile::Builder::new()
@@ -162,13 +186,19 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
         "gateway_import_mode = \"off\"\n[gateway]\nauto_reconnect = false\n[code_mode]\nenabled = true\n[[upstream]]\nname = \"owned-rolling\"\nenabled = true\nurl = \"{}/mcp\"\n",
         upstream.uri()
     );
-    let old = live_labby::LiveLabbyBuilder::new()
+    let mut old_builder = live_labby::LiveLabbyBuilder::new()
         .existing_root(root)
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
-        .config(config)
-        .start()
-        .await
-        .expect("owned old generation");
+        .config(config);
+    if oauth {
+        for (key, value) in OAUTH_FIXTURE_ENV {
+            old_builder = old_builder.env(key, value);
+        }
+        old_builder = old_builder
+            .env("LABBY_AUTH_SQLITE_PATH", home.join("auth-fixture.db"))
+            .env("LABBY_AUTH_KEY_PATH", home.join("auth-fixture.pem"));
+    }
+    let old = old_builder.start().await.expect("owned old generation");
     old.bind_team_gateway_credential("owned-rolling")
         .await
         .unwrap();
@@ -254,6 +284,12 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if oauth {
+        candidate
+            .envs(OAUTH_FIXTURE_ENV)
+            .env("LABBY_AUTH_SQLITE_PATH", home.join("auth-fixture.db"))
+            .env("LABBY_AUTH_KEY_PATH", home.join("auth-fixture.pem"));
+    }
     let mut candidate = candidate.spawn().unwrap();
     let candidate_pid = candidate.id().unwrap();
     let status = tokio::time::timeout(Duration::from_secs(10), async {
@@ -350,9 +386,18 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     );
     // Explicit fixture-owner maintenance, not automated rollback/release.
     fs::remove_file(marker).unwrap();
-    let restored = live_labby::LiveLabbyBuilder::new()
+    let mut restored_builder = live_labby::LiveLabbyBuilder::new()
         .existing_root(root)
-        .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1");
+    if oauth {
+        for (key, value) in OAUTH_FIXTURE_ENV {
+            restored_builder = restored_builder.env(key, value);
+        }
+        restored_builder = restored_builder
+            .env("LABBY_AUTH_SQLITE_PATH", home.join("auth-fixture.db"))
+            .env("LABBY_AUTH_KEY_PATH", home.join("auth-fixture.pem"));
+    }
+    let restored = restored_builder
         .start()
         .await
         .expect("owned maintenance restart");
