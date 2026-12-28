@@ -2960,6 +2960,19 @@ fn require_local_gateway_startup(
 #[path = "serve/gateway_startup_tests.rs"]
 mod gateway_startup_tests;
 
+/// The initial pool must use the same owner admission as replacement pools.
+#[cfg(feature = "gateway")]
+fn initial_gateway_pool(
+    config: &LabConfig,
+    source: Arc<dyn labby_runtime::RuntimeDrainSource>,
+) -> crate::dispatch::upstream::pool::UpstreamPool {
+    crate::dispatch::upstream::pool::UpstreamPool::new()
+        .with_request_timeout(config.upstream_request_timeout())
+        .with_relay_timeout(config.upstream_relay_timeout())
+        .with_in_process_connector(crate::composition::in_process_connector())
+        .with_rolling_source(Some(source))
+}
+
 #[cfg(feature = "gateway")]
 async fn build_gateway_runtime(
     config: &LabConfig,
@@ -2991,6 +3004,14 @@ async fn build_gateway_runtime(
             aggregate_proxy,
         )?;
     }
+    // Establish both owners before constructing the first pool. A duplicate
+    // or missing registration cannot be treated as accounted work.
+    let code_mode_drain = update_gate
+        .runtime_source(crate::update_drain::DrainSource::CodeMode)
+        .context("Code Mode update admission owner unavailable")?;
+    let upstream_drain = update_gate
+        .runtime_source(crate::update_drain::DrainSource::UpstreamRuntime)
+        .context("upstream update admission owner unavailable")?;
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
         tracing::info!(
@@ -3091,11 +3112,8 @@ async fn build_gateway_runtime(
     } else {
         None
     };
-    let mut pool_builder = crate::dispatch::upstream::pool::UpstreamPool::new()
-        .with_request_timeout(config.upstream_request_timeout())
-        .with_relay_timeout(config.upstream_relay_timeout())
-        .with_in_process_connector(crate::composition::in_process_connector())
-        .with_usage_store(usage_store.clone());
+    let mut pool_builder =
+        initial_gateway_pool(config, upstream_drain.clone()).with_usage_store(usage_store.clone());
     if let Some(store) = &task_route_store {
         pool_builder = pool_builder.with_task_route_store(Arc::clone(store));
     }
@@ -3251,14 +3269,9 @@ async fn build_gateway_runtime(
         gateway_manager = gateway_manager.with_step_journal(store);
     }
 
-    // Inject both runtime-owner contracts before seeding configuration can
-    // create pools or run work. Owners alone decide when settlement is known.
-    if let (Some(code_mode), Some(upstream)) = (
-        update_gate.runtime_source(crate::update_drain::DrainSource::CodeMode),
-        update_gate.runtime_source(crate::update_drain::DrainSource::UpstreamRuntime),
-    ) {
-        gateway_manager = gateway_manager.with_rolling_drain_sources(code_mode, upstream);
-    }
+    // Replacement pools and Code Mode use the exact same runtime owners.
+    // Owners alone decide when settlement is known.
+    gateway_manager = gateway_manager.with_rolling_drain_sources(code_mode_drain, upstream_drain);
     gateway_manager.set_notifier(CatalogChangeNotifier::new(notify_tx));
     let gateway_manager = Arc::new(gateway_manager);
     // Seed config for both transports so MCP catalog visibility and code-mode

@@ -938,7 +938,10 @@ impl UpstreamPool {
         self
     }
 
-    pub(crate) fn with_rolling_source(
+    /// Attach installation-owned admission before publishing or using the
+    /// pool. Local call permits alone are not whole-source settlement proof.
+    #[must_use]
+    pub fn with_rolling_source(
         mut self,
         source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
     ) -> Self {
