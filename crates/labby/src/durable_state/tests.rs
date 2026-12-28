@@ -1632,9 +1632,9 @@ fn offline_recovery_refuses_active_bridge_even_without_daemon() {
     assert!(BridgeLease::acquire(&paths).is_ok());
 }
 
-#[cfg(unix)]
-#[test]
-fn candidate_recovery_requires_exact_authenticated_live_inventory_under_lifecycle() {
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn candidate_recovery_requires_exact_authenticated_live_inventory_under_lifecycle() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, bundle) = installation_and_bundle(
         temp.path(),
@@ -1650,11 +1650,36 @@ fn candidate_recovery_requires_exact_authenticated_live_inventory_under_lifecycl
         key_path: key,
     };
     let lifecycle = InstallationLifecycleLock::acquire_daemon(&paths).unwrap();
-    let proof = verify_candidate_recovery(&lifecycle, &reference).unwrap();
+    let proof = std::sync::Arc::new(verify_candidate_recovery(&lifecycle, &reference).unwrap());
     assert_eq!(proof.reference, reference);
+    let marker = serde_json::from_value(serde_json::json!({
+        "version":2,"id":"fixture","expected_sha256":"a".repeat(64),"recovery": &reference
+    }))
+    .unwrap();
+    let gate = crate::update_drain::local::gate(paths.root(), Some(marker));
+    let _control = crate::update_drain::local::Control::start(paths.root(), gate.clone())
+        .await
+        .unwrap();
+    assert!(gate.record_candidate_recovery(&proof));
+    let status = crate::self_update::rolling::ControlRequest {
+        action: "status",
+        id: "fixture",
+        candidate_sha256: None,
+        timeout_ms: None,
+    };
+    let report = crate::self_update::rolling::control(paths.root(), &status)
+        .await
+        .unwrap();
+    assert_eq!(report.recovery_precondition, Some(true));
+    assert_eq!(report.application_ready, Some(false));
     #[cfg(feature = "gateway")]
     assert!(crate::installation::bridge_lock::BridgeLease::acquire(&paths).is_err());
     drop(proof);
+    let report = crate::self_update::rolling::control(paths.root(), &status)
+        .await
+        .unwrap();
+    assert_eq!(report.recovery_precondition, Some(false));
+    assert_eq!(report.application_ready, Some(false));
     let mut wrong = reference.clone();
     wrong.manifest_sha256 = "0".repeat(64);
     assert!(verify_candidate_recovery(&lifecycle, &wrong).is_err());
