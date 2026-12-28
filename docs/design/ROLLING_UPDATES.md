@@ -107,7 +107,8 @@ Three additional owners now have narrower startup boundaries:
   of recurring integrity scrub and janitor admission. Stash remains
   recovering until the local recovery actually succeeds; the owned worker
   waits for explicit release before janitor work. Shutdown cancels a parked
-  worker. Existing normal initialization starts both as before. This does
+  worker; the startup owner dropping also closes admission and cancels, without
+  claiming an async join or settlement. Existing normal initialization starts both as before. This does
   not certify outstanding uploads, preexisting processes or the durable
   coverage of every recovery destination; external Stash roots remain
   unsupported by the bundle.
