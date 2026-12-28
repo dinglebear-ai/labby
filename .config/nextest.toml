@@ -26,6 +26,12 @@ threads-required = 'num-test-threads'
 filter = 'package(labby) & test(=mcp::session_messages::tests::verified_static_rotation_changes_the_owner_and_binding)'
 threads-required = 'num-test-threads'
 
+# These two reservations race inside the test. Keep unrelated work off the
+# runner's test slots during the 100 ms writer admission window.
+[[profile.ci.overrides]]
+filter = 'package(labby) & test(=file_stash::store::tests::pending_uploads_count_toward_the_live_file_limit_under_concurrency)'
+threads-required = 'num-test-threads'
+
 # The agent events and agent message tests open one on-disk notice store from
 # several handles (a publisher, the events worker, racing senders). Each store
 # call has a 250 ms budget; concurrent tests on a loaded runner consumed it and
