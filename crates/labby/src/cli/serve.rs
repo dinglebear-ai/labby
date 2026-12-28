@@ -2922,6 +2922,38 @@ pub(crate) fn build_http_router(
     ))
 }
 
+/// The first locally preparable gateway topology is deliberately narrow.
+#[cfg(feature = "gateway")]
+fn require_local_gateway_startup(
+    config: &LabConfig,
+    transport: Transport,
+    suppress_upstream_runtime: bool,
+    integrated_trusted_host: bool,
+    aggregate_proxy: bool,
+) -> Result<()> {
+    anyhow::ensure!(
+        matches!(transport, Transport::Http)
+            && !suppress_upstream_runtime
+            && !integrated_trusted_host
+            && !aggregate_proxy,
+        "quarantined gateway initialization requires standalone HTTP"
+    );
+    anyhow::ensure!(
+        config.upstream.is_empty()
+            && config.openapi.specs.is_empty()
+            && matches!(
+                config.gateway_import_mode,
+                crate::config::GatewayImportMode::Off
+            ),
+        "quarantined gateway initialization requires no configured upstreams or OpenAPI specs and gateway import off"
+    );
+    Ok(())
+}
+
+#[cfg(all(test, feature = "gateway"))]
+#[path = "serve/gateway_startup_tests.rs"]
+mod gateway_startup_tests;
+
 #[cfg(feature = "gateway")]
 async fn build_gateway_runtime(
     config: &LabConfig,
@@ -2939,6 +2971,19 @@ async fn build_gateway_runtime(
     background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
     startup_effects: &mut crate::update_drain::startup_effects::StartupEffects,
 ) -> Result<Arc<GatewayManager>> {
+    let aggregate_proxy =
+        std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref() == Some(std::ffi::OsStr::new("1"));
+    if !startup_effects.can_start_eagerly() {
+        // Refuse an unqualified topology before opening any gateway stores,
+        // fetching specs, starting upstream recovery, or discovering imports.
+        require_local_gateway_startup(
+            config,
+            transport,
+            suppress_upstream_runtime,
+            integrated_trusted_host,
+            aggregate_proxy,
+        )?;
+    }
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
         tracing::info!(
@@ -3053,9 +3098,7 @@ async fn build_gateway_runtime(
     let pool = Arc::new(pool_builder);
     if !suppress_upstream_runtime {
         pool.seed_lazy_upstreams(&config.upstream).await;
-        if std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-        {
+        if aggregate_proxy {
             use futures::{StreamExt as _, TryStreamExt as _};
             // Cold package runners are independent; bound fanout while requiring
             // every configured server to finish before advertising the aggregate.
@@ -3098,12 +3141,15 @@ async fn build_gateway_runtime(
     }
     let (notify_tx, notify_rx) = mpsc::unbounded_channel();
     let client_registry = notifier.client_registry.clone();
-    let _upstream_notifier_task = tokio::spawn(
-        notifier
-            .clone()
-            .run_upstream_notifications(gateway_runtime.clone()),
-    );
-    let _catalog_notifier_task = tokio::spawn(notifier.clone().run(notify_rx));
+    let upstream_notifier = notifier.clone();
+    let notification_runtime = gateway_runtime.clone();
+    startup_effects.start_or_hold(move || {
+        tokio::spawn(upstream_notifier.run_upstream_notifications(notification_runtime));
+    });
+    let catalog_notifier = notifier.clone();
+    startup_effects.start_or_hold(move || {
+        tokio::spawn(catalog_notifier.run(notify_rx));
+    });
     let config_path = config_toml_path()?;
     let live_config = Arc::new(std::sync::RwLock::new(config.clone()));
     let store: Arc<dyn labby_gateway::gateway::config_store::GatewayConfigStore> = Arc::new(
@@ -3310,22 +3356,23 @@ async fn build_gateway_runtime(
     const USAGE_PRUNE_INTERVAL: Duration = Duration::from_hours(6);
     const USAGE_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = usage_store.clone() {
-        store.spawn_prune_loop_with_drain(
-            USAGE_RETENTION_SECS,
-            USAGE_PRUNE_INTERVAL,
-            background_drain.clone(),
-        );
+        let drain = background_drain.clone();
+        startup_effects.start_or_hold(move || {
+            store.spawn_prune_loop_with_drain(USAGE_RETENTION_SECS, USAGE_PRUNE_INTERVAL, drain);
+        });
     }
     // Retention/cadence policy for the durable Code Mode step journal; mirrors
     // the usage-store cadence above.
     const JOURNAL_PRUNE_INTERVAL: Duration = Duration::from_hours(6);
     const JOURNAL_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = step_journal.clone() {
-        store.spawn_prune_loop_with_drain(
-            JOURNAL_RETENTION_SECS,
-            JOURNAL_PRUNE_INTERVAL,
-            background_drain,
-        );
+        startup_effects.start_or_hold(move || {
+            store.spawn_prune_loop_with_drain(
+                JOURNAL_RETENTION_SECS,
+                JOURNAL_PRUNE_INTERVAL,
+                background_drain,
+            );
+        });
     }
     Ok(gateway_manager)
 }

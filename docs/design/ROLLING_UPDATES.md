@@ -123,6 +123,16 @@ Three additional owners now have narrower startup boundaries:
   configured worker cannot register its admission source, delivery is withheld
   and application health reports the unavailable delivery worker.
 
+The gateway's first local preparation boundary is standalone HTTP with no
+configured upstreams (including disabled ones), no OpenAPI specs, import off
+and no aggregate proxy or integrated Core. It uses the actual lazy pool and
+ordinary validated manager seed, not a fabricated readiness result. Configured
+upstream recovery/discovery, OpenAPI loading and external import are outside
+this narrow boundary. The catalog and upstream notifier starters and recurring
+usage/journal pruning now use the same listener-owned startup admission queue.
+Local catalog/store initialization and its migrations still require independent
+recovery-coverage qualification, and the gateway source remains unaccounted.
+
 The initial storage health probe still needs explicit candidate-time
 qualification; deferring its watch does not prove storage readiness.
 Early candidate quarantine remains unchanged.
