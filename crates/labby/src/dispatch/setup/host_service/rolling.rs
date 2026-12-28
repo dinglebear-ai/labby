@@ -213,6 +213,15 @@ impl<'a> SystemdBackend<'a> {
             "another recovery transition exists"
         );
         staging::revalidate(directory, stage).await?;
+        // The controller holds both canonical installation transaction locks.
+        // Verify the exact staged generation before executing even its
+        // isolated read-only capability probe.
+        ensure!(
+            crate::self_update::rolling::candidate_capability(stage)
+                .await?
+                .supports_handoff(),
+            "candidate rolling capability unavailable"
+        );
         let user = nix::unistd::User::from_name("labby")?.context("service user unavailable")?;
         let metadata = fs::symlink_metadata(&root)?;
         ensure!(

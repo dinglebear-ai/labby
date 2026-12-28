@@ -221,7 +221,7 @@ pub(crate) fn local_capability() -> Capability {
 }
 
 #[cfg(target_os = "linux")]
-async fn candidate_capability(stage: &StagedRelease) -> Result<Capability> {
+pub(crate) async fn candidate_capability(stage: &StagedRelease) -> Result<Capability> {
     use std::os::unix::fs::PermissionsExt as _;
     let mut builder = tempfile::Builder::new();
     builder.permissions(fs::Permissions::from_mode(0o700));
@@ -259,13 +259,7 @@ pub(crate) async fn prepare(
     if activate {
         #[cfg(target_os = "linux")]
         {
-            if local_capability().supports_handoff()
-                && candidate_capability(&stage)
-                    .await
-                    .ok()
-                    .as_ref()
-                    .is_some_and(Capability::supports_handoff)
-            {
+            if local_capability().supports_handoff() {
                 let outcome =
                     crate::dispatch::setup::host_service::rolling_activate(directory, &stage).await;
                 let reason = match &outcome {
