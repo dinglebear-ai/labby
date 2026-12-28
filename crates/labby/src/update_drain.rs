@@ -219,7 +219,7 @@ impl DrainGate {
     pub(crate) async fn run_owned_after_startup_admission(
         &self,
         cancel: &CancellationToken,
-        worker: impl std::future::Future<Output = ()>,
+        worker: impl Future<Output = ()>,
     ) {
         tokio::select! {
             biased;
