@@ -647,7 +647,7 @@ impl Core {
         working_directories: Vec<String>,
         message: &Message,
         job: Job,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let extras = SessionExtras {
             conversation: event.and_then(|event| event.conversation.clone()),
             read_only: event.is_some_and(|event| event.read_only),

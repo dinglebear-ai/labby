@@ -80,6 +80,7 @@ async fn fixture(is_admin: bool) -> Fixture {
             relay: None,
             links: peers::Links::new(None, "ann-subject", None),
             devices: Ok(Devices::open(folder.path(), "no-ssh-here".into()).unwrap()),
+            host: None,
             caller: UsageCaller {
                 is_admin,
                 people: people.into(),

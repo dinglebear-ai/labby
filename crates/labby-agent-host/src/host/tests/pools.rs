@@ -217,6 +217,8 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     settle().await;
     assert_eq!((account(), closes()), (Some(AccountId::new("personal")), 1));
 
+    // A client that follows it is told of the new account, and one that opens
+    // it now sees it.
     let snapshot = alice
         .call("subscribe", json!({"channel": "ahp-session:/s1"}))
         .await;
