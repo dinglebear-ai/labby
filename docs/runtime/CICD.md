@@ -452,6 +452,9 @@ gap baseline are documented in
 The protocol lane shares npm's download cache across the dated and extension
 suites. The two fixture lockfiles and pinned runner revisions key the cache.
 Each fixture still runs `npm ci --prefer-offline` in its own directory.
+On same-repository PRs the protocol lane also reads the Linux all-feature
+integration manifest anonymously. It never publishes compiler outputs. The
+auth lanes and forks do not use this MinIO cache.
 
 That job also checks the complete dated specification inventory against the
 immutable source revision in `tools/verification/conformance/mcp-spec-sources.json`, then executes

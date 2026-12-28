@@ -387,7 +387,7 @@ jobs:
         name: Select the Labby MinIO cache
         id: minio
         if: >-
-          matrix.suite != 'installer' && (
+          matrix.suite != '' && matrix.suite != 'installer' && (
             (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
             (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
           )
@@ -1317,6 +1317,14 @@ jobs:
       fail-fast: false
       matrix:
         lane: [auth, openai-auth, protocol]
+        # Read the all-feature integration manifest on same-repo PRs only.
+        include:
+          - lane: protocol
+            suite: ${{ github.event_name == 'pull_request' && 'labby' || '' }}
+            archive: integration
+    environment:
+      name: labby-kache-read
+      deployment: false
     env:
       # Overrides the workflow-level `RUSTFLAGS: -D warnings`, which the
       # vendored `mcp-conformance` SDK checkout cannot build under. The script
@@ -1349,6 +1357,8 @@ jobs:
         with:
           cache-key: labby-test-build
           save-cache: "false"
+      - *select-minio
+      - *cache-compilations
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest
