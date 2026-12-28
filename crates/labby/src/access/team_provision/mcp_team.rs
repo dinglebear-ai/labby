@@ -78,7 +78,19 @@ pub(in crate::access) fn provision(
         // Even a suspended/revoked or manually linked account remains untouched.
         return Err(AccessStoreError::NotAuthorized);
     }
-    let identity_hash = hex::encode(Sha256::digest(identity.safe_fingerprint().as_bytes()));
+    // The same local sign-in refusal (including suspended previous account and
+    // mailbox ownership) must still hold under the transaction, not merely
+    // during OAuth or the browser's earlier check.
+    if identity_move::sign_in_refusal(&tx, identity, email)?.is_some() {
+        return Err(AccessStoreError::NotAuthorized);
+    }
+    // Use the complete canonical tuple, not the shortened diagnostic fingerprint.
+    let mut digest = Sha256::new();
+    digest.update(b"labby.mcp-team-onboarded.v1\0");
+    digest.update((issuer.len() as u64).to_be_bytes());
+    digest.update(issuer.as_bytes());
+    digest.update(subject.as_bytes());
+    let identity_hash = hex::encode(digest.finalize());
     let principal = format!("{PRINCIPAL_PREFIX}{identity_hash}");
     let link = format!("mcp-team-onboarded-link-{identity_hash}");
     tx.execute(

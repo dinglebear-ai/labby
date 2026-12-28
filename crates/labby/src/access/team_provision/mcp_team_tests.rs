@@ -226,3 +226,30 @@ async fn existing_account_and_configured_admin_are_not_onboarded() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn removed_member_cannot_return_under_another_subject_with_same_address() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner, "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    let identity = member("former");
+    grant(&store, identity.clone(), "selected").await.unwrap();
+    assert!(
+        store
+            .revoke_allowlisted(identity, "fixture".into())
+            .await
+            .unwrap()
+            .team_membership
+    );
+    let new_identity = member("replacement");
+    assert!(matches!(
+        grant(&store, new_identity.clone(), "selected").await,
+        Err(AccessStoreError::NotAuthorized)
+    ));
+    assert!(matches!(
+        store.session_authority(new_identity).await,
+        Err(AccessStoreError::IdentityUnavailable)
+    ));
+}
