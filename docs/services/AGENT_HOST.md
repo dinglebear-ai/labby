@@ -88,6 +88,8 @@ shows, which you can open on any device:
 
 - **Claude** (`claude setup-token`): the page ends with a code. Paste it into
   Labby, which stores the token it yields, encrypted.
+- **Codex with ChatGPT**: see [below](#continue-with-chatgpt). You sign in once
+  for all your machines.
 - **Codex** (`codex login --device-auth`): type the one-time code Labby shows on
   the page. The login goes into the account's own `CODEX_HOME`. ChatGPT may ask
   you, or your workspace's admin, to allow device code sign-in first.
@@ -144,6 +146,41 @@ An account that is [shared with your other machines](#share-accounts-with-your-o
 stops being shared when you remove it. Chats that run there go on in the same way. A Codex
 login that was made on such a machine stays there until you remove the account there too.
 Shared again after that, the account needs a new sign-in there.
+
+### Continue with ChatGPT
+
+A Codex account can use OpenAI's
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
+for open-source and self-hosted apps, which OpenAI calls a preview:
+
+- **In the browser**: Settings, Agent accounts, Codex, **Continue with ChatGPT**.
+- **From a terminal**: `labby auth account add codex work --chatgpt`.
+
+Allow Labby on ChatGPT's page. Your browser then goes to
+`http://127.0.0.1:1455/auth/callback`, where nothing answers, because the browser
+is often on another machine than Labby. That is right: copy the whole address of
+that page and paste it into Labby.
+
+Labby keeps this login encrypted and renews it itself. Codex gets an access
+token that lasts an hour, in `access-token` in the account's `CODEX_HOME`, and
+Labby puts a new one there while an agent runs. When you
+[share the account](#share-accounts-with-your-other-machines), the other machines
+get that token too and nothing else, so nobody signs in there.
+
+What to know before you choose it over Codex's own sign-in:
+
+- Your workspace can disallow it. OpenAI can also limit what apps use of a plan
+  separately. Codex runs without web sockets and without the tools that OpenAI
+  hosts, such as image generation.
+- OpenAI does not tell an app how much of the plan is used, so `usage` says that
+  it is not known. A [pool](#pools) moves on when a turn is refused.
+- An account keeps the kind of sign-in it was added with, and Codex cannot take
+  a chat from one kind to the other. So a chat in a pool only moves to an
+  account of its own kind, and a session only [moves](#moving-a-session) to
+  another machine under one.
+- After 30 days without use, or when you take Labby off the list in ChatGPT's
+  settings, sign in to it again in Labby. Removing the account in Labby also
+  ends the login at OpenAI.
 
 ### This machine's own login
 
@@ -504,15 +541,24 @@ last seen, and removing one. For a [device](#devices) nobody copies a code: turn
 
 - **Claude** works at once. The main Labby sends the login when a chat starts, and
   the machine keeps it in memory only.
-- **Codex** needs one browser approval per machine with the same ChatGPT
-  account. On the main Labby, choose **Check and sign in on** beside the
+- **Codex added with [ChatGPT](#continue-with-chatgpt)** works at once too. The
+  machine gets the token of the hour, asks for the next one while an agent runs,
+  and cannot renew it by itself.
+- **Codex with its own sign-in** needs one browser approval per machine with the
+  same ChatGPT account. On the main Labby, choose **Check and sign in on** beside the
   shared account for each connected machine that joined with `--open-chats`.
   Labby checks readiness first. If prompted, approve the displayed device
   code. The machine keeps its own login. For an accounts-only machine, use
   `labby auth account login NAME` on that machine.
-- **Happier** uses its own device pairing. Configure its adapter on each
-  machine where you want to run it. A client opening a chat elsewhere needs
-  no local adapter.
+- **Happier** keeps its own login, which Labby does not hold. From a machine
+  that is signed in to Happier, `happier auth pair-remote --ssh USER@HOST` signs
+  another one in without a browser there. Where SSH does not reach, such as in a
+  container, run `happier auth request --json` there, approve the key it prints
+  with `happier auth approve --public-key KEY --json` on the signed-in machine,
+  and finish with `happier auth wait --public-key KEY --json`. Happier can hold
+  your Claude and Codex logins for all its machines: `happier connect claude`
+  and `happier connect codex`. Configure its adapter on each machine where you
+  want to run it. A client opening a chat elsewhere needs no local adapter.
 - **Pools** are changed on the main Labby. In a Codex pool a machine uses the
   active account if it is signed in to it, and else one it is signed in to. A
   shared account cannot be put in a pool of the machine's own.
@@ -929,7 +975,7 @@ servers. Only the Labby that has the link or the device can do it, in either dir
 | `session` | the session's id or `ahp-session:` URI |
 | `to` or `from` | the name of the link or device; give one of the two |
 | `working_directory` | an existing folder on the machine that gets the session. Without it, the same path below the home folder there, else the same path |
-| `account_id` | your account there. Without it, your default |
+| `account_id` | your account there. Without it, your default. A Codex chat needs one with [its kind of sign-in](#continue-with-chatgpt), else the move is refused before anything leaves |
 
 Project files are not copied: the folder must be there already, for example as a checkout of
 the same repository. A session with no working directory takes its own folder along, without

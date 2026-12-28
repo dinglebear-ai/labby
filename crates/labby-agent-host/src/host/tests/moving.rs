@@ -2422,3 +2422,42 @@ async fn a_move_keeps_no_borrowed_login() {
         assert_eq!(*accounts.0.lock().unwrap(), calls);
     }
 }
+
+/// Codex goes on with a chat only under the kind of login it began with.
+#[tokio::test]
+async fn a_codex_chat_arrives_only_under_its_kind_of_login() {
+    for renewed_there in [true, false] {
+        let (den, mac) = (Machine::new(), Machine::new());
+        std::fs::write(den.rollout(FIRST), meta(None)).unwrap();
+        let login = |machine: &Machine| {
+            let home = machine
+                .rollout(FIRST)
+                .ancestors()
+                .nth(5)
+                .unwrap()
+                .to_owned();
+            home.join("access-token")
+        };
+        std::fs::write(login(if renewed_there { &mac } else { &den }), "x").unwrap();
+        let (mut here, mut there) = (den.codex(FIRST).await, mac.client().await);
+        let offer = step(&mut here, "offer", json!({})).await.unwrap();
+        let why = receive(&mut there, &offer, &mac.uri_of()).await;
+        let expected = if renewed_there {
+            "pick another account there"
+        } else {
+            "pick one of those there"
+        };
+        assert!(why.unwrap_err().contains(expected));
+        assert_eq!(waiting(&mac), 0);
+
+        // The same kind on both sides.
+        std::fs::write(login(&den), "x").unwrap();
+        std::fs::write(login(&mac), "x").unwrap();
+        let id = json!({"move": offer["manifest"]["move"]});
+        step(&mut here, "cancel", id).await.unwrap();
+        let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+        step(&mut here, "commit", id.clone()).await.unwrap();
+        finish(&mut there, &id, FIRST).await.unwrap();
+        assert!(mac.rollout(FIRST).exists() && !den.rollout(FIRST).exists());
+    }
+}

@@ -35,7 +35,9 @@ interface AgentSignInStepsProps {
 /** The steps of one sign-in: open the page, then bring its code here or type ours there. */
 export function AgentSignInSteps({ signIn, agentName, device, onDone, onFailed, onCancel }: AgentSignInStepsProps): React.ReactElement {
   const [hasCode, setHasCode] = useState(false)
-  // Claude has nothing to wait for until it was given a code.
+  // Codex takes the address its page ended on, where Claude takes a code.
+  const wanted = signIn.provider === 'codex' ? 'address' : 'code'
+  // There is nothing to wait for until that is here.
   const [waiting, setWaiting] = useState(!signIn.needs_code)
   const [error, setError] = useState<string>()
   const [copied, setCopied] = useState<string>()
@@ -61,7 +63,7 @@ export function AgentSignInSteps({ signIn, agentName, device, onDone, onFailed, 
         if (signal.aborted) return
         if (answer.status === 'done') return answers.current.onDone(answer.account)
         if (signIn.needs_code && !('dropped' in answer)) {
-          setError('Claude has not answered. Paste the code again.')
+          setError(`${agentName} has not answered. Paste the ${wanted} again.`)
           setWaiting(false)
           return
         }
@@ -111,7 +113,9 @@ export function AgentSignInSteps({ signIn, agentName, device, onDone, onFailed, 
       <SettingsRow
         layout="stacked"
         label={`1. Sign in to ${agentName}`}
-        description={signIn.needs_code ? 'Approve access on the page that opens. It then shows a code.' : 'Open the page and sign in there.'}
+        description={!signIn.needs_code ? 'Open the page and sign in there.'
+          : wanted === 'address' ? 'Allow Labby to use your plan on the page that opens. Your browser then ends on a page that does not load, which is right.'
+          : 'Approve access on the page that opens. It then shows a code.'}
         control={isPage(signIn.url)
           ? <a ref={link} className="orbit-btn orbit-btn-primary w-fit" href={signIn.url} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden="true" />Open the {agentName} page</a>
           : <code className="hs-value">{signIn.url}</code>}
@@ -119,9 +123,11 @@ export function AgentSignInSteps({ signIn, agentName, device, onDone, onFailed, 
       {signIn.needs_code ? (
         <SettingsRow
           layout="stacked"
-          label="2. Paste the code"
+          label={`2. Paste the ${wanted}`}
           htmlFor="agent-sign-in-code"
-          description="Copy the whole code from the page. Labby uses it once and does not keep it."
+          description={wanted === 'address'
+            ? <>Copy the whole address of that page from the address bar. It starts with <code>http://127.0.0.1:1455/auth/callback</code>. Labby uses it once and does not keep it.</>
+            : 'Copy the whole code from the page. Labby uses it once and does not keep it.'}
           control={<Input id="agent-sign-in-code" ref={code} style={SETTINGS_CONTROL_STYLE} type="password" autoComplete="off" spellCheck={false} disabled={waiting} onChange={(event) => { setHasCode(event.target.value.trim() !== ''); setError(undefined) }} />}
         />
       ) : (
@@ -142,7 +148,7 @@ export function AgentSignInSteps({ signIn, agentName, device, onDone, onFailed, 
       <SettingsRow
         control={
           <>
-            {waiting ? <span role="status" className="inline-flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin" />{signIn.needs_code ? 'Checking the code…' : 'Waiting for you to approve it…'}</span> : null}
+            {waiting ? <span role="status" className="inline-flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 motion-safe:animate-spin" />{signIn.needs_code ? `Checking the ${wanted}…` : 'Waiting for you to approve it…'}</span> : null}
             <OrbitButton onClick={onCancel}>Cancel</OrbitButton>
             {signIn.needs_code ? <OrbitButton type="submit" tone="primary" disabled={waiting || !hasCode}>Finish</OrbitButton> : null}
           </>

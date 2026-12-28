@@ -48,6 +48,7 @@ use super::server::{
 };
 use super::state::{ConnId, RpcError, rpc_error};
 use super::{Job, Mapper, dispatchable};
+use crate::accounts::chatgpt;
 use crate::{
     AccountId, AccountLaunch, AccountResolver, AgentHistory, AgentHostError, OwnerId, ProviderKind,
     ProviderRuntime, SessionExtras, SessionId, SessionRecord, SessionStore, StoredSession,
@@ -184,6 +185,9 @@ struct Chat {
     folders: Vec<Folder>,
     /// The folder that Labby made for it, when it has no other.
     workspace: Option<PathBuf>,
+    /// It runs on a ChatGPT login that Labby renews.
+    #[serde(default)]
+    chatgpt: bool,
 }
 
 /// A working directory on the host the session leaves.
@@ -895,6 +899,7 @@ where
                         })
                         .collect(),
                     workspace: chat.workspace.clone(),
+                    chatgpt: is_chatgpt(&chat.history),
                 })
                 .collect(),
             files: entries.clone(),
@@ -1475,6 +1480,7 @@ where
                 .provider
                 .history(provider, &launch)
                 .ok_or_else(|| cannot_move(provider))?;
+            goes_on_with(chat, &history)?;
             places.push(ChatPlace {
                 provider,
                 account: launch.account_id,
@@ -1843,6 +1849,7 @@ where
                 record.account = Some(account.clone());
             }
             let (account, history) = self.history_of(record).await?;
+            goes_on_with(chat, &history)?;
             record.account = Some(account);
             places.push((history, self.workspace(&chat.session)));
         }
@@ -2002,6 +2009,23 @@ where
 
 fn not_moving() -> RpcError {
     refused("this session is not being moved by this connection; start the move again")
+}
+
+fn is_chatgpt(history: &AgentHistory) -> bool {
+    matches!(history, AgentHistory::Codex(home) if chatgpt::is_home(home))
+}
+
+/// Refuse an account whose kind of login Codex would not go on with.
+fn goes_on_with(chat: &Chat, history: &AgentHistory) -> Result<(), RpcError> {
+    match (chat.chatgpt, is_chatgpt(history)) {
+        (true, false) => Err(refused(
+            "this chat runs on a ChatGPT login that Labby renews, and Codex goes on with it only under such an account; pick one of those there",
+        )),
+        (false, true) => Err(refused(
+            "this chat runs on Codex's own login, and Codex does not go on with it under an account whose ChatGPT login Labby renews; pick another account there",
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn cannot_move(provider: ProviderKind) -> RpcError {

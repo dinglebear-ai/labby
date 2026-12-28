@@ -15,7 +15,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Keeps Codex's login in `auth.json` in this home, not the OS keyring, so a
 /// second account can never read the first one's login.
-const CONFIG_TOML: &str = "# Written by Labby's agent host for one Codex account.\n\
+pub(super) const CONFIG_TOML: &str = "# Written by Labby's agent host for one Codex account.\n\
 cli_auth_credentials_store = \"file\"\n";
 
 /// How the owner signs a Codex account in. Run on the Labby host; Codex
@@ -293,16 +293,11 @@ pub(super) fn has_login(home: &Path) -> bool {
 /// on every machine. `None` when nobody is, or the login does not say, as one
 /// by API key.
 pub(super) fn identity(home: &Path) -> Option<String> {
-    use base64::Engine as _;
     use sha2::Digest as _;
 
     let login = std::fs::read(home.join(LOGIN_FILE)).ok()?;
     let login: serde_json::Value = serde_json::from_slice(&login).ok()?;
-    let claims = login["tokens"]["id_token"].as_str()?.split('.').nth(1)?;
-    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(claims.trim_end_matches('='))
-        .ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+    let claims = claims(login["tokens"]["id_token"].as_str()?)?;
     let who = &claims["https://api.openai.com/auth"];
     let user = who["chatgpt_user_id"]
         .as_str()
@@ -310,6 +305,15 @@ pub(super) fn identity(home: &Path) -> Option<String> {
     let workspace = who["chatgpt_account_id"].as_str().unwrap_or_default();
     let digest = sha2::Sha256::digest(format!("labby-codex-login/v1/{user}/{workspace}"));
     Some(super::hex(&digest[..16]))
+}
+
+/// What the identity token `token` says, without a check of who signed it.
+pub(super) fn claims(token: &str) -> Option<serde_json::Value> {
+    use base64::Engine as _;
+
+    let claims = token.split('.').nth(1)?.trim_end_matches('=');
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims);
+    serde_json::from_slice(&claims.ok()?).ok()
 }
 
 /// Remove sign-in homes a Labby that was killed left behind.

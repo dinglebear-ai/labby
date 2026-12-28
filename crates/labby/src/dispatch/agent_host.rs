@@ -250,7 +250,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.sign_in",
-        description: "Start Claude's or Codex's own login on this Labby and return the link to approve it on; finish it with agent_host.accounts.sign_in_finish. Replaces a sign-in you already started",
+        description: "Start Claude's or Codex's own login on this Labby, or ChatGPT's for Codex, and return the link to approve it on; finish it with agent_host.accounts.sign_in_finish. Replaces a sign-in you already started",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -272,13 +272,19 @@ pub const ACTIONS: &[ActionSpec] = &[
                 required: false,
                 description: "Instead of provider and label: the account to sign in again",
             },
+            ParamSpec {
+                name: "method",
+                ty: "string",
+                required: false,
+                description: "For a new Codex account: chatgpt to sign in with ChatGPT once for every machine it is shared with; program (the default) for Codex's own login, which each machine needs",
+            },
         ],
         returns: "SignIn",
         output_schema: None,
     },
     ActionSpec {
         name: "agent_host.accounts.sign_in_finish",
-        description: "Finish a sign-in: hand over the code Claude's page showed, or without a code wait up to 20 seconds for the owner to approve. Answers `waiting` or `done` with the account",
+        description: "Finish a sign-in: hand over the code Claude's page showed or the address ChatGPT's page ended on, or without a code wait up to 20 seconds for the owner to approve. Answers `waiting` or `done` with the account",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -287,7 +293,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "code",
                 ty: "string",
                 required: false,
-                description: "Claude only: the code its page showed; never stored or returned",
+                description: "The code Claude's page showed, or the whole address ChatGPT's page ended on; never stored or returned",
             },
         ],
         returns: "SignInStatus",
@@ -1241,9 +1247,22 @@ fn sign_in_for(params: &Value) -> Result<SignInFor, ToolError> {
         return Ok(SignInFor::New {
             provider: provider(require_str(params, "provider")?)?,
             label: require_str(params, "label")?.to_owned(),
+            chatgpt: match optional_str(params, "method")? {
+                None | Some("program") => false,
+                Some("chatgpt") => true,
+                Some(_) => {
+                    return Err(ToolError::InvalidParam {
+                        message: "method must be program or chatgpt".into(),
+                        param: "method".into(),
+                    });
+                }
+            },
         });
     }
-    if optional_str(params, "provider")?.is_some() || optional_str(params, "label")?.is_some() {
+    if ["provider", "label", "method"]
+        .iter()
+        .any(|name| params.get(name).is_some_and(|value| !value.is_null()))
+    {
         return Err(ToolError::InvalidParam {
             message: "give account_id for an account you have, or provider and label for a new one"
                 .into(),
@@ -2037,6 +2056,14 @@ mod tests {
                 "invalid_param",
             ),
             (json!({ "account_id": "missing" }), "not_found"),
+            (
+                json!({ "account_id": "id-1", "method": "chatgpt" }),
+                "invalid_param",
+            ),
+            (
+                json!({ "provider": "codex", "label": "x", "method": "x" }),
+                "invalid_param",
+            ),
         ] {
             let error = dispatch(&context, "agent_host.accounts.sign_in", params.clone())
                 .await
@@ -2051,6 +2078,16 @@ mod tests {
         .await
         .unwrap_err();
         assert!(format!("{error:?}").contains("is not installed"));
+
+        // ChatGPT's needs no program here, and only its page's address back.
+        let started = dispatch(
+            &context,
+            "agent_host.accounts.sign_in",
+            json!({ "provider": "codex", "label": "work", "method": "chatgpt" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["needs_code"], true);
 
         let error = dispatch(
             &context,
