@@ -568,6 +568,7 @@ fn candidate_never_opens_when_marker_retirement_is_unconfirmed() {
     assert_eq!(release().phase, Phase::Quarantined);
     assert_eq!(std::fs::read(path).unwrap(), bytes);
     assert!(gate.enter().is_none());
+    assert!(!gate.startup_admitted());
     assert!(owners[0].enter().is_none());
 }
 
