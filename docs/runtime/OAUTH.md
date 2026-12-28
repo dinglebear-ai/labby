@@ -206,6 +206,11 @@ configured Labby public base URL plus `/auth/mcp-team/callback`, for example
 this provider. A self-hosted proxy without the durable Access sign-in gate
 refuses this login.
 
+To explicitly onboard newly verified, individually allowlisted Members to a
+particular existing local Team instead of the ordinary initial grants, see
+[host-only Team onboarding](CONFIG.md#auth). The option is absent by default
+and never uses an upstream workspace role to select a local role.
+
 The worker, not Labby, verifies the linked human team identity and the
 required consent. Labby pins the trusted issuer and resource and calls
 `get_current_user` with the user's grant. The returned identity must be
@@ -1347,8 +1352,10 @@ and upstream credentials and for the durable access the entry granted.
 the Initial Team membership, default-Project membership, and platform
 administrator grant that allowlist admission created for every
 provider-verified identity of the email (audited as
-`access.allowlist.revoke`; see [Access](../services/ACCESS.md#onboard-a-teammate-no-access-yet)),
-then resolves every subject associated with the email and atomically removes
+`access.allowlist.revoke`; see [Access](../services/ACCESS.md#onboard-a-teammate-no-access-yet)).
+For the optional MCP Team onboarding policy, only its original automatic Member
+grant is revoked (audited as `access.mcp_team_onboarding.revoke`); grants assigned
+separately and manually changed Team roles remain. Labby then resolves every subject associated with the email and atomically removes
 the allowlist entry, browser sessions, local refresh grants, pending
 authorization codes, and central Google provider credentials while advancing
 the provider revocation epochs. Before the request succeeds, Labby also evicts
