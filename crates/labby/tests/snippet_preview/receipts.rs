@@ -1,5 +1,4 @@
 //! Saved dispatch -> real QuickJS -> durable scoped receipt, in one isolated process.
-#![cfg(feature = "gateway")]
 use std::{fs, path::Path, sync::Arc};
 
 use labby::dispatch::snippets::dispatch::{
@@ -96,7 +95,7 @@ fn saved_execution_receipts_survive_restart_and_enforce_subject_route_and_scope(
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "saved_execution_receipts_survive_restart_and_enforce_subject_route_and_scope",
+            "receipts::saved_execution_receipts_survive_restart_and_enforce_subject_route_and_scope",
             "--nocapture",
         ])
         .env_clear()
@@ -446,7 +445,7 @@ fn saved_receipt_omits_argument_digests_when_parameter_tracing_is_disabled() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "saved_receipt_omits_argument_digests_when_parameter_tracing_is_disabled",
+            "receipts::saved_receipt_omits_argument_digests_when_parameter_tracing_is_disabled",
             "--nocapture",
         ])
         .env_clear()
@@ -520,7 +519,7 @@ async (input) => ({
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "saved_snippet_json_inputs_preserve_own_proto_keys",
+            "receipts::saved_snippet_json_inputs_preserve_own_proto_keys",
             "--nocapture",
         ])
         .env_clear()

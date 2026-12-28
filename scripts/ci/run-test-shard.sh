@@ -68,9 +68,26 @@ if [ "$suite" = archive ]; then
       run_archive --partition "hash:${index}/${unit_shards}"
       ;;
     labby-int-*)
+      test -s apps/web/out/index.html
+      export LABBY_LIVE_BROWSER_ASSETS_DIR="$PWD/apps/web/out"
       index="$(shard_index "${shard#labby-int-}" "$labby_integration_shards")"
-      run_archive -E "package(labby) & (kind(bin) | kind(test)) & (${harness_dedup})" \
-        --partition "slice:${index}/${labby_integration_shards}"
+      # Keep the six 40–65s lifecycle waits apart from the thousand shorter
+      # tests. Both sets use the same harness exclusion, including on forks.
+      waits='test(=a_browser_that_signs_out_loses_its_connections)
+        | test(=public_gateway_recovers_without_requests_and_after_cleanup)
+        | test(=public_gateway_replaces_dead_stdio_process_without_requests)
+        | test(=credential_and_derived_session_expire_at_the_public_ttl)
+        | test(failed_startup_and_restart_capture_settle_actual_daemon_and_listener)
+        | test(=hosted_server_cuts_a_script_that_outlasts_the_shutdown_grace)'
+      if (( index <= 4 )); then
+        slices=4
+      else
+        slices=$((labby_integration_shards - 4))
+        index=$((index - 4))
+        waits="not ($waits)"
+      fi
+      run_archive -E "package(labby) & (kind(bin) | kind(test)) & (${harness_dedup}) & ($waits)" \
+        --partition "slice:${index}/${slices}"
       ;;
     crates)
       run_archive -E 'not package(labby) & (kind(bin) | kind(test))'
