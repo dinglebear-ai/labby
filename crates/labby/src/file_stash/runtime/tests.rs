@@ -763,3 +763,66 @@ async fn unsupported_targets_fail_closed_without_descriptor_rooted_sqlite() {
     );
     assert!(!temp.path().join("stash").exists());
 }
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn deferred_janitor_allows_local_recovery_and_holds_nonessential_hygiene() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = root(&temp, "stash");
+    let id = populated(&root).await;
+    let orphan = root.join("blobs/01J00000000000000000000000");
+    std::fs::write(&orphan, b"orphan").unwrap();
+    private(&orphan);
+    let runtime = FileStashRuntime::initialize_with_preferences_deferred(
+        root.clone(),
+        FileStashPreferences {
+            janitor_interval_seconds: 1,
+            ..FileStashPreferences::default()
+        },
+    )
+    .await;
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    assert!(runtime.store_without_waiting().await.is_ok());
+
+    // The immediate scrub and at least one regular pass would have removed
+    // this orphan under ordinary startup, but neither is admitted yet.
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert!(orphan.exists());
+    assert!(root.join("blobs").join(&id).exists());
+
+    runtime.start_janitor();
+    runtime.start_janitor();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while orphan.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("admitted initial scrub removes the unreferenced fixture");
+    assert!(root.join("blobs").join(&id).exists());
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn shutdown_of_held_janitor_never_starts_hygiene_on_late_release() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = root(&temp, "stash");
+    let id = populated(&root).await;
+    let orphan = root.join("blobs/01J00000000000000000000000");
+    std::fs::write(&orphan, b"orphan").unwrap();
+    private(&orphan);
+    let runtime = FileStashRuntime::initialize_with_preferences_deferred(
+        root.clone(),
+        FileStashPreferences::default(),
+    )
+    .await;
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    runtime.shutdown().await;
+    assert_eq!(runtime.status().await, FileStashStatus::Shutdown);
+    assert!(runtime.janitor_task.lock().await.is_none());
+    runtime.start_janitor();
+    assert!(runtime.janitor_task.lock().await.is_none());
+    assert!(orphan.exists());
+    assert!(root.join("blobs").join(&id).exists());
+}

@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Notify, Semaphore};
 
 const SHUTDOWN_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -48,6 +48,7 @@ pub(crate) struct FileStashRuntime {
     state: Arc<Mutex<State>>,
     blobs: Option<BlobStore>,
     janitor_admission: Arc<Semaphore>,
+    janitor_start: Arc<Notify>,
     janitor_cancel: tokio_util::sync::CancellationToken,
     janitor_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     page_limit: usize,
@@ -63,6 +64,7 @@ impl FileStashRuntime {
             ))),
             blobs: None,
             janitor_admission: Arc::new(Semaphore::new(1)),
+            janitor_start: Arc::new(Notify::new()),
             janitor_cancel: tokio_util::sync::CancellationToken::new(),
             janitor_task: Mutex::new(None),
             page_limit: usize::from(FileStashPreferences::default().page_size),
@@ -87,6 +89,18 @@ impl FileStashRuntime {
         root: PathBuf,
         preferences: FileStashPreferences,
     ) -> Self {
+        let runtime = Self::initialize_with_preferences_deferred(root, preferences).await;
+        runtime.start_janitor();
+        runtime
+    }
+
+    /// Start local durable recovery immediately but hold all nonessential
+    /// hygiene until the startup owner explicitly permits it. Ready still
+    /// requires successful recovery; starting the janitor is not a proof.
+    pub(crate) async fn initialize_with_preferences_deferred(
+        root: PathBuf,
+        preferences: FileStashPreferences,
+    ) -> Self {
         let page_limit = usize::from(preferences.page_size);
         let max_query_bytes = preferences.max_query_bytes;
         #[cfg(not(target_os = "linux"))]
@@ -101,6 +115,7 @@ impl FileStashRuntime {
                 ))),
                 blobs: None,
                 janitor_admission: Arc::new(Semaphore::new(1)),
+                janitor_start: Arc::new(Notify::new()),
                 janitor_cancel: tokio_util::sync::CancellationToken::new(),
                 janitor_task: Mutex::new(None),
                 page_limit,
@@ -111,6 +126,7 @@ impl FileStashRuntime {
         {
             let initialized = initialize_owned(&root, &preferences).await;
             let admission = Arc::new(Semaphore::new(1));
+            let start = Arc::new(Notify::new());
             let cancel = tokio_util::sync::CancellationToken::new();
             let (state, root_handle, blobs, janitor_task) = match initialized {
                 Ok((store, handle, tmp, blob_dir)) => {
@@ -121,6 +137,7 @@ impl FileStashRuntime {
                         blob_store.clone(),
                         Arc::clone(&state),
                         Arc::clone(&admission),
+                        Arc::clone(&start),
                         cancel.clone(),
                         std::time::Duration::from_secs(preferences.janitor_interval_seconds),
                         std::time::Duration::from_secs(preferences.janitor_backoff_max_seconds),
@@ -143,6 +160,7 @@ impl FileStashRuntime {
                 state,
                 blobs,
                 janitor_admission: admission,
+                janitor_start: start,
                 janitor_cancel: cancel,
                 janitor_task: Mutex::new(janitor_task),
                 page_limit,
@@ -150,6 +168,15 @@ impl FileStashRuntime {
             }
         }
     }
+    /// Release the existing owned worker's one-shot startup latch. A release
+    /// before recovery completes is retained; a repeat cannot spawn a second
+    /// worker. Shutdown wins over a parked release.
+    pub(crate) fn start_janitor(&self) {
+        if !self.janitor_cancel.is_cancelled() {
+            self.janitor_start.notify_one();
+        }
+    }
+
     pub(crate) fn page_limit(&self) -> usize {
         self.page_limit
     }
@@ -255,6 +282,7 @@ fn spawn_recovery_and_janitor(
     blobs: BlobStore,
     state: Arc<Mutex<State>>,
     admission: Arc<Semaphore>,
+    start: Arc<Notify>,
     cancel: tokio_util::sync::CancellationToken,
     interval: std::time::Duration,
     max_backoff: std::time::Duration,
@@ -283,6 +311,14 @@ fn spawn_recovery_and_janitor(
                 }
                 return;
             }
+        }
+        // Recovery concluded independently of this barrier. The held worker
+        // owns no janitor pass and can be joined on shutdown without admitting
+        // any cleanup. A cancelled worker never becomes a new worker on release.
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            () = start.notified() => {}
         }
         if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
             tracing::warn!(?error, "file stash background integrity scrub failed");
