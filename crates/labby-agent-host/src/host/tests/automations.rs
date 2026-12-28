@@ -1032,9 +1032,20 @@ async fn update_admission_refuses_new_automation_and_retains_accepted_pending_ru
     host.set_update_admission(Arc::new(|| Some(crate::host::UpdateLease::new(()))), admit);
     let store = SqliteSessionStore::memory().unwrap();
     let gate = Gate::default();
+    // Loading/reconciling the durable ledger is itself admitted work. It
+    // must not start under a closed gate, and a successful empty startup
+    // must release its startup lease before the initial claim tests.
+    let refused = host
+        .start_automations(store.clone(), Arc::new(gate.clone()))
+        .await;
+    assert!(matches!(refused, Err(crate::AgentHostError::Conflict(_))));
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    paused.store(false, Ordering::SeqCst);
     host.start_automations(store.clone(), Arc::new(gate.clone()))
         .await
         .unwrap();
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    paused.store(true, Ordering::SeqCst);
     let rig = Rig {
         host,
         provider,
