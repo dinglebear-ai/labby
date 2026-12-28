@@ -2328,7 +2328,7 @@ mod tests {
     }
 
     /// Every setting of each sign-in provider, as an operator can have it in `.env`.
-    const PROVIDER_ENV: [(&str, &[(&str, &str)]); 4] = [
+    const PROVIDER_ENV: [(&str, &[(&str, &str)]); 5] = [
         (
             "google",
             &[
@@ -2364,6 +2364,13 @@ mod tests {
                     "2a5332a8-b7a7-465e-aaae-fc59f8e65566",
                 ),
                 ("LABBY_LINEAR_MCP_UPSTREAM", "linear"),
+            ],
+        ),
+        (
+            "mcp_team",
+            &[
+                ("LABBY_MCP_TEAM_UPSTREAM", "team-worker"),
+                ("LABBY_MCP_TEAM_ISSUER_URL", "https://worker.example.com"),
             ],
         ),
         (

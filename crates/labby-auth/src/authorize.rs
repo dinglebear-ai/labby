@@ -807,10 +807,7 @@ pub async fn callback(
     );
     // Only an admitted identity's upstream grant is kept.
     #[cfg(feature = "upstream-oauth-rmcp")]
-    if let (Some(grant), crate::oauth_provider::InboundProviderRuntime::Linear(provider)) =
-        (upstream_grant, &*state.inbound_provider)
-        && let Some(mcp) = &provider.mcp
-    {
+    if let (Some(grant), Some(mcp)) = (upstream_grant, state.inbound_provider.mcp_login()) {
         callback_try!(
             mcp.save_grant(&state.store, &google.subject, &request.scope, *grant)
                 .await,
@@ -5004,3 +5001,7 @@ pub mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "upstream-oauth-rmcp"))]
+#[path = "authorize/mcp_team_admission_tests.rs"]
+mod mcp_team_admission_tests;

@@ -368,6 +368,12 @@ impl SqliteStore {
                 });
             }
 
+            if let Some((old_provider, old_issuer, old_fingerprint, _)) = current.as_ref() {
+                crate::config::validate_mcp_team_namespace_transition(
+                    old_provider, old_issuer, old_fingerprint, &provider, &issuer, &config_fingerprint,
+                )?;
+            }
+
             if !allow_populated_switch
                 && current
                     .as_ref()
@@ -541,3 +547,7 @@ fn delete_old(
         .map(|count| count as u64)
         .map_err(sqlite_error)
 }
+
+#[cfg(test)]
+#[path = "mcp_team_namespace_tests.rs"]
+mod mcp_team_namespace_tests;
