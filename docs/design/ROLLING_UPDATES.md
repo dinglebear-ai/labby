@@ -55,10 +55,12 @@ failed persistence response may conceal a later durable phase. The journal,
 guard and retained backup are not auto-deleted.
 
 The shared gate now has explicit owner registrations for Code Mode,
-upstream runtime, agent sessions, automations and terminals. These track
-owned execution but do not yet certify settlement across recovered or escaped
-processes, queue handoffs or all startup workers. Relay and remaining
-background workers also require authoritative source coverage; the normal
+upstream runtime, agent sessions, automations and terminals. Local resource
+lease pruning, usage pruning and step-journal pruning also retain background
+work leases through the actual synchronous or blocking worker lifetime.
+These track owned execution but do not yet certify settlement across recovered
+or escaped processes, queue handoffs or all startup workers. Relay and the
+remaining background workers also require authoritative source coverage; the normal
 candidate startup still holds before durable initialization rather than
 claiming ready-in-quarantine. The controller capability remains disabled
 until these boundaries and the backup coverage have real qualification.
