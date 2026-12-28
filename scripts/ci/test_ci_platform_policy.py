@@ -53,31 +53,105 @@ class CiPlatformPolicyTests(unittest.TestCase):
                 for name in ("test-windows", "windows-installer"):
                     self.assertNotIn(name, workflow.get("jobs", {}))
 
-    def test_test_build_restores_the_export_frontend_assets_saves(self) -> None:
+    def test_test_build_needs_only_the_export_while_frontend_checks_run(self) -> None:
         jobs = yaml.safe_load(self.workflow)["jobs"]
-        save = next(s for s in jobs["frontend-assets"]["steps"] if s.get("uses", "").startswith("actions/cache@"))
-        steps = jobs["test-build"]["steps"]
-        restore = next(s for s in steps if s.get("uses", "").startswith("actions/cache/restore@"))
-        key = save["with"]["key"]
-        self.assertEqual(key, restore["with"]["key"])
-        # prebuild copies scripts/install.sh and repository docs/**/*.md into the export.
-        for source in ("'apps/web/**'", "'docs/**/*.md'", "'scripts/install.sh'", "'.github/actions/build-gateway-admin/**'"):
-            self.assertIn(source, key)
-        miss = next(s for s in steps if s.get("uses") == "./.github/actions/build-gateway-admin")
-        self.assertEqual(f"steps.{restore['id']}.outputs.cache-hit != 'true'", miss["if"])
-        self.assertNotIn("frontend-assets", str(jobs["test-build"].get("needs", "")))
+        self.assertEqual(jobs["frontend-assets"]["if"], jobs["frontend-checks"]["if"])
+        action_path = "./.github/actions/build-gateway-admin"
+        for job, phase in (("frontend-assets", "export"), ("frontend-checks", "checks")):
+            self.assertEqual(jobs[job]["needs"], "changes")
+            step = next(s for s in jobs[job]["steps"] if s.get("uses") == action_path)
+            self.assertEqual(step["with"]["phase"], phase)
+        action = yaml.safe_load((ROOT / action_path / "action.yml").read_text())
+        self.assertEqual(action["inputs"]["phase"]["default"], "all")
+        commands = {s["run"]: s.get("if") for s in action["runs"]["steps"] if "run" in s}
+        for command in ("pnpm run test:install-script", "pnpm run test:unit", "pnpm exec tsc --noEmit"):
+            self.assertEqual(commands[command], "inputs.phase != 'export'")
+        self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks'")
+        for build, consumer in (("test-build", "test"), ("libraries-test-build", "libraries-test"),
+                                ("gateway-test-build", "gateway-slice-tests")):
+            self.assertCountEqual(jobs[build]["needs"], ["changes", "frontend-assets"])
+            self.assertEqual(jobs[build]["steps"], jobs["test-build"]["steps"])
+            self.assertCountEqual(jobs[consumer]["needs"], ["changes", "frontend-assets", build])
+        download = next(s for s in jobs["test-build"]["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
+        self.assertEqual(download["with"], {"name": "gateway-admin-out", "path": "apps/web/out"})
 
-    def test_heavy_rust_jobs_use_distinct_main_only_caches(self) -> None:
+    def test_macos_installer_runs_each_contract_once(self) -> None:
+        job = yaml.safe_load(self.workflow)["jobs"]["macos-installer"]
+        suites = job["strategy"]["matrix"]["suite"]
+        self.assertCountEqual(suites, ["updater", "recovery", "installer"])
+        for command, suite in (("self_update::tests", "updater"), ("gateway_auto_reconnect", "recovery"),
+                               ("scripts/tests/installers.sh", "installer"),
+                               ("scripts/tests/release-attestation-bundles.sh", "installer"),
+                               ("scripts/tests/test_npm_release_version.py", "installer")):
+            steps = [step for step in job["steps"] if command in step.get("run", "")]
+            self.assertEqual([step.get("if") for step in steps], [f"matrix.suite == '{suite}'"])
+
+    def test_heavy_rust_caches_have_one_main_only_writer(self) -> None:
         action = yaml.safe_load((ROOT / ".github/actions/setup-rust-kache/action.yml").read_text())
         rust_cache = next(s for s in action["runs"]["steps"] if s.get("uses", "").startswith("Swatinem/rust-cache@"))
-        self.assertEqual("${{ github.ref == 'refs/heads/main' }}", rust_cache["with"]["save-if"])
+        self.assertEqual("${{ github.ref == 'refs/heads/main' && inputs.save-cache == 'true' }}", rust_cache["with"]["save-if"])
         self.assertEqual("${{ inputs.cache-key }}", rust_cache["with"]["shared-key"])
         jobs = yaml.safe_load(self.workflow)["jobs"]
-        keys = {}
-        for name in ("test-build", "clippy", "doctests", "rustdoc"):
-            step = next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")
-            keys[name] = step["with"]["cache-key"]
-        self.assertEqual(len(keys), len(set(keys.values())), keys)
+        setup = {
+            name: next(s for s in jobs[name]["steps"] if s.get("uses") == "./.github/actions/setup-rust-kache")["with"]
+            for name in ("test-build", "clippy", "doctests", "rustdoc",
+                         "mcp-regressions", "mcp-conformance")
+        }
+        for reader in ("doctests", "mcp-regressions", "mcp-conformance"):
+            self.assertEqual(setup[reader], {"cache-key": "labby-test-build", "save-cache": "false"})
+        self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}")
+        self.assertEqual(setup["test-build"]["cache-key"], "labby-test-build")
+        keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
+        self.assertEqual(len(keys), 3)
+
+    def test_kache_only_saves_variant_compilations_on_main(self) -> None:
+        steps = yaml.safe_load(self.workflow)["jobs"]["test-build"]["steps"]
+        kache = next(s for s in steps if s.get("uses", "").startswith("kunobi-ninja/kache-action@"))
+        self.assertEqual(kache["with"]["github-cache"], "true")
+        self.assertFalse(any(k.startswith("s3-") for k in kache["with"]))
+        self.assertIn("labby-gateway", kache["with"]["cache-key-prefix"])
+        self.assertIn("labby-libraries", kache["with"]["cache-key-prefix"])
+        for suite, archive in (("labby", "labby"), ("labby", "integration"), ("labby", "libraries"),
+                               ("gateway", "labby"), ("gateway", "integration")):
+            for ref in ("refs/heads/main", "refs/pull/1/merge"):
+                context = {"matrix.suite": suite, "matrix.archive": archive, "github.ref": ref}
+                enabled = evaluate_condition(kache["if"], context)
+                self.assertEqual(enabled, suite == "gateway" or archive == "libraries")
+                saves = enabled and evaluate_condition(kache["with"]["save-cache"], context)
+                self.assertEqual(saves, ref == "refs/heads/main" and (suite, archive) in
+                                 {("gateway", "integration"), ("labby", "libraries")})
+
+    def test_cleanup_only_deletes_closed_pr_merge_ref_caches(self) -> None:
+        workflow = yaml.load((WORKFLOW_DIR / "cleanup-pr-cache.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"], {"pull_request_target": {"types": ["closed"]}})
+        self.assertEqual(workflow["permissions"], {"actions": "write"})
+        [step] = workflow["jobs"]["cleanup"]["steps"]
+        self.assertNotIn("uses", step)
+        self.assertEqual(step["env"]["PR_NUMBER"], "${{ github.event.pull_request.number }}")
+        self.assertIn('--ref "refs/pull/$PR_NUMBER/merge"', step["run"])
+
+    def test_labby_library_shards_receive_the_matching_code_mode_runner(self) -> None:
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        upload = next(s for s in jobs["test-build"]["steps"] if s.get("with", {}).get("name") == "${{ matrix.suite }}-test-cli")
+        self.assertEqual(upload["if"], "matrix.archive == 'integration'")
+        self.assertEqual(upload["with"]["path"], "target/debug/labby")
+        for job, suite in (("gateway-slice-tests", "gateway"), ("test", "labby")):
+            self.assertIn("gateway-test-build" if suite == "gateway" else "test-build", jobs[job]["needs"])
+            steps = jobs[job]["steps"]
+            self.assertTrue(any(s.get("with", {}).get("name", "").startswith(f"nextest-archive-{suite}-") for s in steps))
+            download = next(s for s in steps if s.get("with", {}).get("name") == f"{suite}-test-cli")
+            self.assertEqual(download["with"]["path"], "target/debug")
+            chmod = next(s for s in steps if s.get("run") == "chmod 755 target/debug/labby")
+            for step in (download, chmod):
+                self.assertEqual(step["if"], "startsWith(matrix.shard, 'unit-')")
+            self.assertLess(steps.index(download), steps.index(chmod))
+            self.assertFalse(any(re.search(r"cargo (build|test)", s.get("run", "")) for s in steps))
+
+        steps = jobs["test"]["steps"]
+        chmod = next(s for s in steps if s.get("run") == "chmod 755 target/debug/labby")
+        tools = next(s for s in steps if s.get("run") == "scripts/ci/run-test-shard.sh route-tools archive")
+        self.assertEqual(tools["if"], "matrix.shard == 'unit-2' && needs.changes.outputs.extended == 'true'")
+        self.assertLess(steps.index(chmod), steps.index(tools))
 
     def test_lifecycle_analysis_keeps_shell_checks_without_powershell(self) -> None:
         steps = yaml.safe_load(self.workflow)["jobs"]["lifecycle-static-analysis"]["steps"]
@@ -287,6 +361,7 @@ def evaluate_condition(expression: str | None, context: dict) -> bool:
     if expression is None:
         return True
     source = expression.strip().removeprefix("${{").removesuffix("}}").strip()
+    source = source.replace("!cancelled()", "false" if context.get("cancelled") else "true")
     token = re.compile(r"'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*|&&|\|\||==|!=|[()]")
     converted = []
     cursor = 0
@@ -355,6 +430,54 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["docs/services/ACCESS.md"])
         result = self.run_aggregate(context, test="skipped")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_routed_frontend_and_archive_jobs_must_succeed(self) -> None:
+        context = self.context("pull_request", False, ["crates/labby/src/lib.rs"])
+        for name in ("frontend-assets", "frontend-checks", "test-build", "test", "libraries-test-build", "libraries-test"):
+            self.assertTrue(evaluate_condition(self.jobs[name]["if"], context))
+            for result in ("failure", "skipped", "cancelled"):
+                self.assertNotEqual(self.run_aggregate(context, **{name: result}).returncode, 0, (name, result))
+
+    def test_docs_runs_the_ci_contract_only_without_workspace_tests(self) -> None:
+        docs = self.jobs["docs-check"]
+        contract = next(step for step in docs["steps"] if "--test ci_changed_paths" in step.get("run", ""))
+        download = next(s for s in docs["steps"] if s.get("with", {}).get("name") == "labby-test-cli")
+        self.assertIn("test-build", docs["needs"])
+        self.assertIn("!cancelled()", docs["if"])
+        self.assertIn("just --set docs_cli target/debug/labby docs-check", docs["steps"][-1]["run"])
+        for path in ("docs/services/ACCESS.md", "crates/labby/src/lib.rs"):
+            context = self.context("pull_request", False, [path])
+            self.assertTrue(evaluate_condition(docs["if"], context))
+            self.assertFalse(evaluate_condition(docs["if"], dict(context, cancelled=True)))
+            workspace = evaluate_condition(self.jobs["test"]["if"], context)
+            self.assertEqual(evaluate_condition(contract["if"], context), not workspace)
+            self.assertEqual(evaluate_condition(download["if"], context), workspace)
+            self.assertNotEqual(self.run_aggregate(context, **{"docs-check": "skipped"}).returncode, 0)
+
+    def test_gateway_archive_and_gate_follow_extended_rust_routing(self) -> None:
+        condition = self.jobs["gateway-test-build"]["if"]
+        for path in ("crates/labby/src/lib.rs", ".github/workflows/ci.yml", "docs/services/ACCESS.md"):
+            context = self.context("pull_request", False, [path])
+            routed = evaluate_condition(self.jobs["gateway-slice-tests"]["if"], context)
+            self.assertEqual(evaluate_condition(condition, context), routed)
+            for job in ("gateway-test-build", "gateway-slice-tests"):
+                result = self.run_aggregate(context, **{job: "skipped"})
+                self.assertEqual(result.returncode != 0, routed)
+
+    def test_code_mode_smoke_requires_the_test_cli(self) -> None:
+        smoke = self.jobs["codemode-runner-smoke"]
+        self.assertEqual(smoke["needs"], "changes")
+        build = self.jobs["test-build"]
+        sandbox = next(s for s in build["steps"] if "target/debug/labby --json code run" in s.get("run", ""))
+        for path in ("crates/labby-codemode/src/lib.rs", ".github/workflows/ci.yml"):
+            context = self.context("pull_request", False, [path])
+            self.assertTrue(evaluate_condition(smoke["if"], context))
+            self.assertTrue(evaluate_condition(build["if"], context))
+            for suite in ("labby", "gateway"):
+                for archive in ("labby", "libraries", "integration"):
+                    context.update({"matrix.suite": suite, "matrix.archive": archive})
+                    self.assertEqual(evaluate_condition(sandbox["if"], context), (suite, archive) == ("labby", "integration"))
+            self.assertNotEqual(self.run_aggregate(context, **{"codemode-runner-smoke": "skipped"}).returncode, 0)
 
     def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:
         from scripts.ci.changed_paths import classify

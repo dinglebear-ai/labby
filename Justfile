@@ -1,6 +1,7 @@
 # Labby — Development Commands
 
 local_release_profile := "release-fast"
+docs_cli := "cargo run --package labby --bin labby --all-features --"
 
 default:
     @just --list
@@ -65,7 +66,7 @@ docs-generate:
 
 # Verify generated documentation inventories are fresh and maintained local links resolve
 docs-check:
-    cargo run --package labby --bin labby --all-features -- docs check
+    {{docs_cli}} docs check
     python3 scripts/check-doc-links.py
     python3 -m unittest discover -s scripts/ci -p 'test_doc_links.py'
     python3 scripts/check-product-docs.py
