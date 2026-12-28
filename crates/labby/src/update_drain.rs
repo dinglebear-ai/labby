@@ -240,7 +240,7 @@ impl DrainGate {
         source: DrainSource,
     ) -> Option<Arc<dyn labby_runtime::RuntimeDrainSource>> {
         self.register_source(source)
-            .map(|owner| Arc::new(owner) as Arc<dyn labby_runtime::RuntimeDrainSource>)
+            .map(|owner| -> Arc<dyn labby_runtime::RuntimeDrainSource> { Arc::new(owner) })
     }
 
     /// Called only once application initialization is proved complete by the
@@ -541,7 +541,7 @@ impl labby_runtime::RuntimeDrainLease for SourceLease {}
 impl labby_runtime::RuntimeDrainSource for SourceRegistration {
     fn enter(&self) -> Option<Arc<dyn labby_runtime::RuntimeDrainLease>> {
         SourceRegistration::enter(self)
-            .map(|lease| Arc::new(lease) as Arc<dyn labby_runtime::RuntimeDrainLease>)
+            .map(|lease| -> Arc<dyn labby_runtime::RuntimeDrainLease> { Arc::new(lease) })
     }
 
     fn mark_accounted(&self) -> bool {
