@@ -405,7 +405,12 @@ regular Labby binary compile on separate runners to avoid memory contention.
 The macOS updater step reports peak memory with `/usr/bin/time -l`.
 The CI web export uses a build ID derived from the web sources, Markdown
 docs and installer script. This keeps the embedded assets stable across
-backend-only commits. Release builds still use their Git revision.
+backend-only commits. Only main writes the export and Turbopack caches.
+An exact Node version and build ID match reuses the static export and reruns
+the installer and postbuild checks. Changed inputs run the full build with
+Turbopack's compilation cache keyed by Node and the pnpm lockfile. Route types
+are generated for the independent TypeScript check. Release builds still use
+their Git revision and bypass both caches.
 The integration build runs the Code Mode smoke test when routed and shares
 its all-feature `target/debug/labby` executable with the four Labby unit
 shards and generated docs. The offline snippet harness runs in parallel.

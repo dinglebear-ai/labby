@@ -69,7 +69,20 @@ class CiPlatformPolicyTests(unittest.TestCase):
         commands = {s["run"]: s.get("if") for s in action["runs"]["steps"] if "run" in s}
         for command in ("pnpm run test:install-script", "pnpm run test:unit", "pnpm exec tsc --noEmit"):
             self.assertEqual(commands[command], "inputs.phase != 'export'")
-        self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks'")
+        self.assertEqual(commands["pnpm exec next typegen"], "inputs.phase == 'checks'")
+        self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks' && steps.export.outputs.cache-hit != 'true'")
+        restore = {s["id"]: s for s in action["runs"]["steps"] if s.get("uses", "").startswith("actions/cache/restore@")}
+        self.assertIn("env.NEXT_BUILD_ID", restore["export"]["with"]["key"])
+        self.assertIn("inputs.enable-cache == 'true'", restore["export"]["if"])
+        self.assertNotIn("restore-keys", restore["export"]["with"])
+        self.assertEqual(restore["turbo"]["with"]["path"], "apps/web/.next/cache")
+        saves = [s for s in action["runs"]["steps"] if s.get("uses", "").startswith("actions/cache/save@")]
+        self.assertCountEqual([s["with"]["path"] for s in saves], [s["with"]["path"] for s in restore.values()])
+        for step in saves:
+            self.assertIn("github.ref == 'refs/heads/main'", step["if"])
+        cached = next(cmd for cmd in commands if "pnpm run postbuild" in cmd)
+        self.assertIn("pnpm run prebuild", cached)
+        self.assertEqual(commands[cached], "steps.export.outputs.cache-hit == 'true'")
         for build, consumer in (("test-build", "test"), ("libraries-test-build", "libraries-test"),
                                 ("gateway-test-build", "gateway-slice-tests")):
             self.assertCountEqual(jobs[build]["needs"], ["changes", "frontend-assets"])
