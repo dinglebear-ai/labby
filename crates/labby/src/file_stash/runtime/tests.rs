@@ -894,7 +894,7 @@ async fn stash_durable_observation_distinguishes_pending_recovery_and_upload() {
 #[tokio::test]
 async fn stash_hygiene_database_lease_outlives_cancelled_waiter() {
     struct Lease;
-    impl labby_runtime::RuntimeDrainLease for Lease {}
+    impl RuntimeDrainLease for Lease {}
     let temp = tempfile::tempdir().unwrap();
     let runtime = FileStashRuntime::initialize_with_preferences_deferred(
         root(&temp, "stash"),

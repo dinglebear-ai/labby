@@ -410,7 +410,7 @@ impl BlobStore {
             return Err(FileStashStoreError::Integrity);
         }
         let admission = DownloadAdmission::new(
-            tokio::fs::File::from_std(file),
+            file,
             download_permit,
             principal_download,
             mcp_permit,
@@ -425,6 +425,7 @@ impl BlobStore {
             cancellation_wait,
             idle_timeout,
             read_deadline: None,
+            read: DownloadRead::default(),
             drain_lease: self.drain_lease.clone(),
         })
     }
@@ -902,6 +903,7 @@ pub(crate) struct OpenedBlob {
     /// Armed only while a disk read is pending. The pause between two reads is
     /// the consumer's and is bounded by whoever feeds that consumer.
     read_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    read: DownloadRead,
     drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
 }
 
@@ -924,14 +926,16 @@ impl AsyncRead for OpenedBlob {
         let release = &this.admission.0;
         let expired =
             release.cancel.is_cancelled() || this.cancellation_wait.as_mut().poll(cx).is_ready();
-        let mut held = release.lock();
-        let Some(held) = held.as_mut().filter(|_| !expired) else {
+        let held = release.lock();
+        let Some(held) = held.as_ref().filter(|_| !expired) else {
             return Poll::Ready(Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "File Stash download exceeded its deadline",
             )));
         };
-        let read = Pin::new(&mut held.file).poll_read(cx, buf);
+        let read = this
+            .read
+            .poll_read(cx, buf, &held.file, this.drain_lease.as_ref());
         if read.is_ready() {
             this.read_deadline = None;
             return read;
@@ -950,9 +954,83 @@ impl AsyncRead for OpenedBlob {
     }
 }
 
+/// A single outstanding regular-file read. Tokio's Fs file can hide a
+/// blocking worker beyond its async handle's drop; this owned worker retains
+/// the exact admitted lease and file handle until the actual read returns.
+#[derive(Default)]
+struct DownloadRead {
+    pending: Option<tokio::task::JoinHandle<std::io::Result<Vec<u8>>>>,
+    buffer: Vec<u8>,
+    offset: usize,
+}
+
+fn spawn_download_read(
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
+    op: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static,
+) -> tokio::task::JoinHandle<std::io::Result<Vec<u8>>> {
+    tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        op()
+    })
+}
+
+impl DownloadRead {
+    fn poll_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+        file: &Arc<File>,
+        lease: Option<&Arc<dyn RuntimeDrainLease>>,
+    ) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if self.offset == self.buffer.len() {
+            if self.pending.is_none() {
+                let file = Arc::clone(file);
+                let length = buf.remaining().min(64 * 1024);
+                self.pending = Some(spawn_download_read(lease.cloned(), move || {
+                    let mut bytes = vec![0; length];
+                    let count = loop {
+                        match std::io::Read::read(&mut &*file, &mut bytes) {
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                            result => break result?,
+                        }
+                    };
+                    bytes.truncate(count);
+                    Ok(bytes)
+                }));
+            }
+            let Some(pending) = self.pending.as_mut() else {
+                return Poll::Ready(Err(std::io::Error::other(
+                    "File Stash read was not scheduled",
+                )));
+            };
+            let result = match Pin::new(pending).poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(result) => result,
+            };
+            self.pending = None;
+            self.offset = 0;
+            self.buffer.clear();
+            self.buffer = match result {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(error)) => return Poll::Ready(Err(error)),
+                Err(error) => return Poll::Ready(Err(std::io::Error::other(error))),
+            };
+        }
+        // A caller may offer a smaller buffer after Pending; retain the rest
+        // of the completed read instead of skipping bytes from the file.
+        let count = buf.remaining().min(self.buffer.len() - self.offset);
+        buf.put_slice(&self.buffer[self.offset..self.offset + count]);
+        self.offset += count;
+        Poll::Ready(Ok(()))
+    }
+}
+
 /// What a download occupies: its open file and its concurrency permits.
 struct HeldDownload {
-    file: tokio::fs::File,
+    file: Arc<File>,
     _instance: OwnedSemaphorePermit,
     _principal: OwnedSemaphorePermit,
     _mcp: Option<OwnedSemaphorePermit>,
@@ -974,7 +1052,8 @@ impl DownloadRelease {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Close the file and give the permits back. Later reads fail.
+    /// Release the file and permits. A pending blocking read retains its own
+    /// handle and work lease until it completes. Later reads fail.
     pub(crate) fn release(&self) {
         self.cancel.cancel();
         let held = self.lock().take();
@@ -990,7 +1069,7 @@ struct DownloadAdmission(DownloadRelease);
 
 impl DownloadAdmission {
     fn new(
-        file: tokio::fs::File,
+        file: File,
         instance: OwnedSemaphorePermit,
         principal: OwnedSemaphorePermit,
         mcp: Option<OwnedSemaphorePermit>,
@@ -999,7 +1078,7 @@ impl DownloadAdmission {
     ) -> Self {
         let release = DownloadRelease {
             held: Arc::new(Mutex::new(Some(HeldDownload {
-                file,
+                file: Arc::new(file),
                 _instance: instance,
                 _principal: principal,
                 _mcp: mcp,
@@ -1285,7 +1364,7 @@ mod admission_tests {
         let principal = Arc::new(Semaphore::new(1));
         let mcp = Arc::new(Semaphore::new(1));
         let admission = DownloadAdmission::new(
-            tokio::fs::File::from_std(tempfile::tempfile().unwrap()),
+            tempfile::tempfile().unwrap(),
             Arc::clone(&instance).acquire_owned().await.unwrap(),
             Arc::clone(&principal).acquire_owned().await.unwrap(),
             Some(Arc::clone(&mcp).acquire_owned().await.unwrap()),
