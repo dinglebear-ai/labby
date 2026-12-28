@@ -615,9 +615,14 @@ impl McpLogin {
     ) -> Recheck {
         let asked_at = crate::util::now_unix();
         let mut outcome = Recheck::NoGrant;
-        // One user can hold both: an admin session leaves the shared grant, any
-        // other their own. Either proves them, because the answer must name them.
-        for credential in [subject, GATEWAY_SUBJECT] {
+        // Verified team identities always own a dedicated subject grant.
+        // Legacy Linear alone can use its shared administrative grant.
+        let credentials: &[&str] = if self.mcp_team.is_some() {
+            &[subject]
+        } else {
+            &[subject, GATEWAY_SUBJECT]
+        };
+        for &credential in credentials {
             match self.grant_user(managers, credential).await {
                 Ok(Some(user)) => {
                     if let Ok((verified_subject, email)) =
@@ -663,7 +668,31 @@ impl McpLogin {
                 Err(OauthError::NeedsReauth(_)) => return Ok(None),
                 Err(error) => return Err(error.kind()),
             };
-            return match self.current_user(&token).await {
+            let user = self.current_user(&token).await;
+            let user = if matches!(user, Err(AuthError::InvalidAccessToken)) {
+                // A rejected access token is not proof that the identity grant
+                // ended. Try the canonical renewal once at the pinned issuer.
+                match manager
+                    .refresh_rejected_team_auth_client(credential, &token, &staff.issuer_url)
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(OauthError::NeedsReauth(_)) => return Ok(None),
+                    Err(error) => return Err(error.kind()),
+                }
+                let token = match manager
+                    .team_access_token_at_issuer(credential, &staff.issuer_url)
+                    .await
+                {
+                    Ok(token) => token,
+                    Err(OauthError::NeedsReauth(_)) => return Ok(None),
+                    Err(error) => return Err(error.kind()),
+                };
+                self.current_user(&token).await
+            } else {
+                user
+            };
+            return match user {
                 Ok(user) => Ok(Some(user)),
                 Err(AuthError::InvalidAccessToken) => Ok(None),
                 Err(error) => Err(error.kind()),
@@ -707,7 +736,11 @@ impl McpLogin {
     ) -> Result<(), AuthError> {
         use rmcp::transport::auth::{CredentialStore, OAuthTokenResponse, StoredCredentials};
 
-        let subject = credential_subject(subject, scope);
+        let subject = if self.mcp_team.is_some() {
+            subject
+        } else {
+            credential_subject(subject, scope)
+        };
         let token: OAuthTokenResponse = serde_json::from_value(grant.token).map_err(|_| {
             AuthError::Decode(format!("invalid {} token response", self.provider_label()))
         })?;

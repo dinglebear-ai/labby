@@ -740,6 +740,18 @@ impl UpstreamOauthManager {
         Ok(AuthClient::new(http_client, manager))
     }
 
+    fn require_team_credential_config(&self) -> Result<(), OauthError> {
+        if self.is_unattended()
+            || self.oauth_config()?.credential.is_google_provider()
+            || self.oauth_config()?.registration != UpstreamOauthRegistration::Dynamic
+        {
+            return Err(OauthError::NeedsReauth(
+                "Verified team MCP sign-in requires dynamic registration and a dedicated user OAuth credential".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Prepare the canonical stored-credential authorization manager shared by
     /// every HTTP transport wrapper.
     async fn prepare_stored_authorization_manager(
@@ -748,14 +760,8 @@ impl UpstreamOauthManager {
         transport: AuthClientTransport,
         expected_issuer: Option<&url::Url>,
     ) -> Result<AuthorizationManager, OauthError> {
-        if expected_issuer.is_some()
-            && (self.is_unattended()
-                || self.oauth_config()?.credential.is_google_provider()
-                || self.oauth_config()?.registration != UpstreamOauthRegistration::Dynamic)
-        {
-            return Err(OauthError::NeedsReauth(
-                "Verified team MCP sign-in requires dynamic registration and a dedicated user OAuth credential".into(),
-            ));
+        if expected_issuer.is_some() {
+            self.require_team_credential_config()?;
         }
         if self.is_unattended() {
             return self.unattended_authorization_manager(subject).await;
@@ -964,7 +970,7 @@ impl UpstreamOauthManager {
     /// short refresh buffer. Status checks need an explicit refresh so UI state
     /// cannot report a stale credential row as connected.
     pub async fn refresh_auth_client_if_due(&self, subject: &str) -> Result<bool, OauthError> {
-        self.refresh_auth_client(subject, None).await
+        self.refresh_auth_client(subject, None, None).await
     }
 
     /// Refresh stored credentials whose access token the upstream answered with
@@ -977,7 +983,20 @@ impl UpstreamOauthManager {
         subject: &str,
         rejected: &str,
     ) -> Result<bool, OauthError> {
-        self.refresh_auth_client(subject, Some(rejected.to_string()))
+        self.refresh_auth_client(subject, Some(rejected.to_string()), None)
+            .await
+    }
+
+    /// Renew a rejected verified-team access token using the same bounded
+    /// refresh coordinator, retaining the exact trusted issuer on the manager.
+    #[cfg(feature = "http-axum")]
+    pub(crate) async fn refresh_rejected_team_auth_client(
+        &self,
+        subject: &str,
+        rejected: &str,
+        issuer: &url::Url,
+    ) -> Result<bool, OauthError> {
+        self.refresh_auth_client(subject, Some(rejected.to_string()), Some(issuer.clone()))
             .await
     }
 
@@ -985,7 +1004,11 @@ impl UpstreamOauthManager {
         &self,
         subject: &str,
         rejected: Option<String>,
+        expected_issuer: Option<url::Url>,
     ) -> Result<bool, OauthError> {
+        if expected_issuer.is_some() {
+            self.require_team_credential_config()?;
+        }
         // Unattended grants retain only their elected provider worker. Let a
         // cancelled status request drop its waiter instead of detaching it.
         if self.is_unattended() {
@@ -1001,7 +1024,7 @@ impl UpstreamOauthManager {
         let subject = subject.to_string();
         tokio::spawn(async move {
             manager
-                .refresh_auth_client_owned(&subject, rejected.as_deref())
+                .refresh_auth_client_owned(&subject, rejected.as_deref(), expected_issuer.as_ref())
                 .await
         })
         .await
@@ -1014,6 +1037,7 @@ impl UpstreamOauthManager {
         &self,
         subject: &str,
         rejected: Option<&str>,
+        expected_issuer: Option<&url::Url>,
     ) -> Result<bool, OauthError> {
         let started = std::time::Instant::now();
         self.preflight_shared_google_credential().await?;
@@ -1061,7 +1085,7 @@ impl UpstreamOauthManager {
             .configured_authorization_manager(
                 subject,
                 DynamicClientRegistrationUse::StoredCredentials,
-                None,
+                expected_issuer,
             )
             .await
             .inspect_err(|e| {

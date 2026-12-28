@@ -356,3 +356,66 @@ fn mcp_team_subject_namespace_does_not_reserve_opaque_oidc_subjects() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn verified_team_admins_keep_their_own_identity_grants() {
+    let staff = config();
+    let key = tests::test_key();
+    let mut login = McpLogin::new(
+        staff.mcp.clone(),
+        Url::parse("https://labby.example.test/auth/mcp-team/callback").unwrap(),
+        key,
+        reqwest::Client::new(),
+    );
+    login.mcp_team = Some(staff.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path().join("auth.db")).await.unwrap();
+    for (subject, client_id) in [
+        (
+            "mcp-team:https://worker.example.test/mcp:member-one",
+            "client-one",
+        ),
+        (
+            "mcp-team:https://worker.example.test/mcp:member-two",
+            "client-two",
+        ),
+    ] {
+        login
+            .save_grant(
+                &store,
+                subject,
+                "lab lab:admin",
+                UpstreamGrant {
+                    client_id: client_id.into(),
+                    issuer: Some(staff.issuer_url.to_string()),
+                    token: json!({"access_token":"fixture","token_type":"Bearer","expires_in":3600}),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    for (subject, client_id) in [
+        (
+            "mcp-team:https://worker.example.test/mcp:member-one",
+            "client-one",
+        ),
+        (
+            "mcp-team:https://worker.example.test/mcp:member-two",
+            "client-two",
+        ),
+    ] {
+        let credential = store
+            .find_upstream_oauth_credentials("team-worker", subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(credential.client_id, client_id);
+    }
+    assert!(
+        store
+            .find_upstream_oauth_credentials("team-worker", GATEWAY_SUBJECT)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

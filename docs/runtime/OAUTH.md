@@ -242,10 +242,13 @@ email entry. Domain-wide admission and automatic Viewer-by-domain admission
 are not available for this provider. The durable access store must be
 available; suspended accounts and unresolved approved identity moves remain
 subject to its existing controls. Each renewal rechecks the team identity
-through an available grant for that same subject at the configured worker
-resource and issuer; both discovered authorization metadata and the stored
-credential must belong to that issuer. An unavailable check cannot renew the
-session. The existing short idempotent refresh replay window may return a
+through a dedicated grant for that same subject at the configured worker
+resource and issuer, including for Labby administrators. This identity login
+does not replace the gateway's separately configured shared upstream grant.
+Both discovered authorization metadata and the stored credential must belong
+to that issuer. A rejected upstream access token triggers one issuer-pinned
+renewal attempt before the identity check is repeated. An unavailable check
+cannot renew the session. The existing short idempotent refresh replay window may return a
 previously issued response after checking current local admission; it does not
 mint or extend an access token. Browser sign-in is bounded by the existing
 24-hour maximum.
