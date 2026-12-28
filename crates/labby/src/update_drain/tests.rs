@@ -574,8 +574,10 @@ fn candidate_never_opens_when_marker_retirement_is_unconfirmed() {
 async fn private_readiness_tracks_actual_health_and_listener_lifetime_without_work_proof() {
     use crate::api::state::AppState;
     use crate::self_update::rolling::{ControlRequest, control};
+    use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let health = Arc::new(crate::runtime_health::SubsystemHealth::default());
     let mut registry = crate::registry::ToolRegistry::new();
     for service in AppState::new().registry.services() {
