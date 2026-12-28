@@ -78,6 +78,14 @@ class CiPlatformPolicyTests(unittest.TestCase):
         download = next(s for s in jobs["test-build"]["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
         self.assertEqual(download["with"], {"name": "gateway-admin-out", "path": "apps/web/out"})
 
+    def test_nextest_install_matches_the_repository_pin(self) -> None:
+        version = re.search(r'"cargo:cargo-nextest" = "([^"]+)"', (ROOT / ".mise.toml").read_text())[1]
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        for job in ("test-build", "gateway-slice-tests", "test", "mcp-conformance", "verification"):
+            tools = [s.get("with", {}).get("tool") for s in jobs[job]["steps"]
+                     if s.get("uses", "").startswith("taiki-e/install-action@")]
+            self.assertIn(f"cargo-nextest@{version}", tools, job)
+
     def test_macos_installer_runs_each_contract_once(self) -> None:
         job = yaml.safe_load(self.workflow)["jobs"]["macos-installer"]
         suites = job["strategy"]["matrix"]["suite"]

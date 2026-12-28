@@ -961,9 +961,10 @@ jobs:
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: "1.99.1"
-      - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
+      - &install-nextest
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786
         with:
-          install_args: cargo:cargo-nextest
+          tool: cargo-nextest@0.9.154
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: nextest-archive-gateway-${{ startsWith(matrix.shard, 'unit-') && 'labby' || 'integration' }}
@@ -1139,7 +1140,8 @@ jobs:
         uses: ./.github/actions/setup-rust-kache
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
-          install_args: just cargo:cargo-nextest
+          install_args: just
+      - *install-nextest
       - run: just verify-lint
       - run: just verify-check
       - run: just verify-test
@@ -1343,9 +1345,7 @@ jobs:
         with:
           cache-key: labby-test-build
           save-cache: "false"
-      - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
-        with:
-          install_args: cargo:cargo-nextest
+      - *install-nextest
       # The auth suites were three independent lanes. Each keeps running when
       # another fails; a suite's second step still requires its own first.
       - name: Verify Labby auth core and extension contracts
@@ -1500,9 +1500,7 @@ jobs:
           save-cache: ${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}
       - *select-minio
       - *cache-compilations
-      - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
-        with:
-          install_args: cargo:cargo-nextest
+      - *install-nextest
       - name: Archive selected test targets
         timeout-minutes: 25
         run: |
@@ -1618,9 +1616,7 @@ jobs:
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: "1.99.1"
-      - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
-        with:
-          install_args: cargo:cargo-nextest
+      - *install-nextest
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: nextest-archive-labby-${{ startsWith(matrix.shard, 'unit-') && 'labby' || startsWith(matrix.shard, 'crates-unit-') && 'libraries' || 'integration' }}
