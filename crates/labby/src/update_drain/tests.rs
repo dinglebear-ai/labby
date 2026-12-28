@@ -2,8 +2,11 @@ use super::*;
 
 fn request_only_fixture() -> Arc<DrainGate> {
     Arc::new(DrainGate {
-        inner: Mutex::default(),
-        request_only_proven: true,
+        inner: Mutex::new(Inner {
+            application_ready: true,
+            ..Inner::default()
+        }),
+        required_sources: &[],
         quarantine: None,
     })
 }
@@ -144,6 +147,7 @@ fn startup_quarantine_never_fakes_application_readiness_or_releases() {
     let release = gate.observe(
         Command::Release {
             id: "candidate".into(),
+            candidate_sha256: "a".repeat(64),
         },
         None,
     );
@@ -361,4 +365,138 @@ fn safe_automatic_staging_is_explicit_opt_in() {
     let staged = Fixture::try_parse_from(["fixture", "--auto-update", "--stage-updates"]).unwrap();
     assert!(staged.args.stage_updates);
     assert!(Fixture::try_parse_from(["fixture", "--stage-updates"]).is_err());
+}
+
+fn fully_accounted_fixture() -> (Arc<DrainGate>, Vec<SourceRegistration>) {
+    let gate = DrainGate::unsupported();
+    let owners = REQUIRED_SOURCES
+        .iter()
+        .map(|source| {
+            let owner = gate.register_source(*source).unwrap();
+            assert!(owner.mark_accounted());
+            owner
+        })
+        .collect();
+    assert!(gate.mark_application_ready());
+    (gate, owners)
+}
+
+#[test]
+fn missing_source_or_withdrawn_owner_never_proves_idle() {
+    let gate = DrainGate::unsupported();
+    assert!(gate.mark_application_ready());
+    let owners: Vec<_> = REQUIRED_SOURCES
+        .iter()
+        .skip(1)
+        .map(|source| {
+            let owner = gate.register_source(*source).unwrap();
+            assert!(owner.mark_accounted());
+            owner
+        })
+        .collect();
+    assert_eq!(prepare(&gate, "candidate").phase, Phase::Unsupported);
+    let last = gate.register_source(REQUIRED_SOURCES[0]).unwrap();
+    assert_eq!(prepare(&gate, "candidate").phase, Phase::Unsupported);
+    assert!(last.mark_accounted());
+    assert_eq!(prepare(&gate, "candidate").phase, Phase::Drained);
+    assert!(last.enter().is_none());
+    drop(last);
+    assert_eq!(status(&gate, "candidate").active_work, ActiveWork::Unknown);
+    assert!(gate.enter().is_none());
+    assert_eq!(cancel(&gate, "candidate").phase, Phase::Open);
+    assert!(gate.enter().is_some());
+    drop(owners);
+}
+
+#[test]
+fn source_leases_remain_busy_until_actual_completion() {
+    let (gate, owners) = fully_accounted_fixture();
+    let running = owners[0].enter().unwrap();
+    assert_eq!(prepare(&gate, "candidate").phase, Phase::Draining);
+    assert!(owners[0].enter().is_none());
+    drop(running);
+    assert_eq!(status(&gate, "candidate").phase, Phase::Drained);
+    assert_eq!(cancel(&gate, "candidate").phase, Phase::Open);
+    assert!(owners[0].enter().is_some());
+}
+
+#[test]
+fn committed_fence_survives_lease_deadline() {
+    let (gate, owners) = fully_accounted_fixture();
+    let digest = "a".repeat(64);
+    let old_digest = "b".repeat(64);
+    let observed = gate.observe(
+        Command::Prepare {
+            id: "candidate".into(),
+            candidate_sha256: digest.clone(),
+            timeout_ms: 1000,
+        },
+        Some(old_digest.clone()),
+    );
+    assert_eq!(observed.phase, Phase::Drained);
+    assert!(observed.handoff_ready);
+    let committed = gate.observe(
+        Command::Commit {
+            id: "candidate".into(),
+            candidate_sha256: digest.clone(),
+        },
+        Some(old_digest.clone()),
+    );
+    assert_eq!(committed.phase, Phase::Committed);
+    assert_eq!(committed.candidate_sha256.as_deref(), Some(digest.as_str()));
+    assert!(committed.handoff_ready);
+    gate.inner
+        .lock()
+        .unwrap()
+        .transaction
+        .as_mut()
+        .unwrap()
+        .deadline = Instant::now();
+    assert!(gate.enter().is_none());
+    assert!(owners[0].enter().is_none());
+    assert_eq!(
+        gate.observe(
+            Command::Status {
+                id: "candidate".into()
+            },
+            Some(old_digest)
+        )
+        .phase,
+        Phase::Committed
+    );
+    assert_eq!(cancel(&gate, "candidate").phase, Phase::Open);
+    assert!(owners[0].enter().is_some());
+}
+
+#[test]
+fn candidate_requires_application_and_source_readiness_before_release() {
+    let digest = "a".repeat(64);
+    let gate = DrainGate::quarantined(Quarantine {
+        version: 1,
+        id: "candidate".into(),
+        expected_sha256: digest.clone(),
+    });
+    let owners: Vec<_> = REQUIRED_SOURCES
+        .iter()
+        .map(|source| {
+            let owner = gate.register_source(*source).unwrap();
+            assert!(owner.mark_accounted());
+            owner
+        })
+        .collect();
+    assert!(owners[0].enter().is_none());
+    let release = || {
+        gate.observe(
+            Command::Release {
+                id: "candidate".into(),
+                candidate_sha256: digest.clone(),
+            },
+            Some(digest.clone()),
+        )
+    };
+    assert_eq!(release().phase, Phase::Quarantined);
+    assert!(gate.mark_application_ready());
+    assert_eq!(release().phase, Phase::Open);
+    assert!(gate.enter().is_some());
+    assert!(owners[0].enter().is_some());
 }

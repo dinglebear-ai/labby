@@ -3,6 +3,7 @@
 //! Ingress leases and the gate are one lock domain. A zero ingress count is
 //! not a proof that the full daemon is idle: detached runners, automations,
 //! terminals, and startup workers need their own admission/settlement proof.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ enum Phase {
     Open,
     Draining,
     Drained,
+    Committed,
     Quarantined,
     Unsupported,
 }
@@ -29,6 +31,7 @@ struct Transaction {
     id: String,
     candidate_sha256: String,
     deadline: Instant,
+    committed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -37,15 +40,61 @@ struct Inner {
     upgraded: usize,
     transaction: Option<Transaction>,
     drained: bool,
+    application_ready: bool,
+    released: bool,
+    sources: HashMap<DrainSource, SourceState>,
 }
 
 #[derive(Debug)]
 pub(crate) struct DrainGate {
     inner: Mutex<Inner>,
-    /// True only when the topology has proved that all work is covered by
-    /// the ingress leases. A full Labby gateway has no such proof today.
-    request_only_proven: bool,
+    required_sources: &'static [DrainSource],
     quarantine: Option<Quarantine>,
+}
+
+/// Fixed inventory. Each owning runtime must explicitly register and account
+/// for its work; missing or withdrawn evidence is never assumed to be zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum DrainSource {
+    CodeMode,
+    AgentHost,
+    Automations,
+    Terminals,
+    Relay,
+    BackgroundWorkers,
+    UpstreamRuntime,
+}
+
+const REQUIRED_SOURCES: &[DrainSource] = &[
+    DrainSource::CodeMode,
+    DrainSource::AgentHost,
+    DrainSource::Automations,
+    DrainSource::Terminals,
+    DrainSource::Relay,
+    DrainSource::BackgroundWorkers,
+    DrainSource::UpstreamRuntime,
+];
+
+#[derive(Debug, Default)]
+struct SourceState {
+    registered: bool,
+    accounted: bool,
+    active: usize,
+}
+
+/// An authoritative owner keeps this registration for the runtime's lifetime.
+/// Owners must account for preexisting work before declaring readiness.
+#[derive(Debug)]
+pub(crate) struct SourceRegistration {
+    gate: Arc<DrainGate>,
+    source: DrainSource,
+}
+
+/// Retain for real work lifetime, including detached execution.
+#[derive(Debug)]
+pub(crate) struct SourceLease {
+    gate: Arc<DrainGate>,
+    source: DrainSource,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -65,6 +114,8 @@ struct Observation {
     upgraded_connections: Option<usize>,
     active_work: ActiveWork,
     application_ready: bool,
+    handoff_ready: bool,
+    candidate_sha256: Option<String>,
     reason: Option<&'static str>,
     pid: u32,
     binary_sha256: Option<String>,
@@ -84,8 +135,13 @@ enum Command {
     Cancel {
         id: String,
     },
+    Commit {
+        id: String,
+        candidate_sha256: String,
+    },
     Release {
         id: String,
+        candidate_sha256: String,
     },
 }
 
@@ -108,7 +164,7 @@ impl DrainGate {
     pub(crate) fn unsupported() -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::default(),
-            request_only_proven: false,
+            required_sources: REQUIRED_SOURCES,
             quarantine: None,
         })
     }
@@ -116,7 +172,7 @@ impl DrainGate {
     fn quarantined(marker: Quarantine) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::default(),
-            request_only_proven: false,
+            required_sources: REQUIRED_SOURCES,
             quarantine: Some(marker),
         })
     }
@@ -125,7 +181,7 @@ impl DrainGate {
         if inner
             .transaction
             .as_ref()
-            .is_some_and(|t| Instant::now() >= t.deadline)
+            .is_some_and(|t| !t.committed && Instant::now() >= t.deadline)
         {
             // Drained is a reversible observation, not a committed handoff.
             // A lost controller must not keep admissions closed forever.
@@ -134,11 +190,59 @@ impl DrainGate {
         }
     }
 
+    /// Register exactly one owner per source. A source with unresolved prior
+    /// leases cannot be replaced; dropping ownership withdraws its proof.
+    pub(crate) fn register_source(
+        self: &Arc<Self>,
+        source: DrainSource,
+    ) -> Option<SourceRegistration> {
+        let mut inner = self.inner.lock().ok()?;
+        Self::expire(&mut inner);
+        if inner.transaction.is_some() || !self.required_sources.contains(&source) {
+            return None;
+        }
+        let state = inner.sources.entry(source).or_default();
+        if state.registered || state.active != 0 {
+            return None;
+        }
+        state.registered = true;
+        state.accounted = false;
+        Some(SourceRegistration {
+            gate: Arc::clone(self),
+            source,
+        })
+    }
+
+    /// Called only once application initialization is proved complete by the
+    /// startup owner, not merely when the private socket starts listening.
+    pub(crate) fn mark_application_ready(&self) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        inner.application_ready = true;
+        true
+    }
+
+    fn work_proven(&self, inner: &Inner) -> bool {
+        self.required_sources.iter().all(|source| {
+            inner
+                .sources
+                .get(source)
+                .is_some_and(|state| state.registered && state.accounted)
+        })
+    }
+
+    fn busy(inner: &Inner) -> bool {
+        inner.requests != 0
+            || inner.upgraded != 0
+            || inner.sources.values().any(|source| source.active != 0)
+    }
+
     /// A lease lasts through response body completion, not just handler return.
     pub(crate) fn enter(self: &Arc<Self>) -> Option<WorkLease> {
         let mut inner = self.inner.lock().ok()?;
         Self::expire(&mut inner);
-        if self.quarantine.is_some() || inner.transaction.is_some() {
+        if self.quarantine.is_some() && !inner.released || inner.transaction.is_some() {
             return None;
         }
         inner.requests = inner.requests.checked_add(1)?;
@@ -164,7 +268,8 @@ impl DrainGate {
             Command::Prepare { id, .. }
             | Command::Status { id }
             | Command::Cancel { id }
-            | Command::Release { id } => id.clone(),
+            | Command::Commit { id, .. }
+            | Command::Release { id, .. } => id.clone(),
         };
         let mut result = Observation {
             version: 1,
@@ -174,6 +279,8 @@ impl DrainGate {
             upgraded_connections: None,
             active_work: ActiveWork::Unknown,
             application_ready: false,
+            handoff_ready: false,
+            candidate_sha256: None,
             reason: Some("work_proof_unavailable"),
             pid: std::process::id(),
             binary_sha256,
@@ -188,18 +295,72 @@ impl DrainGate {
         result.http_requests = Some(inner.requests);
         result.upgraded_connections = Some(inner.upgraded);
         Self::expire(&mut inner);
-        if let Some(marker) = &self.quarantine {
-            if marker.id == id {
-                result.phase = Phase::Quarantined;
-                result.reason = Some("candidate_application_readiness_unproven");
-            } else {
+        let proven = self.work_proven(&inner);
+        let busy = Self::busy(&inner);
+        result.application_ready = inner.application_ready && proven;
+        if let Some(marker) = &self.quarantine
+            && !inner.released
+        {
+            if marker.id != id {
                 result.reason = Some("transaction_mismatch");
+                return result;
             }
-            // Until all startup/background workers have a quarantine contract,
-            // a candidate may attest only its binary identity, never readiness.
+            result.phase = Phase::Quarantined;
+            result.candidate_sha256 = Some(marker.expected_sha256.clone());
+            result.reason = Some("candidate_application_readiness_unproven");
+            if result.application_ready
+                && !busy
+                && result.binary_sha256.as_ref() == Some(&marker.expected_sha256)
+            {
+                result.reason = None;
+                result.active_work = ActiveWork::Zero;
+                if let Command::Release {
+                    candidate_sha256, ..
+                } = command
+                    && candidate_sha256 == marker.expected_sha256
+                {
+                    inner.released = true;
+                    result.phase = Phase::Open;
+                }
+            }
             return result;
         }
-        if !self.request_only_proven {
+        // A release acknowledged by the candidate remains visible to the
+        // same controller if the response is lost; do not reopen on a new ID.
+        if let Some(marker) = &self.quarantine
+            && inner.released
+            && matches!(&command, Command::Status { .. } | Command::Release { .. })
+            && inner.transaction.is_none()
+        {
+            let matching = marker.id == id
+                && match &command {
+                    Command::Release {
+                        candidate_sha256, ..
+                    } => candidate_sha256 == &marker.expected_sha256,
+                    _ => true,
+                };
+            if !matching {
+                result.reason = Some("transaction_mismatch");
+                return result;
+            }
+            result.phase = Phase::Open;
+            result.candidate_sha256 = Some(marker.expected_sha256.clone());
+            result.active_work = if !proven {
+                ActiveWork::Unknown
+            } else if busy {
+                ActiveWork::Busy
+            } else {
+                ActiveWork::Zero
+            };
+            result.reason = None;
+            return result;
+        }
+        // Cancel remains available even after an owner withdraws evidence.
+        // A committed fence never expires; recovery explicitly cancels it.
+        if (!proven || !inner.application_ready) && !matches!(command, Command::Cancel { .. }) {
+            if let Some(transaction) = &inner.transaction {
+                result.candidate_sha256 = Some(transaction.candidate_sha256.clone());
+            }
             return result;
         }
         match command {
@@ -222,6 +383,7 @@ impl DrainGate {
                         id: id.clone(),
                         candidate_sha256,
                         deadline: Instant::now() + Duration::from_millis(timeout_ms),
+                        committed: false,
                     });
                 }
             }
@@ -239,20 +401,48 @@ impl DrainGate {
                     return result;
                 }
             }
+            Command::Commit {
+                candidate_sha256, ..
+            } => {
+                let Some(transaction) = &mut inner.transaction else {
+                    result.reason = Some("transaction_mismatch");
+                    return result;
+                };
+                if transaction.id != id || transaction.candidate_sha256 != candidate_sha256 {
+                    result.reason = Some("transaction_mismatch");
+                    return result;
+                }
+                if busy || !proven || !result.application_ready || result.binary_sha256.is_none() {
+                    result.reason = Some("work_proof_unavailable");
+                    return result;
+                }
+                transaction.committed = true;
+            }
             Command::Release { .. } => {
                 result.reason = Some("not_quarantined");
                 return result;
             }
         }
-        let busy = inner.requests != 0 || inner.upgraded != 0;
-        result.active_work = if busy {
+        result.active_work = if !proven {
+            ActiveWork::Unknown
+        } else if busy {
             ActiveWork::Busy
         } else {
             ActiveWork::Zero
         };
         result.reason = None;
+        result.candidate_sha256 = inner
+            .transaction
+            .as_ref()
+            .map(|t| t.candidate_sha256.clone());
+        result.handoff_ready = inner.transaction.is_some()
+            && result.application_ready
+            && !busy
+            && result.binary_sha256.is_some();
         result.phase = if inner.transaction.is_none() {
             Phase::Open
+        } else if inner.transaction.as_ref().is_some_and(|t| t.committed) {
+            Phase::Committed
         } else if busy {
             Phase::Draining
         } else {
@@ -262,6 +452,74 @@ impl DrainGate {
             Phase::Drained
         };
         result
+    }
+}
+
+impl SourceRegistration {
+    /// Count an admitted work item before it starts. Admission and prepare
+    /// share the same lock; no newly started work can race a zero proof.
+    pub(crate) fn enter(&self) -> Option<SourceLease> {
+        let mut inner = self.gate.inner.lock().ok()?;
+        DrainGate::expire(&mut inner);
+        if self.gate.quarantine.is_some() && !inner.released || inner.transaction.is_some() {
+            return None;
+        }
+        let state = inner.sources.get_mut(&self.source)?;
+        if !state.registered {
+            return None;
+        }
+        state.active = state.active.checked_add(1)?;
+        Some(SourceLease {
+            gate: Arc::clone(&self.gate),
+            source: self.source,
+        })
+    }
+
+    /// Withdraw proof if observation becomes incomplete. Existing leases
+    /// continue to count, but absence of more work is no longer authoritative.
+    pub(crate) fn mark_unknown(&self) {
+        if let Ok(mut inner) = self.gate.inner.lock()
+            && let Some(state) = inner.sources.get_mut(&self.source)
+        {
+            state.accounted = false;
+        }
+    }
+
+    /// Once the owner has accounted for all preexisting activity and fenced
+    /// every admission route, this source can contribute authoritative proof.
+    pub(crate) fn mark_accounted(&self) -> bool {
+        let Ok(mut inner) = self.gate.inner.lock() else {
+            return false;
+        };
+        let Some(state) = inner.sources.get_mut(&self.source) else {
+            return false;
+        };
+        if !state.registered {
+            return false;
+        }
+        state.accounted = true;
+        true
+    }
+}
+
+impl Drop for SourceRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.gate.inner.lock()
+            && let Some(state) = inner.sources.get_mut(&self.source)
+        {
+            state.registered = false;
+            state.accounted = false;
+        }
+    }
+}
+
+impl Drop for SourceLease {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.gate.inner.lock()
+            && let Some(state) = inner.sources.get_mut(&self.source)
+        {
+            state.active = state.active.saturating_sub(1);
+        }
     }
 }
 
