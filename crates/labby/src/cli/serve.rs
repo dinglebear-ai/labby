@@ -2339,7 +2339,9 @@ async fn wait_for_reload_signals(
     };
     loop {
         sigusr1.recv().await;
-        let Some(_lease) = background_drain.and_then(|source| source.enter()) else {
+        let Some((source, lease)) =
+            background_drain.and_then(|source| source.enter().map(|lease| (source, lease)))
+        else {
             tracing::warn!(
                 surface = "api",
                 service = transport,
@@ -2354,7 +2356,27 @@ async fn wait_for_reload_signals(
             action = "config.reload",
             "SIGUSR1 received; config reload triggered",
         );
-        reload_on_signal().await;
+        // The helper may leave actual reload completion in a detached task.
+        // Withdraw proof before dropping the caller's lease unless completion
+        // was acknowledged, including cancellation while awaiting reload.
+        struct ReloadObservation<'a> {
+            source: &'a dyn labby_runtime::RuntimeDrainSource,
+            _lease: Arc<dyn labby_runtime::RuntimeDrainLease>,
+            completed: bool,
+        }
+        impl Drop for ReloadObservation<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    self.source.mark_unknown();
+                }
+            }
+        }
+        let mut observation = ReloadObservation {
+            source: source.as_ref(),
+            _lease: lease,
+            completed: false,
+        };
+        observation.completed = reload_on_signal().await;
     }
 }
 
@@ -2363,8 +2385,8 @@ async fn wait_for_reload_signals(
 /// runs in its own task, so a shutdown signal arriving meanwhile cannot drop it
 /// halfway. Sections outside the gateway still apply only on restart.
 #[cfg(all(unix, feature = "gateway"))]
-async fn reload_on_signal() {
-    reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await;
+async fn reload_on_signal() -> bool {
+    reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await
 }
 
 /// Keep a copy of `config.toml` once serve accepted it, so a later broken edit
@@ -2422,14 +2444,14 @@ fn remove_abandoned_temporary_files(root: &Path) {
 }
 
 #[cfg(all(unix, feature = "gateway"))]
-async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) {
+async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) -> bool {
     let Some(manager) = manager else {
         tracing::warn!(
             surface = "api",
             action = "config.reload",
             "SIGUSR1 reload skipped: this process has no gateway; restart to apply config.toml"
         );
-        return;
+        return true;
     };
     match manager
         .reload_with_origin_detached(Some("sigusr1"), None, Duration::from_secs(20))
@@ -2442,23 +2464,28 @@ async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) {
                 completed = outcome.completed,
                 "SIGUSR1 reload applied gateway settings from config.toml"
             );
+            outcome.completed
         }
-        Err(error) => tracing::warn!(
-            surface = "api",
-            action = "config.reload",
-            error = %error,
-            "SIGUSR1 reload failed; the running gateway keeps its previous config"
-        ),
+        Err(error) => {
+            tracing::warn!(
+                surface = "api",
+                action = "config.reload",
+                error = %error,
+                "SIGUSR1 reload failed; the running gateway keeps its previous config"
+            );
+            false
+        }
     }
 }
 
 #[cfg(all(unix, not(feature = "gateway")))]
-async fn reload_on_signal() {
+async fn reload_on_signal() -> bool {
     tracing::warn!(
         surface = "api",
         action = "config.reload",
         "SIGUSR1 reload skipped: this build has no gateway; restart to apply config.toml"
     );
+    true
 }
 
 // `GatewayManager::new` is a testkit constructor.
@@ -2488,7 +2515,7 @@ mod reload_signal_tests {
             format!("upstream_request_timeout_ms = 300000\n{upstream}"),
         )
         .expect("widen timeout");
-        super::reload_gateway_on_signal(Some(Arc::clone(&manager))).await;
+        assert!(super::reload_gateway_on_signal(Some(Arc::clone(&manager))).await);
 
         let pool = manager.current_pool().await.expect("pool");
         assert_eq!(pool.request_timeout(), Duration::from_mins(5));
