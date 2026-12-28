@@ -147,8 +147,11 @@ unknown, including detached provider/usage work and prior durable claims.
 
 A retired upstream pool closes admission to its owned subscription work,
 cancels subscription generations and joins those local workers before
-connection cleanup. This does not certify a remote peer's outcome or all
-previously detached pool generations and upstream tasks.
+connection cleanup. Full pool replacements now transfer the actual retired
+generation to a tracked local drain in the publication critical section and
+retain the rolling source lease through completion; an interrupted retirement
+withdraws source proof. This does not certify a remote peer's outcome,
+prior escaped work or all upstream tasks.
 
 The initial storage health probe still needs explicit candidate-time
 qualification; deferring its watch does not prove storage readiness.
