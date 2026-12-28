@@ -333,6 +333,26 @@ Qualification order:
    This proof covers participating binaries only: the first maintenance
    update must establish that older bridge processes are stopped. No
    ordinary bridge is forcibly closed, and whole-source proof is not implied.
+
+   The actual poll/push-only AgentEvents source can qualify a known
+   generation with a clean receipt baseline and exclusive bridge admission;
+   webhook enrollment and verification still lack full ownership. Unused
+   AgentHost, terminal, automation and Relay owners can qualify only after
+   an exact idle local inventory and owned startup settles. The candidate
+   rechecks the authenticated, covered existing account database with
+   immutable read-only SQLite; missing files, sidecars, session/usage/device
+   artifacts, nonempty relay state or unknown baseline defer that proof.
+   Real host initialization, effectful account operations, external provider
+   or peer work and uncertain relay operations withdraw the proof. This is
+   not a terminal receipt for used provider or terminal work.
+
+   Typed synchronous upstream RPC answers now settle local calls only;
+   transport uncertainty, task or input continuations, and abandoned
+   operations withdraw proof. The configured upstream generation still
+   needs a complete census of discovery, notification and detached work.
+   Code Mode also needs an installation-wide ownership contract for local
+   CLI gateway/snippet/skill manager fallback and parked inline continuations;
+   daemon-local empty counters cannot prove those are absent.
    The private gate now verifies exclusive admission on the actual private
    bridge inode (a read lock is refused with WouldBlock), and the ordinary
    maintenance path itself acquires that owner. The local shared inbox is
