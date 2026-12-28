@@ -88,11 +88,11 @@ start gateway discovery before the listener binds.
 
 Selected startup effects now have an explicit listener-owned admission queue:
 the storage health watch, Skill Library follow reconciler, local skill watcher,
-and gateway config watcher start in their original order for an ordinary
+gateway config watcher and initial relay connector start in their original order for an ordinary
 daemon. In a future quarantined application startup these callbacks wait for
 the exact initial admission release, after marker retirement; dropping the
 listener before release drops the held callbacks. This is a launch boundary,
-not a settlement claim for the spawned workers. The Git skill-source startup
+not a settlement claim for the spawned workers or existing relay connections/loans. The Git skill-source startup
 also performs synchronous cache pruning and cached-root publication before
 requests, so that existing initialization remains unchanged until it can be
 split from external synchronization. The initial storage health probe also

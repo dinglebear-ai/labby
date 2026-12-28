@@ -1730,20 +1730,32 @@ async fn run_http(
         "building http router"
     );
     #[cfg(feature = "gateway")]
+    let mut startup_effects = startup_effects;
+    #[cfg(feature = "gateway")]
     if state.trusted_host_verifier.is_none()
         && let Some(installation) = state.installation_id.as_deref()
     {
-        crate::dispatch::agent_host::relay::start(
-            state.config.agent_host.clone(),
-            state.oauth_state.clone(),
-            crate::dispatch::agent_host::automations::AdministratorGate::new(
-                Arc::clone(&state.access_runtime),
-                state.oauth_state.clone(),
-                state.bearer_token.is_some(),
-            ),
-            installation.to_owned(),
-            state.config.public_urls().app,
+        let preferences = state.config.agent_host.clone();
+        let oauth = state.oauth_state.clone();
+        let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
+            Arc::clone(&state.access_runtime),
+            oauth.clone(),
+            state.bearer_token.is_some(),
         );
+        let installation = installation.to_owned();
+        let public_url = state.config.public_urls().app;
+        // Relay connection retries are an external effect, not local state
+        // initialization. Defer their initial launch; existing relay sessions
+        // and remote loans still need authoritative settlement.
+        startup_effects.start_or_hold(move || {
+            crate::dispatch::agent_host::relay::start(
+                preferences,
+                oauth,
+                gate,
+                installation,
+                public_url,
+            );
+        });
     }
     // Keep the same initialized application state alive only for the TCP
     // listener's private readiness observations.
