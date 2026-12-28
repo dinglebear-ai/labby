@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use crate::update_drain::{DrainGate, WorkLease};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
@@ -110,6 +111,7 @@ struct Activity {
     requests_in_progress: usize,
     served_a_request: bool,
     upgraded: bool,
+    upgrade_lease: Option<WorkLease>,
     idle_since: Instant,
     /// Set to have an idle connection close itself.
     closing: bool,
@@ -157,8 +159,10 @@ impl Connection {
 struct RequestInProgress(Arc<Connection>);
 
 impl RequestInProgress {
-    fn mark_upgraded(&self) {
-        self.0.activity().upgraded = true;
+    fn mark_upgraded(&self, lease: Option<WorkLease>) {
+        let mut activity = self.0.activity();
+        activity.upgraded = true;
+        activity.upgrade_lease = lease;
     }
 }
 
@@ -266,6 +270,7 @@ impl<L: Listener> Listener for BoundedListener<L> {
                 requests_in_progress: 0,
                 served_a_request: false,
                 upgraded: false,
+                upgrade_lease: None,
                 idle_since: Instant::now(),
                 closing: false,
             }),
@@ -417,12 +422,20 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BoundedIo<T> {
 
 /// `router` for a [`BoundedListener`]. Handlers see the peer address as
 /// `ConnectInfo<L::Addr>`.
+#[cfg(test)]
 pub(crate) fn bounded_service(router: Router) -> BoundedMakeService {
-    BoundedMakeService(router)
+    bounded_service_with_drain(router, DrainGate::unsupported())
+}
+
+pub(crate) fn bounded_service_with_drain(
+    router: Router,
+    drain: Arc<DrainGate>,
+) -> BoundedMakeService {
+    BoundedMakeService(router, drain)
 }
 
 #[derive(Clone)]
-pub(crate) struct BoundedMakeService(Router);
+pub(crate) struct BoundedMakeService(Router, Arc<DrainGate>);
 
 impl<L> Service<IncomingStream<'_, BoundedListener<L>>> for BoundedMakeService
 where
@@ -442,6 +455,7 @@ where
             router: self.0.clone(),
             connection: Arc::clone(&stream.io().slot.connection),
             peer: stream.remote_addr().clone(),
+            drain: Arc::clone(&self.1),
         }))
     }
 }
@@ -452,6 +466,7 @@ pub(crate) struct ConnectionService<A> {
     router: Router,
     connection: Arc<Connection>,
     peer: A,
+    drain: Arc<DrainGate>,
 }
 
 impl<A: Clone + Send + Sync + 'static> Service<Request> for ConnectionService<A> {
@@ -464,6 +479,17 @@ impl<A: Clone + Send + Sync + 'static> Service<Request> for ConnectionService<A>
     }
 
     fn call(&mut self, mut request: Request) -> Self::Future {
+        let Some(drain) = self.drain.enter() else {
+            // Refuse before the router can start any work. Never replay a
+            // mutation automatically, even if a client reconnects.
+            return Box::pin(async {
+                Ok(Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .header("retry-after", "3")
+                    .body(Body::from("Labby update admission is paused"))
+                    .expect("fixed update admission response"))
+            });
+        };
         let in_progress = self.connection.begin_request();
         let connect = request.method() == Method::CONNECT;
         request
@@ -474,12 +500,13 @@ impl<A: Clone + Send + Sync + 'static> Service<Request> for ConnectionService<A>
             let response = response.await?;
             let status = response.status();
             if status == StatusCode::SWITCHING_PROTOCOLS || (connect && status.is_success()) {
-                in_progress.mark_upgraded();
+                in_progress.mark_upgraded(drain.upgrade());
             }
             Ok(response.map(|body| {
                 Body::new(TrackedBody {
                     body,
                     _in_progress: in_progress,
+                    _drain: drain,
                 })
             }))
         })
@@ -489,6 +516,7 @@ impl<A: Clone + Send + Sync + 'static> Service<Request> for ConnectionService<A>
 struct TrackedBody {
     body: Body,
     _in_progress: RequestInProgress,
+    _drain: WorkLease,
 }
 
 impl HttpBody for TrackedBody {

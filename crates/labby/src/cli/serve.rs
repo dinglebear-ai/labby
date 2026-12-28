@@ -34,8 +34,10 @@ use crate::dispatch::gateway::manager::{
 };
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::types::CatalogChangeNotifier;
+#[cfg(test)]
+use crate::http_connections::bounded_service;
 use crate::http_connections::{
-    BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service,
+    BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service_with_drain,
 };
 use crate::mcp::peers::PeerNotifier;
 use crate::mcp::server::LabMcpServer;
@@ -129,7 +131,7 @@ pub struct ServeArgs {
     pub(crate) claude_channel: bool,
     #[arg(skip)]
     pub(crate) no_bundled_skills: bool,
-    /// Check daily for verified updates and exit after installation so a supervisor can restart Labby (macOS Apple Silicon).
+    /// Check daily for verified updates and stage while Labby runs; unsupported activation defers (macOS Apple Silicon).
     #[arg(long)]
     pub auto_update: bool,
     /// Comma- or space-separated list of services to enable. Empty = all.
@@ -518,6 +520,43 @@ async fn run_server(
                 error
             }
         })?;
+    // An explicitly staged candidate must not open/migrate any durable
+    // store or launch background work until its generation can be certified.
+    // A current full gateway cannot establish application-ready quarantine:
+    // hold at the private control boundary and never advertise readiness.
+    #[cfg(unix)]
+    let (update_gate, _update_control) = {
+        let marker = crate::update_drain::local::quarantine(installation_paths.root())?;
+        let quarantined = marker.is_some();
+        if quarantined && stdio_mode {
+            anyhow::bail!("rolling-update candidate is quarantined; stdio startup refused");
+        }
+        let gate = crate::update_drain::local::gate(marker);
+        let control = if stdio_mode {
+            None
+        } else {
+            match crate::update_drain::local::Control::start(
+                installation_paths.root(),
+                Arc::clone(&gate),
+            )
+            .await
+            {
+                Ok(control) => Some(control),
+                Err(error) if quarantined => return Err(error),
+                Err(error) => {
+                    tracing::warn!(error = %error, "rolling-update local control unavailable; update proof withheld");
+                    None
+                }
+            }
+        };
+        if quarantined {
+            wait_for_shutdown_signal("rolling_update_quarantine").await?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        (gate, control)
+    };
+    #[cfg(not(unix))]
+    let update_gate = crate::update_drain::DrainGate::unsupported();
     remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
@@ -1258,6 +1297,7 @@ async fn run_server(
         unix_listener_config,
         peer_auth_enabled,
         args.auto_update,
+        update_gate,
     )
     .await;
     file_stash_runtime.shutdown().await;
@@ -1559,6 +1599,7 @@ async fn run_http(
     unix_listener_config: Option<HostedUnixConfig>,
     peer_auth_enabled: bool,
     auto_update: bool,
+    update_gate: Arc<crate::update_drain::DrainGate>,
 ) -> Result<ExitCode> {
     #[cfg(feature = "gateway")]
     let code_mode_shutdown = state.gateway_manager.clone();
@@ -1707,6 +1748,7 @@ async fn run_http(
         "http router ready"
     );
     let listener_status = HostedListenerStatus {
+        update_gate,
         #[cfg(unix)]
         stopping,
         auto_update,
@@ -1856,6 +1898,7 @@ async fn prune_resource_leases(
 
 #[derive(Debug, Clone)]
 struct HostedListenerStatus {
+    update_gate: Arc<crate::update_drain::DrainGate>,
     #[cfg(unix)]
     stopping: tokio_util::sync::CancellationToken,
     auto_update: bool,
@@ -2378,12 +2421,15 @@ async fn serve_tcp_listener(
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (gate, listener) = stop_gate::gate(listener);
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let server = axum::serve(listener, bounded_service(router))
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-                gate.close(FIRST_REQUEST_GRACE).await;
-            })
-            .into_future();
+        let server = axum::serve(
+            listener,
+            bounded_service_with_drain(router, Arc::clone(&status.update_gate)),
+        )
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+            gate.close(FIRST_REQUEST_GRACE).await;
+        })
+        .into_future();
         run_until_shutdown(
             server,
             stop,
@@ -2397,7 +2443,7 @@ async fn serve_tcp_listener(
     {
         let _ = status.auto_update;
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let service = bounded_service(router);
+        let service = bounded_service_with_drain(router, Arc::clone(&status.update_gate));
         axum::serve(listener, service).await?;
     }
     Ok(())
@@ -2486,12 +2532,15 @@ async fn serve_unix_listener(
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (gate, listener) = stop_gate::gate(listener);
     let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-    let server = axum::serve(listener, bounded_service(router))
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-            gate.close(FIRST_REQUEST_GRACE).await;
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        bounded_service_with_drain(router, Arc::clone(&status.update_gate)),
+    )
+    .with_graceful_shutdown(async {
+        let _ = stopped.await;
+        gate.close(FIRST_REQUEST_GRACE).await;
+    })
+    .into_future();
     run_until_shutdown(
         server,
         stop,
