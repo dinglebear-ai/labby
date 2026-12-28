@@ -157,7 +157,7 @@ pub(crate) fn transition_excluded(root: &Path) -> bool {
     let Ok(file) = open_service_file(root, ADMISSION_FILE, nix::unistd::Uid::effective()) else {
         return false;
     };
-    let mut lock = fd_lock::RwLock::new(file);
+    let lock = fd_lock::RwLock::new(file);
     let excluded = match lock.try_read() {
         Ok(guard) => {
             drop(guard);
