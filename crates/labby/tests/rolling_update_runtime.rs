@@ -68,7 +68,11 @@ async fn cli(server: &live_labby::LiveLabbyGuard, args: &[&str]) -> Value {
         .stdin(Stdio::null())
         .args(args)
         .arg("--json");
-    server.authorize_cli(&mut command);
+    if args.first() == Some(&"snippet") {
+        server.authorize_unscoped_cli(&mut command);
+    } else {
+        server.authorize_cli(&mut command);
+    }
     let output = tokio::time::timeout(Duration::from_secs(30), command.output())
         .await
         .expect("CLI deadline")
