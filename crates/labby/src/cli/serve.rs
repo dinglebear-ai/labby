@@ -2203,7 +2203,7 @@ async fn prune_resource_leases(
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct HostedListenerStatus {
     update_gate: Arc<crate::update_drain::DrainGate>,
     #[cfg(unix)]
