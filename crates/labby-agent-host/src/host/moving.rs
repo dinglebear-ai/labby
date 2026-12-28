@@ -49,7 +49,7 @@ use super::server::{
 use super::state::{ConnId, RpcError, rpc_error};
 use super::{Job, Mapper, dispatchable};
 use crate::{
-    AccountId, AccountResolver, AgentHistory, AgentHostError, OwnerId, ProviderKind,
+    AccountId, AccountLaunch, AccountResolver, AgentHistory, AgentHostError, OwnerId, ProviderKind,
     ProviderRuntime, SessionExtras, SessionId, SessionRecord, SessionStore, StoredSession,
 };
 use files::{Entry, Outcome, Place, Source, There, Transcript};
@@ -475,6 +475,28 @@ fn waits_in(root: &Path, id: &SessionId) -> Option<SessionId> {
         .filter_map(|folder| read_json::<Waiting>(&folder.path().join("session.json")).ok()?)
         .find(|waiting| waiting.records.iter().any(|record| record.id == *id))
         .and_then(|waiting| Some(waiting.records.first()?.id.clone()))
+}
+
+/// What an agent of OWNER under this account would start with. None starts, so
+/// a login that is borrowed from another Labby goes back at once.
+pub(super) async fn placed<A: AccountResolver>(
+    accounts: &A,
+    owner: &OwnerId,
+    provider: ProviderKind,
+    account: Option<&AccountId>,
+) -> Result<AccountLaunch, RpcError> {
+    if let Some(picked) = accounts.runs_under(owner, provider, account).await {
+        let launch = accounts.resolve_to_look(owner, provider, &picked).await;
+        accounts.look_over(owner, &picked);
+        if let Ok(launch) = launch {
+            return Ok(launch);
+        }
+    }
+    // It says what is wrong, or falls back as the start of a session does.
+    accounts
+        .resolve(owner, provider, account)
+        .await
+        .map_err(from_host)
 }
 
 /// Whether a move has this session id: a copy waits under it, or the session
@@ -960,12 +982,8 @@ where
             .provider_session_id
             .clone()
             .ok_or_else(|| refused("the session has not started yet"))?;
-        let launch = self
-            .inner
-            .accounts
-            .resolve(&self.owner, record.provider, record.account.as_ref())
-            .await
-            .map_err(from_host)?;
+        let account = record.account.as_ref();
+        let launch = placed(&self.inner.accounts, &self.owner, record.provider, account).await?;
         let history = self
             .inner
             .provider
@@ -1451,12 +1469,7 @@ where
                 .await?;
             // One of another agent cannot have the account that was named.
             let account = account.as_ref().filter(|_| provider == own);
-            let launch = self
-                .inner
-                .accounts
-                .resolve(&self.owner, provider, account)
-                .await
-                .map_err(from_host)?;
+            let launch = placed(&self.inner.accounts, &self.owner, provider, account).await?;
             let history = self
                 .inner
                 .provider
@@ -1928,11 +1941,7 @@ where
         record: &SessionRecord,
     ) -> Result<(AccountId, AgentHistory), RpcError> {
         let (provider, account) = (record.provider, record.account.as_ref());
-        let accounts = &self.inner.accounts;
-        let launch = accounts
-            .resolve(&self.owner, provider, account)
-            .await
-            .map_err(from_host)?;
+        let launch = placed(&self.inner.accounts, &self.owner, provider, account).await?;
         let history = self.inner.provider.history(provider, &launch);
         let history = history.ok_or_else(|| cannot_move(provider))?;
         Ok((launch.account_id, history))

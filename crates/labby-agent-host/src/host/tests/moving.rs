@@ -2364,3 +2364,61 @@ async fn a_chat_that_only_read_here_before_comes_back_as_one() {
     let dispatcher = mac.host.dispatcher();
     assert!(dispatcher.lock().sessions[URI].extras.read_only);
 }
+
+/// A move only asks where an account's agent keeps its chats, which is no reason
+/// to keep a login that another Labby lends.
+#[tokio::test]
+async fn a_move_keeps_no_borrowed_login() {
+    #[derive(Default)]
+    struct Lent(Mutex<Vec<String>>, bool);
+    impl Lent {
+        fn note(&self, what: &str) {
+            self.0.lock().unwrap().push(what.to_owned());
+        }
+    }
+    impl AccountResolver for Lent {
+        async fn runs_under(
+            &self,
+            _: &OwnerId,
+            _: ProviderKind,
+            requested: Option<&AccountId>,
+        ) -> Option<AccountId> {
+            Some(requested.cloned().unwrap_or(AccountId::new("lent")))
+        }
+        async fn resolve_to_look(
+            &self,
+            owner: &OwnerId,
+            provider: ProviderKind,
+            account: &AccountId,
+        ) -> Result<AccountLaunch> {
+            self.note("look");
+            if self.1 {
+                return Err(crate::AgentHostError::Unavailable("away".into()));
+            }
+            Accounts.resolve(owner, provider, Some(account)).await
+        }
+        fn look_over(&self, _: &OwnerId, account: &AccountId) {
+            self.note(&format!("{account} over"));
+        }
+        async fn resolve(
+            &self,
+            owner: &OwnerId,
+            provider: ProviderKind,
+            requested: Option<&AccountId>,
+        ) -> Result<AccountLaunch> {
+            self.note("chat");
+            Accounts.resolve(owner, provider, requested).await
+        }
+    }
+    let alice = OwnerId::new("alice");
+    for (away, calls) in [
+        (false, vec!["look", "lent over"]),
+        // Then as the start of a session does, which can fall back.
+        (true, vec!["look", "lent over", "chat"]),
+    ] {
+        let accounts = Lent(Mutex::default(), away);
+        let placed = super::super::moving::placed(&accounts, &alice, ProviderKind::Claude, None);
+        assert!(placed.await.is_ok());
+        assert_eq!(*accounts.0.lock().unwrap(), calls);
+    }
+}
