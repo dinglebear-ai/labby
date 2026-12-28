@@ -191,6 +191,21 @@ The key availability check opens and checks metadata, not key contents; the
 offline state command revalidates and authenticates the actual bundle. State
 commands do not load dotenv themselves, so the controller passes the resolved
 key path explicitly without forwarding the operator's other environment.
+The controller now records the exact authenticated backup manifest digest in
+the transaction journal and a version-2 candidate marker, together with the
+canonical bundle and external recovery-key path (never key bytes). The
+candidate, already holding the installation lifecycle, acquires the separate
+bridge-store and browser storage owners without reacquiring lifecycle.
+It authenticates the exact manifest bytes, validates payloads, and compares
+the current durable file inventory, modes and hashes against that manifest
+before any application initialization. A changed/missing/extra file, unknown
+storage location, active bridge or invalid authentication withholds the
+separate private recovery precondition. The candidate retains those owners
+through its early hold. Version-1 markers retain the pre-initialization hold
+without this evidence. A checked backup is not application readiness and
+cannot authorize admission; the controller now also requires this precondition
+in its exact private readiness observation.
+
 Quarantined readiness uses exact private application readiness, zero work,
 image and listener ownership, not public HTTP through the closed gate.
 After exact marker retirement and release acknowledgment, the controller
@@ -216,7 +231,12 @@ Qualification order:
    their exact generation, or remain unknown.
 3. Own storage probes, file and skill watchers, Git/follow reconciliation,
    notifications, File Stash recovery and uploads, browser work, and other
-   background tasks through completion. A common admission lease alone
+   background tasks through completion. Coalesced catalog notification
+   batches retain admission through actual local fanout and defer queued
+   changes while closed. File Stash hygiene retains the work lease through
+   actual blocking database/filesystem workers; a busy SQLite checkpoint
+   cannot count as settled. Recovery, uploads, send queues and uncovered
+   external Stash roots remain unqualified. A common admission lease alone
    cannot prove a complete owner census.
 4. Reconcile durable provider, terminal, automation, webhook, AgentEvents
    and Code Mode work using verified process and claim identity. Preserve
@@ -224,7 +244,14 @@ Qualification order:
    retains one bounded blocker for ambiguous original automation history,
    claim cancellation/error, failed webhook callbacks, and missing or pruned
    terminal writes instead of treating local restart recovery as proof.
-   Its existing scheduler, retries and UI state remain unchanged. AgentEvents
+   Its existing scheduler, retries and UI state remain unchanged. The actual
+   current-generation provider/terminal cleanup now observes local scoped
+   process and child-exit evidence and retains unknown outcomes. This does
+   not identify prior-generation processes or prove provider-side completion.
+   Code Mode retains the executing leader's admission through terminal
+   journal/receipt work and detached local persistence; missing/failed/
+   interrupted receipt writes withdraw proof. Process-scoped promoted-task
+   status and remote outcomes remain unqualified. AgentEvents
    schema v6 now records exact claim identity before dispatch, distinguishes
    never offered from matching acknowledged delivery, and atomically retains
    unknown outcomes across retries, lease expiry and pruning. The attached
