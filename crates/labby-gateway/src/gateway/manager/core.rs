@@ -637,38 +637,50 @@ impl GatewayManager {
         normalize_config(&mut config)?;
         validate_config(&config)?;
         let _publication = self.publication_barrier.write().await;
-        let pool = self
-            .runtime
-            .current_pool()
+        let snapshot = self.runtime.published_pool_snapshot();
+        let generation = snapshot.generation();
+        let pool = snapshot.into_pool().ok_or_else(|| ToolError::Conflict {
+            message: "startup preparation requires a published pool".into(),
+            existing_id: "gateway_pool".into(),
+        })?;
+        self.runtime
+            .apply_to_exact_pool_publication(generation, &pool, || async {
+                if !pool.startup_recovery_is_unarmed().await {
+                    return Err(ToolError::Conflict {
+                        message: "startup preparation requires an unarmed recovery pool".into(),
+                        existing_id: "gateway_pool".into(),
+                    });
+                }
+                self.publish_seed_config(config).await;
+                Ok(SeededStartupRecovery {
+                    config: self.current_runtime_config_generation(),
+                    pool: generation,
+                })
+            })
             .await
             .ok_or_else(|| ToolError::Conflict {
-                message: "startup preparation requires a published pool".into(),
+                message: "startup pool publication changed during preparation".into(),
                 existing_id: "gateway_pool".into(),
-            })?;
-        if !pool.startup_recovery_is_unarmed().await {
-            return Err(ToolError::Conflict {
-                message: "startup preparation requires an unarmed recovery pool".into(),
-                existing_id: "gateway_pool".into(),
-            });
-        }
-        self.publish_seed_config(config).await;
-        Ok(SeededStartupRecovery {
-            config: self.current_runtime_config_generation(),
-            pool: self.current_pool_publication_generation(),
-        })
+            })?
     }
 
     /// Arm recovery for the exact prepared generation, never one replaced by a
     /// newer config/pool. Consumption is not proof of remote settlement.
     pub async fn start_seeded_recovery(&self, prepared: SeededStartupRecovery) -> bool {
         let _publication = self.publication_barrier.write().await;
-        if self.current_runtime_config_generation() != prepared.config
-            || self.current_pool_publication_generation() != prepared.pool
-        {
+        if self.current_runtime_config_generation() != prepared.config {
             return false;
         }
-        self.arm_seeded_recovery().await;
-        true
+        let snapshot = self.runtime.published_pool_snapshot();
+        let Some(pool) = snapshot.into_pool() else {
+            return false;
+        };
+        self.runtime
+            .apply_to_exact_pool_publication(prepared.pool, &pool, || async {
+                self.arm_recovery_for_pool(&pool).await;
+            })
+            .await
+            .is_some()
     }
 
     pub async fn try_seed_config(&self, mut config: GatewayConfig) -> Result<(), ToolError> {
@@ -713,12 +725,16 @@ impl GatewayManager {
         // configuration. Apply recovery only to that published pool after the
         // config commit; no private candidate or suppressed runtime is armed.
         if let Some(pool) = self.runtime.current_pool().await {
-            let config = self.config.read().await;
-            pool.set_auto_reconnect(config.gateway.auto_reconnect);
-            pool.ensure_recovery_tasks(&config.upstream).await;
+            self.arm_recovery_for_pool(&pool).await;
         }
         // No synchronous cold-connect happens here. Explicit first use can
         // connect immediately; opt-in background recovery waits for its interval.
+    }
+
+    async fn arm_recovery_for_pool(&self, pool: &UpstreamPool) {
+        let config = self.config.read().await;
+        pool.set_auto_reconnect(config.gateway.auto_reconnect);
+        pool.ensure_recovery_tasks(&config.upstream).await;
     }
 
     /// Identity of the currently published pool; an observation, never an authorization grant.
