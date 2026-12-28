@@ -333,6 +333,36 @@ pub(crate) fn verified_linear_identity(
     )
 }
 
+fn verified_mcp_staff_identity(
+    authenticator: Authenticator,
+    transport_issuer: impl Into<String>,
+    issuer: &str,
+    subject: &str,
+    config: &crate::config::AuthConfig,
+) -> Result<VerifiedIdentity, VerifiedIdentityError> {
+    let staff = config
+        .mcp_staff
+        .as_ref()
+        .filter(|_| {
+            config.mode == crate::config::AuthMode::OAuth
+                && matches!(
+                    config.resolved_inbound_provider(),
+                    Ok(crate::config::InboundProviderKind::McpStaff)
+                )
+        })
+        .ok_or(VerifiedIdentityError::InvalidIdentityProvenance)?;
+    if !staff.valid_subject(subject) || issuer != staff.identity_issuer() {
+        return Err(VerifiedIdentityError::InvalidIdentityProvenance);
+    }
+    VerifiedIdentity::external_from_allowed_issuers(
+        authenticator,
+        transport_issuer,
+        issuer,
+        subject,
+        [staff.identity_issuer()],
+    )
+}
+
 /// The issuer of the OpenID Connect login, Authelia included, that this gateway
 /// signs people in with. Its identities count only while it is the selected one.
 fn selected_login_issuer(config: &crate::config::AuthConfig) -> Option<String> {
@@ -355,7 +385,20 @@ pub fn verified_browser_session_identity(
     subject: &str,
     config: &crate::config::AuthConfig,
 ) -> Result<VerifiedIdentity, VerifiedIdentityError> {
-    if identity_issuer == crate::linear::LINEAR_ISSUER {
+    if subject.starts_with("mcp-staff:")
+        || matches!(
+            config.resolved_inbound_provider(),
+            Ok(crate::config::InboundProviderKind::McpStaff)
+        )
+    {
+        verified_mcp_staff_identity(
+            Authenticator::BrowserSession,
+            "browser-session",
+            identity_issuer,
+            subject,
+            config,
+        )
+    } else if identity_issuer == crate::linear::LINEAR_ISSUER {
         verified_linear_identity(
             Authenticator::BrowserSession,
             "browser-session",
@@ -388,6 +431,24 @@ pub fn verified_identity_from_access_claims(
         claims.identity_issuer.as_deref(),
         claims.identity_credential_id.as_deref(),
     ) {
+        (Some(issuer), None)
+            if claims.sub.starts_with("mcp-staff:")
+                || (matches!(
+                    config.resolved_inbound_provider(),
+                    Ok(crate::config::InboundProviderKind::McpStaff)
+                ) && config
+                    .mcp_staff
+                    .as_ref()
+                    .is_some_and(|staff| issuer == staff.identity_issuer())) =>
+        {
+            verified_mcp_staff_identity(
+                Authenticator::OauthBearer,
+                claims.iss.clone(),
+                issuer,
+                &claims.sub,
+                config,
+            )
+        }
         (Some(crate::linear::LINEAR_ISSUER), None) => verified_linear_identity(
             Authenticator::OauthBearer,
             claims.iss.clone(),

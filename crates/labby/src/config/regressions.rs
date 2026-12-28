@@ -351,3 +351,57 @@ fn provider_settings_hold_every_documented_variable_of_each_provider() {
         }
     }
 }
+
+#[test]
+fn mcp_staff_login_takes_endpoint_only_from_named_oauth_upstream() {
+    let config: LabConfig = toml::from_str(
+        r#"
+[auth]
+mode = "oauth"
+public_url = "https://labby.example.invalid"
+provider = "mcp_staff"
+admin_email = "owner@example.invalid"
+mcp_staff_upstream = "staff-worker"
+mcp_staff_issuer_url = "https://worker.example.invalid"
+linear_mcp_upstream = "stale-legacy"
+
+[[upstream]]
+name = "staff-worker"
+url = "https://worker.example.invalid/mcp/staff"
+oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic" } }
+"#,
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let env = [
+        ("LABBY_HOME", root.path().to_str().unwrap()),
+        (
+            "LABBY_TOKEN_ENCRYPTION_KEY",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ),
+        (
+            "LABBY_MCP_STAFF_URL",
+            "https://not-the-configured-upstream.invalid/mcp",
+        ),
+    ];
+    let env = || {
+        env.into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+    };
+    let resolved = resolve_auth_for_config_with_env(&config, env()).unwrap();
+    let staff = resolved.mcp_staff.unwrap();
+    assert_eq!(staff.mcp.upstream, "staff-worker");
+    assert_eq!(
+        staff.mcp.url.as_str(),
+        "https://worker.example.invalid/mcp/staff"
+    );
+    assert_eq!(staff.issuer_url.as_str(), "https://worker.example.invalid/");
+    assert!(resolved.linear.is_none());
+
+    let mut missing = config.clone();
+    missing.upstream[0].oauth = None;
+    assert!(resolve_auth_for_config_with_env(&missing, env()).is_err());
+    let mut missing = config;
+    missing.auth.as_mut().unwrap().mcp_staff_upstream = None;
+    assert!(resolve_auth_for_config_with_env(&missing, env()).is_err());
+}

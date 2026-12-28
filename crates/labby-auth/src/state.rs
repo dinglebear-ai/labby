@@ -521,6 +521,32 @@ impl AuthState {
                     ));
                 }
             }
+            InboundProvider::McpStaff(mcp_staff) => {
+                #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+                {
+                    let redirect_uri = build_google_redirect_uri(
+                        &public_url,
+                        crate::config::MCP_STAFF_CALLBACK_PATH,
+                    );
+                    let raw = std::env::var("LABBY_OAUTH_ENCRYPTION_KEY").map_err(|_| {
+                        AuthError::Config(
+                            "LABBY_OAUTH_ENCRYPTION_KEY is required for Verified staff MCP sign-in"
+                                .into(),
+                        )
+                    })?;
+                    let key = crate::upstream::encryption::load_key(&raw).map_err(|_| {
+                        AuthError::Config("invalid LABBY_OAUTH_ENCRYPTION_KEY".into())
+                    })?;
+                    InboundProviderRuntime::McpStaff(Box::new(
+                        crate::linear_mcp::McpLogin::new_mcp_staff(mcp_staff, redirect_uri, key)?,
+                    ))
+                }
+                #[cfg(not(all(feature = "http-axum", feature = "upstream-oauth-rmcp")))]
+                {
+                    drop(mcp_staff);
+                    return Err(AuthError::Config("Verified staff MCP inbound authentication requires HTTP and upstream OAuth support".into()));
+                }
+            }
             InboundProvider::Oidc(oidc_config) => {
                 #[cfg(feature = "http-axum")]
                 {

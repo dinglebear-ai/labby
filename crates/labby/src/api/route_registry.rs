@@ -769,6 +769,9 @@ pub(crate) fn oauth_protocol_routes_for_provider(
                     labby_auth::config::InboundProviderKind::Linear => {
                         "mounted only when OAuth is configured with the Linear provider"
                     }
+                    labby_auth::config::InboundProviderKind::McpStaff => {
+                        "mounted only when OAuth is configured with the Verified staff MCP provider"
+                    }
                 }
             } else {
                 "mounted only when OAuth is configured"
@@ -925,3 +928,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "route_registry/mcp_staff_tests.rs"]
+mod mcp_staff_tests;

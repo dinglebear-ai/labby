@@ -22,6 +22,72 @@ pub struct LinearMcpLogin {
     pub url: Url,
 }
 
+/// Explicitly trusted staff admission through a trusted MCP worker.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpStaffConfig {
+    pub mcp: LinearMcpLogin,
+    pub issuer_url: Url,
+}
+
+impl std::fmt::Debug for McpStaffConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpStaffConfig")
+            .field("upstream", &self.mcp.upstream)
+            .field("worker_origin", &origin_label(&self.mcp.url))
+            .field("issuer_origin", &origin_label(&self.issuer_url))
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpStaffConfig {
+    pub(crate) fn validate(&self) -> Result<(), AuthError> {
+        let safe = |url: &Url| {
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        };
+        if !safe(&self.issuer_url)
+            || !safe(&self.mcp.url)
+            || self.issuer_url.origin() != self.mcp.url.origin()
+            || self.mcp.upstream.trim().is_empty()
+            || [crate::linear::LINEAR_ISSUER, crate::google::GOOGLE_ISSUER]
+                .contains(&self.issuer_url.as_str().trim_end_matches('/'))
+        {
+            return Err(AuthError::Config(
+                "Verified staff MCP sign-in requires an explicit HTTPS worker issuer and matching upstream origin".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn identity_issuer(&self) -> &str {
+        self.issuer_url.as_str().trim_end_matches('/')
+    }
+
+    pub(crate) fn subject(&self, id: &str) -> Option<String> {
+        if id.is_empty()
+            || id.len() > 256
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        Some(format!("mcp-staff:{}:{id}", self.mcp.url))
+    }
+
+    pub(crate) fn valid_subject(&self, subject: &str) -> bool {
+        subject
+            .rsplit_once(':')
+            .is_some_and(|(_, id)| self.subject(id).as_deref() == Some(subject))
+    }
+}
+
+pub const MCP_STAFF_CALLBACK_PATH: &str = "/auth/mcp-staff/callback";
+
 pub const GOOGLE_CALLBACK_PATH: &str = "/auth/google/callback";
 pub const AUTHELIA_CALLBACK_PATH: &str = "/auth/oidc/callback";
 /// Some logins keep only the origin of the return address and send the browser
@@ -34,12 +100,20 @@ pub enum InboundProviderKind {
     Google,
     Authelia,
     Linear,
+    #[serde(rename = "mcp_staff")]
+    McpStaff,
     /// Any OpenID Connect issuer, as a public client (PKCE, no secret).
     Oidc,
 }
 
 impl InboundProviderKind {
-    pub const ALL: [Self; 4] = [Self::Google, Self::Authelia, Self::Linear, Self::Oidc];
+    pub const ALL: [Self; 5] = [
+        Self::Google,
+        Self::Authelia,
+        Self::Linear,
+        Self::Oidc,
+        Self::McpStaff,
+    ];
 
     /// The value `{PREFIX}_AUTH_PROVIDER` selects this provider with.
     #[must_use]
@@ -48,6 +122,7 @@ impl InboundProviderKind {
             Self::Google => "google",
             Self::Authelia => "authelia",
             Self::Linear => "linear",
+            Self::McpStaff => "mcp_staff",
             Self::Oidc => "oidc",
         }
     }
@@ -66,7 +141,7 @@ impl InboundProviderKind {
     #[must_use]
     pub const fn open_to_anyone(self) -> bool {
         match self {
-            Self::Oidc => true,
+            Self::Oidc | Self::McpStaff => true,
             Self::Google | Self::Authelia | Self::Linear => false,
         }
     }
@@ -79,6 +154,7 @@ impl InboundProviderKind {
             Self::Google => GOOGLE_CALLBACK_PATH,
             Self::Authelia => AUTHELIA_CALLBACK_PATH,
             Self::Linear => LINEAR_CALLBACK_PATH,
+            Self::McpStaff => MCP_STAFF_CALLBACK_PATH,
             Self::Oidc => OIDC_CALLBACK_PATH,
         }
     }
@@ -87,7 +163,10 @@ impl InboundProviderKind {
     /// from it, instead of from a provider credential.
     #[cfg(feature = "http-axum")]
     pub(crate) const fn keeps_verified_identity(self) -> bool {
-        matches!(self, Self::Authelia | Self::Linear | Self::Oidc)
+        matches!(
+            self,
+            Self::Authelia | Self::Linear | Self::Oidc | Self::McpStaff
+        )
     }
 
     /// Whether the domain of the verified email address stands for the
@@ -103,7 +182,7 @@ impl InboundProviderKind {
     pub(crate) const fn admits_durable_administrators(self) -> bool {
         match self {
             Self::Google | Self::Authelia => true,
-            Self::Linear | Self::Oidc => false,
+            Self::Linear | Self::Oidc | Self::McpStaff => false,
         }
     }
 }

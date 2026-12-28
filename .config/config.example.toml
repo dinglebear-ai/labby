@@ -304,6 +304,13 @@
 # needs an oauth block with dynamic registration; no client ID is needed.
 # linear_mcp_upstream = "linear-qa"
 
+# Explicit verified Verified staff MCP login, separate from Linear and direct OIDC:
+# provider = "mcp_staff"
+# mcp_staff_upstream = "staff-worker"   # configured HTTP OAuth upstream
+# mcp_staff_issuer_url = "https://worker.example.invalid"
+# The MCP URL comes from the named upstream; no environment URL override.
+# Requires explicit Labby admin/allowed-user admission, not upstream workspace membership.
+
 # Any other OpenID Connect login, as a public client (PKCE, no secret):
 # provider = "oidc"
 # oidc_issuer_url = "https://login.example.com"

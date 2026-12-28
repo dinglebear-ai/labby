@@ -847,6 +847,39 @@ async fn reverify_with_provider(
     overdue: bool,
 ) -> Result<bool, AuthError> {
     #[cfg(feature = "upstream-oauth-rmcp")]
+    if let crate::oauth_provider::InboundProviderRuntime::McpStaff(staff) = &*state.inbound_provider
+    {
+        use crate::linear_mcp::Recheck;
+        let managers = state.upstream_oauth_managers().ok_or_else(|| {
+            AuthError::Server("Verified staff MCP credential recheck is unavailable".into())
+        })?;
+        match staff.recheck_user(managers, None, subject, overdue).await {
+            Recheck::SameUser { email, asked_at } => {
+                state
+                    .store
+                    .reverify_inbound_identity(subject, &email, asked_at, binding)
+                    .await?;
+                return Ok(true);
+            }
+            Recheck::NoGrant => {
+                state
+                    .store
+                    .revoke_inbound_identity(&binding.identity_issuer, subject)
+                    .await?;
+                return Err(AuthError::OauthNeedsReauth(
+                    "Verified staff MCP grant is no longer verified; sign in again".into(),
+                ));
+            }
+            Recheck::NoAnswer => {
+                return Err(AuthError::RateLimited {
+                    message: "Verified staff MCP identity provider did not answer; try again"
+                        .into(),
+                    retry_after_ms: 15_000,
+                });
+            }
+        }
+    }
+    #[cfg(feature = "upstream-oauth-rmcp")]
     if let crate::oauth_provider::InboundProviderRuntime::Linear(linear) = &*state.inbound_provider
     {
         use crate::linear_mcp::Recheck;
@@ -872,6 +905,10 @@ fn can_reverify(state: &AuthState) -> bool {
     match &*state.inbound_provider {
         #[cfg(feature = "upstream-oauth-rmcp")]
         crate::oauth_provider::InboundProviderRuntime::Linear(linear) => linear.can_recheck(state),
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        crate::oauth_provider::InboundProviderRuntime::McpStaff(_) => {
+            state.upstream_oauth_managers().is_some()
+        }
         _ => false,
     }
 }
@@ -900,7 +937,9 @@ async fn complete_local_policy_refresh(
     // Ask from halfway on, so an outage has half the window to pass before it
     // costs anyone a refresh.
     let half = i64::try_from(identity_ttl.as_secs() / 2).unwrap_or(i64::MAX);
-    if now_unix().saturating_sub(verified_at) >= half {
+    if state.inbound_provider.kind() == crate::config::InboundProviderKind::McpStaff
+        || now_unix().saturating_sub(verified_at) >= half
+    {
         let overdue = identity_deadline(verified_at)? <= now_unix();
         let answered =
             reverify_with_provider(state, &provider_binding, &stored.subject, overdue).await?;
@@ -976,3 +1015,7 @@ async fn complete_local_policy_refresh(
     info!(refresh_token_id = %refresh_token_id, provider = ?state.inbound_provider.kind(), "local-policy refresh completed");
     Ok(response)
 }
+
+#[cfg(all(test, feature = "upstream-oauth-rmcp"))]
+#[path = "mcp_staff_refresh_tests.rs"]
+mod mcp_staff_refresh_tests;
