@@ -609,20 +609,7 @@ pub(crate) async fn automatic(
     channel: Option<UpdateChannel>,
 ) -> Result<Value> {
     require_macos()?;
-    if dry_run {
-        return automatic_with_catalog(binary, true, channel, fetch_releases()).await;
-    }
-    // A separately scheduled updater must not change the executable a running
-    // gateway's supervisor would launch. Keep the same offline lifecycle
-    // exclusion across activation when there is no running daemon.
-    let paths = crate::installation::InstallationPaths::resolve()?;
-    match crate::installation::InstallationLifecycleLock::acquire_offline(&paths) {
-        Ok(_offline) => automatic_with_catalog(binary, false, channel, fetch_releases()).await,
-        Err(crate::installation::InstallationError::Locked { .. }) => {
-            staging::automatic_probe_with_channel(binary, channel).await
-        }
-        Err(error) => Err(error.into()),
-    }
+    automatic_with_catalog(binary, dry_run, channel, fetch_releases()).await
 }
 
 async fn fetch_releases() -> Result<Vec<Release>> {
@@ -765,10 +752,10 @@ async fn automatic_with_catalog(
     )
 }
 
-/// Stage newer candidates while the gateway runs. Never install or restart
-/// until a live handoff can establish complete runtime and durable-state proof.
+/// Wait until the server has installed an update and needs a supervised restart.
+/// The optional staging policy never replaces or stops a running server.
 #[cfg(unix)]
-pub(crate) async fn server_update_loop() {
+pub(crate) async fn server_update_loop(stage_updates: bool) {
     let binary = match std::env::current_exe() {
         Ok(binary) => binary,
         Err(error) => {
@@ -778,7 +765,13 @@ pub(crate) async fn server_update_loop() {
         }
     };
     wait_for_installed_update(
-        || staging::automatic_probe(&binary),
+        || async {
+            if stage_updates {
+                staging::automatic_probe(&binary).await
+            } else {
+                automatic(&binary, false, None).await
+            }
+        },
         Duration::from_mins(1),
         Duration::from_hours(24),
     )

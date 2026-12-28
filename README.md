@@ -252,10 +252,9 @@ needs an authenticated GitHub CLI; see
 [Release verification](docs/services/SETUP.md#release-verification). Both modes skip
 drafts, releases outside the selected channel, missing platform assets, and versions
 equal to or older than the installed binary. The installer verifies attestations
-and checksums. An offline installation can be replaced atomically; a running
-gateway retains its binary and stages a verified candidate separately. Live
-activation is deferred while complete work and rollback proof are unavailable.
-No separate language runtime is required.
+and checksums before atomic replacement. No separate language runtime is required.
+To opt into non-disruptive preparation instead of the existing supervised
+restart, use the hosted server's `--stage-updates` option alongside `--auto-update`.
 Use `labby host update --automatic --dry-run` to check without installing.
 Use `labby host update --stage` to stage an exact verified release without
 replacing the running binary, or `labby host update --rolling` to request local

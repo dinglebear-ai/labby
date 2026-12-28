@@ -1476,6 +1476,17 @@ EOF
     run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 >/dev/null
     assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" '<string>--auto-update</string>'
     assert_contains "$home/binary-calls" 'update --auto-update disable'
+    if grep -Fq -- '--stage-updates' "$home/Library/LaunchAgents/ai.dinglebear.labby.plist"; then
+        fail "stage-only mode must remain opt-in"
+    fi
+    run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 LABBY_SERVICE_STAGE_UPDATES=1 >/dev/null
+    assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" '<string>--stage-updates</string>'
+    if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=0 LABBY_SERVICE_STAGE_UPDATES=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "accepted stage-only without auto-update"
+    fi
+    if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 LABBY_SERVICE_STAGE_UPDATES=invalid >"$case_root/out" 2>"$case_root/err"; then
+        fail "accepted invalid stage-only mode"
+    fi
     rm "$home/binary-calls"
     if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 LABBY_TEST_CURL_FAIL=1 LABBY_TEST_HEALTH_ATTEMPTS=1 >"$case_root/out" 2>"$case_root/err"; then
         fail "unhealthy combined server install succeeded"

@@ -191,13 +191,17 @@ set `LABBY_SERVICE_PORT`. `LABBY_SERVICE_HOST` accepts an IPv6 address such as
 over loopback.
 
 The server checks 60 seconds after startup and then every 24 hours. An unsuccessful
-check leaves the server running until the next check. Candidate staging has a
-15-minute deadline; stopping the server cancels an in-flight installer before
-another update can start. A newer verified release is staged separately instead
-of replacing the live executable and stopping the gateway. An interrupted live
-activation is reported for operator recovery rather than settled by staging.
-The separate offline updater may still atomically install a release while it
-holds the installation lifecycle lock. A dry run changes no installed version.
+check leaves the server running until the next check. Installation has a 15-minute
+deadline. Stopping the server cancels an in-flight installer before another update
+can start. The next automatic check recovers any interrupted activation offline
+before reading the installed version or contacting the release service. A dry run
+reports required recovery without changing the installation.
+The existing automatic update mode replaces the executable atomically after
+verification, then stops the server for a supervised restart. Long-lived
+connections must reconnect. This behavior is unchanged unless the operator
+explicitly selects `serve --auto-update --stage-updates`. In that mode a newer
+release is staged separately and an interrupted live activation requires
+operator recovery; the running binary and server remain unchanged.
 
 Server and updater messages use `~/.labby/serve.log` and `~/.labby/serve.error.log`
 (or the configured `LABBY_STATE_DIR`). The existing verified installer retains
@@ -221,8 +225,11 @@ LABBY_SERVICE_AUTO_UPDATE=0 bash scripts/install-macos-service.sh install
 ```
 
 Automatic updates are opt-in. Without `LABBY_SERVICE_AUTO_UPDATE=1`, installation
-does not enable them. `serve --auto-update` is a hosted server option and is
-unsupported for stdio MCP.
+does not enable them. Run `serve --auto-update` only under a supervisor configured
+to restart the process after a successful exit. It is unsupported for stdio MCP.
+Add `--stage-updates` to opt into non-disruptive staging rather than installation
+and restart (or set both `LABBY_SERVICE_AUTO_UPDATE=1` and
+`LABBY_SERVICE_STAGE_UPDATES=1` when installing the macOS LaunchAgent); activation of a staged candidate remains a planned maintenance step.
 
 For CLI-only installations, `labby host update auto enable` installs a separate
 daily LaunchAgent instead. Use `labby host update auto disable` to remove it.

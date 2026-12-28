@@ -258,18 +258,11 @@ pub(crate) async fn requested(
 }
 
 pub(crate) async fn automatic_probe(binary: &Path) -> Result<Value> {
-    automatic_probe_with_channel(binary, None).await
-}
-
-pub(crate) async fn automatic_probe_with_channel(
-    binary: &Path,
-    channel: Option<UpdateChannel>,
-) -> Result<Value> {
     let directory = install_directory(binary)?;
     match stage_with_catalog(
         directory,
         "latest",
-        channel,
+        None,
         true,
         fetch_releases(),
         install_candidate,
