@@ -134,3 +134,36 @@ fn cancel_reopens_durably_and_cannot_settle_old_fence() {
     .unwrap();
     assert!(!reopened.baseline_known());
 }
+
+#[test]
+fn qualified_ordinary_maintenance_restart_preserves_only_same_image_baseline() {
+    let (_temp, paths, lifecycle, identity) = fixture();
+    let image = "a".repeat(64);
+    let mut owner =
+        GenerationOwner::begin(&lifecycle, &identity, true, Some(image.clone()), None).unwrap();
+    owner
+        .maintenance_fence("maintenance-fixture", &image)
+        .unwrap();
+    owner.settle("maintenance-fixture", &image).unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(
+        verify_stopped_generation(
+            paths.root(),
+            nix::unistd::Uid::effective(),
+            "maintenance-fixture",
+            &image,
+            &image
+        )
+        .is_err()
+    );
+    let mut restarted =
+        GenerationOwner::begin(&lifecycle, &identity, false, Some(image.clone()), None).unwrap();
+    assert!(restarted.baseline_known());
+    restarted
+        .maintenance_fence("maintenance-next", &image)
+        .unwrap();
+    restarted.settle("maintenance-next", &image).unwrap();
+    let different =
+        GenerationOwner::begin(&lifecycle, &identity, false, Some("b".repeat(64)), None).unwrap();
+    assert!(!different.baseline_known());
+}

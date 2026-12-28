@@ -33,10 +33,14 @@ enum Phase {
     Fenced {
         transaction: String,
         candidate: String,
+        #[serde(default)]
+        maintenance: bool,
     },
     Settled {
         transaction: String,
         candidate: String,
+        #[serde(default)]
+        maintenance: bool,
     },
 }
 
@@ -63,15 +67,18 @@ impl Record {
                 Phase::Fenced {
                     transaction,
                     candidate,
+                    maintenance,
                 }
                 | Phase::Settled {
                     transaction,
                     candidate,
+                    maintenance,
                 } => {
                     self.baseline_known
                         && self.image.is_some()
                         && valid_id(transaction)
                         && valid_digest(candidate)
+                        && (!*maintenance || self.image.as_deref() == Some(candidate.as_str()))
                 }
             }
     }
@@ -176,6 +183,7 @@ impl GenerationOwner {
                     Phase::Settled {
                         transaction,
                         candidate,
+                        maintenance: false,
                     } => {
                         transaction == next.transaction
                             && image.as_deref() == Some(next.image)
@@ -184,6 +192,15 @@ impl GenerationOwner {
                     }
                     _ => false,
                 },
+                (Some(prior), None) => {
+                    matches!(
+                        prior.phase,
+                        Phase::Settled {
+                            maintenance: true,
+                            ..
+                        }
+                    ) && prior.image == image
+                }
                 _ => false,
             };
         let record = Record {
@@ -224,7 +241,21 @@ impl GenerationOwner {
         result
     }
 
+    pub(super) fn known_image(&self) -> Option<String> {
+        self.baseline_known()
+            .then(|| self.record.image.clone())
+            .flatten()
+    }
+
     pub(super) fn fence(&mut self, id: &str, next: &str, running: &str) -> Result<()> {
+        self.fence_kind(id, next, running, false)
+    }
+
+    pub(super) fn maintenance_fence(&mut self, id: &str, image: &str) -> Result<()> {
+        self.fence_kind(id, image, image, true)
+    }
+
+    fn fence_kind(&mut self, id: &str, next: &str, running: &str, maintenance: bool) -> Result<()> {
         ensure!(
             self.baseline_known() && self.record.image.as_deref() == Some(running),
             "rolling generation baseline or image unverified"
@@ -232,6 +263,7 @@ impl GenerationOwner {
         let fence = Phase::Fenced {
             transaction: id.to_owned(),
             candidate: next.to_owned(),
+            maintenance,
         };
         if self.record.phase == fence {
             let current: Record = serde_json::from_slice(&secure_file::read_private(&self.path)?)?;
@@ -257,18 +289,22 @@ impl GenerationOwner {
     }
 
     pub(super) fn settle(&mut self, id: &str, next: &str) -> Result<()> {
+        let Phase::Fenced {
+            transaction,
+            candidate,
+            maintenance,
+        } = &self.record.phase
+        else {
+            anyhow::bail!("rolling generation not fenced");
+        };
         ensure!(
-            self.baseline_known()
-                && self.record.phase
-                    == (Phase::Fenced {
-                        transaction: id.to_owned(),
-                        candidate: next.to_owned()
-                    }),
+            self.baseline_known() && transaction == id && candidate == next,
             "rolling generation fence does not match shutdown"
         );
         self.replace(Phase::Settled {
             transaction: id.to_owned(),
             candidate: next.to_owned(),
+            maintenance: *maintenance,
         })
     }
 }
@@ -320,7 +356,8 @@ pub(crate) fn verify_stopped_generation(
             && record.phase
                 == (Phase::Settled {
                     transaction: transaction.to_owned(),
-                    candidate: candidate.to_owned()
+                    candidate: candidate.to_owned(),
+                    maintenance: false,
                 }),
         "stopped generation settlement receipt unverified"
     );

@@ -40,6 +40,7 @@ struct Transaction {
     deadline: Instant,
     committed: bool,
     fence_recorded: bool,
+    maintenance: bool,
 }
 
 #[derive(Debug, Default)]
@@ -503,6 +504,48 @@ impl DrainGate {
         }
     }
 
+    /// Ordinary orderly restart may preserve a genuinely known baseline,
+    /// but only if the current generation and all owners already prove idle.
+    /// Busy/unknown installs continue ordinary shutdown, with no clean receipt.
+    #[cfg(unix)]
+    pub(crate) fn begin_maintenance_shutdown(&self) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        if inner.transaction.is_some()
+            || !self.startup_admitted()
+            || !self.work_proven(&inner)
+            || Self::busy(&inner)
+        {
+            return;
+        }
+        let Some(image) = inner
+            .generation
+            .as_ref()
+            .and_then(generation::GenerationOwner::known_image)
+        else {
+            return;
+        };
+        let id = format!("maintenance-{}", ulid::Ulid::new());
+        // Freeze first; an ambiguous persistence failure cannot reopen work
+        // or create a settled marker.
+        inner.transaction = Some(Transaction {
+            id: id.clone(),
+            candidate_sha256: image.clone(),
+            deadline: Instant::now(),
+            committed: true,
+            fence_recorded: false,
+            maintenance: true,
+        });
+        let recorded = inner
+            .generation
+            .as_mut()
+            .is_some_and(|owner| owner.maintenance_fence(&id, &image).is_ok());
+        if let Some(transaction) = inner.transaction.as_mut() {
+            transaction.fence_recorded = recorded;
+        }
+    }
+
     /// Only the real successful shutdown path can call this. All individual
     /// owners must have explicitly reported actual shutdown settlement.
     #[cfg(unix)]
@@ -739,12 +782,17 @@ impl DrainGate {
                         deadline: Instant::now() + Duration::from_millis(timeout_ms),
                         committed: false,
                         fence_recorded: false,
+                        maintenance: false,
                     });
                 }
             }
             Command::Cancel { .. } => {
                 if inner.transaction.as_ref().is_some_and(|t| t.id != id) {
                     result.reason = Some("transaction_mismatch");
+                    return result;
+                }
+                if inner.transaction.as_ref().is_some_and(|t| t.maintenance) {
+                    result.reason = Some("maintenance_shutdown_committed");
                     return result;
                 }
                 if inner.transaction.as_ref().is_some_and(|t| t.committed)

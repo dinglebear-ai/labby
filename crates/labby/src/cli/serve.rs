@@ -2593,6 +2593,9 @@ async fn hosted_shutdown(
         result = wait_for_reload_signals(transport, background_drain) => result,
         () = crate::self_update::server_update_loop(stage_updates), if auto_update => Ok(()),
     };
+    if result.is_ok() {
+        update_gate.begin_maintenance_shutdown();
+    }
     update_gate.clear_application_readiness();
     // Before the drain: systemd signals the agents together with Labby, and
     // clients still hear why their replies end.
