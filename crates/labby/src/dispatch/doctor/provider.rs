@@ -24,7 +24,7 @@ pub async fn live_probe(config: Option<&labby_auth::config::AuthConfig>) -> Find
             };
         }
         Ok(
-            InboundProvider::Google(_) | InboundProvider::Linear(_) | InboundProvider::McpStaff(_),
+            InboundProvider::Google(_) | InboundProvider::Linear(_) | InboundProvider::McpTeam(_),
         ) => {
             return Finding {
                 service: "auth".into(),

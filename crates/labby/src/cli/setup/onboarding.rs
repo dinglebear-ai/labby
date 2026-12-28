@@ -2367,10 +2367,10 @@ mod tests {
             ],
         ),
         (
-            "mcp_staff",
+            "mcp_team",
             &[
-                ("LABBY_MCP_STAFF_UPSTREAM", "staff-worker"),
-                ("LABBY_MCP_STAFF_ISSUER_URL", "https://worker.example.com"),
+                ("LABBY_MCP_TEAM_UPSTREAM", "team-worker"),
+                ("LABBY_MCP_TEAM_ISSUER_URL", "https://worker.example.com"),
             ],
         ),
         (

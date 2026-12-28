@@ -455,14 +455,14 @@ For the Linear inbound OAuth provider, `[auth]` accepts `provider = "linear"`,
 `LABBY_LINEAR_WORKSPACE_ID`. See [Linear sign-in](OAUTH.md#linear) for access
 requirements and safe rollout. This is separate from upstream tool access.
 
-For the opt-in [Verified staff MCP login](OAUTH.md#verified-staff-mcp-login), `[auth]` accepts
-`provider = "mcp_staff"`, `mcp_staff_upstream` (the name of a configured
-HTTP OAuth upstream), and `mcp_staff_issuer_url` (the exact trusted worker
-HTTPS issuer). The environment equivalents are `LABBY_AUTH_PROVIDER`,
-`LABBY_MCP_STAFF_UPSTREAM` and `LABBY_MCP_STAFF_ISSUER_URL`. The MCP URL
+For the opt-in [Verified team MCP login](OAUTH.md#verified-team-mcp-login), `[auth]` accepts
+`provider = "mcp_team"`, `mcp_team_upstream` (the name of a configured
+dedicated HTTP user OAuth upstream using authorization-code PKCE and dynamic registration), and `mcp_team_issuer_url` (the exact trusted worker
+HTTPS issuer on the same origin as the MCP resource, with no trailing slash on non-root issuer paths). The environment equivalents are `LABBY_AUTH_PROVIDER`,
+`LABBY_MCP_TEAM_UPSTREAM` and `LABBY_MCP_TEAM_ISSUER_URL`. The MCP URL
 is resolved from the named upstream, not from an environment override. This
-provider requires explicit Labby email admission; upstream workspace and staff
-roles do not grant Labby roles. It is never inferred from credentials. For
+provider requires explicit Labby email admission; external team identity and workspace
+roles do not grant Labby Team membership, roles or administrator scope. It is never inferred from credentials. For
 existing installations, use the documented login migration before switching.
 
 For any other OpenID Connect login, `[auth]` accepts `provider = "oidc"`,

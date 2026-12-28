@@ -333,7 +333,7 @@ pub(crate) fn verified_linear_identity(
     )
 }
 
-fn verified_mcp_staff_identity(
+fn verified_mcp_team_identity(
     authenticator: Authenticator,
     transport_issuer: impl Into<String>,
     issuer: &str,
@@ -341,13 +341,13 @@ fn verified_mcp_staff_identity(
     config: &crate::config::AuthConfig,
 ) -> Result<VerifiedIdentity, VerifiedIdentityError> {
     let staff = config
-        .mcp_staff
+        .mcp_team
         .as_ref()
         .filter(|_| {
             config.mode == crate::config::AuthMode::OAuth
                 && matches!(
                     config.resolved_inbound_provider(),
-                    Ok(crate::config::InboundProviderKind::McpStaff)
+                    Ok(crate::config::InboundProviderKind::McpTeam)
                 )
         })
         .ok_or(VerifiedIdentityError::InvalidIdentityProvenance)?;
@@ -385,13 +385,13 @@ pub fn verified_browser_session_identity(
     subject: &str,
     config: &crate::config::AuthConfig,
 ) -> Result<VerifiedIdentity, VerifiedIdentityError> {
-    if subject.starts_with("mcp-staff:")
+    if subject.starts_with("mcp-team:")
         || matches!(
             config.resolved_inbound_provider(),
-            Ok(crate::config::InboundProviderKind::McpStaff)
+            Ok(crate::config::InboundProviderKind::McpTeam)
         )
     {
-        verified_mcp_staff_identity(
+        verified_mcp_team_identity(
             Authenticator::BrowserSession,
             "browser-session",
             identity_issuer,
@@ -432,16 +432,16 @@ pub fn verified_identity_from_access_claims(
         claims.identity_credential_id.as_deref(),
     ) {
         (Some(issuer), None)
-            if claims.sub.starts_with("mcp-staff:")
+            if claims.sub.starts_with("mcp-team:")
                 || (matches!(
                     config.resolved_inbound_provider(),
-                    Ok(crate::config::InboundProviderKind::McpStaff)
+                    Ok(crate::config::InboundProviderKind::McpTeam)
                 ) && config
-                    .mcp_staff
+                    .mcp_team
                     .as_ref()
                     .is_some_and(|staff| issuer == staff.identity_issuer())) =>
         {
-            verified_mcp_staff_identity(
+            verified_mcp_team_identity(
                 Authenticator::OauthBearer,
                 claims.iss.clone(),
                 issuer,

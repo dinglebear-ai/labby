@@ -195,7 +195,7 @@ mod tests {
                 gate_for(login, Arc::new(access)).needs_store,
                 matches!(
                     login,
-                    InboundProviderKind::Oidc | InboundProviderKind::McpStaff
+                    InboundProviderKind::Oidc | InboundProviderKind::McpTeam
                 ),
                 "{login:?}"
             );

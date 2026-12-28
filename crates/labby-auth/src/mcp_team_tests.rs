@@ -1,11 +1,11 @@
 use super::*;
-use crate::config::{AuthConfig, AuthMode, InboundProviderKind, McpStaffConfig};
+use crate::config::{AuthConfig, AuthMode, InboundProviderKind, McpTeamConfig};
 use serde_json::json;
 
-fn config() -> McpStaffConfig {
-    McpStaffConfig {
+fn config() -> McpTeamConfig {
+    McpTeamConfig {
         mcp: LinearMcpLogin {
-            upstream: "staff-worker".into(),
+            upstream: "team-worker".into(),
             url: Url::parse("https://worker.example.test/mcp").unwrap(),
         },
         issuer_url: Url::parse("https://worker.example.test").unwrap(),
@@ -20,19 +20,19 @@ fn profile() -> serde_json::Value {
 }
 
 #[test]
-fn staff_identity_is_stable_and_namespaced_to_exact_resource() {
+fn team_identity_is_stable_and_namespaced_to_exact_resource() {
     let staff = config();
-    let user = staff_profile(Some(profile())).unwrap();
+    let user = team_profile(Some(profile())).unwrap();
     let (subject, email) = user.verified(Some(&staff), None).unwrap();
     assert_eq!(email, "person@example.test");
     assert_eq!(
         subject,
-        "mcp-staff:https://worker.example.test/mcp:native-123"
+        "mcp-team:https://worker.example.test/mcp:native-123"
     );
     let mut auth = AuthConfig {
         mode: AuthMode::OAuth,
-        inbound_provider: Some(InboundProviderKind::McpStaff),
-        mcp_staff: Some(staff.clone()),
+        inbound_provider: Some(InboundProviderKind::McpTeam),
+        mcp_team: Some(staff.clone()),
         ..AuthConfig::default()
     };
     assert!(
@@ -43,7 +43,7 @@ fn staff_identity_is_stable_and_namespaced_to_exact_resource() {
         )
         .is_ok()
     );
-    auth.mcp_staff
+    auth.mcp_team
         .as_mut()
         .unwrap()
         .mcp
@@ -68,12 +68,12 @@ fn staff_identity_is_stable_and_namespaced_to_exact_resource() {
 }
 
 #[test]
-fn staff_profile_requires_all_native_verification_facts() {
+fn team_profile_requires_all_native_verification_facts() {
     let staff = config();
     for field in ["ok", "status"] {
         let mut v = profile();
         v.as_object_mut().unwrap().remove(field);
-        assert!(staff_profile(Some(v)).is_err());
+        assert!(team_profile(Some(v)).is_err());
     }
     for (field, bad) in [
         ("id", json!("")),
@@ -87,14 +87,14 @@ fn staff_profile_requires_all_native_verification_facts() {
         let mut v = profile();
         v["data"]["user"][field] = bad;
         assert!(
-            staff_profile(Some(v))
+            team_profile(Some(v))
                 .and_then(|user| user.verified(Some(&staff), None))
                 .is_err(),
             "{field}"
         );
         let mut v = profile();
         v["data"]["user"].as_object_mut().unwrap().remove(field);
-        assert!(staff_profile(Some(v)).is_err(), "{field}");
+        assert!(team_profile(Some(v)).is_err(), "{field}");
     }
     for (pointer, bad) in [
         ("/ok", json!(false)),
@@ -103,15 +103,15 @@ fn staff_profile_requires_all_native_verification_facts() {
     ] {
         let mut v = profile();
         *v.pointer_mut(pointer).unwrap() = bad;
-        assert!(staff_profile(Some(v)).is_err());
+        assert!(team_profile(Some(v)).is_err());
     }
     assert!(
-        staff_profile(Some(
+        team_profile(Some(
             json!({"id":"native-123","email":"person@example.test"})
         ))
         .is_err()
     );
-    assert!(staff_profile(None).is_err());
+    assert!(team_profile(None).is_err());
 }
 
 #[test]
@@ -122,6 +122,7 @@ fn explicit_staff_policy_rejects_unsafe_identity_authorities_and_domain_admissio
         "http://worker.example.test",
         "https://elsewhere.example.test",
         "https://worker.example.test/?identity=other",
+        "https://worker.example.test/issuer/",
     ] {
         let mut changed = staff.clone();
         changed.issuer_url = Url::parse(invalid).unwrap();
@@ -129,14 +130,14 @@ fn explicit_staff_policy_rejects_unsafe_identity_authorities_and_domain_admissio
     }
     let mut auth = AuthConfig {
         mode: AuthMode::OAuth,
-        mcp_staff: Some(staff),
+        mcp_team: Some(staff),
         ..AuthConfig::default()
     };
     assert!(auth.resolved_inbound_provider().is_err());
-    auth.inbound_provider = Some(InboundProviderKind::McpStaff);
+    auth.inbound_provider = Some(InboundProviderKind::McpTeam);
     assert_eq!(
         auth.resolved_inbound_provider().unwrap(),
-        InboundProviderKind::McpStaff
+        InboundProviderKind::McpTeam
     );
     auth.allowed_email_domains.push("example.test".into());
     assert!(auth.resolved_inbound_provider().is_err());
@@ -146,7 +147,7 @@ fn explicit_staff_policy_rejects_unsafe_identity_authorities_and_domain_admissio
 }
 
 #[tokio::test]
-async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
+async fn team_worker_profile_is_requested_with_the_exchanged_grant() {
     use wiremock::{
         Mock, MockServer, Request, ResponseTemplate,
         matchers::{body_string_contains, method, path},
@@ -154,14 +155,14 @@ async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
     let server = MockServer::start().await;
     let origin = server.uri();
     // Loopback test fixture only. Production constructor requires HTTPS.
-    let staff = McpStaffConfig {
+    let staff = McpTeamConfig {
         mcp: LinearMcpLogin {
-            upstream: "staff-test".into(),
+            upstream: "team-test".into(),
             url: Url::parse(&format!("{origin}/mcp")).unwrap(),
         },
         issuer_url: Url::parse(&origin).unwrap(),
     };
-    let redirect = Url::parse("https://labby.example.test/auth/mcp-staff/callback").unwrap();
+    let redirect = Url::parse("https://labby.example.test/auth/mcp-team/callback").unwrap();
     crate::provider_http::install_rustls_default_once();
     let mut login = McpLogin::new(
         staff.mcp.clone(),
@@ -173,7 +174,7 @@ async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
             .build()
             .unwrap(),
     );
-    login.mcp_staff = Some(staff);
+    login.mcp_team = Some(staff);
     Mock::given(method("GET"))
         .and(path("/.well-known/oauth-authorization-server"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -187,7 +188,7 @@ async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
         .await;
     Mock::given(method("POST")).and(path("/register")).respond_with(
         ResponseTemplate::new(201).set_body_json(json!({
-            "client_id":"fixture-client", "redirect_uris":["https://labby.example.test/auth/mcp-staff/callback"],
+            "client_id":"fixture-client", "redirect_uris":["https://labby.example.test/auth/mcp-team/callback"],
             "token_endpoint_auth_method":"none"
         }))
     ).expect(1).mount(&server).await;
@@ -237,25 +238,25 @@ async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
         .unwrap();
     assert_eq!(
         exchange.subject,
-        format!("mcp-staff:{origin}/mcp:native-123")
+        format!("mcp-team:{origin}/mcp:native-123")
     );
     assert_eq!(exchange.email.as_deref(), Some("person@example.test"));
     assert_eq!(exchange.email_verified, Some(true));
     assert!(exchange.upstream_grant.is_some());
-    assert!(exchange.access_token.is_empty());
+    assert_eq!(exchange.access_token, "");
 }
 
 #[tokio::test]
-async fn mcp_staff_rejects_metadata_with_a_different_issuer_before_registration() {
+async fn mcp_team_rejects_metadata_with_a_different_issuer_before_registration() {
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
     };
     let server = MockServer::start().await;
     let origin = server.uri();
-    let staff = McpStaffConfig {
+    let staff = McpTeamConfig {
         mcp: LinearMcpLogin {
-            upstream: "staff-fixture".into(),
+            upstream: "team-fixture".into(),
             url: Url::parse(&format!("{origin}/mcp")).unwrap(),
         },
         issuer_url: Url::parse(&origin).unwrap(),
@@ -263,7 +264,7 @@ async fn mcp_staff_rejects_metadata_with_a_different_issuer_before_registration(
     crate::provider_http::install_rustls_default_once();
     let mut login = McpLogin::new(
         staff.mcp.clone(),
-        Url::parse("https://labby.example.test/auth/mcp-staff/callback").unwrap(),
+        Url::parse("https://labby.example.test/auth/mcp-team/callback").unwrap(),
         tests::test_key(),
         reqwest::Client::builder()
             .no_proxy()
@@ -271,7 +272,7 @@ async fn mcp_staff_rejects_metadata_with_a_different_issuer_before_registration(
             .build()
             .unwrap(),
     );
-    login.mcp_staff = Some(staff);
+    login.mcp_team = Some(staff);
     Mock::given(method("GET"))
         .and(path("/.well-known/oauth-authorization-server"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({

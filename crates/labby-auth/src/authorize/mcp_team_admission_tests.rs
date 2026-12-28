@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{GoogleConfig, InboundProviderKind, McpStaffConfig};
+use crate::config::{GoogleConfig, InboundProviderKind, McpTeamConfig};
 use crate::state::SignInGate;
 use std::{future::Future, pin::Pin, sync::Arc};
 use url::Url;
@@ -29,21 +29,21 @@ impl SignInGate for Gate {
 
 async fn state() -> (AuthState, crate::oauth_provider::ProviderExchange) {
     let base = tests::test_auth_state_with_registered_client().await;
-    let staff = McpStaffConfig {
+    let staff = McpTeamConfig {
         mcp: crate::config_providers::LinearMcpLogin {
-            upstream: "staff-fixture".into(),
-            url: Url::parse("https://staff.example.test/mcp").unwrap(),
+            upstream: "team-fixture".into(),
+            url: Url::parse("https://team.example.test/mcp").unwrap(),
         },
-        issuer_url: Url::parse("https://staff.example.test").unwrap(),
+        issuer_url: Url::parse("https://team.example.test").unwrap(),
     };
     let mut config = (*base.config).clone();
     config.google = GoogleConfig::default();
-    config.inbound_provider = Some(InboundProviderKind::McpStaff);
-    config.mcp_staff = Some(staff.clone());
+    config.inbound_provider = Some(InboundProviderKind::McpTeam);
+    config.mcp_team = Some(staff.clone());
     config.admin_emails.clear();
-    let provider = crate::linear_mcp::McpLogin::new_mcp_staff(
+    let provider = crate::linear_mcp::McpLogin::new_mcp_team(
         staff.clone(),
-        Url::parse("https://labby.example.test/auth/mcp-staff/callback").unwrap(),
+        Url::parse("https://labby.example.test/auth/mcp-team/callback").unwrap(),
         crate::linear_mcp::tests::test_key(),
     )
     .unwrap();
@@ -51,12 +51,12 @@ async fn state() -> (AuthState, crate::oauth_provider::ProviderExchange) {
         config,
         base.store.clone(),
         (*base.signing_keys).clone(),
-        crate::oauth_provider::InboundProviderRuntime::McpStaff(Box::new(provider)),
+        crate::oauth_provider::InboundProviderRuntime::McpTeam(Box::new(provider)),
         1,
     );
     let identity = crate::oauth_provider::ProviderExchange {
         subject: staff.subject("native-123").unwrap(),
-        email: Some("staff@example.test".into()),
+        email: Some("member@example.test".into()),
         email_verified: Some(true),
         hosted_domain: None,
         access_token: String::new(),
@@ -70,9 +70,9 @@ async fn state() -> (AuthState, crate::oauth_provider::ProviderExchange) {
 }
 
 #[tokio::test]
-async fn mcp_staff_admission_does_not_grant_access_or_admin_from_staff_status_alone() {
+async fn mcp_team_admission_does_not_grant_access_or_admin_from_team_identity_alone() {
     let (state, identity) = state().await;
-    let allowed = vec!["staff@example.test".to_string()];
+    let allowed = vec!["member@example.test".to_string()];
     assert!(
         admit_client_sign_in(&state, &identity, &allowed, "lab")
             .await
@@ -95,16 +95,16 @@ async fn mcp_staff_admission_does_not_grant_access_or_admin_from_staff_status_al
         admit_client_sign_in(&state, &identity, &allowed, "lab:admin")
             .await
             .is_err(),
-        "staff identity and even product admin claim do not add configured admin scope"
+        "team identity and even product admin claim do not add configured admin scope"
     );
 }
 
 #[tokio::test]
-async fn mcp_staff_admission_preserves_product_suspension() {
+async fn mcp_team_admission_preserves_product_suspension() {
     let (state, identity) = state().await;
     assert!(state.set_sign_in_gate(Arc::new(Gate(false))));
     assert!(
-        admit_client_sign_in(&state, &identity, &["staff@example.test".into()], "lab")
+        admit_client_sign_in(&state, &identity, &["member@example.test".into()], "lab")
             .await
             .is_err()
     );

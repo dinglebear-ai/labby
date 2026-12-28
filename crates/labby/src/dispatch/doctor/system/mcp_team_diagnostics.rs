@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn mcp_staff_login_doctor_reports_configuration_not_verification() {
+fn mcp_team_login_doctor_reports_configuration_not_verification() {
     let dir = tempfile::tempdir().unwrap();
     let config = labby_auth::config::AuthConfigBuilder::new()
         .env_prefix("LABBY")
@@ -9,13 +9,13 @@ fn mcp_staff_login_doctor_reports_configuration_not_verification() {
         .build_from_sources(
             [
                 ("LABBY_AUTH_MODE", "oauth"),
-                ("LABBY_AUTH_PROVIDER", "mcp_staff"),
+                ("LABBY_AUTH_PROVIDER", "mcp_team"),
                 ("LABBY_PUBLIC_URL", "https://lab.example.invalid"),
                 ("LABBY_AUTH_ADMIN_EMAIL", "owner@example.invalid"),
-                ("LABBY_MCP_STAFF_UPSTREAM", "staff-worker"),
-                ("LABBY_MCP_STAFF_URL", "https://worker.example.invalid/mcp"),
+                ("LABBY_MCP_TEAM_UPSTREAM", "team-worker"),
+                ("LABBY_MCP_TEAM_URL", "https://worker.example.invalid/mcp"),
                 (
-                    "LABBY_MCP_STAFF_ISSUER_URL",
+                    "LABBY_MCP_TEAM_ISSUER_URL",
                     "https://worker.example.invalid",
                 ),
                 (
@@ -28,7 +28,7 @@ fn mcp_staff_login_doctor_reports_configuration_not_verification() {
         )
         .unwrap();
     let findings = run_auth_checks_with_config(Some(&config));
-    for check in ["auth:mcp-staff-upstream", "auth:mcp-staff-issuer"] {
+    for check in ["auth:mcp-team-upstream", "auth:mcp-team-issuer"] {
         let finding = findings
             .iter()
             .find(|finding| finding.check == check)

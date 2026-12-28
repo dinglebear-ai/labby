@@ -5003,5 +5003,5 @@ pub mod tests {
 }
 
 #[cfg(all(test, feature = "upstream-oauth-rmcp"))]
-#[path = "authorize/mcp_staff_admission_tests.rs"]
-mod mcp_staff_admission_tests;
+#[path = "authorize/mcp_team_admission_tests.rs"]
+mod mcp_team_admission_tests;

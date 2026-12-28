@@ -1242,7 +1242,7 @@ pub struct AuthFileConfig {
     #[serde(default)]
     pub viewer_project_id: Option<String>,
     /// Active inbound human identity provider (google, authelia, linear,
-    /// oidc, or mcp_staff). Only an explicit value selects oidc or mcp_staff.
+    /// oidc, or mcp_team). Only an explicit value selects oidc or mcp_team.
     #[serde(default)]
     pub provider: Option<String>,
     /// Linear OAuth application client ID for an S256 PKCE login.
@@ -1255,12 +1255,12 @@ pub struct AuthFileConfig {
     /// keep its grant. Its URL comes from that upstream's own config.
     #[serde(default)]
     pub linear_mcp_upstream: Option<String>,
-    /// Named HTTP OAuth upstream for verified Verified staff MCP sign-in.
+    /// Named HTTP OAuth upstream for verified Verified team MCP sign-in.
     #[serde(default)]
-    pub mcp_staff_upstream: Option<String>,
+    pub mcp_team_upstream: Option<String>,
     /// Exact trusted HTTPS worker OAuth issuer; independent of the MCP endpoint.
     #[serde(default)]
-    pub mcp_staff_issuer_url: Option<String>,
+    pub mcp_team_issuer_url: Option<String>,
     /// Issuer URL of an OpenID Connect login that takes public clients.
     #[serde(default)]
     pub oidc_issuer_url: Option<String>,
@@ -1357,7 +1357,7 @@ pub fn resolve_auth_for_config(cfg: &LabConfig) -> Result<auth_config::AuthConfi
     resolve_auth_for_config_with_env(cfg, std::env::vars())
 }
 
-fn resolve_auth_for_config_with_env(
+pub(crate) fn resolve_auth_for_config_with_env(
     cfg: &LabConfig,
     env_vars: impl IntoIterator<Item = (String, String)>,
 ) -> Result<auth_config::AuthConfig> {
@@ -1376,7 +1376,7 @@ fn resolve_auth_for_config_with_env(
     }
     let mut env: Vec<(String, String)> = env_vars
         .into_iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "LABBY_LINEAR_MCP_URL" | "LABBY_MCP_STAFF_URL"))
+        .filter(|(key, _)| !matches!(key.as_str(), "LABBY_LINEAR_MCP_URL" | "LABBY_MCP_TEAM_URL"))
         .collect();
     let provider = env
         .iter()
@@ -1389,7 +1389,7 @@ fn resolve_auth_for_config_with_env(
         .find(|(key, _)| key == "LABBY_LINEAR_MCP_UPSTREAM")
         .map(|(_, value)| value.clone())
         .or_else(|| auth.linear_mcp_upstream.clone());
-    if provider != Some(auth_config::InboundProviderKind::McpStaff)
+    if provider != Some(auth_config::InboundProviderKind::McpTeam)
         && let Some(name) = linear_upstream.filter(|name| !name.trim().is_empty())
     {
         let url = cfg
@@ -1402,22 +1402,38 @@ fn resolve_auth_for_config_with_env(
             })?;
         env.push(("LABBY_LINEAR_MCP_URL".into(), url));
     }
-    // The Verified staff MCP endpoint is derived only from the named configured OAuth
+    // The Verified team MCP endpoint is derived only from the named configured OAuth
     // upstream. A URL supplied through the environment must never override it.
-    if provider == Some(auth_config::InboundProviderKind::McpStaff) {
+    if provider == Some(auth_config::InboundProviderKind::McpTeam) {
         let upstream = env
             .iter()
-            .find(|(key, _)| key == "LABBY_MCP_STAFF_UPSTREAM")
+            .find(|(key, _)| key == "LABBY_MCP_TEAM_UPSTREAM")
             .map(|(_, value)| value.as_str())
-            .or(auth.mcp_staff_upstream.as_deref());
+            .or(auth.mcp_team_upstream.as_deref());
         if let Some(name) = upstream.filter(|name| !name.trim().is_empty()) {
-            let url = cfg
+            let configured = cfg
                 .upstream
                 .iter()
-                .find(|upstream| upstream.name == name && upstream.oauth.is_some())
-                .and_then(|upstream| upstream.url.clone())
-                .context("mcp_staff_upstream must name an HTTP upstream with an oauth block")?;
-            env.push(("LABBY_MCP_STAFF_URL".into(), url));
+                .find(|upstream| upstream.name == name)
+                .filter(|upstream| {
+                    upstream.effective_transport()
+                        == Some(labby_runtime::gateway_config::UpstreamTransport::Http)
+                })
+                .context("mcp_team_upstream must name an HTTP upstream")?;
+            let oauth = configured.oauth.as_ref().context(
+                "mcp_team_upstream must use authorization-code PKCE, dynamic registration and a dedicated user credential",
+            )?;
+            anyhow::ensure!(
+                oauth.mode == UpstreamOauthMode::AuthorizationCodePkce
+                    && oauth.credential == UpstreamOauthCredentialSource::Dedicated
+                    && oauth.registration == UpstreamOauthRegistration::Dynamic,
+                "mcp_team_upstream must use authorization-code PKCE, dynamic registration and a dedicated user credential"
+            );
+            let url = configured
+                .url
+                .clone()
+                .context("mcp_team_upstream must have an HTTP endpoint")?;
+            env.push(("LABBY_MCP_TEAM_URL".into(), url));
         }
     }
     resolve_auth_with_env(Some(&auth), env)
@@ -1431,7 +1447,7 @@ fn resolve_auth_for_config_with_env(
 pub fn resolve_auth(config: Option<&AuthFileConfig>) -> Result<auth_config::AuthConfig> {
     resolve_auth_with_env(
         config,
-        std::env::vars().filter(|(key, _)| key != "LABBY_MCP_STAFF_URL"),
+        std::env::vars().filter(|(key, _)| key != "LABBY_MCP_TEAM_URL"),
     )
 }
 
@@ -1579,10 +1595,10 @@ pub(crate) const fn provider_settings(
             "LABBY_LINEAR_MCP_URL",
         ],
         Kind::Oidc => &["LABBY_OIDC_ISSUER_URL", "LABBY_OIDC_CLIENT_ID"],
-        Kind::McpStaff => &[
-            "LABBY_MCP_STAFF_UPSTREAM",
-            "LABBY_MCP_STAFF_ISSUER_URL",
-            "LABBY_MCP_STAFF_URL",
+        Kind::McpTeam => &[
+            "LABBY_MCP_TEAM_UPSTREAM",
+            "LABBY_MCP_TEAM_ISSUER_URL",
+            "LABBY_MCP_TEAM_URL",
         ],
     }
 }
@@ -1671,13 +1687,13 @@ pub(crate) fn resolve_auth_with_env(
         );
         insert_if_some(
             &mut merged,
-            "LABBY_MCP_STAFF_UPSTREAM",
-            config.mcp_staff_upstream.clone(),
+            "LABBY_MCP_TEAM_UPSTREAM",
+            config.mcp_team_upstream.clone(),
         );
         insert_if_some(
             &mut merged,
-            "LABBY_MCP_STAFF_ISSUER_URL",
-            config.mcp_staff_issuer_url.clone(),
+            "LABBY_MCP_TEAM_ISSUER_URL",
+            config.mcp_team_issuer_url.clone(),
         );
         insert_if_some(
             &mut merged,
@@ -1810,7 +1826,7 @@ pub(crate) fn resolve_auth_with_env(
             || key.starts_with("LABBY_GOOGLE_")
             || key.starts_with("LABBY_AUTHELIA_")
             || key.starts_with("LABBY_LINEAR_")
-            || key.starts_with("LABBY_MCP_STAFF_")
+            || key.starts_with("LABBY_MCP_TEAM_")
             || key.starts_with("LABBY_OIDC_")
             || key == "LABBY_TOKEN_ENCRYPTION_KEY"
         {
@@ -4804,8 +4820,8 @@ future = "keep"
             linear_client_id: None,
             linear_workspace_id: None,
             linear_mcp_upstream: None,
-            mcp_staff_upstream: None,
-            mcp_staff_issuer_url: None,
+            mcp_team_upstream: None,
+            mcp_team_issuer_url: None,
             oidc_issuer_url: None,
             oidc_client_id: None,
             authelia_issuer_url: None,

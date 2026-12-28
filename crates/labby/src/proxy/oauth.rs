@@ -114,8 +114,23 @@ fn resolve_self_hosted_auth_config_with_env(
             .and_then(|urls| urls.app.clone())
             .or_else(|| Some(issuer.to_string()));
     }
-    let mut auth_config = crate::config::resolve_auth_with_env(Some(&file_auth), env)
-        .context("proxy OAuth configuration is invalid")?;
+    let env: Vec<_> = env.into_iter().collect();
+    let selected = env
+        .iter()
+        .find(|(key, _)| key == "LABBY_AUTH_PROVIDER")
+        .map(|(_, value)| value.as_str())
+        .or(file_auth.provider.as_deref())
+        .and_then(labby_auth::config::InboundProviderKind::parse);
+    let mut auth_config = if selected == Some(labby_auth::config::InboundProviderKind::McpTeam) {
+        // Verified team sign-in is bound to the named configured interactive upstream,
+        // including on Funnel. Do not trust a directly supplied internal URL.
+        let mut full = config.clone();
+        full.auth = Some(file_auth);
+        crate::config::resolve_auth_for_config_with_env(&full, env)
+    } else {
+        crate::config::resolve_auth_with_env(Some(&file_auth), env)
+    }
+    .context("proxy OAuth configuration is invalid")?;
     if !matches!(auth_config.mode, labby_auth::config::AuthMode::OAuth) {
         bail!("Funnel requires LABBY_AUTH_MODE=oauth and Google OAuth credentials");
     }
@@ -506,3 +521,7 @@ mod tests {
         assert!(super::configure_scope_policy(&mut config, &[]).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "oauth/mcp_team_tests.rs"]
+mod mcp_team_tests;

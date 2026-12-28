@@ -41,7 +41,7 @@ const GATEWAY_SUBJECT: &str = "gateway";
 
 #[derive(Clone, Debug)]
 pub struct McpLogin {
-    mcp_staff: Option<crate::config::McpStaffConfig>,
+    mcp_team: Option<crate::config::McpTeamConfig>,
     pub(crate) upstream: String,
     url: Url,
     redirect_uri: Url,
@@ -100,21 +100,21 @@ impl LinearUser {
 }
 
 #[derive(Deserialize)]
-struct StaffProfile {
+struct TeamProfile {
     ok: bool,
     status: u16,
-    data: StaffProfileData,
+    data: TeamProfileData,
 }
 
 #[derive(Deserialize)]
-struct StaffProfileData {
+struct TeamProfileData {
     authenticated: bool,
-    user: McpStaffUser,
+    user: McpTeamUser,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct McpStaffUser {
+struct McpTeamUser {
     id: String,
     email: String,
     email_verified: bool,
@@ -124,13 +124,13 @@ struct McpStaffUser {
 
 enum McpUser {
     Linear(LinearUser),
-    McpStaff(McpStaffUser),
+    McpTeam(McpTeamUser),
 }
 
 impl McpUser {
     fn verified(
         self,
-        staff: Option<&crate::config::McpStaffConfig>,
+        staff: Option<&crate::config::McpTeamConfig>,
         workspace: Option<Uuid>,
     ) -> Result<(String, String), AuthError> {
         let failed = || AuthError::AuthFailed("MCP login did not verify the identity".into());
@@ -138,7 +138,7 @@ impl McpUser {
             (Self::Linear(user), None, Some(workspace)) => {
                 Ok((user.subject(workspace), user.verified_email()?))
             }
-            (Self::McpStaff(user), Some(config), None)
+            (Self::McpTeam(user), Some(config), None)
                 if user.email_verified && user.active && !user.is_agent =>
             {
                 let subject = config.subject(&user.id).ok_or_else(failed)?;
@@ -156,19 +156,19 @@ impl McpUser {
     }
 }
 
-fn staff_profile(value: Option<serde_json::Value>) -> Result<McpUser, AuthError> {
+fn team_profile(value: Option<serde_json::Value>) -> Result<McpUser, AuthError> {
     value
-        .and_then(|value| serde_json::from_value::<StaffProfile>(value).ok())
+        .and_then(|value| serde_json::from_value::<TeamProfile>(value).ok())
         .filter(|profile| profile.ok && profile.status == 200 && profile.data.authenticated)
-        .map(|profile| McpUser::McpStaff(profile.data.user))
+        .map(|profile| McpUser::McpTeam(profile.data.user))
         .ok_or_else(|| {
-            AuthError::AuthFailed("Verified staff MCP did not verify the identity".into())
+            AuthError::AuthFailed("Verified team MCP did not verify the identity".into())
         })
 }
 
 #[cfg(test)]
-#[path = "mcp_staff_tests.rs"]
-mod mcp_staff_tests;
+#[path = "mcp_team_tests.rs"]
+mod mcp_team_tests;
 
 /// What the stored upstream grants say about a user who signed in with one.
 #[derive(Clone, Debug)]
@@ -200,7 +200,7 @@ impl McpLogin {
         http: reqwest::Client,
     ) -> Self {
         Self {
-            mcp_staff: None,
+            mcp_team: None,
             upstream: config.upstream,
             url: config.url,
             redirect_uri,
@@ -211,8 +211,8 @@ impl McpLogin {
         }
     }
 
-    pub(crate) fn new_mcp_staff(
-        config: crate::config::McpStaffConfig,
+    pub(crate) fn new_mcp_team(
+        config: crate::config::McpTeamConfig,
         redirect_uri: Url,
         key: EncryptionKey,
     ) -> Result<Self, AuthError> {
@@ -224,15 +224,15 @@ impl McpLogin {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| {
-                AuthError::Config("could not create the Verified staff MCP OAuth client".into())
+                AuthError::Config("could not create the Verified team MCP OAuth client".into())
             })?;
         let mut login = Self::new(config.mcp.clone(), redirect_uri, key, http);
-        login.mcp_staff = Some(config);
+        login.mcp_team = Some(config);
         Ok(login)
     }
 
     pub(crate) fn identity_issuer(&self) -> &str {
-        self.mcp_staff
+        self.mcp_team
             .as_ref()
             .map_or(crate::linear::LINEAR_ISSUER, |config| {
                 config.identity_issuer()
@@ -244,16 +244,16 @@ impl McpLogin {
     }
 
     fn provider_label(&self) -> &'static str {
-        if self.mcp_staff.is_some() {
-            "Verified staff MCP"
+        if self.mcp_team.is_some() {
+            "Verified team MCP"
         } else {
             "Linear MCP"
         }
     }
 
     fn identity_label(&self) -> &'static str {
-        if self.mcp_staff.is_some() {
-            "MCP staff"
+        if self.mcp_team.is_some() {
+            "MCP team"
         } else {
             "Linear"
         }
@@ -263,7 +263,7 @@ impl McpLogin {
     // document cannot send the browser or the code to another host.
     fn same_origin(&self, url: &Url) -> Result<(), AuthError> {
         if url.origin() == self.url.origin()
-            && (self.mcp_staff.is_none()
+            && (self.mcp_team.is_none()
                 || (url.username().is_empty()
                     && url.password().is_none()
                     && url.fragment().is_none()))
@@ -285,8 +285,8 @@ impl McpLogin {
             .get_or_try_init(|| async {
                 let failed = |what: &'static str| {
                     move |error: rmcp::transport::auth::AuthError| {
-                        AuthError::Config(if self.mcp_staff.is_some() {
-                            format!("Verified staff MCP {what} failed")
+                        AuthError::Config(if self.mcp_team.is_some() {
+                            format!("Verified team MCP {what} failed")
                         } else {
                             format!("Linear MCP {what} failed: {error}")
                         })
@@ -326,21 +326,21 @@ impl McpLogin {
                 self.same_origin(&authorization_endpoint)?;
                 self.same_origin(&token_endpoint)?;
                 let issuer = metadata.issuer.clone();
-                if let Some(config) = &self.mcp_staff {
+                if let Some(config) = &self.mcp_team {
                     let matched = issuer
                         .as_deref()
                         .and_then(|value| Url::parse(value).ok())
                         .is_some_and(|value| value == config.issuer_url);
                     if !matched {
                         return Err(AuthError::Config(
-                            "Verified staff MCP OAuth issuer did not match the trusted worker"
+                            "Verified team MCP OAuth issuer did not match the trusted worker"
                                 .into(),
                         ));
                     }
                     let registration_endpoint =
                         metadata.registration_endpoint.as_deref().ok_or_else(|| {
                             AuthError::Config(
-                                "Verified staff MCP worker does not advertise client registration"
+                                "Verified team MCP worker does not advertise client registration"
                                     .into(),
                             )
                         })?;
@@ -373,13 +373,13 @@ impl McpLogin {
         &self,
         request: &AuthorizeUrlRequest,
     ) -> Result<Url, AuthError> {
-        if self.mcp_staff.is_some()
+        if self.mcp_team.is_some()
             && (request.code_challenge_method != "S256"
                 || request.code_challenge.is_empty()
                 || request.state.is_empty())
         {
             return Err(AuthError::Validation(
-                "Verified staff MCP OAuth requires state and S256 PKCE".into(),
+                "Verified team MCP OAuth requires state and S256 PKCE".into(),
             ));
         }
         let registration = self.registration().await?;
@@ -435,8 +435,8 @@ impl McpLogin {
         }
         let token: serde_json::Value = bounded_json(
             response,
-            if self.mcp_staff.is_some() {
-                "Verified staff MCP token response"
+            if self.mcp_team.is_some() {
+                "Verified team MCP token response"
             } else {
                 "Linear MCP token response"
             },
@@ -460,7 +460,7 @@ impl McpLogin {
             })?
             .to_string();
         let user = self.current_user(&access_token).await?;
-        let (subject, email) = user.verified(self.mcp_staff.as_ref(), workspace_id)?;
+        let (subject, email) = user.verified(self.mcp_team.as_ref(), workspace_id)?;
         Ok(ProviderExchange {
             subject,
             email: Some(email),
@@ -488,8 +488,8 @@ impl McpLogin {
         use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 
         let failed = |rejected: bool| {
-            if self.mcp_staff.is_some() && !rejected {
-                AuthError::AuthFailed("Verified staff MCP did not verify the identity. Sign in with your verified staff account and approve the worker's read workflow with profile details.".into())
+            if self.mcp_team.is_some() && !rejected {
+                AuthError::AuthFailed("Verified team MCP did not verify the identity. Sign in with your verified team account and approve the worker's read workflow with profile details.".into())
             } else {
                 identity_lookup_failed(rejected)
             }
@@ -500,7 +500,7 @@ impl McpLogin {
         let call = async {
             let client = ().serve(transport).await.map_err(|error| login_refused(&error))?;
             let mut arguments = serde_json::Map::new();
-            let tool = if self.mcp_staff.is_some() {
+            let tool = if self.mcp_team.is_some() {
                 "get_current_user"
             } else {
                 arguments.insert("query".into(), "me".into());
@@ -528,8 +528,8 @@ impl McpLogin {
         if result.is_error == Some(true) {
             return Err(failed(false));
         }
-        if self.mcp_staff.is_some() {
-            return staff_profile(result.structured_content);
+        if self.mcp_team.is_some() {
+            return team_profile(result.structured_content);
         }
         if let Some(value) = result.structured_content {
             if let Ok(user) = serde_json::from_value(value) {
@@ -558,7 +558,7 @@ impl McpLogin {
     ) -> Recheck {
         let last = Arc::clone(&self.rechecks.entry(subject.to_string()).or_default());
         let mut last = last.lock().await;
-        if self.mcp_staff.is_none()
+        if self.mcp_team.is_none()
             && let Some((at, result)) = &last.result
             && at.elapsed() < RECHECK_REUSE
         {
@@ -621,7 +621,7 @@ impl McpLogin {
             match self.grant_user(managers, credential).await {
                 Ok(Some(user)) => {
                     if let Ok((verified_subject, email)) =
-                        user.verified(self.mcp_staff.as_ref(), workspace_id)
+                        user.verified(self.mcp_team.as_ref(), workspace_id)
                         && verified_subject == subject
                     {
                         return Recheck::SameUser { email, asked_at };
@@ -653,6 +653,21 @@ impl McpLogin {
         let url = manager.upstream_config().url.as_deref();
         if url.and_then(|url| Url::parse(url).ok()).as_ref() != Some(&self.url) {
             return Ok(None);
+        }
+        if let Some(staff) = &self.mcp_team {
+            let token = match manager
+                .team_access_token_at_issuer(credential, &staff.issuer_url)
+                .await
+            {
+                Ok(token) => token,
+                Err(OauthError::NeedsReauth(_)) => return Ok(None),
+                Err(error) => return Err(error.kind()),
+            };
+            return match self.current_user(&token).await {
+                Ok(user) => Ok(Some(user)),
+                Err(AuthError::InvalidAccessToken) => Ok(None),
+                Err(error) => Err(error.kind()),
+            };
         }
         let asked = async {
             // Renewing first tells a grant the upstream ended from one it

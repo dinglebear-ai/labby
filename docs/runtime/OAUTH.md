@@ -13,7 +13,7 @@ Labby supports two HTTP auth modes:
 - `LABBY_AUTH_MODE=oauth`
   Run Labby's authorization server with exactly one inbound human identity
   provider: Google (stable), Authelia OpenID Connect (open beta), Linear (explicit configuration),
-  [Verified staff MCP](#verified-staff-mcp-login) (explicit configuration), or any other
+  [Verified team MCP](#verified-team-mcp-login) (explicit configuration), or any other
   [OpenID Connect login](#openid-connect-login) (explicit configuration). Labby
   issues its own JWT access tokens and exposes JWKS plus RFC 9728 metadata.
 
@@ -45,12 +45,12 @@ OAuth mode is configured through env vars and/or `config.toml`. Env vars take pr
 | `LABBY_PUBLIC_URL` | oauth mode | Public base URL for metadata and JWT issuer/audience. It also supplies the Google callback base unless `LABBY_GOOGLE_CALLBACK_URL` is set. Path-prefixed deployments are supported. |
 | `LABBY_GOOGLE_CLIENT_ID` | Google provider | Google OAuth client ID. |
 | `LABBY_GOOGLE_CLIENT_SECRET` | Google provider | Google OAuth client secret. |
-| `LABBY_AUTH_PROVIDER` | no | Select exactly one inbound provider: `google`, `authelia`, `linear`, `oidc`, or `mcp_staff`. Legacy Google-only configuration remains valid. |
+| `LABBY_AUTH_PROVIDER` | no | Select exactly one inbound provider: `google`, `authelia`, `linear`, `oidc`, or `mcp_team`. Legacy Google-only configuration remains valid. |
 | `LABBY_LINEAR_CLIENT_ID` | Linear, unless `LABBY_LINEAR_MCP_UPSTREAM` is set | Client ID of the Linear OAuth app configured for PKCE. `labby doctor` does not ask for it when sign-in goes through an MCP upstream. |
 | `LABBY_LINEAR_WORKSPACE_ID` | Linear | Exact UUID of the Linear workspace allowed to sign in. |
 | `LABBY_LINEAR_MCP_UPSTREAM` | Linear | Name of a gateway upstream to sign in through instead of a Linear OAuth app. |
-| `LABBY_MCP_STAFF_UPSTREAM` | Verified staff MCP | Name of a configured HTTP OAuth upstream implementing the verified staff identity contract. The MCP URL comes only from the named upstream. |
-| `LABBY_MCP_STAFF_ISSUER_URL` | Verified staff MCP | Exact trusted HTTPS worker OAuth issuer URL. |
+| `LABBY_MCP_TEAM_UPSTREAM` | Verified team MCP | Name of a configured HTTP OAuth upstream implementing the verified team identity contract. The MCP URL comes only from the named upstream. |
+| `LABBY_MCP_TEAM_ISSUER_URL` | Verified team MCP | Exact trusted HTTPS worker OAuth issuer URL. |
 | `LABBY_OIDC_ISSUER_URL` | `oidc` | Exact HTTPS issuer URL of an [OpenID Connect login](#openid-connect-login), as its discovery document states it. |
 | `LABBY_OIDC_CLIENT_ID` | `oidc` | Public client ID at that login. There is no client secret. |
 | `LABBY_AUTHELIA_ISSUER_URL` | Authelia | Exact OIDC issuer URL. Discovery, token, and JWKS endpoints must remain on this origin. |
@@ -176,36 +176,41 @@ expires. To promptly offboard a user, also remove their Labby admission.
 This feature does not provision a gateway or authorize Linear tools. Add and
 authorize the Linear MCP upstream separately using the desired user scope.
 
-### Verified staff MCP login
+### Verified team MCP login
 
 Use this opt-in provider only with an operator-approved MCP identity provider implementing
-its verified staff OAuth contract. It is separate from the legacy Linear
+its verified team OAuth contract. It is separate from the legacy Linear
 provider. It does not turn an upstream workspace identifier or an upstream role into a
 Labby login or role.
 
-Configure an HTTP OAuth upstream that supports authorization code with PKCE
-and the MCP worker's verified staff flow. Then select:
+Configure a dedicated user HTTP OAuth upstream that supports authorization code with PKCE,
+dynamic client registration and the MCP worker's verified team identity flow. Unattended or shared provider
+credentials are not a substitute. Then select:
 
 ```toml
 [auth]
 mode = "oauth"
-provider = "mcp_staff"
-mcp_staff_upstream = "staff-worker"
-mcp_staff_issuer_url = "https://worker.example.invalid"
+provider = "mcp_team"
+mcp_team_upstream = "team-worker"
+mcp_team_issuer_url = "https://worker.example.invalid"
 ```
 
 Set the usual Labby public URL, explicit admin email and token encryption key
 alongside these settings. The named upstream must have an HTTP URL and an OAuth
 block in the gateway configuration. Labby resolves the MCP URL from that named
-upstream; an environment-supplied MCP URL is not a supported override. Register
-the exact HTTPS callback `https://<labby-host>/auth/mcp-staff/callback` where
-required. The interactive setup CLI does not provision this provider.
+upstream; an environment-supplied MCP URL is not a supported override. The
+issuer and resource must share the same HTTPS origin, and issuer paths other
+than the root must not end in a slash. Register the callback formed by the
+configured Labby public base URL plus `/auth/mcp-team/callback`, for example
+`https://<labby-host>/auth/mcp-team/callback` when no base path is configured. The interactive setup CLI does not provision
+this provider. A self-hosted proxy without the durable Access sign-in gate
+refuses this login.
 
-The worker, not Labby, verifies the linked staff identity and the
+The worker, not Labby, verifies the linked human team identity and the
 required consent. Labby pins the trusted issuer and resource and calls
 `get_current_user` with the user's grant. The returned identity must be
 authenticated, active, a non-agent with a native user ID and verified email.
-The worker must allow identity-profile reads under the staff grant; no write
+The worker must allow identity-profile reads under the team identity grant; no write
 permission is needed. Labby accepts the typed MCP structured result:
 
 ```json
@@ -216,7 +221,7 @@ permission is needed. Labby accepts the typed MCP structured result:
     "authenticated": true,
     "user": {
       "id": "account-123",
-      "email": "staff@example.test",
+      "email": "member@example.test",
       "emailVerified": true,
       "active": true,
       "isAgent": false
@@ -228,19 +233,25 @@ permission is needed. Labby accepts the typed MCP structured result:
 A successful consent by itself, a workspace identifier, or the old Linear
 `get_user(me)` response is not enough. Labby derives its external subject
 from the native user ID and the configured resource; it does not invent a
-Linear UUID or infer upstream workspace membership. No additional Labby role or scope is
-granted by the worker's staff status.
+Linear UUID or infer upstream workspace membership. No Labby Team membership,
+role, administrator authority or scope is granted by the worker's team identity status. Existing Labby admission and
+Access controls decide all product permissions.
 
 Labby also requires an explicitly configured admin email or an allowed-user
 email entry. Domain-wide admission and automatic Viewer-by-domain admission
 are not available for this provider. The durable access store must be
 available; suspended accounts and unresolved approved identity moves remain
-subject to its existing controls. Each renewal rechecks the staff identity
+subject to its existing controls. Each renewal rechecks the team identity
 through an available grant for that same subject at the configured worker
-resource; an unavailable check cannot renew the session. Browser sign-in is bounded by the existing 24-hour maximum.
+resource and issuer; both discovered authorization metadata and the stored
+credential must belong to that issuer. An unavailable check cannot renew the
+session. The existing short idempotent refresh replay window may return a
+previously issued response after checking current local admission; it does not
+mint or extend an access token. Browser sign-in is bounded by the existing
+24-hour maximum.
 
 Use `labby doctor auth` for the local configuration checks. Those checks do
-not verify a staff identity or perform upstream consent. The OIDC
+not verify a team identity or perform upstream consent. The OIDC
 discovery/JWKS live probe is not a substitute for the worker identity check.
 
 If this is an existing Labby installation, follow [changing the login](#changing-the-login)
@@ -248,8 +259,12 @@ and the [owner recovery workflow](../services/ACCESS.md#owner-recovery)
 before any provider switch. A protected local owner setup is not an automatic
 recovery path for an existing OAuth owner. Preserve the access store and complete
 the approved identity move; never replace an existing owner by changing the login
-mode. Any separately authorized upstream connection remains independent unless an
-operator explicitly chooses the verified staff MCP provider for inbound login.
+mode. Changing a verified team MCP resource, upstream name or provider at the
+same issuer is unsupported because the existing identity-move operation cannot
+remap subjects within an issuer. Keep the original namespace or use a reviewed
+move to a distinct approved issuer. Any separately authorized upstream
+connection remains independent unless an
+operator explicitly chooses the verified team MCP provider for inbound login.
 
 ### OpenID Connect login
 
@@ -341,7 +356,7 @@ approves the move:
      suspended only after that no longer holds up anybody else.
    - `blocked_without_address`: the same, but the person is suspended. Decide
      with `--person` or `--skip`, because a suspended person whose move is not
-     approved would arrive as somebody new. Until that is decided, `oidc` and `mcp_staff` refuse
+     approved would arrive as somebody new. Until that is decided, `oidc` and `mcp_team` refuse
      everybody who has no account there yet.
    - `conflicts`: one address, several accounts. Leave all but one behind with
      `--skip PRINCIPAL`, or give the others their own address with `--person`.
@@ -712,8 +727,8 @@ route, where the match is on the address suffix rather than on `hd`.
 > [Viewer domain policy](../services/ACCESS.md#automatic-viewer-membership)
 > instead.
 
-Linear and Verified staff MCP require explicit email admission rather than a domain
-allowlist. Verified staff MCP also does not allow automatic Viewer-by-domain admission.
+Linear and Verified team MCP require explicit email admission rather than a domain
+allowlist. Verified team MCP also does not allow automatic Viewer-by-domain admission.
 
 ### Identities and Principals
 
@@ -895,7 +910,7 @@ Flow summary:
 4. The selected provider redirects back to its exclusive callback:
    `/auth/google/callback` for Google, `/auth/oidc/callback` for Authelia,
    `/login` for `oidc`, `/auth/linear/callback` for Linear, or
-   `/auth/mcp-staff/callback` for Verified staff MCP.
+   `/auth/mcp-team/callback` for Verified team MCP.
 5. Labby enforces the merged allowlist: `LABBY_AUTH_ADMIN_EMAIL`, configured
    Workspace domains, and the current SQLite-backed allowed-user list managed
    through settings. The id_token's `email_verified` claim is required —

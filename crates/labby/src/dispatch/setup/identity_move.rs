@@ -70,6 +70,14 @@ async fn move_identities(
         SqliteStore::open_as_found(auth.sqlite_path.clone(), auth.token_encryption_key.clone())
             .await?;
     let bound = sign_ins.inbound_provider_state().await?;
+    labby_auth::config::validate_mcp_team_namespace_transition(
+        &bound.provider,
+        &bound.issuer,
+        &bound.config_fingerprint,
+        auth.selected_inbound_provider()?.kind().as_str(),
+        &to_issuer,
+        &fingerprint,
+    )?;
     let moving = bound.issuer != to_issuer;
     let people = sign_ins.known_inbound_identities().await?;
     let (known, arrived) = if moving {
@@ -587,3 +595,7 @@ mod tests {
         assert!(move_identities(&paths, &auth, confirmed()).await.is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "identity_move/mcp_team_namespace_tests.rs"]
+mod mcp_team_namespace_tests;

@@ -166,7 +166,7 @@
     "env_var": "LABBY_AUTH_PROVIDER",
     "required": false,
     "secret": false,
-    "description": "Inbound identity provider: google, authelia, linear, oidc, or mcp_staff; google, authelia, or linear is inferred from credentials when omitted, with exactly one provider configured",
+    "description": "Inbound identity provider: google, authelia, linear, oidc, or mcp_team; google, authelia, or linear is inferred from credentials when omitted, with exactly one provider configured",
     "example": "authelia",
     "default_port": null
   },
@@ -298,20 +298,20 @@
   },
   {
     "service": "auth",
-    "env_var": "LABBY_MCP_STAFF_ISSUER_URL",
+    "env_var": "LABBY_MCP_TEAM_ISSUER_URL",
     "required": true,
     "secret": false,
-    "description": "Exact trusted HTTPS worker OAuth issuer required for Verified staff MCP sign-in",
+    "description": "Exact trusted HTTPS worker OAuth issuer required for Verified team MCP sign-in",
     "example": "https://worker.example.com",
     "default_port": null
   },
   {
     "service": "auth",
-    "env_var": "LABBY_MCP_STAFF_UPSTREAM",
+    "env_var": "LABBY_MCP_TEAM_UPSTREAM",
     "required": true,
     "secret": false,
-    "description": "Named configured HTTP OAuth upstream for explicit Verified staff MCP sign-in; no direct MCP URL override",
-    "example": "staff-worker",
+    "description": "Named configured HTTP OAuth upstream for explicit Verified team MCP sign-in; no direct MCP URL override",
+    "example": "team-worker",
     "default_port": null
   },
   {
