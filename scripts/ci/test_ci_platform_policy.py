@@ -120,6 +120,9 @@ class CiPlatformPolicyTests(unittest.TestCase):
         self.assertIn("check-cache-boundary.py", remote["run"])
         self.assertEqual(inputs["s3-bucket"], "${{ steps.minio.outputs.bucket }}")
         self.assertEqual(inputs["s3-endpoint"], "${{ steps.minio.outputs.endpoint }}")
+        # The post action inherits step env again when saving manifests.
+        self.assertEqual(kache["env"]["KACHE_S3_BUCKET"], inputs["s3-bucket"])
+        self.assertEqual(kache["env"]["KACHE_S3_ENDPOINT"], inputs["s3-endpoint"])
         self.assertEqual(inputs["github-cache"], "true")
         self.assertIn("labby-gateway", inputs["cache-key-prefix"])
         self.assertIn("labby-libraries", inputs["cache-key-prefix"])

@@ -1475,8 +1475,8 @@ jobs:
         if: steps.minio.outputs.bucket != '' || matrix.suite == 'gateway' || matrix.archive == 'libraries'
         uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288
         env:
-          KACHE_S3_BUCKET: ""
-          KACHE_S3_ENDPOINT: ""
+          KACHE_S3_BUCKET: ${{ steps.minio.outputs.bucket }}
+          KACHE_S3_ENDPOINT: ${{ steps.minio.outputs.endpoint }}
         with:
           version: '2.6.1'
           s3-bucket: ${{ steps.minio.outputs.bucket }}
