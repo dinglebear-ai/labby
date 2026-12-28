@@ -269,6 +269,10 @@ impl UpstreamPool {
     }
 
     async fn drain_connections(&self, reason: &'static str) {
+        // Subscription retirement is permanent for this pool. Fence before
+        // any await so older callers cannot register another generation while
+        // the drain is waiting for the rest of the pool.
+        self.subscription_workers.close();
         // Connects in progress end with the pool instead of outliving it.
         let configured = self
             .configured_upstreams
@@ -307,6 +311,10 @@ impl UpstreamPool {
             tasks.clear();
             count
         };
+        // Cancel and join listeners and initial subscription handshakes while
+        // their peer connections still exist. This does not certify remote
+        // effects, only the local workers owned by this pool generation.
+        self.cancel_all_upstream_subscriptions().await;
         self.lifecycle_tasks.close();
         self.lifecycle_tasks.wait().await;
 
@@ -321,7 +329,6 @@ impl UpstreamPool {
         self.close_task_companions(reason).await;
         self.refuse_new_connections();
         self.rate_limit_holds.clear_all();
-        self.cancel_all_upstream_subscriptions().await;
 
         // Cancel and await stale-while-revalidate work before dropping the cache.
         // This prevents detached refreshes from outliving the pool generation and

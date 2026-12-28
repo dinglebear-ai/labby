@@ -163,6 +163,7 @@ mod spawn_lock;
 mod stdio_stderr;
 mod stdio_transport;
 mod subscription_schedule;
+mod subscription_workers;
 mod task_route;
 mod task_route_error;
 pub use task_route_error::{TaskRouteError, task_route_protocol_error};
@@ -408,6 +409,8 @@ pub struct UpstreamPool {
     subscription_refresh_pending: Arc<Mutex<BTreeSet<String>>>,
     /// Cancels queued/in-flight subscription reconcile batches during pool drain.
     subscription_reconcile_cancel: CancellationToken,
+    /// Generation-fenced ownership of local subscription setup and workers.
+    subscription_workers: subscription_workers::SubscriptionWorkers,
     /// Native resource URIs acknowledged by each upstream subscription.
     subscription_resources: Arc<RwLock<HashMap<String, BTreeSet<String>>>>,
     /// Lock-free gateway-facing snapshot used by synchronous subscription negotiation.
@@ -803,6 +806,7 @@ impl UpstreamPool {
             prompt_warmup_failures: Arc::default(),
             subscription_refresh_pending: Arc::new(Mutex::new(BTreeSet::new())),
             subscription_reconcile_cancel: CancellationToken::new(),
+            subscription_workers: subscription_workers::SubscriptionWorkers::default(),
             subscription_resources: Arc::new(RwLock::new(HashMap::new())),
             subscribable_resource_uris: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
             oauth_client_cache: None,

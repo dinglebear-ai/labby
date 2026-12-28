@@ -369,3 +369,20 @@ async fn pooled_legacy_resources_are_subscribed_and_updates_reach_the_bus() {
         }
     );
 }
+
+#[tokio::test]
+async fn retired_pool_joins_locally_owned_legacy_subscription_teardown() {
+    let pool = UpstreamPool::new();
+    let server = LegacyNotifyingUpstream::default();
+    install_legacy_pooled(&pool, server.clone()).await;
+    pool.refresh_upstream_subscription(UPSTREAM).await;
+    assert_eq!(*server.subscribed.lock().await, [NATIVE_URI.to_string()]);
+
+    tokio::time::timeout(WAIT, pool.cancel_all_upstream_subscriptions())
+        .await
+        .expect("local legacy teardown finishes");
+    assert_eq!(*server.unsubscribed.lock().await, [NATIVE_URI.to_string()]);
+    assert_eq!(pool.subscribable_resource_uris_snapshot().len(), 0);
+    pool.refresh_upstream_subscription(UPSTREAM).await;
+    assert_eq!(*server.subscribed.lock().await, [NATIVE_URI.to_string()]);
+}

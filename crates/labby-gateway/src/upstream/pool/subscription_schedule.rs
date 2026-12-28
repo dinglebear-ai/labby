@@ -35,6 +35,9 @@ impl UpstreamPool {
     }
 
     pub(super) async fn schedule_upstream_subscription_refreshes(&self, upstreams: Vec<String>) {
+        let Some(worker) = self.subscription_workers.admit() else {
+            return;
+        };
         let requested = upstreams.into_iter().collect::<BTreeSet<_>>();
         let requested_count = requested.len();
         let upstreams = {
@@ -67,6 +70,7 @@ impl UpstreamPool {
         let pool = self.clone();
         let cancel = self.subscription_reconcile_cancel.clone();
         tokio::spawn(async move {
+            let _worker = worker;
             let started = Instant::now();
             tracing::info!(
                 surface = "dispatch",
@@ -76,13 +80,17 @@ impl UpstreamPool {
                 upstream_count,
                 "upstream subscription refresh started"
             );
-            let cancelled = tokio::select! {
-                biased;
-                () = cancel.cancelled() => true,
-                () = pool.refresh_upstream_subscriptions_concurrently(
+            // A queued batch can be skipped. Once started, each admitted
+            // refresh observes its own cancelled generation and finishes its
+            // cleanup; dropping the whole batch on retirement would abandon
+            // accepted legacy subscriptions before their teardown is owned.
+            if !cancel.is_cancelled() {
+                pool.refresh_upstream_subscriptions_concurrently(
                     upstreams.iter().cloned().collect(),
-                ) => false,
-            };
+                )
+                .await;
+            }
+            let cancelled = cancel.is_cancelled();
             {
                 let mut pending = pool.subscription_refresh_pending.lock().await;
                 for upstream in &upstreams {
