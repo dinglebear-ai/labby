@@ -171,6 +171,40 @@ activation, old/new release compatibility or complete supervisor qualification.
 The first release containing a fully qualified capability cannot roll from a
 previous release that lacks that capability.
 
+### Remaining dependencies for the existing full-feature gateway
+
+The initial and replacement upstream pools now share the exact installation
+admission owner. This closes the first-pool call-permit gap, not the remaining
+runtime ownership gaps. Do not change the installation's feature set to make
+its work appear absent. In particular, authenticated standalone HTTP mounts
+AgentHost and Relay independently of the selected service list.
+
+Qualification order:
+
+1. Establish a generation-scoped owner census covering every admitted work
+   path, including detached and prior-generation work. Unknown or missing
+   evidence must prevent a drained observation.
+2. Own and settle Relay's local retry, link, tunnel and hub tasks. Remote
+   loans and tunnel outcomes need authoritative terminal evidence bound to
+   their exact generation, or remain unknown.
+3. Own storage probes, file and skill watchers, Git/follow reconciliation,
+   notifications, File Stash recovery and uploads, browser work, and other
+   background tasks through completion. A common admission lease alone
+   cannot prove a complete owner census.
+4. Reconcile durable provider, terminal, automation, webhook, AgentEvents
+   and Code Mode work using verified process and claim identity. Preserve
+   existing session state and never replay ambiguous work.
+5. Complete upstream lifecycle ownership for discovery, recovery,
+   notifications and replacement pools. A locally ended permit cannot prove
+   an unfinished remote MCP call or task ended; resolve its terminal
+   disposition or keep it unknown.
+6. Qualify actual fenced candidate initialization with local storage health,
+   exact durable-store and migration coverage, and real private application
+   readiness. Keep remote health separate from lazy manager readiness.
+7. Exercise an actual two-image supervised handoff with the configured
+   installation, including verified pre-admission restoration and unknown
+   release refusal, before advertising complete support.
+
 A supported candidate needs an initialization boundary separating durable
 local setup from effects that can escape the process: provider recovery,
 webhook/event and automation claims, relay, external upstream discovery and
