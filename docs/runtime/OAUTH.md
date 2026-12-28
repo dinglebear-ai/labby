@@ -205,6 +205,26 @@ The worker, not Labby, verifies the linked staff identity and the
 required consent. Labby pins the trusted issuer and resource and calls
 `get_current_user` with the user's grant. The returned identity must be
 authenticated, active, a non-agent with a native user ID and verified email.
+The worker must allow identity-profile reads under the staff grant; no write
+permission is needed. Labby accepts the typed MCP structured result:
+
+```json
+{
+  "ok": true,
+  "status": 200,
+  "data": {
+    "authenticated": true,
+    "user": {
+      "id": "account-123",
+      "email": "staff@example.test",
+      "emailVerified": true,
+      "active": true,
+      "isAgent": false
+    }
+  }
+}
+```
+
 A successful consent by itself, a workspace identifier, or the old Linear
 `get_user(me)` response is not enough. Labby derives its external subject
 from the native user ID and the configured resource; it does not invent a
@@ -225,10 +245,11 @@ discovery/JWKS live probe is not a substitute for the worker identity check.
 
 If this is an existing Labby installation, follow [changing the login](#changing-the-login)
 and the [owner recovery workflow](../services/ACCESS.md#owner-recovery)
-before any provider switch. The independent local protected-owner login
-remains the existing bootstrap/recovery mechanism, and the separately authorized
-service connection remains an upstream. Nothing here changes that arrangement unless
-an operator explicitly opts in to Verified staff MCP as the inbound login.
+before any provider switch. A protected local owner setup is not an automatic
+recovery path for an existing OAuth owner. Preserve the access store and complete
+the approved identity move; never replace an existing owner by changing the login
+mode. Any separately authorized upstream connection remains independent unless an
+operator explicitly chooses the verified staff MCP provider for inbound login.
 
 ### OpenID Connect login
 
