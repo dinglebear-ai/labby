@@ -1692,7 +1692,24 @@ async fn candidate_recovery_requires_exact_authenticated_live_inventory_under_li
     drop(storage);
     #[cfg(feature = "gateway")]
     assert!(crate::installation::bridge_lock::BridgeLease::acquire(&paths).is_err());
+    assert!(proof.release_owners());
+    assert!(!proof.release_owners());
+    let report = crate::self_update::rolling::control(paths.root(), &status)
+        .await
+        .unwrap();
+    assert_eq!(report.recovery_precondition, Some(false));
+    assert_eq!(report.storage_precondition, Some(false));
     drop(proof);
+    let next = std::sync::Arc::new(verify_candidate_recovery(&lifecycle, &reference).unwrap());
+    assert!(gate.record_candidate_recovery(&next));
+    assert_eq!(
+        crate::self_update::rolling::control(paths.root(), &status)
+            .await
+            .unwrap()
+            .recovery_precondition,
+        Some(true)
+    );
+    drop(next);
     for path in [paths.config_toml(), paths.dotenv()] {
         assert!(
             crate::config::host_write::HostConfigLock::acquire_with_timeout(
