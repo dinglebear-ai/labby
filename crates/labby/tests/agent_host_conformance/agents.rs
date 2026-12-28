@@ -30,6 +30,7 @@ pub(crate) fn config(scripts: &Path, transcripts: &Path) -> Result<String, Strin
         // newest turn, whosever it is. So the run that is cancelled has its own.
         ("runner", "v1.py", json!({"hold_turn": true})),
         ("locked", "v1.py", locked()),
+        ("planner", "v1.py", planner()),
         ("crasher", "v2.py", crasher(&once)),
         ("rewinder", "v2.py", rewinder(&go)),
     ] {
@@ -74,6 +75,17 @@ fn talker() -> Value {
             update(json!({"sessionUpdate": "agent_message_chunk",
                 "content": {"type": "text", "text": REPLY}})),
         ],
+    })
+}
+
+/// Says what a new session offers without starting one. No case starts one.
+fn planner() -> Value {
+    json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities": {
+            "sessionCapabilities": {"options": {}}}},
+        "on": {"session/options": {"result": {"configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "deep",
+                "options": [{"value": "deep", "name": "Deep"}, {"value": "quick", "name": "Quick"}]}]}}},
     })
 }
 

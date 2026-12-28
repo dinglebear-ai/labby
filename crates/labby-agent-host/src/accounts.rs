@@ -19,7 +19,7 @@
 //! Team accounts are a later phase.
 
 mod borrowed;
-mod codex;
+pub(crate) mod codex;
 mod homes;
 mod lending;
 mod login;
@@ -36,14 +36,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use ahp_types::state::SessionConfigPropertySchema;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     AccountId, AccountLaunch, AccountResolver, AgentHostError, LimitReached, OwnerId, ProviderKind,
-    Result, SecretValue,
+    Result, SecretValue, UsableAccount,
 };
 
-pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, valid_home};
+pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, Purpose, valid_home};
 pub use codex::CodexLogin;
 pub use lending::{
     Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, LimitReport, Loan, Machine, MadeBy,
@@ -607,6 +610,41 @@ impl Accounts {
         Ok(record)
     }
 
+    /// `None` for an account that is not signed in, or that its owner may not
+    /// use any more. A borrowed one may turn out not to be ready.
+    fn usable_as(&self, record: &store::StoredAccount) -> Option<UsableAccount> {
+        let account = &record.account;
+        let (owner, provider) = (&account.owner, account.provider);
+        if account.is_withdrawn() {
+            return None;
+        }
+        let mut reachable = true;
+        let login = if account.machine_login {
+            self.machine.expect(owner, provider, &account.id).ok()?;
+            // Labby does not look at the login itself.
+            self.machine.env(provider).ok()?;
+            String::new()
+        } else if provider == ProviderKind::Codex {
+            let home = codex::home(&self.codex_root, &account.id).ok()?;
+            let written = std::fs::metadata(home.join(LOGIN_FILE)).ok()?.modified();
+            format!("{:?}", written.ok()?)
+        } else if let Some(mirrored) = &record.mirrored {
+            let lender = self.lender.get();
+            reachable = lender.is_some_and(|lender| lender.answers(owner));
+            mirrored.version.clone()
+        } else {
+            // Sealed anew by each sign-in.
+            URL_SAFE_NO_PAD.encode(Sha256::digest(record.sealed.as_deref()?))
+        };
+        Some(UsableAccount {
+            owner: owner.clone(),
+            provider,
+            account: account.id.clone(),
+            login,
+            reachable,
+        })
+    }
+
     /// A Claude token as it is stored for account `id`.
     fn sealed(&self, id: &AccountId, token: &SecretValue) -> Result<Vec<u8>> {
         let token = token.expose().trim();
@@ -685,6 +723,55 @@ impl AccountResolver for Accounts {
         self.session_config_property(owner, provider).await
     }
 
+    async fn runs_under(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        requested: Option<&AccountId>,
+    ) -> Option<AccountId> {
+        if !provider.has_accounts() {
+            return Some(own_login(provider));
+        }
+        let Some(requested) = requested else {
+            let of = owner.clone();
+            let default = move |connection: &mut _| store::default_for(connection, &of, provider);
+            return self.blocking(default).await.ok()?;
+        };
+        let picked = self.picked(owner, requested).await.ok()?;
+        let account = self.owned(owner, &picked).await.ok()?.account;
+        (account.provider == provider).then_some(account.id)
+    }
+
+    async fn resolve_to_look(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> Result<AccountLaunch> {
+        if !provider.has_accounts() {
+            return self.resolve(owner, provider, Some(account)).await;
+        }
+        self.launch(owner, provider, account, Purpose::Look).await
+    }
+
+    fn look_over(&self, owner: &OwnerId, account: &AccountId) {
+        if let Some(lender) = self.lender.get() {
+            lender.look_over(owner, account);
+        }
+    }
+
+    async fn usable(&self) -> Result<Vec<UsableAccount>> {
+        let this = self.clone();
+        self.blocking(move |connection| {
+            let stored = store::all(connection)?;
+            Ok(stored
+                .iter()
+                .filter_map(|record| this.usable_as(record))
+                .collect())
+        })
+        .await
+    }
+
     async fn after_limit(
         &self,
         owner: &OwnerId,
@@ -750,6 +837,7 @@ impl AccountResolver for Accounts {
         provider: ProviderKind,
         account: &AccountId,
         session: &str,
+        going: &[String],
     ) -> Result<Vec<AccountLaunch>> {
         let mut copies = Vec::new();
         if provider != ProviderKind::Codex {
@@ -767,7 +855,8 @@ impl AccountResolver for Accounts {
                     return Ok((launch, codex::Kept::Missing));
                 };
                 let (home, session) = (PathBuf::from(home.expose()), session.to_owned());
-                let copy = move || codex::copy_in(&home, &session);
+                let going = going.to_vec();
+                let copy = move || codex::copy_in(&home, &session, &going);
                 let copy = tokio::task::spawn_blocking(copy)
                     .await
                     .map_err(join_error)??;
@@ -793,7 +882,7 @@ impl AccountResolver for Accounts {
                     } else {
                         "a later session there cannot be read, and may be a fork of it"
                     },
-                    "kept a deleted chat's copy with an account"
+                    "kept a copy of a chat that goes with an account"
                 ),
                 // Such as the machine's own login, which its owner may not use
                 // any more. That must not keep every other chat from going.
@@ -802,7 +891,7 @@ impl AccountResolver for Accounts {
                     account = %other.id,
                     kind = error.kind(),
                     %error,
-                    "could not look for a deleted chat's copy with an account"
+                    "could not look for a copy of a chat that goes with an account"
                 ),
             }
         }
@@ -821,7 +910,7 @@ impl AccountResolver for Accounts {
     ) -> Result<AccountLaunch> {
         // A custom agent brings its own login: it runs under no Labby account.
         if !provider.has_accounts() {
-            let own = AccountId::new(format!("{}:own-login", provider.as_str()));
+            let own = own_login(provider);
             if let Some(requested) = requested.filter(|requested| **requested != own) {
                 return Err(AgentHostError::InvalidRequest(format!(
                     "{} brings its own login, so it cannot run under account {requested}",
@@ -835,7 +924,7 @@ impl AccountResolver for Accounts {
         }
         if let Some(requested) = requested {
             let picked = self.picked(owner, requested).await?;
-            return self.launch(owner, provider, &picked).await;
+            return self.launch(owner, provider, &picked, Purpose::Chat).await;
         }
         let of = owner.clone();
         let default = self
@@ -848,7 +937,7 @@ impl AccountResolver for Accounts {
                     provider.as_str()
                 ))
             })?;
-        let failed = match self.launch(owner, provider, &default).await {
+        let failed = match self.launch(owner, provider, &default, Purpose::Chat).await {
             Ok(launch) => return Ok(launch),
             Err(error) => error,
         };
@@ -865,7 +954,7 @@ impl AccountResolver for Accounts {
             .find(|account| account.borrowed.is_none() && !account.machine_login);
         match own.filter(|_| borrowed(&default)) {
             Some(own) => {
-                let launch = self.launch(owner, provider, &own.id).await?;
+                let launch = self.launch(owner, provider, &own.id, Purpose::Chat).await?;
                 tracing::warn!(
                     surface = "agent_host",
                     kind = failed.kind(),
@@ -887,6 +976,7 @@ impl Accounts {
         owner: &OwnerId,
         provider: ProviderKind,
         account: &AccountId,
+        purpose: Purpose,
     ) -> Result<AccountLaunch> {
         let record = self.owned(owner, account).await?;
         if record.account.provider != provider {
@@ -898,7 +988,7 @@ impl Accounts {
             )));
         }
         if let Some(mirrored) = &record.mirrored {
-            return self.launch_borrowed(&record, mirrored).await;
+            return self.launch_borrowed(&record, mirrored, purpose).await;
         }
         if record.account.machine_login {
             // Asked every time, so taking a name off the list counts.
@@ -915,6 +1005,11 @@ impl Accounts {
         let home = codex::home(&self.codex_root, &record.account.id)?;
         Ok(codex_launch(record.account.id, &home))
     }
+}
+
+/// What a custom agent runs under: it brings its own login.
+pub(crate) fn own_login(provider: ProviderKind) -> AccountId {
+    AccountId::new(format!("{}:own-login", provider.as_str()))
 }
 
 fn claude_launch(account_id: AccountId, token: SecretValue) -> AccountLaunch {
@@ -1011,4 +1106,4 @@ fn join_error(error: tokio::task::JoinError) -> AgentHostError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

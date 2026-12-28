@@ -161,6 +161,7 @@ impl Labby {
 
     async fn act(&self, action: &str, params: Value) -> Result<Value, ToolError> {
         let context = AgentHostDispatchContext {
+            actor: None,
             owner: self.owner.clone(),
             accounts: Arc::clone(&self.accounts),
             made_by: Some(MadeBy {
@@ -425,6 +426,53 @@ async fn while_the_main_labby_is_away_loans_last_and_errors_say_when_it_is_tried
     assert_eq!(laptop.token(Some(&home)).await.unwrap(), TOKEN);
     let status = laptop.connected().await;
     assert_eq!(status["joined"]["loans"].as_array().unwrap().len(), 2);
+}
+
+/// Labby asks the agent of each account what it offers, over and over. That does
+/// not keep an account on loan, unless a chat uses it.
+#[tokio::test]
+async fn a_look_gives_the_login_back_unless_a_chat_uses_it() {
+    let (_folder, main, server, laptop, work) = two().await;
+    laptop.connected().await;
+    let look = async || {
+        let found = laptop
+            .accounts
+            .resolve_to_look(&laptop.owner, CLAUDE, &work);
+        assert_eq!(found.await.unwrap().env[CLAUDE_TOKEN_ENV].expose(), TOKEN);
+    };
+    let over = || laptop.accounts.look_over(&laptop.owner, &work);
+    let lent = |status: &Value| status["machines"][0]["loans"].as_array().unwrap().len();
+    let held = async || {
+        let status = laptop.ask("relay.status", json!({})).await;
+        status["joined"]["loans"].as_array().unwrap().len()
+    };
+    look().await;
+    assert_eq!(lent(&main.ask("relay.status", json!({})).await), 1);
+    over();
+    assert_eq!(held().await, 0);
+    main.until("given back", |status| lent(status) == 0).await;
+
+    // A chat starts during a look, and then one runs through the next look.
+    look().await;
+    laptop.token(Some(&work)).await.unwrap();
+    over();
+    look().await;
+    over();
+    assert_eq!(held().await, 1);
+
+    // The account cannot be had while the main Labby is away.
+    let reachable = async || laptop.accounts.usable().await.unwrap()[0].reachable;
+    assert!(reachable().await);
+    server.task.abort();
+    main.relay.shut_down().await;
+    laptop
+        .until("waiting", |status| status["joined"]["state"] == "waiting")
+        .await;
+    assert!(!reachable().await);
+    let back = Labby::start(&_folder, "main");
+    let _server = back.serve(Some(server.address)).await;
+    laptop.connected().await;
+    assert!(reachable().await);
 }
 
 #[tokio::test]

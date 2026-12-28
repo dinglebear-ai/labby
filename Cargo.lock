@@ -3292,6 +3292,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vt100",
+ "zstd 0.14.3",
 ]
 
 [[package]]

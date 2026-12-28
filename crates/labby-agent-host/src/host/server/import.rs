@@ -232,11 +232,14 @@ async fn held<S: SessionStore, P, A, M>(
 ) -> Result<Held> {
     let record = inner.store.find_by_provider_session(provider, id).await?;
     let former = inner.store.former_owner(provider, id).await?;
+    let coming = super::super::moving::comes_with(inner, provider, id).await;
     let core = inner.dispatcher.lock();
     let holder = match record {
         Some(record) => Some((dispatchable::session_uri(record.id.as_str()), record.owner)),
         // One that a client is just resuming has no row yet.
-        None => core.resumed.get(&(provider, id.to_owned())).cloned(),
+        // Nor has one that is on its way here from another Labby.
+        None => (core.resumed.get(&(provider, id.to_owned())).cloned())
+            .or_else(|| coming.map(|one| (dispatchable::session_uri(one.id.as_str()), one.owner))),
     };
     Ok(match holder {
         // Labby let go of it, and what is in it is still that person's.
@@ -282,6 +285,11 @@ where
     let mut sessions = Vec::new();
     let mut no_folder = std::collections::HashSet::new();
     let mut busy = std::collections::HashSet::new();
+    let mut coming = std::collections::HashSet::new();
+    for id in &known {
+        let comes = super::super::moving::comes_with(inner, provider, id).await;
+        coming.extend(comes.map(|_| id.clone()));
+    }
     {
         // Claimed under the lock that a client's own resume checks, so the two
         // cannot both take a chat.
@@ -294,7 +302,9 @@ where
                 continue;
             }
             let key = (provider, chat.id.clone());
-            if !chat.folder.is_absolute() {
+            if coming.contains(&chat.id) {
+                // It is left to the move.
+            } else if !chat.folder.is_absolute() {
                 no_folder.insert(chat.id);
             } else if let Entry::Vacant(free) = core.resumed.entry(key) {
                 let read_only = readers.contains(&chat.id);

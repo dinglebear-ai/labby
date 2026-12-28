@@ -39,6 +39,7 @@ pub mod activity;
 pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
+mod moves;
 pub mod peers;
 pub mod pulse;
 pub mod relay;
@@ -80,6 +81,9 @@ const LINKED_LABBY: ParamSpec = ParamSpec {
     required: true,
     description: "Name of the linked Labby in gateway.list",
 };
+
+/// The action that needs the installation's running host.
+pub const MOVE_SESSION: &str = "agent_host.sessions.move";
 
 const DEVICE_SSH: ParamSpec = ParamSpec {
     name: "ssh",
@@ -153,6 +157,60 @@ const ACTIVITY_ONLY: ParamSpec = ParamSpec {
 
 /// Action catalog for the agent host's accounts, linked Labbys and devices.
 pub const ACTIONS: &[ActionSpec] = &[
+    ActionSpec {
+        name: MOVE_SESSION,
+        description: "Move one of your Claude or Codex sessions to a linked Labby or your device, or from it to this one, as the same session with its history, settings, MCP servers and instructions. It stops here first and can then only go on there. Project files are not copied. Ask again to finish a move that broke off",
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "The session's id or ahp-session URI",
+            },
+            ParamSpec {
+                name: "to",
+                ty: "string",
+                required: false,
+                description: "Name of the linked Labby or device that gets the session. Give this or from",
+            },
+            ParamSpec {
+                name: "from",
+                ty: "string",
+                required: false,
+                description: "Name of the linked Labby or device that has the session. Give this or to",
+            },
+            ParamSpec {
+                name: "working_directory",
+                ty: "string",
+                required: false,
+                description: "Existing folder on the machine that gets the session, as an absolute path. Without it, the same path below the home folder there",
+            },
+            ParamSpec {
+                name: "account_id",
+                ty: "string",
+                required: false,
+                description: "Account on the Labby that gets the session. Without it, your default there",
+            },
+        ],
+        returns: "MovedSession",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.sessions.moves",
+        description: "List your session moves that this Labby has under way, that wait to be finished, or that ended in the last ten minutes, with how much is copied",
+        destructive: false,
+        requires_admin: true,
+        params: &[ParamSpec {
+            name: "forget",
+            ty: "string",
+            required: false,
+            description: "`ahp-session:` URI of a session whose move to take off the list first, unless it is under way",
+        }],
+        returns: "SessionMove[]",
+        output_schema: None,
+    },
     ActionSpec {
         name: "help",
         description: "Show this action catalog",
@@ -857,6 +915,8 @@ pub struct AgentHostDispatchContext {
     pub relay: Option<Arc<relay::Relay>>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
+    /// Stands for the caller in that host's log.
+    pub actor: Option<Arc<str>>,
     /// What the caller may see of token use.
     pub caller: usage::UsageCaller,
     /// The machines this Labby installed itself on.
@@ -868,7 +928,7 @@ pub struct AgentHostDispatchContext {
 /// Whether an action works on the agent host's sessions.
 #[must_use]
 pub fn needs_host(action: &str) -> bool {
-    action.starts_with("agent_host.chats.")
+    action.starts_with("agent_host.chats.") || action == MOVE_SESSION
 }
 
 /// Dispatch an account action for a bound owner.
@@ -1005,6 +1065,8 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        MOVE_SESSION => moves::move_session(context, &params).await,
+        "agent_host.sessions.moves" => moves::list(owner, &params),
         "agent_host.webhooks.open" => {
             let automation = require_str(&params, "automation")?;
             let trigger = require_str(&params, "trigger_id")?;
@@ -1388,17 +1450,20 @@ pub async fn installation_host(
         }
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
+            moves::remember_in(&paths.root().join("agent-host"));
             host.set_private_folder(paths.root().to_owned());
         }
         // Without its automations the host still serves chats, and says to its
         // clients that it has none.
-        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let gate: Arc<dyn labby_agent_host::host::OwnerGate> = Arc::new(gate);
+        let scheduler = host.start_automations(store, Arc::clone(&gate)).await;
         let scheduler = scheduler.inspect_err(|error| {
             tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
         }).ok();
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
+        drop(host.run_looks(gate));
         let webhooks: Arc<dyn Webhooks> = Arc::new(host.clone());
         Ok((host, tokens, runtime, scheduler, webhooks))
     })
@@ -1782,6 +1847,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
+            actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
             host: None,
@@ -2023,6 +2089,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: context.links.clone(),
+            actor: None,
             caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
             host: None,
@@ -2156,6 +2223,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
+            actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
             host: None,

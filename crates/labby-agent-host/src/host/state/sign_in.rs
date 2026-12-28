@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use ahp_types::commands::AuthenticateParams;
 use ahp_types::errors::ahp_error_codes as ahp_codes;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use super::{ConnId, Core, RpcError, notification, rpc_error};
 use crate::{OwnerId, ProviderKind, SecretValue, SignInSpec};
@@ -128,6 +131,14 @@ impl Core {
             self.sign_ins.get(&provider)?.env.clone(),
             token.value.clone(),
         ))
+    }
+
+    /// Something that is another with another token, and does not tell it.
+    pub(super) fn sign_in_mark(&self, owner: &OwnerId, provider: ProviderKind) -> String {
+        let token = self.token(owner, provider);
+        token.map_or_else(String::new, |token| {
+            URL_SAFE_NO_PAD.encode(Sha256::digest(token.value.expose()))
+        })
     }
 
     /// Whether the agent that runs has another sign-in than it is to have.
