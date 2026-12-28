@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use crate::runtime_health::{STATE_STORAGE_UNWRITABLE, SubsystemHealth};
 
@@ -79,30 +81,206 @@ pub(crate) fn on_own_thread<T: Send + 'static>(
 /// for as long as the server does, so it must not wake a sleeping disk.
 fn storage_problem(directories: &[PathBuf]) -> Option<String> {
     #[cfg(unix)]
+    {
+        storage_problem_with(directories, false, space)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directories;
+        None
+    }
+}
+
+/// The normal watch permits not-yet-created directories and volumes that
+/// don't expose space statistics. Candidate readiness cannot infer a valid
+/// observation from either of those cases.
+#[cfg(unix)]
+fn storage_problem_with(
+    directories: &[PathBuf],
+    strict: bool,
+    observe: impl Fn(&Path) -> io::Result<Option<Space>>,
+) -> Option<String> {
+    if strict && directories.is_empty() {
+        return Some("no state storage directories were selected".to_owned());
+    }
     for directory in directories {
-        let problem = match space(directory) {
-            Ok(space) => match space.and_then(Space::problem) {
+        let problem = match observe(directory) {
+            Ok(Some(space)) => match space.problem() {
                 Some(problem) => problem,
                 None => continue,
             },
-            // Not created yet.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Ok(None) if !strict => continue,
+            Ok(None) => "does not report available space".to_owned(),
+            // The normal watch can encounter directories not created yet.
+            Err(error) if !strict && error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => format!("cannot be checked: {error}"),
         };
         return Some(format!("{} {problem}", directory.display()));
     }
-    #[cfg(not(unix))]
-    let _ = directories;
     None
+}
+
+fn strict_storage_problem(directories: &[PathBuf]) -> Option<String> {
+    #[cfg(unix)]
+    {
+        storage_problem_with(directories, true, space)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directories;
+        Some("storage space observation is unavailable on this platform".to_owned())
+    }
+}
+
+/// Retain both the OS worker and its source lease. A caller timeout is just
+/// a bounded observation; it is not cancellation of the blocking filesystem
+/// call. Never infer success from a dropped sender.
+struct OwnedProbe<T> {
+    result: oneshot::Receiver<T>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
+}
+
+impl<T: Send + 'static> OwnedProbe<T> {
+    fn start(
+        probe: impl FnOnce() -> T + Send + 'static,
+        lease: Option<Arc<dyn RuntimeDrainLease>>,
+    ) -> io::Result<Self> {
+        let (done, result) = oneshot::channel();
+        let worker_lease = lease.clone();
+        let thread = std::thread::Builder::new()
+            .name("labby-storage-probe".to_owned())
+            .spawn(move || {
+                // If a buggy caller loses the owner, the worker still holds
+                // admission until it actually returns. The owner's copy
+                // lasts until it joins this process-local thread.
+                let _worker_lease = worker_lease;
+                let result = probe();
+                drop(done.send(result));
+            })?;
+        Ok(Self {
+            result,
+            thread: Some(thread),
+            lease,
+        })
+    }
+
+    async fn finish(&mut self) -> Result<T, String> {
+        let result = (&mut self.result).await;
+        // The blocking operation has returned (or its sender was unwound).
+        // Join this already-terminal worker before releasing its ownership.
+        if let Some(thread) = self.thread.take() {
+            let joined = thread.join();
+            drop(self.lease.take());
+            joined.map_err(|_| "storage probe worker exited unexpectedly".to_owned())?;
+        }
+        result.map_err(|_| "storage probe returned no observation".to_owned())
+    }
+}
+
+impl<T> Drop for OwnedProbe<T> {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            tracing::warn!(
+                subsystem = "storage",
+                "storage probe owner dropped without joining; settlement unknown"
+            );
+        }
+    }
+}
+
+/// Strict observation for a future candidate's selected local state volumes.
+/// The caller must retain this handle through a timeout and settle it before
+/// claiming the probe stopped. This does not prove write permission or
+/// replace the ordinary persistence/runtime readiness checks.
+#[must_use = "retain the probe until its actual worker settles"]
+pub(crate) struct CandidateStorageProbe {
+    probe: Option<OwnedProbe<Option<String>>>,
+    observation: Option<Result<(), String>>,
+    deadline: tokio::time::Instant,
+}
+
+impl CandidateStorageProbe {
+    pub(crate) fn start(directories: Vec<PathBuf>) -> io::Result<Self> {
+        Self::start_with(move || strict_storage_problem(&directories), PROBE_TIMEOUT)
+    }
+
+    fn start_with(
+        probe: impl FnOnce() -> Option<String> + Send + 'static,
+        timeout: Duration,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            probe: Some(OwnedProbe::start(probe, None)?),
+            observation: None,
+            deadline: tokio::time::Instant::now() + timeout,
+        })
+    }
+
+    /// Bounded readiness observation. A late result can settle ownership but
+    /// never promote a probe that missed its observation deadline to ready.
+    pub(crate) async fn observe(&mut self) -> Result<(), String> {
+        if let Some(observation) = &self.observation {
+            return observation.clone();
+        }
+        if tokio::time::Instant::now() >= self.deadline {
+            let observation = Err("state storage observation timed out".to_owned());
+            self.observation = Some(observation.clone());
+            return observation;
+        }
+        let result = match self.probe.as_mut() {
+            Some(probe) => tokio::time::timeout_at(self.deadline, probe.finish()).await,
+            None => return Err("storage probe observation unavailable".to_owned()),
+        };
+        let observation = match result {
+            Ok(result) => {
+                self.probe = None;
+                if tokio::time::Instant::now() >= self.deadline {
+                    Err("state storage observation timed out".to_owned())
+                } else {
+                    result.and_then(|problem| match problem {
+                        Some(problem) => Err(problem),
+                        None => Ok(()),
+                    })
+                }
+            }
+            Err(_) => Err("state storage observation timed out".to_owned()),
+        };
+        self.observation = Some(observation.clone());
+        observation
+    }
+
+    /// Wait for actual OS-worker settlement. May wait indefinitely on an
+    /// unreachable volume. A caller may bound its own wait by reference but
+    /// must retain the owner, and cannot claim the probe has finished.
+    pub(crate) async fn settle(&mut self) {
+        if let Some(probe) = self.probe.as_mut() {
+            let _ = probe.finish().await;
+            self.probe = None;
+        }
+    }
 }
 
 /// Keep `health` up to date on whether `directories` can take more state.
 pub(crate) async fn watch(directories: Vec<PathBuf>, health: Arc<SubsystemHealth>) {
+    watch_owned(directories, health, CancellationToken::new(), None).await;
+}
+
+/// Run under the daemon's owned worker lifetime. Cancellation stops new
+/// probes; an already admitted blocking probe keeps its lease and is joined
+/// rather than silently dropped. A nonresponding OS call cannot be interrupted.
+pub(crate) async fn watch_owned(
+    directories: Vec<PathBuf>,
+    health: Arc<SubsystemHealth>,
+    cancel: CancellationToken,
+    source: Option<Arc<dyn RuntimeDrainSource>>,
+) {
     watch_with(
         Arc::new(move || storage_problem(&directories)),
         WATCH_INTERVAL,
         PROBE_TIMEOUT,
         health,
+        cancel,
+        source,
     )
     .await;
 }
@@ -112,43 +290,102 @@ async fn watch_with(
     interval: Duration,
     timeout: Duration,
     health: Arc<SubsystemHealth>,
+    cancel: CancellationToken,
+    source: Option<Arc<dyn RuntimeDrainSource>>,
 ) {
     let mut ticks = tokio::time::interval(interval);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut unanswered = None;
+    let mut unanswered: Option<OwnedProbe<Option<String>>> = None;
     let mut degraded = false;
     loop {
-        ticks.tick().await;
-        let mut check = unanswered.take().unwrap_or_else(|| {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            _ = ticks.tick() => {}
+        }
+        if unanswered.is_none() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let lease = if let Some(source) = &source {
+                let Some(lease) = source.enter() else {
+                    continue;
+                };
+                Some(lease)
+            } else {
+                None
+            };
             let probe = Arc::clone(&probe);
-            on_own_thread(move || probe())
-        });
-        let problem = match tokio::time::timeout(timeout, &mut check).await {
-            Ok(problem) => problem.unwrap_or_default(),
+            match OwnedProbe::start(move || probe(), lease) {
+                Ok(check) => unanswered = Some(check),
+                Err(error) => {
+                    report_problem(
+                        &health,
+                        &mut degraded,
+                        Some(format!("state storage check could not start: {error}")),
+                    );
+                    continue;
+                }
+            }
+        }
+        let Some(check) = unanswered.as_mut() else {
+            continue;
+        };
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            result = tokio::time::timeout(timeout, check.finish()) => result,
+        };
+        let problem = match result {
+            Ok(Ok(problem)) => {
+                unanswered = None;
+                problem
+            }
+            Ok(Err(error)) => {
+                unanswered = None;
+                if let Some(source) = &source {
+                    source.mark_unknown();
+                }
+                Some(error)
+            }
             Err(_) => {
-                // Ask again only once this one has answered.
-                unanswered = Some(check);
+                // The same probe, including its source lease, remains owned.
+                if let Some(source) = &source {
+                    source.mark_unknown();
+                }
                 Some("the volume with Labby's state does not answer".to_owned())
             }
         };
-        match problem {
-            Some(problem) => {
-                if !degraded {
-                    tracing::error!(subsystem = "storage", "changes cannot be saved: {problem}");
-                }
-                health.record_degraded(
-                    STATE_STORAGE_UNWRITABLE,
-                    format!("changes cannot be saved: {problem}"),
-                );
-                degraded = true;
-            }
-            None if degraded => {
-                tracing::info!(subsystem = "storage", "state storage accepts writes again");
-                health.clear_degraded(STATE_STORAGE_UNWRITABLE);
-                degraded = false;
-            }
-            None => {}
+        report_problem(&health, &mut degraded, problem);
+    }
+    if let Some(mut check) = unanswered {
+        // No new probe and no false quiescence. The supervisor may bound its
+        // observation of this worker, but a timeout is not its settlement.
+        if let Some(source) = &source {
+            source.mark_unknown();
         }
+        let _ = check.finish().await;
+    }
+}
+
+fn report_problem(health: &SubsystemHealth, degraded: &mut bool, problem: Option<String>) {
+    match problem {
+        Some(problem) => {
+            if !*degraded {
+                tracing::error!(subsystem = "storage", "changes cannot be saved: {problem}");
+            }
+            health.record_degraded(
+                STATE_STORAGE_UNWRITABLE,
+                format!("changes cannot be saved: {problem}"),
+            );
+            *degraded = true;
+        }
+        None if *degraded => {
+            tracing::info!(subsystem = "storage", "state storage accepts writes again");
+            health.clear_degraded(STATE_STORAGE_UNWRITABLE);
+            *degraded = false;
+        }
+        None => {}
     }
 }
 

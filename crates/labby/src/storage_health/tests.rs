@@ -42,11 +42,14 @@ async fn a_storage_problem_is_a_degradation_until_it_is_over() {
     let answer = Arc::new(Mutex::new(Some("is full".to_owned())));
     let health = Arc::new(SubsystemHealth::default());
     let probe = Arc::clone(&answer);
+    let cancel = CancellationToken::new();
     let watching = tokio::spawn(watch_with(
         Arc::new(move || probe.lock().unwrap().clone()),
         Duration::from_millis(10),
         Duration::from_millis(100),
         Arc::clone(&health),
+        cancel.clone(),
+        None,
     ));
     wait_for(&health, &[STATE_STORAGE_UNWRITABLE]).await;
     assert!(health.degraded_details()[0].1.contains("is full"));
@@ -57,5 +60,136 @@ async fn a_storage_problem_is_a_degradation_until_it_is_over() {
     wait_for(&health, &[STATE_STORAGE_UNWRITABLE]).await;
     drop(hanging);
     wait_for(&health, &[]).await;
-    watching.abort();
+    cancel.cancel();
+    watching.await.unwrap();
+}
+
+#[test]
+fn strict_probe_refuses_missing_unknown_read_only_and_full_storage() {
+    let directories = vec![PathBuf::from("fixture")];
+    assert!(storage_problem_with(&directories, true, |_| Ok(None)).is_some());
+    assert!(
+        storage_problem_with(&directories, true, |_| Err(io::ErrorKind::NotFound.into())).is_some()
+    );
+    assert!(storage_problem_with(&directories, false, |_| Ok(None)).is_none());
+    assert!(storage_problem_with(&[], true, |_| panic!("no directories")).is_some());
+    for (available_bytes, read_only, refused) in [
+        (LOW_SPACE_BYTES, false, false),
+        (LOW_SPACE_BYTES - 1, false, true),
+        (LOW_SPACE_BYTES, true, true),
+    ] {
+        assert_eq!(
+            storage_problem_with(&directories, true, |_| Ok(Some(Space {
+                available_bytes,
+                read_only,
+                used_percent: 90,
+            })))
+            .is_some(),
+            refused
+        );
+    }
+}
+
+#[tokio::test]
+async fn timed_out_candidate_observation_stays_unknown_after_actual_settlement() {
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let mut probe = CandidateStorageProbe::start_with(
+        move || {
+            wait.recv().unwrap();
+            None
+        },
+        Duration::from_millis(10),
+    )
+    .unwrap();
+    assert!(probe.observe().await.unwrap_err().contains("timed out"));
+    assert!(
+        probe.probe.is_some(),
+        "the actual worker must still be owned"
+    );
+    release.send(()).unwrap();
+    probe.settle().await;
+    assert!(probe.probe.is_none());
+    assert!(
+        probe.observe().await.is_err(),
+        "late success isn't timely readiness"
+    );
+    let mut ready = CandidateStorageProbe::start_with(|| None, Duration::from_secs(1)).unwrap();
+    assert!(ready.observe().await.is_ok());
+}
+
+#[tokio::test]
+async fn disconnected_probe_does_not_qualify_candidate_readiness() {
+    let mut probe = CandidateStorageProbe::start_with(
+        || panic!("synthetic observer exit"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert!(probe.observe().await.is_err());
+}
+
+#[tokio::test]
+async fn cancellation_waits_for_timed_out_probe_and_keeps_its_source_lease() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    struct Lease(Arc<AtomicUsize>);
+    impl RuntimeDrainLease for Lease {}
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    #[derive(Default)]
+    struct Source {
+        count: Arc<AtomicUsize>,
+        unknown: AtomicBool,
+    }
+    impl RuntimeDrainSource for Source {
+        fn enter(&self) -> Option<Arc<dyn RuntimeDrainLease>> {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            Some(Arc::new(Lease(self.count.clone())))
+        }
+        fn mark_unknown(&self) {
+            self.unknown.store(true, Ordering::SeqCst);
+        }
+        fn mark_accounted(&self) -> bool {
+            panic!("storage watcher cannot prove entire source")
+        }
+    }
+    let source = Arc::new(Source::default());
+    let launched = Arc::new(AtomicUsize::new(0));
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let probe = {
+        let launched = launched.clone();
+        Arc::new(move || {
+            launched.fetch_add(1, Ordering::SeqCst);
+            wait.lock().unwrap().recv().unwrap();
+            None
+        })
+    };
+    let health = Arc::new(SubsystemHealth::default());
+    let cancel = CancellationToken::new();
+    let mut watcher = tokio::spawn(watch_with(
+        probe,
+        Duration::from_millis(10),
+        Duration::from_millis(10),
+        health,
+        cancel.clone(),
+        Some(source.clone()),
+    ));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !source.unknown.load(Ordering::SeqCst) || launched.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(source.count.load(Ordering::SeqCst), 1);
+    cancel.cancel();
+    assert!(futures::poll!(&mut watcher).is_pending());
+    assert_eq!(source.count.load(Ordering::SeqCst), 1);
+    assert_eq!(launched.load(Ordering::SeqCst), 1);
+    release.send(()).unwrap();
+    watcher.await.unwrap();
+    assert_eq!(source.count.load(Ordering::SeqCst), 0);
+    assert_eq!(launched.load(Ordering::SeqCst), 1);
 }
