@@ -240,6 +240,7 @@ pub(super) struct AdapterProcess {
     /// The sign-in it was given. It is taken out of what the agent says, where a
     /// message has it whole; an agent can still spread it over several.
     secrets: Vec<String>,
+    _update_lease: crate::host::UpdateLease,
 }
 
 /// How many processes were started.
@@ -306,6 +307,7 @@ impl AdapterProcess {
         grace: Duration,
         events: ProviderEventSink,
         client_tools: Arc<ClientTools>,
+        update_lease: crate::host::UpdateLease,
     ) -> Result<Arc<Self>> {
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so a Codex adapter runs in its own home, not wherever Labby
@@ -385,6 +387,7 @@ impl AdapterProcess {
             leases: Mutex::new(0),
             v2: Mutex::default(),
             client_tools,
+            _update_lease: update_lease,
             number: STARTED.fetch_add(1, Ordering::Relaxed),
             // Labby's accounts are for Claude and Codex. What another agent is
             // given is what a client signed in with.

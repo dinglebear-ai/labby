@@ -52,7 +52,13 @@ pub(super) async fn create(
         )));
     }
     plan.set_folder(&folder);
-    let (shell, follower) = Shell::start(&folder, plan.size).map_err(|error| {
+    let lease = dispatcher.enter_terminal_work().ok_or_else(|| {
+        super::state::rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            "Labby update admission is paused; try again after the update",
+        )
+    })?;
+    let (shell, follower) = Shell::start(&folder, plan.size, lease).map_err(|error| {
         super::state::rpc_error(
             rpc_codes::INTERNAL_ERROR,
             format!("could not start a shell: {error}"),
@@ -209,6 +215,7 @@ mod unix {
     struct Running {
         child: Child,
         leader: Option<Pid>,
+        update_lease: super::super::UpdateLease,
     }
 
     impl Shell {
@@ -216,6 +223,7 @@ mod unix {
         pub(in crate::host) fn start(
             folder: &Path,
             (columns, rows): (u16, u16),
+            update_lease: super::super::UpdateLease,
         ) -> Result<(Self, Follower), String> {
             let program = std::env::var_os("SHELL")
                 // The tests need a shell whose language they know.
@@ -258,7 +266,11 @@ mod unix {
                 _open: open,
             };
             let follower = Follower {
-                shell: Running { child, leader },
+                shell: Running {
+                    child,
+                    leader,
+                    update_lease,
+                },
                 output,
                 keyboard,
                 input: typed,
@@ -440,7 +452,14 @@ mod unix {
         /// Stop the shell and everything in its session, and reap it.
         async fn stop(&mut self) {
             if let Some(leader) = self.leader {
-                drop(tokio::task::spawn_blocking(move || end_session(leader)).await);
+                let lease = self.update_lease.clone();
+                drop(
+                    tokio::task::spawn_blocking(move || {
+                        let _lease = lease;
+                        end_session(leader)
+                    })
+                    .await,
+                );
                 // Only now: stopped waiting for, it is waited for again.
                 self.leader = None;
             }
@@ -453,7 +472,11 @@ mod unix {
         fn drop(&mut self) {
             if let Some(leader) = self.leader.take() {
                 // Not waited for: nobody is left to tell.
-                drop(std::thread::Builder::new().spawn(move || end_session(leader)));
+                let lease = self.update_lease.clone();
+                drop(std::thread::Builder::new().spawn(move || {
+                    let _lease = lease;
+                    end_session(leader)
+                }));
             }
         }
     }
@@ -571,7 +594,11 @@ mod unsupported {
     pub(in crate::host) struct Follower(std::convert::Infallible);
 
     impl Shell {
-        pub(in crate::host) fn start(_: &Path, _: (u16, u16)) -> Result<(Self, Follower), String> {
+        pub(in crate::host) fn start(
+            _: &Path,
+            _: (u16, u16),
+            _: super::super::UpdateLease,
+        ) -> Result<(Self, Follower), String> {
             Err("terminals work only when Labby runs on Linux or macOS".to_owned())
         }
 

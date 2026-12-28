@@ -268,6 +268,9 @@ async fn receive<S, P, A, M>(
         }
         Err(error) => return unavailable(automation, &error),
     }
+    let Some(lease) = inner.dispatcher.enter_automation_work() else {
+        return Receipt::Busy;
+    };
     if let Admission::No(why) = automations.gate.admits(owner).await {
         refused("ownerNotAllowed", &why);
         return Receipt::Unavailable;
@@ -315,6 +318,7 @@ async fn receive<S, P, A, M>(
         return unavailable(automation, &error);
     }
     log_queued(&run);
+    automations.retain_update_run(&run, lease);
     if let Some(received) = received {
         call(automations, &run, "received", received);
     }
@@ -334,7 +338,9 @@ pub(super) fn call(automations: &Automations, run: &RunRecord, when: &'static st
     let id = last_part(&run.state.resource).to_owned();
     let session = run.state.primary_session.as_deref().map(last_part);
     let session = session.map(str::to_owned);
+    let lease = automations.update_run_lease(run);
     tokio::spawn(async move {
+        let _lease = lease;
         let calling = gate.call(&owner, &call.tool, call.arguments);
         let done = tokio::time::timeout(CALL_TIME, calling).await;
         let done = done.unwrap_or_else(|_| Err("it took more than 30 seconds".to_owned()));

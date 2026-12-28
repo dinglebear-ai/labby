@@ -1005,3 +1005,62 @@ async fn the_agent_of_a_run_stops_soon_unless_that_ends_its_session() {
     core.set_attached(made, None, false, Instant::now());
     assert_eq!(core.idle_timeout_of(made), usual);
 }
+
+#[tokio::test]
+async fn update_admission_refuses_new_automation_and_retains_accepted_pending_run() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    struct Count(Arc<AtomicUsize>);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let (host, sessions, provider, _) = host(Limits::default());
+    let paused = Arc::new(AtomicBool::new(true));
+    let active = Arc::new(AtomicUsize::new(0));
+    let admit = {
+        let paused = paused.clone();
+        let active = active.clone();
+        Arc::new(move || {
+            if paused.load(Ordering::SeqCst) {
+                return None;
+            }
+            active.fetch_add(1, Ordering::SeqCst);
+            Some(crate::host::UpdateLease::new(Count(active.clone())))
+        })
+    };
+    host.set_update_admission(Arc::new(|| Some(crate::host::UpdateLease::new(()))), admit);
+    let store = SqliteSessionStore::memory().unwrap();
+    let gate = Gate::default();
+    host.start_automations(store.clone(), Arc::new(gate.clone()))
+        .await
+        .unwrap();
+    let rig = Rig {
+        host,
+        provider,
+        gate,
+        store,
+        sessions,
+    };
+    let mut alice = rig.client("alice").await;
+    create(&mut alice, 1, A, definition("hold")).await;
+    assert!(run(&mut alice, "paused").await.get("error").is_some());
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    rig.gate
+        .0
+        .lock()
+        .unwrap()
+        .insert("alice", Admission::Unknown("fixture waits".into()));
+    paused.store(false, Ordering::SeqCst);
+    let result = run(&mut alice, "accepted").await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(active.load(Ordering::SeqCst), 1);
+    paused.store(true, Ordering::SeqCst);
+    assert_eq!(
+        run(&mut alice, "accepted").await["result"],
+        result["result"]
+    );
+    assert!(run(&mut alice, "new").await.get("error").is_some());
+    assert_eq!(active.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.starts(), 0);
+}

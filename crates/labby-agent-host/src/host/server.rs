@@ -66,6 +66,8 @@ pub type Connector = Arc<dyn Fn(OwnerId, Option<Arc<str>>) -> Connection + Send 
 #[derive(Clone)]
 pub struct Dispatcher {
     core: Arc<Mutex<Core>>,
+    terminal_work: Arc<OnceLock<super::UpdateAdmission>>,
+    automation_work: Arc<OnceLock<super::UpdateAdmission>>,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -75,6 +77,18 @@ impl std::fmt::Debug for Dispatcher {
 }
 
 impl Dispatcher {
+    pub(super) fn enter_terminal_work(&self) -> Option<super::UpdateLease> {
+        self.terminal_work
+            .get()
+            .map_or_else(|| Some(super::UpdateLease::new(())), |enter| enter())
+    }
+
+    pub(super) fn enter_automation_work(&self) -> Option<super::UpdateLease> {
+        self.automation_work
+            .get()
+            .map_or_else(|| Some(super::UpdateLease::new(())), |enter| enter())
+    }
+
     pub(super) fn lock(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -517,7 +531,11 @@ where
         let core = Arc::new(Mutex::new(Core::new(limits.clone(), agents)));
         Self {
             inner: Arc::new(Inner {
-                dispatcher: Dispatcher { core },
+                dispatcher: Dispatcher {
+                    core,
+                    terminal_work: Arc::new(OnceLock::new()),
+                    automation_work: Arc::new(OnceLock::new()),
+                },
                 limits,
                 store,
                 provider,
@@ -535,6 +553,28 @@ where
                 file_writes: Mutex::default(),
             }),
         }
+    }
+
+    /// Install the owner-provided admission callbacks before accepting any
+    /// sessions or starting the automation scheduler. No callback means the
+    /// standalone host retains its existing behavior.
+    pub fn set_update_admission(
+        &self,
+        terminals: super::UpdateAdmission,
+        automations: super::UpdateAdmission,
+    ) {
+        assert!(
+            self.inner.dispatcher.terminal_work.set(terminals).is_ok(),
+            "terminal admission already configured"
+        );
+        assert!(
+            self.inner
+                .dispatcher
+                .automation_work
+                .set(automations)
+                .is_ok(),
+            "automation admission already configured"
+        );
     }
 
     /// Let clients change settings of the host itself, the root state's `config`.

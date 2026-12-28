@@ -1280,6 +1280,30 @@ type InstallationHost = (
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
+static UPDATE_DRAIN_GATE: std::sync::OnceLock<Arc<crate::update_drain::DrainGate>> =
+    std::sync::OnceLock::new();
+
+/// Install before any host starts. The host registers only its actual owned
+/// work sources; incomplete process containment remains unknown.
+pub(crate) fn set_update_drain_gate(gate: Arc<crate::update_drain::DrainGate>) {
+    let _ = UPDATE_DRAIN_GATE.set(gate);
+}
+
+fn update_admission(
+    gate: &Arc<crate::update_drain::DrainGate>,
+    source: crate::update_drain::DrainSource,
+) -> labby_agent_host::host::UpdateAdmission {
+    let registration = gate.register_source(source);
+    // No "accounted" transition until existing terminal descendants, prior
+    // externally-running jobs and still-unsettled work can be reconciled.
+    Arc::new(move || {
+        registration
+            .as_ref()?
+            .enter()
+            .map(labby_agent_host::host::UpdateLease::new)
+    })
+}
+
 /// The installation's agent host, started on first use under
 /// `<root>/agent-host/` with the adapters `preferences` names. Later calls
 /// return the same host, so a configuration change needs a restart.
@@ -1326,7 +1350,10 @@ pub async fn installation_host(
             ..defaults
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
-        let runtime = AcpProviderRuntime::new(config, events.clone());
+        let mut runtime = AcpProviderRuntime::new(config, events.clone());
+        if let Some(gate) = UPDATE_DRAIN_GATE.get() {
+            runtime = runtime.with_update_admission(update_admission(gate, crate::update_drain::DrainSource::AgentHost));
+        }
         let runtime = Arc::new(runtime.with_accounts(Accounts::clone(&accounts)));
         let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
@@ -1337,6 +1364,10 @@ pub async fn installation_host(
             accounts,
             AcpMapper::new(events),
         );
+        if let Some(gate) = UPDATE_DRAIN_GATE.get() {
+            use crate::update_drain::DrainSource;
+            host.set_update_admission(update_admission(gate, DrainSource::Terminals), update_admission(gate, DrainSource::Automations));
+        }
         for (provider, agent) in &preferences.agents {
             if let Some(sign_in) = &agent.sign_in {
                 host.set_sign_in(*provider, sign_in.clone());

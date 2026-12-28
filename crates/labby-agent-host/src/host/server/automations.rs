@@ -40,9 +40,54 @@ pub(super) struct Automations {
     changes: tokio::sync::Mutex<()>,
     /// Why each run that waits does, so that the log says it once.
     waits: Mutex<HashMap<String, &'static str>>,
+    // Accepted runs hold a lease from before durable claim through final
+    // settlement. A callback spawned from that run clones the same token.
+    update_runs: Mutex<HashMap<String, crate::host::UpdateLease>>,
+    // An uncertain settlement remains a blocker without collecting one
+    // permanently retained allocation for each failed historical run.
+    uncertain_update_work: Mutex<Option<crate::host::UpdateLease>>,
 }
 
 impl Automations {
+    fn retain_update_run(&self, run: &RunRecord, lease: crate::host::UpdateLease) {
+        self.update_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run.state.resource.clone(), lease);
+    }
+
+    fn update_run_lease(&self, run: &RunRecord) -> Option<crate::host::UpdateLease> {
+        self.update_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&run.state.resource)
+            .cloned()
+    }
+
+    fn release_update_run(&self, run: &RunRecord) {
+        self.update_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&run.state.resource);
+    }
+
+    fn retain_uncertain_update_work(&self, run: &RunRecord) {
+        let lease = self
+            .update_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&run.state.resource);
+        if let Some(lease) = lease {
+            let mut unknown = self
+                .uncertain_update_work
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if unknown.is_none() {
+                *unknown = Some(lease);
+            }
+        }
+    }
+
     /// Log that a run waits, unless that was said before.
     fn waits(&self, run: &RunRecord, why: &'static str, next: &str) {
         let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
@@ -279,11 +324,26 @@ where
             }
         }
         let (signals, mut woken) = mpsc::unbounded_channel();
+        let mut update_runs = HashMap::new();
+        for run in runs.iter().filter(|run| !run.is_over()) {
+            let lease = self
+                .inner
+                .dispatcher
+                .enter_automation_work()
+                .ok_or_else(|| {
+                    crate::AgentHostError::Conflict(
+                        "Labby update admission is paused; automation startup deferred".to_owned(),
+                    )
+                })?;
+            update_runs.insert(run.state.resource.clone(), lease);
+        }
         let automations = Automations {
             store,
             gate,
             changes: tokio::sync::Mutex::new(()),
             waits: Mutex::default(),
+            update_runs: Mutex::new(update_runs),
+            uncertain_update_work: Mutex::default(),
         };
         if self.inner.automations.set(automations).is_err() {
             return Err(crate::AgentHostError::Conflict(
@@ -371,6 +431,11 @@ async fn claim<S, P, A, M>(
     busy: bool,
     now: Timestamp,
 ) -> crate::Result<()> {
+    // An already accepted pending run can still start while admission
+    // closes; a new schedule occurrence cannot be claimed.
+    let Some(lease) = inner.dispatcher.enter_automation_work() else {
+        return Ok(());
+    };
     let mut next = record.clone();
     let Some(origin) = next.take_due(now, busy) else {
         if next != *record {
@@ -389,6 +454,7 @@ async fn claim<S, P, A, M>(
     match automations.store.claim_run(&run, Some(&next)).await {
         Ok(()) => {
             log_queued(&run);
+            automations.retain_update_run(&run, lease);
             inner.dispatcher.lock().add_run(run, Some(next));
         }
         // The occurrence had its run before its trigger was changed and back.
@@ -692,7 +758,9 @@ async fn settle<S, P, A, M>(
     let Some(run) = ended(&before, end) else {
         return Ok(());
     };
-    if let Err(error) = automations.store.put_run(&run).await {
+    let stored = automations.store.put_run(&run).await;
+    let settled_durably = stored.is_ok();
+    if let Err(error) = stored {
         if before.state.sessions.is_empty() {
             return Err(error);
         }
@@ -726,6 +794,11 @@ async fn settle<S, P, A, M>(
             Ok(_) => webhooks::withheld(&run, "its webhook was changed while the agent worked"),
             Err(why) => webhooks::withheld(&run, why),
         }
+    }
+    if settled_durably {
+        automations.release_update_run(&run);
+    } else {
+        automations.retain_uncertain_update_work(&run);
     }
     Ok(())
 }
@@ -883,6 +956,14 @@ async fn remove<S, P, A, M>(
             core.stop_run(session);
         }
         if let Some(cancelled) = ended(&run, RunEnd::Cancelled) {
+            // Removing a queued run without a session is durably final.
+            // A session-backed cancellation still has work in flight; its
+            // uncertain work stays a blocker until the host retires.
+            if run.state.sessions.is_empty() {
+                automations.release_update_run(&run);
+            } else {
+                automations.retain_uncertain_update_work(&run);
+            }
             automations.waits_no_more(&run.state.resource);
             log_ended(&cancelled);
             core.set_run(&cancelled);
@@ -1002,6 +1083,12 @@ async fn run_automation<S, P, A, M>(
             ));
         }
     }
+    let lease = inner.dispatcher.enter_automation_work().ok_or_else(|| {
+        rpc_error(
+            ahp_codes::CONFLICT,
+            "Labby update admission is paused; try again after the update",
+        )
+    })?;
     let run = new_run(
         owner.clone(),
         p.automation,
@@ -1015,6 +1102,7 @@ async fn run_automation<S, P, A, M>(
         .await
         .map_err(unsaved)?;
     log_queued(&run);
+    automations.retain_update_run(&run, lease);
     let resource = run.state.resource.clone();
     let mut core = inner.dispatcher.lock();
     core.add_run(run, None);
