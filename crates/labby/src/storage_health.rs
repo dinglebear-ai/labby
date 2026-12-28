@@ -11,6 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::runtime_health::{STATE_STORAGE_UNWRITABLE, SubsystemHealth};
 
+mod owner;
+pub(crate) use owner::StorageWatchOwner;
+
 const WATCH_INTERVAL: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_BYTES: usize = 64 * 1024;
