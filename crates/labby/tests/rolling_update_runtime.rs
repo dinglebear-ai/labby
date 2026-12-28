@@ -294,9 +294,20 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     assert_eq!(release["application_ready"], true);
     assert_eq!(release["active_work"], "unknown");
     assert!(marker.exists());
+    // A reload signal must not bypass closed candidate admission.
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(candidate_pid as i32),
+        nix::sys::signal::Signal::SIGUSR1,
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(requests.load(Ordering::SeqCst), before);
     assert_eq!(fs::read(home.join("config.toml")).unwrap(), config_before);
-    let response = reqwest::Client::new()
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap()
         .get(format!("http://127.0.0.1:{port}/ready"))
         .send()
         .await

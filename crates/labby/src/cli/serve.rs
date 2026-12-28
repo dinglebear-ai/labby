@@ -2284,7 +2284,10 @@ pub fn hold_reload_signal(args: impl IntoIterator<Item = std::ffi::OsString>) {
 }
 
 #[cfg(unix)]
-async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
+async fn wait_for_reload_signals(
+    transport: &'static str,
+    update_gate: &Arc<crate::update_drain::DrainGate>,
+) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let held = EARLY_RELOAD_SIGNAL
@@ -2299,6 +2302,15 @@ async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
     };
     loop {
         sigusr1.recv().await;
+        let Some(_lease) = update_gate.enter() else {
+            tracing::warn!(
+                surface = "api",
+                service = transport,
+                action = "config.reload",
+                "SIGUSR1 reload refused while rolling update admission is closed; retry after release"
+            );
+            continue;
+        };
         tracing::info!(
             surface = "api",
             service = transport,
@@ -2472,11 +2484,11 @@ async fn hosted_shutdown(
     transport: &'static str,
     auto_update: bool,
     stage_updates: bool,
-    update_gate: &crate::update_drain::DrainGate,
+    update_gate: &Arc<crate::update_drain::DrainGate>,
 ) -> Result<()> {
     let result = tokio::select! {
         result = wait_for_shutdown_signal(transport) => result,
-        result = wait_for_reload_signals(transport) => result,
+        result = wait_for_reload_signals(transport, update_gate) => result,
         () = crate::self_update::server_update_loop(stage_updates), if auto_update => Ok(()),
     };
     update_gate.clear_application_readiness();
