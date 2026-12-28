@@ -357,7 +357,7 @@ impl Core {
         p: CreateChatParams,
         chat: NewChat,
         opened: oneshot::Sender<Result<(), String>>,
-    ) -> (String, mpsc::UnboundedReceiver<Job>) {
+    ) -> (String, mpsc::UnboundedReceiver<Box<Job>>) {
         let uri = dispatchable::session_uri(&uuid::Uuid::new_v4().to_string());
         let at = now();
         let mut state = session_state(

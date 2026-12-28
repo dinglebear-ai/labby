@@ -272,6 +272,72 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 `help` and `schema` describe these actions. A token is never returned. A
 webhook's key is, once, for the sender's settings.
 
+### Chats from outside Labby
+
+Claude and Codex keep the chats that people had with them on this machine, in a
+terminal or another app. With the account that uses
+[this machine's own login](#this-machines-own-login) they can come into Labby:
+
+| Action | Parameters | What it does |
+|---|---|---|
+| `agent_host.chats.list` | `account_id`, `cursor`, `limit` (1 to 200, 100 when left out) | lists the agent's chats, archived ones too, last used first: `{"chats": [...], "next_cursor"}`, each chat with `id`, `agent`, `folder`, `folder_exists`, `title`, `updated_at`, `archived`, and `session`, the AHP URI it has in Labby, or `null` |
+| `agent_host.chats.import` | `account_id`, `ids` (1 to 200) | adds these chats to Labby: `{"results": [...]}`, one for each id in the same order, with `id` and `session`, or with `skipped` and a `message` that says why |
+
+- Ask for pages until `next_cursor` is `null`. A page can hold fewer chats than
+  `limit`, or none, with more to come; Codex gives at most 100. The adapter's
+  process stays for 60 seconds after a page, so the next one is quick.
+- Importing writes one row for each chat in `sessions.sqlite3`. No agent starts,
+  and the agent's own files are not changed or copied. The first message goes on
+  with the chat in the agent's own files.
+- It can be stopped and repeated. `skipped` is `already_here` for a chat that is
+  in Labby, `not_found` for one the agent does not have, `no_folder` for one
+  whose folder the agent does not know, `leaving` for one whose session is just
+  being removed from Labby, and `busy` while the same agent starts a session for
+  someone else, since the chat could be that one: try again in a moment. Until
+  then the list leaves out chats newer than that start. An error for the whole
+  request means that the same ids can be sent again.
+- If making a copy of someone's chat fails, the agent can have the copy without
+  telling Labby. For everyone else, chats last used during that attempt or in
+  the 30 seconds after it then stay `busy` and out of the list until Labby
+  restarts.
+- A chat whose file the agent cannot read is not listed, and the file stays as
+  it is.
+- A chat keeps the time it was last used and whether it is archived. The agents
+  do not say when a chat began, so that is the same time.
+- Looking at an added chat changes nothing in the agent's files, since its
+  history comes from `_session/read` of the adapters. Only its first message in
+  Labby opens it with its agent, and until then it cannot go back to an earlier
+  point. An adapter without `_session/read` opens the chat to show it, which
+  writes a few lines to its file.
+- A chat that is open elsewhere is added too. A Claude chat shows its messages,
+  and takes new ones, once it is closed there: see
+  [A Claude session open elsewhere](#a-claude-session-open-elsewhere). A Codex
+  chat shows those it has so far, and Codex itself refuses a second writer. What
+  is written to a chat elsewhere after Labby showed it shows with the first
+  message to it in Labby. After that message, it does not show until Labby
+  restarts. The same goes for messages that Codex leaves out when it reads a
+  file that was replaced by a longer one.
+- A message to an archived Codex chat, or
+  another change that needs its agent, takes it out of Codex's archive first.
+  Claude goes on with a chat in its archive and leaves it there. When the folder
+  is gone, Codex goes on without it, and Claude refuses and names the folder.
+- When a chat in Labby goes back to an earlier point, the agent can keep the
+  version from before, which is then listed as one more chat.
+- A chat that Labby let go of, such as that version or one whose session was
+  deleted, stays its owner's: nobody else sees it in the list or can add it.
+  That holds for good, also when that person can no longer sign in to Labby. To
+  go on with such a chat, open it in the agent itself, outside Labby.
+- Labby does not know the owner of chats it let go of before this version, or
+  under an older Labby. Everyone who may use this machine's own login sees those.
+- Only an owner in `machine_login_owners` can list or add them, since they are
+  everything the user Labby runs as did with the agent. Chats that are in Labby
+  under another owner are left out, and count as `not_found`. So do chats that
+  were: when a session is removed from Labby or goes back to an earlier point,
+  the index keeps whose the agent's chat was, and only that owner can add it
+  again.
+- Both need claude-agent-acp or codex-acp with their `sessionIndex` extension; an
+  older adapter is refused with a message that says to update it.
+
 ### Plan usage
 
 Settings, Agent accounts, and `labby auth account usage NAME` show how much of
@@ -802,7 +868,8 @@ accept an SSH key of the OS user this Labby runs as. The
   host, that one is used. It is not changed, and removing the device leaves it.
 - **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as
   for a linked Labby, and `POST` on that path takes the
-  `agent_host.accounts.*` actions for the accounts there. Every connection is
+  `agent_host.accounts.*` and `agent_host.chats.*` actions for the accounts and
+  chats there. Every connection is
   an `ssh` of its own, so there is nothing to repair after sleep or a restart:
   open it again.
 - **Accounts.** It has its own logins. It can also use the ones you share here,
@@ -1058,7 +1125,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `createSession` `config` | the same calls, before the session is ready; each value that did not take is under `_meta.refusedConfig` with why |
 | `session/configChanged` from the host | `current_mode_update`, `config_option_update`; the latter lists every option, so it also replaces the config schema and `_meta.acpSession.configOptions` |
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
-| `chat/turnsLoaded` | the replay of `session/load`, between the provider's `_labby/history_started` and `_labby/history_loaded` |
+| `chat/turnsLoaded` | the replay of `session/load`, or of `_session/read` for a chat that does not open, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
 | `session/metaChanged` `_meta.acp` | everything else, including any agent request that [no chat can show](#requests-no-chat-can-show), and the answer the host gave it |
 
