@@ -5,6 +5,7 @@
 //! setup and recovery commands acquire the same lock before inspecting state.
 //! While an interrupted restore is unsettled, only recovery commands get it.
 
+pub(crate) mod bridge_lock;
 pub(crate) mod identity;
 pub(crate) mod readiness;
 pub(crate) mod secure_file;

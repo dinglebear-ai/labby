@@ -1576,17 +1576,18 @@ fn rolling_control_paths_are_not_durable_data_or_restore_destinations() {
     write_private(&marker, b"test quarantine fence").unwrap();
     write_private(&root.join("state.db"), b"before").unwrap();
     let paths = InstallationPaths::from_root(&root).unwrap();
+    crate::installation::bridge_lock::prepare(&paths).unwrap();
+    let bridge_gate = root.join(crate::installation::bridge_lock::ADMISSION_FILE);
+    let bridge_store = root.join(crate::installation::bridge_lock::STORE_FILE);
     let _lock = InstallationLifecycleLock::acquire_offline(&paths).unwrap();
     let bundle = temp.path().join("backup");
     private_dir(&bundle).unwrap();
     private_dir(&bundle.join("payload")).unwrap();
     let mut manifest = export_locked(&paths, &bundle).unwrap();
-    assert!(
-        !manifest
-            .entries
-            .iter()
-            .any(|entry| entry.source == socket || entry.source == marker)
-    );
+    assert!(!manifest.entries.iter().any(|entry| entry.source == socket
+        || entry.source == marker
+        || entry.source == bridge_gate
+        || entry.source == bridge_store));
     fs::write(root.join("state.db"), b"after").unwrap();
     restore_bundle_locked(&paths, &bundle).unwrap();
     assert_eq!(fs::read(root.join("state.db")).unwrap(), b"before");
@@ -1597,6 +1598,10 @@ fn rolling_control_paths_are_not_durable_data_or_restore_destinations() {
             .is_socket()
     );
     assert_eq!(fs::read(&marker).unwrap(), b"test quarantine fence");
+    assert!(bridge_gate.is_file() && bridge_store.is_file());
+    manifest.entries[0].source = bridge_gate;
+    assert!(trusted_restore_destinations(&paths, &manifest, &[]).is_err());
+
     // Even a manifest entry for a reserved control path must not authorize restore.
     manifest.entries[0].source = marker.clone();
     assert!(trusted_restore_destinations(&paths, &manifest, &[]).is_err());
@@ -1605,4 +1610,22 @@ fn rolling_control_paths_are_not_durable_data_or_restore_destinations() {
     manifest.installation_root = temp.path().join("foreign");
     manifest.entries.truncate(1);
     assert!(trusted_restore_destinations(&paths, &manifest, &[marker]).is_err());
+}
+
+#[cfg(all(target_os = "linux", feature = "gateway"))]
+#[test]
+fn offline_recovery_refuses_active_bridge_even_without_daemon() {
+    use crate::installation::bridge_lock::{BridgeLease, TransitionLease};
+    let temp = tempfile::tempdir().unwrap();
+    let paths = InstallationPaths::from_root(temp.path()).unwrap();
+    let bridge = BridgeLease::acquire(&paths).unwrap();
+    assert!(lock_for_recovery(&paths).is_err());
+    drop(bridge);
+    let transition = TransitionLease::acquire(paths.root(), nix::unistd::Uid::effective()).unwrap();
+    // The controller's admission owner does not conflict with the actual
+    // lifecycle+store+browser acquisition used by offline export/restore.
+    let locks = lock_for_recovery(&paths).unwrap();
+    drop(locks);
+    drop(transition);
+    assert!(BridgeLease::acquire(&paths).is_ok());
 }

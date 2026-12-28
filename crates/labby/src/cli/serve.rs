@@ -566,6 +566,8 @@ async fn run_server(
     };
     #[cfg(not(unix))]
     let update_gate = crate::update_drain::DrainGate::unsupported();
+    crate::installation::bridge_lock::prepare(&installation_paths)
+        .context("prepare local bridge durable-state ownership")?;
     let mut startup_effects =
         crate::update_drain::startup_effects::StartupEffects::new(Arc::clone(&update_gate));
     #[cfg(feature = "gateway")]
@@ -3477,7 +3479,7 @@ async fn run_stdio_bridge(
 ) -> Result<ExitCode> {
     use crate::mcp::bridge::{BridgeClientHandler, BridgeServerHandler};
 
-    if claude_channel || agent_messages {
+    let local_bridge = if claude_channel || agent_messages {
         let target =
             url::Url::parse(live.server_url()).context("invalid local notification daemon URL")?;
         let loopback = match target.host() {
@@ -3491,13 +3493,6 @@ async fn run_stdio_bridge(
                 "local push and messaging require a daemon at a literal loopback address using this Labby installation"
             );
         }
-    }
-    let client_handler = BridgeClientHandler::new();
-    let service = live
-        .connect_service_bounded(client_handler)
-        .await
-        .context("connect to live labby serve daemon for stdio bridging")?;
-    let (channel, messages) = if claude_channel || agent_messages {
         let paths = crate::installation::InstallationPaths::resolve()?;
         let installation = crate::installation::identity::existing_installation_id(&paths)
             .context(
@@ -3505,6 +3500,22 @@ async fn run_stdio_bridge(
             )?;
         let expected =
             crate::dispatch::codemode_notices::inbox_binding(paths.root(), &installation);
+        // Acquire before connecting/opening the local durable store, so a
+        // controller can defer before preparing an update for an active bridge.
+        let lease = Arc::new(
+            crate::installation::bridge_lock::BridgeLease::acquire(&paths)
+                .context("local messaging bridge admission is unavailable")?,
+        );
+        Some((paths, expected, lease))
+    } else {
+        None
+    };
+    let client_handler = BridgeClientHandler::new();
+    let service = live
+        .connect_service_bounded(client_handler)
+        .await
+        .context("connect to live labby serve daemon for stdio bridging")?;
+    let (channel, messages) = if let Some((paths, expected, lease)) = local_bridge {
         let peer = service.peer_info();
         let actual = peer
             .as_ref()
@@ -3517,7 +3528,7 @@ async fn run_stdio_bridge(
             );
         }
 
-        let store = crate::dispatch::codemode_notices::NoticeStore::open_installation()
+        let store = crate::dispatch::codemode_notices::NoticeStore::open_bridge_installation(lease)
             .await
             .context("open durable local inbox")?;
         let channel =

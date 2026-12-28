@@ -23,6 +23,8 @@ pub(crate) const SCHEMA_VERSION: i64 = 6;
 const MAX_CONVERSATION_INBOXES_PER_ACTOR: i64 = 32;
 const MESSAGE_INBOX_SCOPE: &str = "message_session";
 pub(super) const MESSAGE_RETENTION_MS: i64 = 86_400_000;
+#[cfg(all(test, target_os = "linux"))]
+mod bridge_tests;
 mod receipt_observer;
 mod schema;
 use receipt_observer::{ReceiptObserver, ReceiptWork};
@@ -292,6 +294,7 @@ pub(crate) struct NoticeStore {
     inbox_signals: Arc<Mutex<HashMap<String, Weak<tokio::sync::Notify>>>>,
     installation_root: Option<Arc<Path>>,
     receipt_observer: ReceiptObserver,
+    bridge_lease: Option<Arc<crate::installation::bridge_lock::BridgeLease>>,
 }
 
 impl Default for NoticeStore {
@@ -316,6 +319,7 @@ impl NoticeStore {
             inbox_signals: Arc::default(),
             installation_root: None,
             receipt_observer: ReceiptObserver::default(),
+            bridge_lease: None,
         }
     }
 
@@ -335,6 +339,7 @@ impl NoticeStore {
             inbox_signals: Arc::default(),
             installation_root: None,
             receipt_observer: ReceiptObserver::default(),
+            bridge_lease: None,
         })
     }
 
@@ -390,6 +395,21 @@ impl NoticeStore {
                 .map_err(|_| NoticeError::Unavailable)?;
             paths.prepare_root().map_err(|_| NoticeError::Unavailable)?;
             Self::open_at(paths.root())
+        })
+        .await
+        .map_err(|_| NoticeError::Unavailable)?
+    }
+
+    /// The local bridge is not the daemon lifecycle owner. Transfer its
+    /// already-admitted shared locks into the actual opening worker and all
+    /// store clones, not merely the async caller's lifetime.
+    pub(crate) async fn open_bridge_installation(
+        lease: Arc<crate::installation::bridge_lock::BridgeLease>,
+    ) -> Result<Self, NoticeError> {
+        tokio::task::spawn_blocking(move || {
+            let mut store = Self::open_at(lease.root())?;
+            store.bridge_lease = Some(lease);
+            Ok(store)
         })
         .await
         .map_err(|_| NoticeError::Unavailable)?
@@ -555,6 +575,7 @@ impl NoticeStore {
     ) -> Result<T, NoticeError> {
         let db = self.connection.clone().ok_or(NoticeError::Unavailable)?;
         let observer = self.receipt_observer.clone();
+        let bridge = self.bridge_lease.clone();
         #[cfg(windows)]
         let guard = self.windows_guard.clone();
         // A deadline bounds response latency, not the durable write. The worker
@@ -563,20 +584,17 @@ impl NoticeStore {
             let _permit = permit;
             let mut proof = ReceiptWork::begin(observer.source(), lease);
             #[cfg(windows)]
-            // Tuple fields drop in order, including on early errors/unwinding.
-            let resources = (db, guard);
-            #[cfg(windows)]
-            let mut connection = resources.0.lock().map_err(|_| NoticeError::Unavailable)?;
+            // Tuple fields drop in order, including on early errors/unwinding:
+            // the actual database connection precedes its bridge owner.
+            let resources = (db, guard, bridge);
             #[cfg(not(windows))]
-            let mut connection = db.lock().map_err(|_| NoticeError::Unavailable)?;
+            let resources = (db, bridge);
+            let mut connection = resources.0.lock().map_err(|_| NoticeError::Unavailable)?;
             let result = work(&mut connection);
             proof.observe(&connection, result.is_ok());
             drop(connection);
-            // Close the worker's last connection before releasing Windows pins.
-            #[cfg(windows)]
+            // Close the worker's last connection before releasing its pins.
             drop(resources);
-            #[cfg(not(windows))]
-            drop(db);
             result
         });
         match deadline {

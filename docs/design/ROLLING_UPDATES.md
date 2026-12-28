@@ -230,9 +230,15 @@ Qualification order:
    unknown outcomes across retries, lease expiry and pruning. The attached
    local store observer retains actual SQLite work and withdraws source proof
    on prior unknown receipts, failed writes or committed sticky uncertainty
-   before releasing its lease. Other processes can still open the installation
-   inbox via a local MCP bridge; that needs a cross-process owner exclusion
-   contract before whole-source proof or offline copy can be relied upon.
+   before releasing its lease. Local MCP bridges now hold two shared
+   installation-scoped locks for their entire inbox lifetime, including
+   actual database workers. The controller excludes bridge admission before
+   prepare through release; offline recovery exclusively owns the separate
+   store lock. These do not nest the same lock in the controller and recovery
+   child. An active bridge or unverifiable lock owner defers the operation.
+   This proof covers participating binaries only: the first maintenance
+   update must establish that older bridge processes are stopped. No
+   ordinary bridge is forcibly closed, and whole-source proof is not implied.
    Delivery acknowledgment is not proof of remote application work. Old
    pruned v2+ history remains unknown, including empty surviving history;
    no ordinary retry or GC clears it. The isolated two-build recovery

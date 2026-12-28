@@ -203,13 +203,16 @@ fn lock_for_recovery(
     paths: &InstallationPaths,
 ) -> Result<(
     InstallationLifecycleLock,
+    crate::installation::bridge_lock::RecoveryLease,
     Option<labby_browser::BrowserStorageLock>,
 )> {
     let lifecycle = InstallationLifecycleLock::acquire_recovery(paths)?;
+    let bridges = crate::installation::bridge_lock::RecoveryLease::acquire(paths)
+        .context("local bridge durable state is still owned")?;
     let database = paths.root().join("browser/browser.db");
     let browser = labby_browser::BrowserStorageLock::acquire_existing(&database)
         .with_context(|| format!("lock browser storage {}", database.display()))?;
-    Ok((lifecycle, browser))
+    Ok((lifecycle, bridges, browser))
 }
 
 fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<DurableStateManifest> {
@@ -1409,6 +1412,8 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
 fn rolling_control_path(relative: &Path) -> bool {
     relative == Path::new("rolling-update.sock")
         || relative == Path::new("rolling-update-quarantine.json")
+        || relative == Path::new(crate::installation::bridge_lock::ADMISSION_FILE)
+        || relative == Path::new(crate::installation::bridge_lock::STORE_FILE)
 }
 
 /// Folders whose content is not durable state: agents' working files, logs, and

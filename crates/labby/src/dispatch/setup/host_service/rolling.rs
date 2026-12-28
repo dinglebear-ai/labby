@@ -69,6 +69,7 @@ struct SystemdBackend<'a> {
     old_pid: u32,
     previous_sha256: String,
     recovery_key_path: PathBuf,
+    _bridge_admission: crate::installation::bridge_lock::TransitionLease,
     uid: nix::unistd::Uid,
     gid: nix::unistd::Gid,
     id: String,
@@ -244,6 +245,12 @@ impl<'a> SystemdBackend<'a> {
                 && metadata.mode() & 0o077 == 0,
             "installation owner or privacy unverified"
         );
+        // The service user prepared this lock during normal startup. If
+        // any local messaging bridge is alive, defer before Prepare. Hold
+        // through the complete transition; offline child takes a distinct
+        // store lock, so it cannot deadlock on this admission owner.
+        let bridge_admission =
+            crate::installation::bridge_lock::TransitionLease::acquire(&root, user.uid)?;
         // State CLI intentionally does not load dotenv. Carry only the
         // resolved external key path into the exact same service-user
         // environment used by offline export/verify/restore. Check before
@@ -286,6 +293,7 @@ impl<'a> SystemdBackend<'a> {
             old_pid,
             previous_sha256,
             recovery_key_path,
+            _bridge_admission: bridge_admission,
             uid: user.uid,
             gid: user.gid,
             id: uuid::Uuid::new_v4().to_string(),
