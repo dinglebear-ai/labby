@@ -344,3 +344,42 @@ async fn invalid_seed_never_arms_the_existing_startup_pool() {
     assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
     pool.drain_for_swap("test.invalid_startup_seed").await;
 }
+
+#[tokio::test]
+async fn configured_startup_defers_recovery_until_exact_generation_is_released() {
+    let name = "deferred-configured-startup";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = GatewayRuntimeHandle::default();
+    let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+    let cfg = recovery_config(name);
+    let pool = Arc::new(UpstreamPool::new());
+    pool.seed_lazy_upstreams(&cfg.upstream).await;
+    runtime.swap(Some(pool.clone())).await;
+    let prepared = manager.try_seed_config_deferred(cfg.clone()).await.unwrap();
+    assert_eq!(pool.upstream_count().await, 1);
+    assert_eq!(manager.current_config().await.upstream[0].name, name);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+    assert!(manager.start_seeded_recovery(prepared).await);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 1);
+    assert!(manager.try_seed_config_deferred(cfg).await.is_err());
+    pool.drain_for_swap("test.deferred_startup").await;
+}
+
+#[tokio::test]
+async fn deferred_startup_token_cannot_arm_replaced_pool_or_config() {
+    let name = "superseded-configured-startup";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = GatewayRuntimeHandle::default();
+    let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+    let cfg = recovery_config(name);
+    let pool = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(pool.clone())).await;
+    let old = manager.try_seed_config_deferred(cfg.clone()).await.unwrap();
+    let current = manager.try_seed_config_deferred(cfg.clone()).await.unwrap();
+    assert!(!manager.start_seeded_recovery(old).await);
+    runtime.swap(Some(pool.clone())).await;
+    assert!(!manager.start_seeded_recovery(current).await);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+}

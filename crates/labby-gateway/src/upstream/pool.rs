@@ -1087,6 +1087,13 @@ impl UpstreamPool {
         self.auto_reconnect.store(enabled, Ordering::Relaxed);
     }
 
+    /// Startup preparation checks that recovery is not currently armed in
+    /// the owner-created fresh pool. This observation is not a drain proof.
+    pub(crate) async fn startup_recovery_is_unarmed(&self) -> bool {
+        let tasks = self.probe_tasks.read().await;
+        !self.auto_reconnect.load(Ordering::Relaxed) && tasks.is_empty()
+    }
+
     /// Arm recovery tasks for configured long-lived upstreams.
     pub(crate) async fn ensure_recovery_tasks(&self, configs: &[UpstreamConfig]) {
         {

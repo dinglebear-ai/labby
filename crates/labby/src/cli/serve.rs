@@ -2939,13 +2939,12 @@ fn require_local_gateway_startup(
         "quarantined gateway initialization requires standalone HTTP"
     );
     anyhow::ensure!(
-        config.upstream.is_empty()
-            && config.openapi.specs.is_empty()
+        config.openapi.specs.is_empty()
             && matches!(
                 config.gateway_import_mode,
                 crate::config::GatewayImportMode::Off
             ),
-        "quarantined gateway initialization requires no configured upstreams or OpenAPI specs and gateway import off"
+        "quarantined gateway initialization requires no OpenAPI specs and gateway import off"
     );
     Ok(())
 }
@@ -2973,7 +2972,8 @@ async fn build_gateway_runtime(
 ) -> Result<Arc<GatewayManager>> {
     let aggregate_proxy =
         std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref() == Some(std::ffi::OsStr::new("1"));
-    if !startup_effects.can_start_eagerly() {
+    let defer_recovery = !startup_effects.can_start_eagerly();
+    if defer_recovery {
         // Refuse an unqualified topology before opening any gateway stores,
         // fetching specs, starting upstream recovery, or discovering imports.
         require_local_gateway_startup(
@@ -3258,10 +3258,28 @@ async fn build_gateway_runtime(
     // settings match the persisted config. Normal stdio follows the same gateway
     // runtime path as HTTP; only recursive stdio children suppress upstream
     // spawning.
-    gateway_manager
-        .try_seed_config(config.to_gateway_config())
-        .await
-        .context("loaded gateway config failed validation")?;
+    if defer_recovery {
+        let prepared = gateway_manager
+            .try_seed_config_deferred(config.to_gateway_config())
+            .await
+            .context("loaded gateway config failed validation")?;
+        let manager = Arc::clone(&gateway_manager);
+        startup_effects
+            .run_or_hold(async move {
+                if !manager.start_seeded_recovery(prepared).await {
+                    tracing::warn!(
+                        subsystem = "gateway_client",
+                        "startup recovery publication was superseded; stale generation not armed"
+                    );
+                }
+            })
+            .await;
+    } else {
+        gateway_manager
+            .try_seed_config(config.to_gateway_config())
+            .await
+            .context("loaded gateway config failed validation")?;
+    }
     install_gateway_manager(Arc::clone(&gateway_manager));
     if !suppress_upstream_runtime {
         // A saved edit to config.toml or .env reloads this gateway, with no

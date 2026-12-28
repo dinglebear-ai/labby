@@ -96,6 +96,7 @@ mod code_mode_runtime;
 mod config_ops;
 mod config_transaction;
 mod core;
+pub use core::SeededStartupRecovery;
 mod enrichment;
 mod import_matchers;
 mod imports;

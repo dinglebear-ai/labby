@@ -38,7 +38,16 @@ use crate::upstream::pool::{
     UpstreamPool,
 };
 
-use super::{GatewayManager, GatewayRuntimeHandle, PoolPublicationGeneration};
+use super::{
+    GatewayManager, GatewayRuntimeConfigGeneration, GatewayRuntimeHandle, PoolPublicationGeneration,
+};
+
+/// An exact startup publication whose recovery has not yet been armed.
+#[must_use]
+pub struct SeededStartupRecovery {
+    config: GatewayRuntimeConfigGeneration,
+    pool: PoolPublicationGeneration,
+}
 
 /// Redacted outcome of exact Prompt publication freshness validation/execution.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -618,6 +627,50 @@ impl GatewayManager {
         self.code_mode_app_state.clone()
     }
 
+    /// Publish the real configuration while keeping startup recovery disabled.
+    /// The caller must consume the returned generation token only after its
+    /// installation admission opens. This does not certify upstream health.
+    pub async fn try_seed_config_deferred(
+        &self,
+        mut config: GatewayConfig,
+    ) -> Result<SeededStartupRecovery, ToolError> {
+        normalize_config(&mut config)?;
+        validate_config(&config)?;
+        let _publication = self.publication_barrier.write().await;
+        let pool = self
+            .runtime
+            .current_pool()
+            .await
+            .ok_or_else(|| ToolError::Conflict {
+                message: "startup preparation requires a published pool".into(),
+                existing_id: "gateway_pool".into(),
+            })?;
+        if !pool.startup_recovery_is_unarmed().await {
+            return Err(ToolError::Conflict {
+                message: "startup preparation requires an unarmed recovery pool".into(),
+                existing_id: "gateway_pool".into(),
+            });
+        }
+        self.publish_seed_config(config).await;
+        Ok(SeededStartupRecovery {
+            config: self.current_runtime_config_generation(),
+            pool: self.current_pool_publication_generation(),
+        })
+    }
+
+    /// Arm recovery for the exact prepared generation, never one replaced by a
+    /// newer config/pool. Consumption is not proof of remote settlement.
+    pub async fn start_seeded_recovery(&self, prepared: SeededStartupRecovery) -> bool {
+        let _publication = self.publication_barrier.write().await;
+        if self.current_runtime_config_generation() != prepared.config
+            || self.current_pool_publication_generation() != prepared.pool
+        {
+            return false;
+        }
+        self.arm_seeded_recovery().await;
+        true
+    }
+
     pub async fn try_seed_config(&self, mut config: GatewayConfig) -> Result<(), ToolError> {
         // config.rs normalizes legacy code_mode before calling seed_config;
         // do not re-normalize here with false — that would incorrectly promote
@@ -641,6 +694,11 @@ impl GatewayManager {
 
     async fn seed_config_unchecked(&self, config: GatewayConfig) {
         let _publication = self.publication_barrier.write().await;
+        self.publish_seed_config(config).await;
+        self.arm_seeded_recovery().await;
+    }
+
+    async fn publish_seed_config(&self, config: GatewayConfig) {
         self.store
             .set_process_code_mode_enabled(config.code_mode.enabled);
         self.code_mode_app_state
@@ -648,6 +706,9 @@ impl GatewayManager {
         *self.protected_route_index.write().await =
             ProtectedRouteIndex::from_routes(&config.protected_mcp_routes);
         self.publish_runtime_config(config).await;
+    }
+
+    async fn arm_seeded_recovery(&self) {
         // Startup may already have published a lazy pool before committing its
         // configuration. Apply recovery only to that published pool after the
         // config commit; no private candidate or suppressed runtime is armed.

@@ -1,13 +1,15 @@
 //! Separates selected startup background spawners from local initialization.
 //! The owning listener, not a detached waiter, retains deferred callbacks.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use super::DrainGate;
 
 pub(crate) struct StartupEffects {
     gate: Arc<DrainGate>,
-    held: Vec<Box<dyn FnOnce() + Send>>,
+    held: Vec<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
 impl StartupEffects {
@@ -34,7 +36,17 @@ impl StartupEffects {
         if self.can_start_eagerly() {
             launch();
         } else {
-            self.held.push(Box::new(launch));
+            self.held.push(Box::pin(async move { launch() }));
+        }
+    }
+
+    /// Keep asynchronous activation owned by this listener instead of
+    /// detaching a task before admission. Ordinary startup awaits it eagerly.
+    pub(crate) async fn run_or_hold(&mut self, effect: impl Future<Output = ()> + Send + 'static) {
+        if self.can_start_eagerly() {
+            effect.await;
+        } else {
+            self.held.push(Box::pin(effect));
         }
     }
 
@@ -46,8 +58,8 @@ impl StartupEffects {
             return;
         }
         self.gate.wait_for_startup_admission().await;
-        for launch in self.held {
-            launch();
+        for effect in self.held {
+            effect.await;
         }
     }
 }

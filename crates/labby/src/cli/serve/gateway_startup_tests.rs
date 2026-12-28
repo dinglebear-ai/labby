@@ -8,7 +8,7 @@ fn local_config() -> LabConfig {
 }
 
 #[test]
-fn candidate_gateway_requires_unconfigured_standalone_http() {
+fn candidate_gateway_requires_locally_preparable_standalone_http() {
     let config = local_config();
     let check = |config: &LabConfig, transport, suppressed, integrated, aggregate| {
         require_local_gateway_startup(config, transport, suppressed, integrated, aggregate)
@@ -30,13 +30,13 @@ fn candidate_gateway_requires_unconfigured_standalone_http() {
     }
 
     let mut config = local_config();
-    // Even a disabled configured upstream is outside this initial boundary.
+    // Configured upstreams are preserved for lazy local publication.
     let upstreams: LabConfig = toml::from_str(
         "[[upstream]]\nname = 'fixture'\nenabled = false\nurl = 'http://127.0.0.1:9/mcp'\n",
     )
     .unwrap();
     config.upstream = upstreams.upstream;
-    assert!(check(&config, Transport::Http, false, false, false).is_err());
+    assert!(check(&config, Transport::Http, false, false, false).is_ok());
     assert!(!config.upstream.is_empty());
 
     let mut config = local_config();

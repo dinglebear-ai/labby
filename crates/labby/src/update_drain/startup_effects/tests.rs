@@ -228,3 +228,57 @@ async fn admitted_owned_worker_finishes_its_own_cancellation_cleanup() {
     worker.await.unwrap();
     assert_eq!(*seen.lock().unwrap(), [1]);
 }
+
+#[tokio::test]
+async fn ordinary_async_startup_effect_is_awaited_in_registration_order() {
+    let gate = DrainGate::unsupported();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut effects = StartupEffects::new(gate);
+    let one = seen.clone();
+    effects.start_or_hold(move || one.lock().unwrap().push(1));
+    let two = seen.clone();
+    effects
+        .run_or_hold(async move {
+            tokio::task::yield_now().await;
+            two.lock().unwrap().push(2);
+        })
+        .await;
+    let three = seen.clone();
+    effects.start_or_hold(move || three.lock().unwrap().push(3));
+    assert_eq!(*seen.lock().unwrap(), [1, 2, 3]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn held_async_effect_waits_for_release_and_preserves_registration_order() {
+    use super::super::{Command, Phase};
+    let (_root, gate, _owners, digest) = quarantine_fixture();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut effects = StartupEffects::new(gate.clone());
+    let one = seen.clone();
+    effects.start_or_hold(move || one.lock().unwrap().push(1));
+    let two = seen.clone();
+    effects
+        .run_or_hold(async move {
+            tokio::task::yield_now().await;
+            two.lock().unwrap().push(2);
+        })
+        .await;
+    let three = seen.clone();
+    effects.start_or_hold(move || three.lock().unwrap().push(3));
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(gate.mark_application_ready());
+    assert_eq!(
+        gate.observe(
+            Command::Release {
+                id: "candidate".into(),
+                candidate_sha256: digest.clone()
+            },
+            Some(digest)
+        )
+        .phase,
+        Phase::Open
+    );
+    effects.start_after_admission().await;
+    assert_eq!(*seen.lock().unwrap(), [1, 2, 3]);
+}
