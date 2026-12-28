@@ -166,7 +166,7 @@
     "env_var": "LABBY_AUTH_PROVIDER",
     "required": false,
     "secret": false,
-    "description": "Inbound identity provider: google, authelia, linear, or oidc; google, authelia, or linear is inferred from credentials when omitted, with exactly one provider configured",
+    "description": "Inbound identity provider: google, authelia, linear, oidc, or mcp_staff; google, authelia, or linear is inferred from credentials when omitted, with exactly one provider configured",
     "example": "authelia",
     "default_port": null
   },
@@ -294,6 +294,24 @@
     "secret": true,
     "description": "Static bearer token for protected HTTP routes in bearer mode",
     "example": "<labby_mcp_http_token>",
+    "default_port": null
+  },
+  {
+    "service": "auth",
+    "env_var": "LABBY_MCP_STAFF_ISSUER_URL",
+    "required": true,
+    "secret": false,
+    "description": "Exact trusted HTTPS worker OAuth issuer required for Verified staff MCP sign-in",
+    "example": "https://worker.example.com",
+    "default_port": null
+  },
+  {
+    "service": "auth",
+    "env_var": "LABBY_MCP_STAFF_UPSTREAM",
+    "required": true,
+    "secret": false,
+    "description": "Named configured HTTP OAuth upstream for explicit Verified staff MCP sign-in; no direct MCP URL override",
+    "example": "staff-worker",
     "default_port": null
   },
   {
