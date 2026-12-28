@@ -207,7 +207,7 @@ pub(crate) async fn require_platform_authority(
     action: &str,
 ) -> Result<crate::access::GatewayActionAuthorization, ToolError> {
     let denied = || ToolError::Forbidden {
-        message: "Gateway operation is not authorized".into(),
+        message: crate::access::gateway_denial_message(action).into(),
         required_scopes: vec!["lab:admin".into()],
     };
     let auth = auth
@@ -360,7 +360,14 @@ fn require_gateway_admin(
     );
     Err(ToolError::Sdk {
         sdk_kind: "forbidden".to_string(),
-        message: format!("action `{action}` requires `lab:admin` scope"),
+        message: if matches!(action, "gateway.oauth.start" | "gateway.oauth.wait") {
+            format!(
+                "action `{action}` requires `lab:admin` scope. {}",
+                crate::access::gateway_denial_message(action)
+            )
+        } else {
+            format!("action `{action}` requires `lab:admin` scope")
+        },
     })
 }
 
@@ -384,14 +391,14 @@ pub(super) async fn handle(
     require_gateway_admin(&req.action, request_id, auth.as_ref())?;
     let auth_context = auth.as_ref().ok_or_else(|| {
         ApiError::from(ToolError::Forbidden {
-            message: "Gateway operation is not authorized".into(),
+            message: crate::access::gateway_denial_message(&req.action).into(),
             required_scopes: Vec::new(),
         })
     })?;
     let identity = identity
         .ok_or_else(|| {
             ApiError::from(ToolError::Forbidden {
-                message: "Gateway operation is not authorized".into(),
+                message: crate::access::gateway_denial_message(&req.action).into(),
                 required_scopes: Vec::new(),
             })
         })?
@@ -2289,3 +2296,7 @@ mod tests {
         assert_eq!(envelope["recovery"]["same_arguments"], "discouraged");
     }
 }
+
+#[cfg(test)]
+#[path = "gateway/oauth_diagnostic_tests.rs"]
+mod oauth_diagnostic_tests;

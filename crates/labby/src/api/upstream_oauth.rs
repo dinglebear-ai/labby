@@ -252,7 +252,14 @@ fn require_admin_scope(
     );
     Err(ToolError::Sdk {
         sdk_kind: "forbidden".to_string(),
-        message: format!("upstream oauth `{action}` requires `lab:admin` scope"),
+        message: if action == "start" {
+            format!(
+                "upstream oauth `{action}` requires `lab:admin` scope. {}",
+                crate::access::gateway_denial_message("gateway.oauth.start")
+            )
+        } else {
+            format!("upstream oauth `{action}` requires `lab:admin` scope")
+        },
     })
 }
 

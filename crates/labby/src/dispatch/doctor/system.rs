@@ -1948,7 +1948,7 @@ pub fn run_auth_checks_with_config(
                 "auth:linear-client-id",
                 Severity::Ok,
                 format!(
-                    "LABBY_LINEAR_CLIENT_ID not needed — Linear sign-in goes through the {mcp_upstream} upstream (LABBY_LINEAR_MCP_UPSTREAM)"
+                    "LABBY_LINEAR_CLIENT_ID not needed — Linear sign-in goes through the {mcp_upstream} upstream (LABBY_LINEAR_MCP_UPSTREAM). This checks configuration only: inbound sign-in still requires get_user(me) with Linear user ID and email. Upstream service consent is a separate operation."
                 ),
             ));
         }
@@ -2563,3 +2563,7 @@ mod auth_tests {
         assert!(finding.message.contains("pending migration"));
     }
 }
+
+#[cfg(test)]
+#[path = "system/linear_identity_diagnostics.rs"]
+mod linear_identity_diagnostics;

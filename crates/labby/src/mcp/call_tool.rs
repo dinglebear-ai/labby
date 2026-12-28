@@ -84,7 +84,7 @@ async fn synthetic_gateway_authority(
     action: &str,
 ) -> Result<Option<crate::access::GatewayActionAuthorization>, ToolError> {
     let denied = || ToolError::Forbidden {
-        message: "Gateway operation is not authorized".into(),
+        message: crate::access::gateway_denial_message(action).into(),
         required_scopes: Vec::new(),
     };
     // The stdio owner has no access-store principal; it holds the CLI's

@@ -81,9 +81,7 @@ impl LinearUser {
 
     fn verified_email(&self) -> Result<String, AuthError> {
         if self.id.is_nil() {
-            return Err(AuthError::AuthFailed(
-                "Linear MCP did not verify the identity".into(),
-            ));
+            return Err(identity_lookup_failed(false));
         }
         let email = crate::util::normalize_email(&self.email);
         if !email.split_once('@').is_some_and(|(local, domain)| {
@@ -305,13 +303,7 @@ impl McpLogin {
         use rmcp::transport::StreamableHttpClientTransport;
         use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 
-        let failed = |rejected: bool| {
-            if rejected {
-                AuthError::InvalidAccessToken
-            } else {
-                AuthError::AuthFailed("Linear MCP did not verify the identity".into())
-            }
-        };
+        let failed = identity_lookup_failed;
         let mut config = StreamableHttpClientTransportConfig::with_uri(self.url.to_string());
         config.auth_header = Some(access_token.to_string());
         let transport = StreamableHttpClientTransport::with_client(self.http.clone(), config);
@@ -516,6 +508,22 @@ impl McpLogin {
         .map_err(|error| AuthError::Storage(format!("save Linear MCP grant: {error}")))
     }
 }
+
+// The upstream may authenticate its own account without implementing Linear's
+// identity contract. Never infer a Labby identity from that consent alone.
+fn identity_lookup_failed(rejected: bool) -> AuthError {
+    if rejected {
+        AuthError::InvalidAccessToken
+    } else {
+        AuthError::AuthFailed(
+            "Linear MCP did not verify the identity: inbound Linear sign-in requires get_user(me) to return a valid Linear user ID and email. Signing in to an upstream service is separate from signing in to Labby. If the upstream has moved to a different identity contract, ask the gateway owner to review the configured Labby login and owner recovery before reconnecting the upstream.".into(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "linear_mcp/diagnostics.rs"]
+mod diagnostics;
 
 /// Whether starting the session failed because the upstream answered 401.
 fn login_refused(error: &rmcp::service::ClientInitializeError) -> bool {

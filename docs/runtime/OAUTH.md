@@ -110,6 +110,36 @@ Labby's own admission passes, the upstream grant is stored encrypted for the
 gateway. Grants from `lab:admin` sign-ins become the shared gateway credential.
 Other users get their own grant. A rejected sign-in stores nothing.
 
+If the upstream consent succeeds but the callback reports that Linear MCP
+did not verify the identity, the identity call did not prove a valid Linear
+account. An upstream that has switched to a different tracker or identity
+contract may still authorize its own tools but cannot serve as Linear inbound
+login. Do not substitute a workspace identifier or accept a different profile
+as a Linear identity. For a tracker that uses Cognito or another login
+independently, keep the tracker connection as an upstream and choose an
+appropriate configured Labby login. Labby’s generic OIDC login has its own
+[endpoint and issuer requirements](#openid-connect-login); a Cognito-hosted
+authorization endpoint on a different origin is not compatible with that
+contract as-is.
+
+For a new, token-only local server, normal Labby setup creates a durable owner
+from its configured static credential only while no owner exists. For an
+existing OAuth server, changing its authentication setting is not an owner
+migration. First identify the intended endpoint and use
+`labby auth status --server <server-origin>` to inspect whether a CLI OAuth
+session is saved; this is an offline check, not proof of current authority.
+Use the existing authorized platform administrator, or the documented
+[owner recovery](../services/ACCESS.md#owner-recovery) and
+[login migration](#changing-the-login) workflow for a compatible new provider.
+Stop and back up the installation before an approved change. Never delete the
+access store, recreate ownership, or switch a shared gateway to token-only
+mode to get around an authentication failure.
+
+The command `labby server auth login <upstream>` authorizes a shared upstream
+credential; it does not sign the caller into Labby. Its caller needs current
+platform administrator authority. Local OS ownership and an upstream OAuth
+grant do not establish that authority.
+
 A direct Linear application's access token is transient, and Labby stores no
 refresh token for it.
 Labby rechecks its local email policy at browser admission and refresh; removing
