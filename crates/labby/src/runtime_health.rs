@@ -49,6 +49,9 @@ pub(crate) const STATE_STORAGE_UNWRITABLE: &str = "state_storage_unwritable";
 /// The durable agent inbox failed to open, so agent notifications are off.
 #[cfg(feature = "gateway")]
 pub(crate) const AGENT_NOTIFICATIONS_UNAVAILABLE: &str = "agent_notifications_unavailable";
+/// The configured webhook delivery worker could not establish local work admission.
+#[cfg(feature = "gateway")]
+pub(crate) const AGENT_EVENTS_DELIVERY_UNAVAILABLE: &str = "agent_events_delivery_unavailable";
 /// First-run bootstrap could not export its generated token to this process.
 pub(crate) const BOOTSTRAP_ENV_RELOAD_DEGRADED: &str = "bootstrap_env_reload_degraded";
 /// This build cannot honor configured gateway upstreams.

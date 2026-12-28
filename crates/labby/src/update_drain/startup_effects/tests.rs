@@ -155,6 +155,7 @@ async fn a_late_registration_cannot_overtake_already_held_effects() {
         Some(digest),
     );
     assert_eq!(report.phase, Phase::Open);
+    assert!(!effects.can_start_eagerly());
     let second = Arc::clone(&seen);
     effects.start_or_hold(move || second.lock().unwrap().push(2));
     assert!(seen.lock().unwrap().is_empty());

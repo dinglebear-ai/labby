@@ -657,7 +657,7 @@ async fn run_server(
             .await
             .context("bootstrap live-test static bearer authority")?;
     }
-    let defer_stash_janitor = !startup_effects.initial_admission_open();
+    let defer_stash_janitor = !startup_effects.can_start_eagerly();
     let file_stash_runtime = initialize_selected_file_stash_runtime(
         &registry,
         config,
@@ -766,7 +766,7 @@ async fn run_server(
         // Skills from `[[skills.sources]]` git repositories: serve the cached
         // checkouts now, then fetch on each source's interval.
         let on_source_change = Arc::clone(&notify_skills);
-        if startup_effects.initial_admission_open() {
+        if startup_effects.can_start_eagerly() {
             // Ordinary startup preserves prune, cache publication and sync order.
             crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
         } else {
@@ -1645,6 +1645,29 @@ fn filter_registry(registry: ToolRegistry, services: &[String]) -> Result<ToolRe
     Ok(out)
 }
 
+#[cfg(feature = "gateway")]
+fn event_delivery_admission(
+    gate: &Arc<crate::update_drain::DrainGate>,
+    health: &crate::runtime_health::SubsystemHealth,
+) -> Option<Arc<dyn labby_runtime::RuntimeDrainSource>> {
+    let source = gate.runtime_source(crate::update_drain::DrainSource::AgentEvents);
+    if source.is_none() {
+        health.record_degraded(
+            crate::runtime_health::AGENT_EVENTS_DELIVERY_UNAVAILABLE,
+            "MCP Events delivery worker could not establish local work admission".into(),
+        );
+        tracing::warn!(
+            subsystem = "agent_events",
+            "MCP Events webhook delivery worker not started: work admission unavailable"
+        );
+    }
+    source
+}
+
+#[cfg(all(test, feature = "gateway"))]
+#[path = "serve/event_delivery_tests.rs"]
+mod event_delivery_tests;
+
 async fn run_http(
     host: &str,
     port: u16,
@@ -1668,6 +1691,11 @@ async fn run_http(
     let code_mode_shutdown = state.gateway_manager.clone();
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
+    #[cfg(feature = "gateway")]
+    let event_drain = agent_events
+        .as_ref()
+        .filter(|events| events.webhooks_enabled())
+        .and_then(|_| event_delivery_admission(&update_gate, &state.subsystem_health));
     #[cfg(feature = "gateway")]
     let agent_host = (state.config.clone(), Arc::clone(&state.access_runtime));
     // ── Single-master lock ────────────────────────────────────────────────────
@@ -1896,17 +1924,16 @@ async fn run_http(
     #[cfg(feature = "gateway")]
     let event_worker = agent_events
         .filter(|events| events.webhooks_enabled())
-        .map(|events| {
+        .zip(event_drain)
+        .map(|(events, drain)| {
             let cancel = tokio_util::sync::CancellationToken::new();
             let guard = cancel.clone().drop_guard();
-            let drain =
-                event_update_gate.runtime_source(crate::update_drain::DrainSource::AgentEvents);
             let worker_gate = Arc::clone(&event_update_gate);
             let worker = tokio::spawn(async move {
                 worker_gate
                     .run_owned_after_startup_admission(
                         &cancel,
-                        events.run_with_drain(cancel.clone(), drain),
+                        events.run_with_drain(cancel.clone(), Some(drain)),
                     )
                     .await;
             });

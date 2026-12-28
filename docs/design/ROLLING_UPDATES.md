@@ -118,7 +118,9 @@ Three additional owners now have narrower startup boundaries:
   settlement and is retained inside actual blocking SQLite work even when
   the async waiter is cancelled. Prior durable claims, remote/DNS outcomes,
   and unsuccessful settlements need separate proof. The source remains
-  unaccounted, including when worker absence has not been qualified.
+  unaccounted, including when worker absence has not been qualified. If its
+  configured worker cannot register its admission source, delivery is withheld
+  and application health reports the unavailable delivery worker.
 
 The initial storage health probe still needs explicit candidate-time
 qualification; deferring its watch does not prove storage readiness.

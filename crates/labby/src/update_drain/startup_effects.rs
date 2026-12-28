@@ -20,8 +20,8 @@ impl StartupEffects {
 
     /// Local initialization owners may choose a preparation-only path for a
     /// future quarantined application startup. This is not idle evidence.
-    pub(crate) fn initial_admission_open(&self) -> bool {
-        self.gate.startup_admitted()
+    pub(crate) fn can_start_eagerly(&self) -> bool {
+        self.held.is_empty() && self.gate.startup_admitted()
     }
 
     /// Ordinary startup keeps its existing synchronous launch order. A
@@ -31,7 +31,7 @@ impl StartupEffects {
     pub(crate) fn start_or_hold(&mut self, launch: impl FnOnce() + Send + 'static) {
         // If admission opened while registrations were still being built,
         // preserve the order of callbacks already held.
-        if self.held.is_empty() && self.gate.startup_admitted() {
+        if self.can_start_eagerly() {
             launch();
         } else {
             self.held.push(Box::new(launch));
