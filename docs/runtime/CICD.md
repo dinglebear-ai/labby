@@ -409,8 +409,12 @@ backend-only commits. Release builds still use their Git revision.
 The integration build runs the Code Mode smoke test when routed and shares
 its all-feature `target/debug/labby` executable with the four Labby unit
 shards and generated docs. The offline snippet harness runs in parallel.
-The workspace, extracted library and gateway-only shards each wait for
-their own archive jobs. The workspace integration archive also supplies
+Integration builds start alongside the web export so asset changes do not
+invalidate every linked integration binary. The live daemon tests use the
+downloaded export on disk and check its index before and after restart.
+Library archives still embed the export and require both the index and
+installer. Each shard waits for its archive producers and frontend assets.
+The workspace integration archive also supplies
 the extracted crate integration tests. Each builder uploads Cargo's HTML
 timing report for seven days under `cargo-timings-<suite>-<archive>`.
 Precompiled shards install the pinned Rust toolchain directly. Native build

@@ -68,6 +68,8 @@ if [ "$suite" = archive ]; then
       run_archive --partition "hash:${index}/${unit_shards}"
       ;;
     labby-int-*)
+      test -s apps/web/out/index.html
+      export LABBY_LIVE_BROWSER_ASSETS_DIR="$PWD/apps/web/out"
       index="$(shard_index "${shard#labby-int-}" "$labby_integration_shards")"
       run_archive -E "package(labby) & (kind(bin) | kind(test)) & (${harness_dedup})" \
         --partition "slice:${index}/${labby_integration_shards}"

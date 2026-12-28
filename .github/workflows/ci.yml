@@ -931,7 +931,7 @@ jobs:
     name: Gateway-only tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [changes, frontend-assets, gateway-test-build]
+    needs: [changes, frontend-assets, gateway-test-build, libraries-test-build]
     # These shards repeat the whole Labby unit and integration suite under the
     # gateway-only feature set. Pull requests compile that slice in
     # `gateway-slice-check`; main pushes and the nightly run execute it.
@@ -1439,16 +1439,14 @@ jobs:
   test-build:
     name: Build test archive (${{ matrix.suite }}, ${{ matrix.archive }})
     environment: *archive-environment
-    # Isolate the two largest library harnesses and the normal Labby binary
-    # on separate runners. Each archive compiles only its own Cargo targets.
+    # Compile integration binaries alongside the web export. The live tests
+    # serve that export from disk. Library harnesses embed it below.
     strategy:
       fail-fast: false
       matrix:
         suite: [labby]
-        archive: [labby, integration]
+        archive: [integration]
         include: &labby-targets
-          - archive: labby
-            targets: --lib
           - archive: integration
             targets: --bins --test '*'
     runs-on: ubuntu-24.04
@@ -1456,12 +1454,13 @@ jobs:
     env:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     if: needs.changes.outputs.rust_test == 'true'
-    needs: [changes, frontend-assets]
+    needs: changes
     steps: &archive-steps
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.archive != 'integration'
         with:
           name: gateway-admin-out
           path: apps/web/out
@@ -1507,6 +1506,10 @@ jobs:
         timeout-minutes: 25
         run: |
           set -euo pipefail
+          if [[ "${{ matrix.archive }}" != integration ]]; then
+            test -s apps/web/out/index.html
+            test -s apps/web/out/install.sh
+          fi
           cargo nextest archive --locked --timings \
             ${{ (matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace' }} \
             ${{ matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features' }} \
@@ -1556,7 +1559,7 @@ jobs:
     environment: *archive-environment
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    needs: [changes, frontend-assets]
+    needs: changes
     if: needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true'
     env:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
@@ -1564,7 +1567,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [gateway]
-        archive: [labby, integration]
+        archive: [integration]
         include: *labby-targets
     steps: *archive-steps
 
@@ -1578,8 +1581,13 @@ jobs:
     env:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     strategy:
+      fail-fast: false
       matrix:
+        suite: ${{ fromJSON(needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true' && '["labby","gateway"]' || '["labby"]') }}
+        archive: [labby]
         include:
+          - archive: labby
+            targets: --lib
           - suite: labby
             archive: libraries
             targets: --exclude labby --lib
@@ -1595,7 +1603,7 @@ jobs:
     env:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
     if: needs.changes.outputs.rust_test == 'true'
-    needs: [changes, frontend-assets, test-build]
+    needs: [changes, frontend-assets, test-build, libraries-test-build]
     # Each shard downloads only its own precompiled targets.
     strategy:
       fail-fast: false
