@@ -129,9 +129,9 @@ impl Hub {
         let before = self.state().online.insert(
             machine.id.clone(),
             Online {
+                codex_sign_in,
                 number,
                 tell,
-                codex_sign_in,
             },
         );
         tracing::info!(
