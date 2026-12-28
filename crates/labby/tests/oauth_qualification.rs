@@ -421,7 +421,7 @@ fn github_inbound_and_upstream_support_are_decided_separately() {
     let rejection = github_inbound_rejection();
     assert_eq!(
         rejection,
-        "LAB_AUTH_PROVIDER must be google, authelia, linear, or oidc"
+        "LAB_AUTH_PROVIDER must be google, authelia, linear, oidc, or mcp_team"
     );
     let decisions = support_decisions();
     assert_eq!(decisions["google_deterministic"]["flow"], "browser_session");

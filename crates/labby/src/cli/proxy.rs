@@ -764,6 +764,12 @@ fn oauth_credentials_absent_with(config: &LabConfig, env: impl Fn(&str) -> Optio
         "LABBY_LINEAR_WORKSPACE_ID",
         auth.and_then(|auth| auth.linear_workspace_id.as_deref()),
     ) && !configured(
+        "LABBY_MCP_TEAM_UPSTREAM",
+        auth.and_then(|auth| auth.mcp_team_upstream.as_deref()),
+    ) && !configured(
+        "LABBY_MCP_TEAM_ISSUER_URL",
+        auth.and_then(|auth| auth.mcp_team_issuer_url.as_deref()),
+    ) && !configured(
         "LABBY_OIDC_ISSUER_URL",
         auth.and_then(|auth| auth.oidc_issuer_url.as_deref()),
     ) && !configured(
@@ -943,7 +949,7 @@ mod tests {
         config.auth = Some(auth);
         assert!(!oauth_credentials_absent_with(&config, |_| None));
         config.auth.as_mut().unwrap().google_client_secret = None;
-        for provider in ["authelia", "linear", "oidc"] {
+        for provider in ["authelia", "linear", "oidc", "mcp_team"] {
             config.auth.as_mut().unwrap().provider = Some(provider.to_string());
             assert!(!oauth_credentials_absent_with(&config, |_| None));
         }
