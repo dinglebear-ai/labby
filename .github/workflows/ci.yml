@@ -347,10 +347,14 @@ jobs:
 
   macos-installer:
     name: macOS installer behavioral contracts (${{ matrix.suite }})
+    environment: &archive-environment
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite != 'installer' && 'labby-kache-main' || 'labby-kache-read' }}
+      deployment: false
     strategy:
       fail-fast: false
       matrix:
         suite: [updater, recovery, installer]
+        archive: [macos]
     runs-on: macos-15
     # Leave room for a cold build when the toolchain or lockfile changes.
     timeout-minutes: 45
@@ -370,7 +374,7 @@ jobs:
       - name: Install Rust and kache
         if: matrix.suite != 'installer'
         uses: ./.github/actions/setup-rust-kache
-      - name: Cache Cargo artifacts (the fleet kache remote is Linux-only)
+      - name: Cache macOS Cargo dependencies
         # Without a cache this job rebuilt Labby's all-features test harness
         # from scratch on every run (13+ minutes), making it the longest job
         # on the merge gate.
@@ -379,6 +383,64 @@ jobs:
         with:
           shared-key: macos-installer
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'updater' }}
+      - &select-minio
+        name: Select the Labby MinIO cache
+        id: minio
+        if: >-
+          matrix.suite != 'installer' && (
+            (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          )
+        env:
+          KACHE_S3_BUCKET: labby-ci-kache
+          KACHE_S3_PREFIX: rust/main
+          KACHE_S3_PREFIX_ENFORCED: ${{ vars.KACHE_S3_PREFIX_ENFORCED }}
+          KACHE_S3_ACCESS_KEY: &writer-id ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_ID || '' }}
+          KACHE_S3_SECRET_KEY: &writer-secret ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_SECRET || '' }}
+        run: |
+          set -euo pipefail
+          : "${KACHE_S3_ENDPOINT:?Missing MinIO endpoint}"
+          python3 scripts/ci/check-cache-boundary.py --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --run-id "$GITHUB_RUN_ID"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Kache only accepts anonymous mode in its config file.
+            cat > "$RUNNER_TEMP/kache.toml" <<EOF
+          [cache.remote]
+          type = "s3"
+          bucket = "$KACHE_S3_BUCKET"
+          region = "us-east-1"
+          prefix = "$KACHE_S3_PREFIX"
+          endpoint = "$KACHE_S3_ENDPOINT"
+          anonymous = true
+          EOF
+            echo "KACHE_CONFIG=$RUNNER_TEMP/kache.toml" >> "$GITHUB_ENV"
+          else
+            : "${KACHE_S3_ACCESS_KEY:?Missing main cache writer}"
+          fi
+          {
+            echo "bucket=$KACHE_S3_BUCKET"
+            echo "prefix=$KACHE_S3_PREFIX"
+            echo "endpoint=$KACHE_S3_ENDPOINT"
+          } >> "$GITHUB_OUTPUT"
+      # The action selects GitHub storage only when s3-bucket is empty.
+      - &cache-compilations
+        name: Cache remaining compilations with Kache
+        if: steps.minio.outputs.bucket != '' || matrix.suite == 'gateway' || matrix.archive == 'libraries'
+        uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288
+        env:
+          KACHE_S3_BUCKET: ${{ steps.minio.outputs.bucket }}
+          KACHE_S3_ENDPOINT: ${{ steps.minio.outputs.endpoint }}
+        with:
+          version: '2.6.1'
+          s3-bucket: ${{ steps.minio.outputs.bucket }}
+          s3-prefix: ${{ steps.minio.outputs.prefix }}
+          s3-endpoint: ${{ steps.minio.outputs.endpoint }}
+          s3-access-key-id: *writer-id
+          s3-secret-access-key: *writer-secret
+          manifest-key: ${{ matrix.suite }}-${{ matrix.archive }}
+          github-cache: 'true'
+          cache-key-prefix: ${{ matrix.suite == 'gateway' && 'labby-gateway' || 'labby-libraries' }}
+          save-cache: ${{ github.ref == 'refs/heads/main' && (steps.minio.outputs.bucket != '' || matrix.archive != 'labby') }}
+          pr-comment: 'false'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "24"
@@ -414,6 +476,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/build-gateway-admin
+        # Rust embeds this export. Keep it identical across backend-only commits.
+        env:
+          NEXT_BUILD_ID: ${{ hashFiles('apps/web/**', 'docs/**/*.md', 'scripts/install.sh') }}
         with:
           phase: export
       - name: Upload gateway-admin export
@@ -1373,9 +1438,7 @@ jobs:
 
   test-build:
     name: Build test archive (${{ matrix.suite }}, ${{ matrix.archive }})
-    environment: &archive-environment
-      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'labby-kache-main' || 'labby-kache-read' }}
-      deployment: false
+    environment: *archive-environment
     # Isolate the two largest library harnesses and the normal Labby binary
     # on separate runners. Each archive compiles only its own Cargo targets.
     strategy:
@@ -1435,60 +1498,8 @@ jobs:
         with:
           cache-key: labby-test-build
           save-cache: ${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}
-      - name: Select the Labby MinIO cache
-        id: minio
-        if: >-
-          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-        env:
-          KACHE_S3_BUCKET: labby-ci-kache
-          KACHE_S3_PREFIX: rust/main
-          KACHE_S3_PREFIX_ENFORCED: ${{ vars.KACHE_S3_PREFIX_ENFORCED }}
-          KACHE_S3_ACCESS_KEY: &writer-id ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_ID || '' }}
-          KACHE_S3_SECRET_KEY: &writer-secret ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_SECRET || '' }}
-        run: |
-          set -euo pipefail
-          : "${KACHE_S3_ENDPOINT:?Missing MinIO endpoint}"
-          python3 scripts/ci/check-cache-boundary.py --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --run-id "$GITHUB_RUN_ID"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # Kache only accepts anonymous mode in its config file.
-            cat > "$RUNNER_TEMP/kache.toml" <<EOF
-          [cache.remote]
-          type = "s3"
-          bucket = "$KACHE_S3_BUCKET"
-          region = "us-east-1"
-          prefix = "$KACHE_S3_PREFIX"
-          endpoint = "$KACHE_S3_ENDPOINT"
-          anonymous = true
-          EOF
-            echo "KACHE_CONFIG=$RUNNER_TEMP/kache.toml" >> "$GITHUB_ENV"
-          else
-            : "${KACHE_S3_ACCESS_KEY:?Missing main cache writer}"
-          fi
-          {
-            echo "bucket=$KACHE_S3_BUCKET"
-            echo "prefix=$KACHE_S3_PREFIX"
-            echo "endpoint=$KACHE_S3_ENDPOINT"
-          } >> "$GITHUB_OUTPUT"
-      # The action selects GitHub storage only when s3-bucket is empty.
-      - name: Cache remaining compilations with Kache
-        if: steps.minio.outputs.bucket != '' || matrix.suite == 'gateway' || matrix.archive == 'libraries'
-        uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288
-        env:
-          KACHE_S3_BUCKET: ${{ steps.minio.outputs.bucket }}
-          KACHE_S3_ENDPOINT: ${{ steps.minio.outputs.endpoint }}
-        with:
-          version: '2.6.1'
-          s3-bucket: ${{ steps.minio.outputs.bucket }}
-          s3-prefix: ${{ steps.minio.outputs.prefix }}
-          s3-endpoint: ${{ steps.minio.outputs.endpoint }}
-          s3-access-key-id: *writer-id
-          s3-secret-access-key: *writer-secret
-          manifest-key: ${{ matrix.suite }}-${{ matrix.archive }}
-          github-cache: 'true'
-          cache-key-prefix: ${{ matrix.suite == 'gateway' && 'labby-gateway' || 'labby-libraries' }}
-          save-cache: ${{ github.ref == 'refs/heads/main' && (steps.minio.outputs.bucket != '' || matrix.archive != 'labby') }}
-          pr-comment: 'false'
+      - *select-minio
+      - *cache-compilations
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: cargo:cargo-nextest

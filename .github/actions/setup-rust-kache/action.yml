@@ -66,8 +66,9 @@ runs:
           sudo_prefix="sudo"
         fi
         # shellcheck disable=SC2086
-        if ! $sudo_prefix apt-get update; then
-          echo "::warning::apt-get update reported a failing index; continuing to install because the required packages may still resolve."
+        # A stalled mirror held a PR runner here for over 22 minutes.
+        if ! $sudo_prefix timeout 60s apt-get update; then
+          echo "::warning::apt-get update failed or timed out. Trying the available package indexes."
         fi
         # shellcheck disable=SC2086
         $sudo_prefix apt-get install -y $packages

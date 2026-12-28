@@ -2029,7 +2029,12 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         .expect("macos-installer job");
     assert!(
         macos_job.contains("Swatinem/rust-cache@"),
-        "the macOS lane has no fleet kache and must cache its Cargo build"
+        "the macOS lane must restore Cargo dependencies before Kache"
+    );
+    assert_eq!(
+        workflow["jobs"]["macos-installer"]["strategy"]["matrix"]["archive"],
+        serde_json::json!(["macos"]),
+        "the macOS test builds must use their own Kache manifests"
     );
 }
 

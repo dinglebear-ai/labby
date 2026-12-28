@@ -61,6 +61,9 @@ class CiPlatformPolicyTests(unittest.TestCase):
             self.assertEqual(jobs[job]["needs"], "changes")
             step = next(s for s in jobs[job]["steps"] if s.get("uses") == action_path)
             self.assertEqual(step["with"]["phase"], phase)
+            if phase == "export":
+                self.assertEqual(step["env"]["NEXT_BUILD_ID"],
+                                 "${{ hashFiles('apps/web/**', 'docs/**/*.md', 'scripts/install.sh') }}")
         action = yaml.safe_load((ROOT / action_path / "action.yml").read_text())
         self.assertEqual(action["inputs"]["phase"]["default"], "all")
         commands = {s["run"]: s.get("if") for s in action["runs"]["steps"] if "run" in s}
@@ -110,10 +113,13 @@ class CiPlatformPolicyTests(unittest.TestCase):
         remote = next(s for s in steps if s.get("id") == "minio")
         kache = next(s for s in steps if s.get("uses", "").startswith("kunobi-ninja/kache-action@"))
         inputs = kache["with"]
-        for job in ("test-build", "gateway-test-build", "libraries-test-build"):
+        for job in ("macos-installer", "test-build", "gateway-test-build", "libraries-test-build"):
             environment = jobs[job]["environment"]
             self.assertFalse(environment["deployment"])
-            self.assertEqual(environment["name"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'labby-kache-main' || 'labby-kache-read' }}")
+            self.assertEqual(environment["name"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite != 'installer' && 'labby-kache-main' || 'labby-kache-read' }}")
+            self.assertIn(remote, jobs[job]["steps"])
+            self.assertIn(kache, jobs[job]["steps"])
+        self.assertEqual(inputs["manifest-key"], "${{ matrix.suite }}-${{ matrix.archive }}")
         self.assertLess(steps.index(remote), steps.index(kache))
         self.assertIn("anonymous = true", remote["run"])
         self.assertIn("KACHE_CONFIG=", remote["run"])
@@ -135,17 +141,19 @@ class CiPlatformPolicyTests(unittest.TestCase):
         ):
             context = {"github.event_name": event, "github.repository": "acme/labby",
                        "github.event.pull_request.head.repo.full_name": head, "github.ref": ref}
-            self.assertEqual(evaluate_condition(remote["if"], context), minio)
-            context["steps.minio.outputs.bucket"] = "labby-ci-kache" if minio else ""
             for key in ("s3-access-key-id", "s3-secret-access-key"):
                 self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_", inputs[key])
             for suite, archive in (("labby", "labby"), ("labby", "integration"), ("labby", "libraries"),
-                                   ("gateway", "labby"), ("gateway", "integration")):
-                context.update({"matrix.suite": suite, "matrix.archive": archive})
+                                   ("gateway", "labby"), ("gateway", "integration"),
+                                   ("updater", "macos"), ("recovery", "macos"), ("installer", "macos")):
+                use_minio = minio and suite != "installer"
+                context.update({"matrix.suite": suite, "matrix.archive": archive,
+                                "steps.minio.outputs.bucket": "labby-ci-kache" if use_minio else ""})
+                self.assertEqual(evaluate_condition(remote["if"], context), use_minio)
                 enabled = evaluate_condition(kache["if"], context)
-                self.assertEqual(enabled, minio or suite == "gateway" or archive == "libraries")
+                self.assertEqual(enabled, use_minio or suite == "gateway" or archive == "libraries")
                 saves = enabled and evaluate_condition(inputs["save-cache"], context)
-                self.assertEqual(saves, event == "push" or (event == "schedule" and (suite, archive) in
+                self.assertEqual(saves, (event == "push" and suite != "installer") or (event == "schedule" and (suite, archive) in
                                  {("gateway", "integration"), ("labby", "libraries")}))
 
     def test_cleanup_only_deletes_closed_pr_merge_ref_caches(self) -> None:

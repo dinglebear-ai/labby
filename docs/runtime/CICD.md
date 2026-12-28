@@ -403,6 +403,9 @@ target for a typical Rust PR with warm dependency caches is ten minutes from
 queue to `ci-gate`. Labby's library test harness, the gateway harness and the
 regular Labby binary compile on separate runners to avoid memory contention.
 The macOS updater step reports peak memory with `/usr/bin/time -l`.
+The CI web export uses a build ID derived from the web sources, Markdown
+docs and installer script. This keeps the embedded assets stable across
+backend-only commits. Release builds still use their Git revision.
 The integration build runs the Code Mode smoke test when routed and shares
 its all-feature `target/debug/labby` executable with the four Labby unit
 shards and generated docs. The offline snippet harness runs in parallel.
@@ -546,9 +549,10 @@ integration build populates `labby-test-build`, which both library builds,
 gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
 read-only. Clippy and Rustdoc use separate keys.
 
-After Cargo restore, all five Linux test archive builders on same-repository
-PRs use Kache 2.6.1 with [anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
-and uploads disabled. Each suite and archive has its own prefetch manifest.
+After Cargo restore, the five Linux test archive builders and the native
+macOS updater and recovery jobs on same-repository PRs use Kache 2.6.1 with
+[anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
+and uploads disabled. Each has its own prefetch manifest.
 The dedicated MinIO bucket allows public GetObject under
 `labby-ci-kache/rust/main/` only. Anyone with an object path can download it.
 Keep secrets and private build inputs out of this cache. Objects expire after
