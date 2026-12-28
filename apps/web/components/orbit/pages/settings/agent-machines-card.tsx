@@ -7,6 +7,7 @@ import { SETTINGS_CONTROL_STYLE, SettingsCard, SettingsRow } from '@/components/
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import {
+  followSettings,
   inviteAgentMachine,
   joinLabby,
   leaveLabby,
@@ -187,6 +188,15 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
               <OrbitButton aria-label={`Leave ${joined.labby}`} disabled={busy} onClick={() => { setError(undefined); setRemoving('leave') }}>Leave</OrbitButton>
             </>
           }
+        />
+      ) : null}
+      {joined?.settings && joined.state !== 'ended' ? (
+        <SettingsRow
+          label={<span className="[overflow-wrap:anywhere]">{`Use ${joined.labby}’s settings`}</span>}
+          htmlFor="agent-follow-settings"
+          description="ACP v2, when idle agents stop, Code Mode limits, MCP Apps and upstream timeouts come from there and replace the ones here, now and whenever they change. Paths, ports, sign-ins, servers and schedules stay this machine’s own."
+          meta={joined.settings.following && (joined.settings.problem || joined.settings.needs_restart.length) ? <p className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]"><CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />{joined.settings.problem ?? `Restart this Labby to use ${joined.settings.needs_restart.join(', ')} too.`}</p> : undefined}
+          control={<Switch id="agent-follow-settings" checked={joined.settings.following} disabled={busy} onCheckedChange={(follow) => void run(() => followSettings(follow))} />}
         />
       ) : null}
       {status?.machines.map((machine) => (

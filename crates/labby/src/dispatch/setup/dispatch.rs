@@ -130,6 +130,12 @@ async fn dispatch_inner(
             .await
         }
         "settings.config.update" => {
+            #[cfg(feature = "gateway")]
+            {
+                let entries = parse_update_entries(params)?;
+                let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+                crate::dispatch::agent_host::shared_settings::may_change(&keys).await?;
+            }
             blocking_params(
                 "settings.config.update",
                 params,

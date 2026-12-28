@@ -31,6 +31,7 @@ use super::{
     TICKET_HEADER, ToMachine, UsageCopied, UsageCopy, invalid, pipe,
 };
 use crate::dispatch::agent_host::pulse::{self, Pulse, SILENT_FOR};
+use crate::dispatch::agent_host::shared_settings::{Given, SharedSettings};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 
@@ -330,6 +331,16 @@ struct State {
     /// When the main Labby last had all token use, and why it has not now.
     usage_copied_at: Option<jiff::Timestamp>,
     usage_problem: Option<String>,
+    settings: Settings,
+}
+
+/// What came of the main Labby's settings here.
+#[derive(Clone, Default)]
+struct Settings {
+    taken_at: Option<jiff::Timestamp>,
+    problem: Option<String>,
+    /// What this Labby uses only from its next start.
+    at_restart: std::collections::BTreeSet<&'static str>,
 }
 
 /// One owner's connection to the Labby they joined.
@@ -339,6 +350,7 @@ pub(super) struct Link {
     network: Network,
     open_host: OpenHost,
     open_usage: OpenUsage,
+    settings: SharedSettings,
     state: Mutex<State>,
     cancel: CancellationToken,
     /// Send the state of the loans now.
@@ -365,6 +377,7 @@ impl Link {
         network: Network,
         open_host: OpenHost,
         open_usage: OpenUsage,
+        settings: SharedSettings,
     ) -> Arc<Self> {
         let phase = match &joined.ended {
             Some(reason) => Phase::Ended {
@@ -385,11 +398,13 @@ impl Link {
                 synced_at: None,
                 usage_copied_at: None,
                 usage_problem: None,
+                settings: Settings::default(),
             }),
             accounts,
             network,
             open_host,
             open_usage,
+            settings,
             cancel: CancellationToken::new(),
             sync_now: Notify::new(),
             copy_now: Notify::new(),
@@ -496,6 +511,11 @@ impl Link {
             "machines": state.machines,
             "synced_at": state.synced_at,
             "usage": { "copied_at": state.usage_copied_at, "problem": state.usage_problem },
+            "settings": {
+                "taken_at": state.settings.taken_at,
+                "problem": state.settings.problem,
+                "needs_restart": state.settings.at_restart,
+            },
         })
     }
 
@@ -1347,7 +1367,75 @@ impl Link {
                 "something shared with this machine was left out"
             );
         }
+        self.take_settings(answer.settings).await;
         Ok(())
+    }
+
+    /// Make this Labby's settings those of the main one, if this machine's
+    /// owner chose that. What goes wrong is shown and tried again next time:
+    /// chats and loans do not depend on it.
+    async fn take_settings(&self, given: Option<Value>) {
+        let owner = &self.joined.owner;
+        let held = self.settings.hold().await;
+        match self.accounts.settings_from().await {
+            Ok(Some((follower, _))) if follower == *owner => {}
+            Ok(_) => {
+                self.state().settings = Settings::default();
+                return;
+            }
+            Err(error) => return self.settings_failed(error.to_string()),
+        }
+        let Some(given) = given else {
+            return self.settings_failed(format!(
+                "{} gives no settings: it is too old, or takes its own from another Labby",
+                self.joined.labby_name
+            ));
+        };
+        let given: Given = match serde_json::from_value(given) {
+            Ok(given) => given,
+            Err(error) => {
+                return self.settings_failed(format!("they cannot be read: {error}"));
+            }
+        };
+        let taken = match self.settings.take(given, held).await {
+            Ok(taken) => taken,
+            Err(problem) => return self.settings_failed(problem),
+        };
+        if !taken.changed.is_empty() {
+            tracing::info!(
+                service = SERVICE,
+                event = "relay.settings",
+                outcome = "taken",
+                labby = %self.joined.labby_name,
+                settings = ?taken.changed,
+                "this Labby's settings are now those of the Labby it joined"
+            );
+        }
+        {
+            let mut state = self.state();
+            state.settings.taken_at = Some(jiff::Timestamp::now());
+            state.settings.at_restart.extend(&taken.at_restart);
+            if taken.refused.is_empty() {
+                state.settings.problem = None;
+                return;
+            }
+        }
+        let refused = taken.refused.join("; ");
+        self.settings_failed(format!("this Labby cannot use some of them: {refused}"));
+    }
+
+    fn settings_failed(&self, problem: String) {
+        let before = self.state().settings.problem.replace(problem.clone());
+        if before.as_ref() != Some(&problem) {
+            tracing::warn!(
+                service = SERVICE,
+                event = "relay.settings",
+                outcome = "failed",
+                labby = %self.joined.labby_name,
+                reason = %problem,
+                "the settings of the Labby this machine joined could not be taken"
+            );
+        }
     }
 
     /// Send the main Labby what turns here used, each time it has answered.

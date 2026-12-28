@@ -42,6 +42,23 @@ pub struct AuthContext {
     pub email: Option<String>,
 }
 
+/// The [`AuthContext::issuer`] of a request with a token that
+/// [`crate::middleware::AgentTokenVerifier`] knows. A signed token cannot name
+/// it: its issuer is this server's own address.
+pub const STATIC_TOKEN_AGENT_ISSUER: &str = "static-bearer-agent";
+
+impl AuthContext {
+    /// Whether this is an agent that the owner of the static token started, on
+    /// a server without OAuth. It has fewer scopes than its owner. The static
+    /// token names nobody, so what its owner signed in to is filed under the
+    /// installation, and this is how such an agent is told from other callers
+    /// without the admin scope, who have sign-ins of their own.
+    #[must_use]
+    pub fn is_static_token_agent(&self) -> bool {
+        self.issuer == STATIC_TOKEN_AGENT_ISSUER
+    }
+}
+
 /// Build the value of an `WWW-Authenticate: Bearer ...` response header
 /// pointing browsers/agents at the protected-resource metadata document.
 #[must_use]

@@ -248,7 +248,7 @@ async fn host(
         state.oauth_state.clone(),
         state.bearer_token.is_some(),
     );
-    accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate).await
+    accounts::installation_host(&state.config.agent_host, state.agent_tokens(), gate).await
 }
 
 async fn handle_action(

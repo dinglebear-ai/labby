@@ -18,6 +18,7 @@ use super::{
     FromMachine, LimitAnswer, OpenUsage, OtherMachine, SyncAnswer, SyncRequest, ToMachine,
     UsageCopied, UsageCopy,
 };
+use crate::dispatch::agent_host::shared_settings::{Given, SharedSettings};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::to_json;
@@ -58,6 +59,9 @@ pub struct Hub {
     accounts: Arc<Accounts>,
     name: String,
     open_usage: OpenUsage,
+    settings: SharedSettings,
+    /// The settings that all machines know or were told to ask for.
+    told: Mutex<Option<Given>>,
     state: Mutex<State>,
     numbers: AtomicU64,
     closed: CancellationToken,
@@ -73,11 +77,18 @@ pub struct Presence {
 }
 
 impl Hub {
-    pub(super) fn new(accounts: Arc<Accounts>, name: String, open_usage: OpenUsage) -> Self {
+    pub(super) fn new(
+        accounts: Arc<Accounts>,
+        name: String,
+        open_usage: OpenUsage,
+        settings: SharedSettings,
+    ) -> Self {
         Self {
             accounts,
             name,
             open_usage,
+            settings,
+            told: Mutex::default(),
             state: Mutex::default(),
             numbers: AtomicU64::new(0),
             closed: CancellationToken::new(),
@@ -505,7 +516,48 @@ impl Hub {
         Ok(SyncAnswer {
             catalog,
             machines: self.others(machine).await?,
+            settings: (self.settings().await).and_then(|given| serde_json::to_value(given).ok()),
         })
+    }
+
+    /// This Labby's settings for its machines, unless it takes them from
+    /// another Labby itself. Borrowing does not wait for a file that is broken.
+    async fn settings(&self) -> Option<Given> {
+        let given = match self.accounts.settings_from().await {
+            Ok(None) => self.settings.given().await,
+            Ok(Some(_)) => return None,
+            Err(error) => Err(error.to_string()),
+        };
+        match given {
+            Ok(given) => {
+                // One machine that asks early does not make it old news to the
+                // others.
+                let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+                told.get_or_insert_with(|| given.clone());
+                Some(given)
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    service = SERVICE,
+                    event = "relay.settings",
+                    outcome = "failed",
+                    %reason,
+                    "this Labby's settings could not be read for the machines that joined it"
+                );
+                None
+            }
+        }
+    }
+
+    /// Whether the settings are others than the ones machines were told of,
+    /// who are to be told now. Nobody has old ones before the first sync.
+    pub(super) async fn has_new_settings(&self) -> bool {
+        let Some(now) = self.settings().await else {
+            return false;
+        };
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.replace(now.clone())
+            .is_some_and(|before| before != now)
     }
 
     /// The Labbys `machine` can open through this one.

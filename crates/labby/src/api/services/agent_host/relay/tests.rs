@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::*;
 use crate::dispatch::agent_host::relay::{OpenHost, OpenUsage, Setup, pipe};
+use crate::dispatch::agent_host::shared_settings::SharedSettings;
 use crate::dispatch::agent_host::{self, AgentHostDispatchContext};
 
 const TOKEN: &str = "sk-ant-oat-made-up";
@@ -44,6 +45,7 @@ struct Labby {
     /// Its record of token use opens.
     records: Arc<AtomicBool>,
     open_usage: OpenUsage,
+    config: std::path::PathBuf,
 }
 
 impl Labby {
@@ -94,7 +96,9 @@ impl Labby {
                 Ok(opened.get_or_init(start).await.clone())
             })
         });
+        let config = folder.path().join(format!("{name}.toml"));
         let relay = Relay::new(Setup {
+            settings: SharedSettings::new(config.clone(), Arc::new(|_| {})),
             accounts: Arc::clone(&accounts),
             installation: format!("installation-{name}"),
             name: name.into(),
@@ -110,7 +114,29 @@ impl Labby {
             admin: Arc::new(true.into()),
             records,
             open_usage,
+            config,
         }
+    }
+
+    /// Save `config.toml` as a person does, with the watcher seeing it.
+    async fn save(&self, config: &str) {
+        std::fs::write(&self.config, config).unwrap();
+        self.relay.settings_changed().await;
+    }
+
+    fn saved(&self) -> String {
+        std::fs::read_to_string(&self.config).unwrap_or_default()
+    }
+
+    /// Wait until `config.toml` holds `line`.
+    async fn takes(&self, line: &str) {
+        for _ in 0..400 {
+            if self.saved().contains(line) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("never took {line}: {}", self.saved());
     }
 
     async fn serve(&self, at: Option<SocketAddr>) -> Server {
@@ -898,6 +924,7 @@ async fn a_machine_removed_while_it_opens_a_host_is_cut_off() {
         })
     };
     main.relay = Relay::new(Setup {
+        settings: SharedSettings::new(main.config.clone(), Arc::new(|_| {})),
         accounts: Arc::clone(&main.accounts),
         installation: "installation-main".into(),
         name: "main".into(),
@@ -1164,4 +1191,137 @@ async fn joined_codex_approves_only_the_shared_account_on_the_target_machine() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), "agent_host_peer_refused");
+}
+
+/// Three Labbys: only the one whose owner chose it follows the main one, also
+/// when that changes, until it stops.
+#[tokio::test]
+async fn a_machine_takes_the_main_labbys_settings_only_when_it_is_told_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    main.save("upstream_request_timeout_ms = 90000\n[mcp]\nport = 1234\n")
+        .await;
+    let server = main.serve(None).await;
+    let (laptop, desk) = (
+        Labby::start(&folder, "laptop"),
+        Labby::start(&folder, "desk"),
+    );
+    laptop.save("[mcp]\nport = 9999\n").await;
+    let status = desk.join(&main, &server, "desk").await;
+    assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
+
+    // Chosen as it joins, so they are there when that is answered.
+    let invite = main.ask("relay.invite", json!({"machine": "laptop"})).await;
+    let params = json!({"url": server.url(), "code": invite["code"], "follow_settings": true});
+    let status = laptop.ask("relay.join", params).await;
+    let settings = &status["joined"]["settings"];
+    assert_eq!(settings["following"], true, "{status}");
+    assert!(
+        settings["problem"].is_null() && !settings["taken_at"].is_null(),
+        "{status}"
+    );
+    let saved = laptop.saved();
+    assert!(
+        saved.contains("upstream_request_timeout_ms = 90000"),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("port = 9999") && !saved.contains("1234"),
+        "{saved}"
+    );
+
+    // A change goes out at once.
+    main.save("upstream_request_timeout_ms = 80000\n[agent_host]\nidle_stop_minutes = 7\n")
+        .await;
+    laptop.takes("upstream_request_timeout_ms = 80000").await;
+    let status = laptop
+        .until("told of the restart", |status| {
+            status["joined"]["settings"]["needs_restart"] == json!(["agent_host.idle_stop_minutes"])
+        })
+        .await;
+    assert!(
+        status["joined"]["settings"]["problem"].is_null(),
+        "{status}"
+    );
+    desk.connected().await;
+    assert_eq!(desk.saved(), "");
+
+    // What was taken stays, and nothing more comes.
+    let status = laptop
+        .ask("relay.follow_settings", json!({"follow": false}))
+        .await;
+    assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
+    main.save("upstream_request_timeout_ms = 70000\n").await;
+    laptop.ask("relay.retry", json!({})).await;
+    assert!(laptop.saved().contains("80000"), "{}", laptop.saved());
+
+    let status = desk.ask("relay.follow_settings", json!({})).await;
+    assert_eq!(status["joined"]["settings"]["following"], true, "{status}");
+    desk.takes("70000").await;
+}
+
+/// The settings are the whole installation's, so one person's choice stands
+/// until that person takes it back.
+#[tokio::test]
+async fn one_person_chooses_whose_settings_a_machine_takes() {
+    let (folder, main, server, mut laptop, _) = two().await;
+    let first = laptop.owner.clone();
+    laptop.ask("relay.follow_settings", json!({})).await;
+    laptop.owner = OwnerId::new("another-person");
+    let alone = laptop.act("relay.follow_settings", json!({})).await;
+    assert_eq!(alone.unwrap_err().kind(), "conflict");
+    let status = laptop.join(&main, &server, "laptop-too").await;
+    assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
+    for follow in [true, false] {
+        let refused = laptop
+            .act("relay.follow_settings", json!({"follow": follow}))
+            .await;
+        assert_eq!(refused.unwrap_err().kind(), "conflict");
+    }
+
+    // Leaving ends it, and then another may choose.
+    let second = std::mem::replace(&mut laptop.owner, first);
+    laptop.ask("relay.leave", json!({})).await;
+    let left = laptop.act("relay.follow_settings", json!({})).await;
+    assert_eq!(left.unwrap_err().kind(), "not_found");
+    laptop.owner = second;
+    let status = laptop.ask("relay.follow_settings", json!({})).await;
+    assert_eq!(status["joined"]["settings"]["following"], true, "{status}");
+    drop(folder);
+}
+
+#[tokio::test]
+async fn settings_never_go_in_a_circle_and_a_broken_file_keeps_no_account_away() {
+    let (_folder, main, _server, laptop, _work) = two().await;
+    laptop.save("upstream_request_timeout_ms = 60000\n").await;
+    // The main Labby takes its own from the machine that joins it.
+    let back = laptop.serve(None).await;
+    main.join(&laptop, &back, "main").await;
+    // One exchange can have begun before the choice, so the one after it tells.
+    main.ask("relay.follow_settings", json!({})).await;
+    main.takes("60000").await;
+    let problem = |status: &Value| status["joined"]["settings"]["problem"].clone();
+    assert!(problem(&main.connected().await).is_null());
+    laptop.ask("relay.follow_settings", json!({})).await;
+    let without = |status: &Value| {
+        let said = problem(status);
+        said.as_str()
+            .is_some_and(|said| said.contains("gives no settings"))
+    };
+    laptop.until("told that there are none", without).await;
+    assert!(laptop.saved().contains("60000"), "{}", laptop.saved());
+
+    main.ask("relay.follow_settings", json!({"follow": false}))
+        .await;
+    laptop.ask("relay.retry", json!({})).await;
+    laptop
+        .until("given some", |status| problem(status).is_null())
+        .await;
+    std::fs::write(&main.config, "not = = toml").unwrap();
+    main.share("spare").await;
+    laptop.has(2).await;
+    laptop
+        .until("told of the problem", |status| !problem(status).is_null())
+        .await;
+    assert_eq!(laptop.token(None).await.unwrap(), TOKEN);
 }

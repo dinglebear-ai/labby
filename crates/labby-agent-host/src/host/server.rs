@@ -550,12 +550,17 @@ where
         let core = Arc::downgrade(&self.inner);
         let apply = Arc::new(apply);
         tokio::spawn(async move {
-            while let Some(change) = changes.recv().await {
-                let (apply, asked) = (Arc::clone(&apply), change.clone());
-                let applied = tokio::task::spawn_blocking(move || apply(&asked)).await;
-                let applied = applied.unwrap_or_else(|_| Err("it panicked".to_owned()));
+            while let Some((source, change)) = changes.recv().await {
+                let applied = if source == super::state::Source::Client {
+                    let (apply, asked) = (Arc::clone(&apply), change.clone());
+                    let applied = tokio::task::spawn_blocking(move || apply(&asked)).await;
+                    applied.unwrap_or_else(|_| Err("it panicked".to_owned()))
+                } else {
+                    Ok(())
+                };
                 let names: Vec<&String> = change.keys().collect();
                 match applied {
+                    Ok(()) if source != super::state::Source::Client => kept.extend(change),
                     Ok(()) => {
                         tracing::info!(surface = "agent_host", settings = ?names, "a client changed settings of the agent host");
                         kept.extend(change);
@@ -574,6 +579,12 @@ where
                 }
             }
         });
+    }
+
+    /// Show clients that settings of the host itself are these now, which took
+    /// effect without their asking.
+    pub fn settings_changed(&self, change: serde_json::Map<String, Value>) {
+        self.inner.dispatcher.lock().settings_changed(change);
     }
 
     /// Have clients sign in to the agent `provider` with AHP's `authenticate`.

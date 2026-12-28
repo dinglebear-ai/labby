@@ -256,11 +256,12 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.pools.create` | `label`, `account_ids` | groups accounts of one provider; the first is the active one |
 | `agent_host.pools.update` | `pool_id`, and any of `label`, `account_ids` (all of them, in order), `active` and `switch_at_limit` | changes a pool |
 | `agent_host.pools.remove` | `pool_id` | removes a pool; its accounts stay |
-| `agent_host.relay.status` | none | returns this Labby's `name`, the `machines` that joined it with their `loans`, and `joined`: the Labby this machine joined, with its `state` (`connecting`, `connected`, `waiting` or `ended`), `reason` and `retry_in_seconds` |
+| `agent_host.relay.status` | none | returns this Labby's `name`, the `machines` that joined it with their `loans`, and `joined`: the Labby this machine joined, with its `state` (`connecting`, `connected`, `waiting` or `ended`), `reason`, `retry_in_seconds` and `settings` (`following`, `taken_at`, `problem` and `needs_restart`) |
 | `agent_host.relay.invite` | `machine`, `accounts_only` (default `true`; `false` also lets it open agent hosts here and on the other machines) | makes a one-time join code for another of the caller's machines |
 | `agent_host.relay.remove` | `machine` | removes a machine that joined; its key stops working (destructive) |
 | `agent_host.relay.share` | `id` of an account or pool, `shared` (default `true`) | shares it with the caller's joined machines, or stops that |
-| `agent_host.relay.join` | `code`, `url` when the code does not hold it, `accounts_only` (default `true`; `false` also lets the other side open this machine's agent host) | joins this machine to another Labby |
+| `agent_host.relay.join` | `code`, `url` when the code does not hold it, `accounts_only` (default `true`; `false` also lets the other side open this machine's agent host), `follow_settings` (`true` also does what the next one does) | joins this machine to another Labby |
+| `agent_host.relay.follow_settings` | `follow` (default `true`) | takes this Labby's [shared settings](#share-accounts-with-your-other-machines) from the Labby it joined, or stops that |
 | `agent_host.relay.leave` | none | leaves that Labby (destructive) |
 | `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
 | `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). It and the `agent_host.activity` actions need no `lab:admin`, except for `everyone`, `linked` and `labby` |
@@ -457,7 +458,39 @@ gateway and run `labby server auth login main` there to authorize it. Check
 `labby server auth status main` and `labby skill list --origin main`.
 The upstream has its own grant. Leaving the relay keeps it until you remove
 it with `labby server remove main`. Joining alone gives no MCP access to a
-chat. Agent sessions still use their own MCP permissions.
+chat. Agent sessions still use their own MCP permissions: a chat on the joining
+gateway uses that upstream like its other tools, also where that gateway has only
+its static token and no OAuth
+([Labby's MCP endpoint for agents](#labbys-mcp-endpoint-for-agents)).
+
+A joined machine can also take its settings from the main Labby:
+
+```sh
+labby auth account relay settings main
+```
+
+or `join --follow-settings` in the first place, or **Use its settings** in the web
+UI. They then replace the machine's own, at once and whenever they change on the
+main Labby, and are written to the machine's `config.toml`, so they hold while the
+main Labby is away. A setting that the main Labby leaves out is left out there
+too. `relay settings own` ends it: the machine keeps what it has then, as it does
+after `leave`.
+
+- **Shared:** `acp_v2` and `idle_stop_minutes` under `[agent_host]`; the limits
+  and `trace_params` under `[code_mode]`; `[mcp_apps]`; `auto_reconnect` under
+  `[gateway]`; `upstream_request_timeout_ms` and `upstream_relay_timeout_ms`.
+- **Never shared:** paths, addresses, ports, adapters, servers, sign-ins, tokens,
+  schedules, how many agents may run, whether Code Mode is on, and everything
+  else.
+
+While it follows, the settings page and AHP clients on the machine cannot change a
+shared setting and say where to do it. One that is changed there in another way,
+such as by hand in the file, is put back with the next sync. An environment
+variable on the machine still wins over the file. `idle_stop_minutes` counts from the machine's next
+start, and `status` lists it under `needs_restart` until then. A value that the machine's
+version cannot use is left out and named under `problem`. The settings are the
+whole machine's: where several people use one, only the person who chose this can
+end it. A Labby that follows another gives no settings itself.
 
 When you add a new device over SSH, Labby seeds its first configuration with
 the main gateway's ACP v2 setting. Repeating setup preserves the device's
@@ -1640,8 +1673,8 @@ signs for the session's owner:
   cannot start agents through Labby, and admin-only actions refuse it. In its
   place the token carries `lab`, the right to run tools that `lab:admin`
   implies.
-- **Not an administrator's OAuth connections.** An upstream that an
-  administrator connected with OAuth is stored under the shared gateway
+- **Not an administrator's OAuth connections**, where Labby has OAuth. An upstream
+  that an administrator connected with OAuth is stored under the shared gateway
   credential, which only `lab:admin` reaches. An agent looks up its owner's
   own connection instead, so without one that upstream's tools are missing or
   ask for sign-in. Upstreams with bearer, stdio, client-credentials or Team
@@ -1653,13 +1686,23 @@ signs for the session's owner:
   Labby restart ends it, and the next start mints a new one. Removing the
   owner from the allowed users ends it too, and no new one is minted from
   their earlier sign-in.
-- **OAuth sign-ins only.** It is minted only for an owner who reached the
-  agent host with a Labby OAuth access token, since it stands in for that
-  token. An owner who has only used a project credential, static bearer or
+- **OAuth sign-ins, where Labby has OAuth.** It is minted only for an owner who
+  reached the agent host with a Labby OAuth access token, since it stands in for
+  that token. An owner who has only used a project credential, static bearer or
   browser session since Labby started gets none, and the reason reaches
   clients under `_meta.acp`
-  (`{"method": "createSession", "mcpServer": "labby", "error"}`), as it does
-  on a Labby without OAuth.
+  (`{"method": "createSession", "mcpServer": "labby", "error"}`).
+- **The static token's owner, where Labby has only that token.** Such a Labby,
+  as on a linked machine, has no other sign-in, so the agents of its static
+  token's owner get a random token in place of a signed one. It is good at
+  `/mcp` of that process and nowhere else, not at the MCP routes that Labby
+  protects for others either. Labby keeps only its hash, in memory. It ends as
+  the signed one does, and carries the static token's scopes without
+  `lab:admin`. An agent that has it also uses the upstreams that were connected
+  with OAuth there, such as the main Labby: they are the installation's, and
+  its one sign-in is the agent's owner. Whoever comes with a project credential
+  or over the Unix socket is another owner and gets none, with the reason as
+  above.
 - **No verified identity.** The token names no identity provider, so routes
   that need a verified identity refuse it.
 
@@ -1776,7 +1819,8 @@ even while triggers are paused.
 - **Permissions are not relaxed.** An automation that should not wait for a
   person has to choose a mode for that in its `session.config`.
 - **Labby's tools** come from the owner's OAuth connection to this process, so
-  a run after a restart has none until that client connected again.
+  a run after a restart has none until that client connected again. A Labby with
+  only a static token needs no client for them.
 - **Refused, with the reason:** a model or custom agent (name the model in
   `session.config`), customizations, event triggers of another type than `webhook`, and more than one working
   directory where the agent takes one.
@@ -2115,7 +2159,8 @@ with `flowControl`.
 - **Host settings.** The root state's `config` has one setting, `acp_v2`: whether
   agents that start from now on are offered [ACP v2](#acp-v2). Any client may
   change it, since each has `lab:admin`. Labby writes it to `config.toml`, and
-  shows clients the old value again when it cannot. It is every owner's. The rest
+  shows clients the old value again when it cannot, or when this Labby
+  [takes it from the main one](#share-accounts-with-your-other-machines). It is every owner's. The rest
   stays in Labby's configuration: its [limits](#files-and-limits) protect every
   owner, accounts have [actions of their own](#accounts), and models and modes
   belong to a session, where `session/configChanged` sets them.

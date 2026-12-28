@@ -10,17 +10,28 @@
 //! (`AuthState::set_access_token_check`): it is live only while its session's
 //! adapter runs, so disposing, idling out or restarting ends it.
 //!
-//! Only an owner who reached the agent host with a Labby OAuth token gets one:
-//! a project credential carries a loadout binding an access token cannot, and a
-//! static bearer or browser session has no OAuth grant to stand beside.
+//! There, only an owner who reached the agent host with a Labby OAuth token gets
+//! one: a project credential carries a loadout binding an access token cannot,
+//! and a static bearer or browser session has no OAuth grant to stand beside.
+//!
+//! A Labby without OAuth signs nothing, and its static token is the one sign-in
+//! there is ([`AgentMcpTokens::for_static_token`]). The agents of that token's
+//! owner get a random token instead, good only at `/mcp` of this process
+//! (`AuthLayer::with_agent_tokens`), with the static token's scopes less
+//! `lab:admin`. Who else reaches the agent host there, with a project credential
+//! or over the Unix socket, is another owner and gets none.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use sha2::{Digest as _, Sha256};
+
 use labby_agent_host::mcp_token::{LABBY_MCP_SERVER, McpTokens};
 use labby_agent_host::{McpEndpoint, OwnerId, SecretValue, SessionId};
 use labby_auth::jwt::AccessClaims;
+use labby_auth::middleware::{AgentGrant, AgentTokenVerifier};
 use labby_auth::state::{AccessTokenCheck, AuthState};
+use labby_auth::static_session::STATIC_BEARER_SUBJECT;
 
 /// The `azp` of every agent token; only these are checked against live sessions.
 pub const AGENT_CLIENT_ID: &str = "labby-agent-host";
@@ -36,10 +47,21 @@ const READ_SCOPE: &str = "lab:read";
 /// runs longer gets a new one when its adapter next starts.
 const TOKEN_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
+/// What a token that no key signed starts with, to tell it in a leak.
+const UNSIGNED_PREFIX: &str = "labby_agent_";
+
 /// Mints, tracks and checks agent session tokens.
 pub struct AgentMcpTokens {
-    auth: Arc<AuthState>,
+    signer: Signer,
     state: Mutex<Tokens>,
+}
+
+enum Signer {
+    /// With the keys of this Labby's OAuth server.
+    OAuth(Arc<AuthState>),
+    /// Nobody signs: a token is random and known by its hash. Holds the URL of
+    /// this process's own `/mcp`.
+    Nobody(String),
 }
 
 #[derive(Default)]
@@ -54,8 +76,21 @@ struct LiveToken {
     /// The sign-in subject it was minted for.
     subject: String,
     jti: String,
+    /// What it may do.
+    scopes: Vec<String>,
+    /// The hash of one that nobody signed.
+    hash: Option<[u8; 32]>,
     /// Whether that sign-in was an administrator's.
     administrator: bool,
+}
+
+/// A new token.
+struct Minted {
+    jti: String,
+    token: String,
+    hash: Option<[u8; 32]>,
+    /// Where it is good.
+    url: String,
 }
 
 /// What an agent's token takes over from its owner's.
@@ -91,7 +126,7 @@ impl AgentMcpTokens {
     /// authenticates.
     pub fn install(auth: Arc<AuthState>) -> Arc<Self> {
         let tokens = Arc::new(Self {
-            auth: Arc::clone(&auth),
+            signer: Signer::OAuth(Arc::clone(&auth)),
             state: Mutex::default(),
         });
         if !auth.set_access_token_check(tokens.clone()) {
@@ -103,17 +138,31 @@ impl AgentMcpTokens {
         tokens
     }
 
+    /// The tokens of a Labby without OAuth, for the agents of whoever holds its
+    /// static token, which has `scopes`. `url` is this process's own `/mcp`, as
+    /// a program on this machine reaches it.
+    ///
+    /// Such an agent needs nobody to connect first: the static token lasts as
+    /// long as the process does, and names its owner by itself.
+    pub fn for_static_token(url: String, scopes: &[String]) -> Arc<Self> {
+        let owner = OwnerId::new(STATIC_BEARER_SUBJECT);
+        let sign_in = SignIn::new(STATIC_BEARER_SUBJECT, scopes);
+        Arc::new(Self {
+            signer: Signer::Nobody(url),
+            state: Mutex::new(Tokens {
+                owners: HashMap::from([(owner, sign_in)]),
+                live: HashMap::new(),
+            }),
+        })
+    }
+
     /// An owner reached the agent host, signed in as `subject`: with `oauth` (a
     /// Labby OAuth token) their agents get `scopes` minus `lab:admin`. Any other
     /// connection changes nothing, so it cannot take the tools from the OAuth
     /// client.
     pub fn connected(&self, owner: &OwnerId, subject: &str, oauth: bool, scopes: &[String]) {
-        if oauth {
-            let sign_in = SignIn {
-                subject: subject.to_owned(),
-                scopes: agent_scopes(scopes),
-                administrator: scopes.iter().any(|scope| scope == ADMIN_SCOPE),
-            };
+        if oauth && matches!(self.signer, Signer::OAuth(_)) {
+            let sign_in = SignIn::new(subject, scopes);
             self.state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -147,25 +196,47 @@ impl AgentMcpTokens {
             .any(|token| token.jti == jti && token.administrator)
     }
 
-    fn mint(
-        &self,
-        sign_in: &SignIn,
-        scopes: &[String],
-    ) -> Result<(String, String, String), String> {
-        let config = &self.auth.config;
-        let issuer = config
+    /// Why an owner without a sign-in here gets no token.
+    fn refusal(&self) -> &'static str {
+        match self.signer {
+            Signer::OAuth(_) => {
+                "Labby gives agents its tools only when you sign in with a Labby OAuth token"
+            }
+            Signer::Nobody(_) => {
+                "this Labby has no OAuth, so it gives its tools only to agents that were started with its own token (LABBY_MCP_HTTP_TOKEN)"
+            }
+        }
+    }
+
+    fn mint(&self, sign_in: &SignIn, scopes: &[String]) -> Result<Minted, String> {
+        let jti = format!("agent-{}", uuid::Uuid::new_v4());
+        let auth = match &self.signer {
+            Signer::OAuth(auth) => auth,
+            Signer::Nobody(url) => {
+                let mut secret = [0_u8; 32];
+                getrandom::fill(&mut secret)
+                    .map_err(|_| "this machine gave Labby no random numbers for an agent token")?;
+                let token = format!("{UNSIGNED_PREFIX}{}", hex::encode(secret));
+                return Ok(Minted {
+                    jti,
+                    hash: Some(hash(&token)),
+                    token,
+                    url: url.clone(),
+                });
+            }
+        };
+        let issuer = auth
+            .config
             .public_url
             .as_ref()
             .map(|url| url.as_str().trim_end_matches('/').to_owned())
             .ok_or("this Labby has no public URL, so it cannot sign agent tokens")?;
-        let audience = labby_auth::metadata::canonical_resource_url(&self.auth)
+        let audience = labby_auth::metadata::canonical_resource_url(auth)
             .trim_end_matches('/')
             .to_owned();
         let now = labby_auth::util::now_unix();
         let as_usize = |value: i64| usize::try_from(value).map_err(|_| "clock out of range");
-        let jti = format!("agent-{}", uuid::Uuid::new_v4());
-        let token = self
-            .auth
+        let token = auth
             .signing_keys
             .issue_access_token(&AccessClaims {
                 iss: issuer,
@@ -182,8 +253,27 @@ impl AgentMcpTokens {
                 grant_family: None,
             })
             .map_err(|_| "Labby could not sign an agent token".to_owned())?;
-        Ok((jti, token, audience))
+        Ok(Minted {
+            jti,
+            token,
+            hash: None,
+            url: audience,
+        })
     }
+}
+
+impl SignIn {
+    fn new(subject: &str, scopes: &[String]) -> Self {
+        Self {
+            subject: subject.to_owned(),
+            scopes: agent_scopes(scopes),
+            administrator: scopes.iter().any(|scope| scope == ADMIN_SCOPE),
+        }
+    }
+}
+
+fn hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
 }
 
 /// The owner's scopes an agent keeps: all but `lab:admin`, whose right to run
@@ -210,10 +300,11 @@ impl McpTokens for AgentMcpTokens {
     ) -> Result<McpEndpoint, String> {
         // Held until the token is live, so `forget_subject` cannot miss it.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let sign_in =
-            state.owners.get(owner).cloned().ok_or(
-                "Labby gives agents its tools only when you sign in with a Labby OAuth token",
-            )?;
+        let sign_in = state
+            .owners
+            .get(owner)
+            .cloned()
+            .ok_or_else(|| self.refusal())?;
         if sign_in.scopes.is_empty() {
             return Err("your sign-in has no scope an agent may keep".to_owned());
         }
@@ -224,19 +315,21 @@ impl McpTokens for AgentMcpTokens {
         } else {
             &sign_in.scopes[..]
         };
-        let (jti, token, url) = self.mint(&sign_in, scopes)?;
+        let minted = self.mint(&sign_in, scopes)?;
         state.live.insert(
             session.clone(),
             LiveToken {
+                scopes: scopes.to_vec(),
                 subject: sign_in.subject,
-                jti,
+                jti: minted.jti,
+                hash: minted.hash,
                 administrator: sign_in.administrator,
             },
         );
         Ok(McpEndpoint {
             name: LABBY_MCP_SERVER.to_owned(),
-            url,
-            bearer: SecretValue::new(token),
+            url: minted.url,
+            bearer: SecretValue::new(minted.token),
         })
     }
 
@@ -263,13 +356,30 @@ impl AccessTokenCheck for AgentMcpTokens {
     }
 }
 
+impl AgentTokenVerifier for AgentMcpTokens {
+    fn verify(&self, token: &str) -> Option<AgentGrant> {
+        // A signed one has no hash here, and is checked by its signature.
+        let hash = Some(hash(token));
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = state.live.values().find(|live| live.hash == hash)?;
+        Some(AgentGrant {
+            token_id: live.jti.as_str().into(),
+            client: AGENT_CLIENT_ID.into(),
+            scopes: live.scopes.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "mcp_tokens/static_token_tests.rs"]
+mod static_token_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn agent_tokens_carry_no_admin_and_die_with_their_session() {
-        let directory = tempfile::tempdir().unwrap();
+    /// The OAuth server of a Labby whose files are in `directory`.
+    pub(super) async fn oauth(directory: &tempfile::TempDir) -> Arc<AuthState> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -277,7 +387,7 @@ mod tests {
                 .unwrap();
         }
         let root = directory.path().canonicalize().unwrap();
-        let auth = Arc::new(
+        Arc::new(
             AuthState::new(labby_auth::config::AuthConfig {
                 mode: labby_auth::config::AuthMode::OAuth,
                 public_url: Some(url::Url::parse("https://lab.example.com").unwrap()),
@@ -298,7 +408,13 @@ mod tests {
             })
             .await
             .unwrap(),
-        );
+        )
+    }
+
+    #[tokio::test]
+    async fn agent_tokens_carry_no_admin_and_die_with_their_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let auth = oauth(&directory).await;
         let tokens = AgentMcpTokens::install(Arc::clone(&auth));
         let owner = OwnerId::new("owner-test");
         let session = SessionId::new("s1");

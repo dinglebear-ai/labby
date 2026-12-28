@@ -111,6 +111,11 @@ pub struct AppState {
     /// Host of the bound HTTP listener, which root `/mcp` accepts beside the
     /// loopback names and configured hosts. Unset without a TCP listener.
     pub(crate) listener_host: Option<String>,
+    /// The tokens of agents on a Labby without OAuth, when its own `/mcp` can
+    /// take them. See [`Self::agent_tokens`].
+    #[cfg(feature = "gateway")]
+    pub(crate) static_agent_tokens:
+        Option<Arc<crate::dispatch::agent_host::mcp_tokens::AgentMcpTokens>>,
     /// Subsystems that started degraded. Defaults to the process-wide record
     /// written by `labby serve`; tests inject an isolated instance.
     pub(crate) subsystem_health: Arc<crate::runtime_health::SubsystemHealth>,
@@ -202,6 +207,8 @@ impl AppState {
             access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
             file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
             listener_host: None,
+            #[cfg(feature = "gateway")]
+            static_agent_tokens: None,
             subsystem_health: crate::runtime_health::SubsystemHealth::process(),
             access_bootstrap_proof: None,
             access_credential_adapter: None,
@@ -313,6 +320,46 @@ impl AppState {
     pub(crate) fn with_listener_host(mut self, host: impl Into<String>) -> Self {
         self.listener_host = Some(host.into());
         self
+    }
+
+    /// What gives agents on this Labby their token for its tools, before the
+    /// router has `oauth`. With OAuth they get signed tokens. Without it the
+    /// static token's owner gets others for theirs, if the installation has that
+    /// token: `static_token_at` is then the address of its own HTTP `/mcp`.
+    #[cfg(feature = "gateway")]
+    #[must_use]
+    pub(crate) fn with_agent_tokens(
+        mut self,
+        oauth: Option<&Arc<labby_auth::state::AuthState>>,
+        static_token_at: Option<&str>,
+    ) -> (
+        Self,
+        Option<Arc<crate::dispatch::agent_host::mcp_tokens::AgentMcpTokens>>,
+    ) {
+        use crate::dispatch::agent_host::mcp_tokens;
+        if let Some(oauth) = oauth {
+            return (self, Some(mcp_tokens::installation(oauth)));
+        }
+        self.static_agent_tokens = static_token_at.map(|address| {
+            mcp_tokens::AgentMcpTokens::for_static_token(
+                format!("http://{address}/mcp"),
+                &self.static_token_scopes(),
+            )
+        });
+        let tokens = self.static_agent_tokens.clone();
+        (self, tokens)
+    }
+
+    /// What gives agents on this Labby their token for its tools, if anything
+    /// can. Only for a state that the router has given its OAuth.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn agent_tokens(
+        &self,
+    ) -> Option<Arc<crate::dispatch::agent_host::mcp_tokens::AgentMcpTokens>> {
+        let signed = self.oauth_state.as_ref();
+        signed
+            .map(crate::dispatch::agent_host::mcp_tokens::installation)
+            .or_else(|| self.static_agent_tokens.clone())
     }
 
     #[must_use]

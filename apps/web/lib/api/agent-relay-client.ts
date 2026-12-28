@@ -32,6 +32,14 @@ export interface JoinedLabby {
   reason: string | null
   retry_in_seconds: number | null
   loans: AgentLoan[]
+  /** Whether this Labby takes its shared settings from that one, and what came of it. Missing on an older Labby. */
+  settings?: {
+    following: boolean
+    taken_at: string | null
+    problem: string | null
+    /** Settings that count here only from the next start. */
+    needs_restart: string[]
+  }
 }
 
 export interface AgentRelayStatus {
@@ -92,4 +100,9 @@ export function leaveLabby(): Promise<{ message: string }> {
 
 export function retryLabby(): Promise<AgentRelayStatus> {
   return agentHostAction('relay.retry', {})
+}
+
+/** Take this Labby's shared settings from the one it joined, now and whenever they change there, or stop that. */
+export function followSettings(follow: boolean): Promise<AgentRelayStatus> {
+  return agentHostAction('relay.follow_settings', { follow })
 }

@@ -39,7 +39,9 @@ impl Main {
         let folder = fixture.directory.path().join("codex");
         let accounts =
             Arc::new(Accounts::memory(folder, Arc::new(InstallationSealer(key))).unwrap());
+        let settings = tempfile::tempdir().unwrap().path().join("config.toml");
         let relay = Relay::new(Setup {
+            settings: agent_host::shared_settings::SharedSettings::new(settings, Arc::new(|_| {})),
             accounts: Arc::clone(&accounts),
             installation: "inst_main".into(),
             name: "main".into(),

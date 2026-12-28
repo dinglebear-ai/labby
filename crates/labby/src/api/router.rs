@@ -960,13 +960,24 @@ pub(crate) fn build_router_with_external_auth(
         v1_group
     };
 
+    // An agent's token is for Labby's tools, so no other route takes one.
+    let mcp_auth_layer =
+        || {
+            let layer = make_auth_layer(false);
+            #[cfg(feature = "gateway")]
+            let layer =
+                layer.with_agent_tokens(state.static_agent_tokens.clone().map(
+                    |tokens| -> Arc<dyn labby_auth::middleware::AgentTokenVerifier> { tokens },
+                ));
+            layer
+        };
     let mcp_protected = mcp_router.map(|mcp| {
         if credential_auth_configured {
             mcp.route_layer(axum::middleware::from_fn_with_state(
                 state.clone(),
                 crate::dispatch::setup::client_evidence::middleware,
             ))
-            .route_layer(make_auth_layer(false))
+            .route_layer(mcp_auth_layer())
         } else {
             mcp
         }

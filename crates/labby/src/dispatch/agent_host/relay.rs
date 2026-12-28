@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::automations::AdministratorGate;
+use super::mcp_tokens::AgentMcpTokens;
+use super::shared_settings::SharedSettings;
 use super::{AgentHostDispatchContext, SERVICE, tool_error, unknown_action};
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
@@ -159,6 +161,11 @@ pub struct SyncAnswer {
     /// open them.
     #[serde(default)]
     machines: Vec<OtherMachine>,
+    /// The main Labby's settings, for a machine that follows them. A Labby that
+    /// takes them from another itself gives none, so they never go in a circle.
+    /// Read apart, since loans do not wait for them.
+    #[serde(default)]
+    settings: Option<Value>,
 }
 
 /// The main Labby's answer to a [`labby_agent_host::accounts::LimitReport`].
@@ -211,6 +218,8 @@ pub struct Setup {
     pub open_host: OpenHost,
     /// Its record of token use.
     pub open_usage: OpenUsage,
+    /// Its settings, as far as Labbys share them.
+    pub settings: SharedSettings,
 }
 
 /// One Labby's relay, in both roles: what it shares, and what it joined.
@@ -221,6 +230,7 @@ pub struct Relay {
     public_url: Option<String>,
     open_host: OpenHost,
     open_usage: OpenUsage,
+    settings: SharedSettings,
     network: Network,
     /// The main Labby's side.
     pub hub: Hub,
@@ -250,7 +260,7 @@ pub fn installation_relay() -> Option<Arc<Relay>> {
 /// long as it cannot start.
 pub fn start(
     preferences: AgentHostPreferences,
-    oauth: Option<Arc<labby_auth::state::AuthState>>,
+    tokens: Option<Arc<AgentMcpTokens>>,
     gate: AdministratorGate,
     installation: String,
     public_url: Option<String>,
@@ -259,11 +269,11 @@ pub fn start(
         let name = own_name(preferences.name.as_deref());
         for tries in 1.. {
             let of_usage = preferences.clone();
-            let host = (preferences.clone(), oauth.clone(), gate.clone());
+            let host = (preferences.clone(), tokens.clone(), gate.clone());
             let open_host: OpenHost = Arc::new(move |owner| {
-                let (preferences, oauth, gate) = host.clone();
+                let (preferences, tokens, gate) = host.clone();
                 Box::pin(async move {
-                    let opened = super::installation_host(&preferences, oauth.as_ref(), gate).await;
+                    let opened = super::installation_host(&preferences, tokens, gate).await;
                     let (host, _) = opened.map_err(|error| {
                         AgentHostError::Unavailable(error.user_message().to_owned())
                     })?;
@@ -285,6 +295,7 @@ pub fn start(
                             public_url: public_url.clone(),
                             open_host,
                             open_usage,
+                            settings: super::installation_settings()?,
                         })?;
                         Arc::clone(RELAY.get_or_init(|| relay))
                     }
@@ -369,6 +380,7 @@ impl Relay {
                 Arc::clone(&setup.accounts),
                 setup.name.clone(),
                 Arc::clone(&setup.open_usage),
+                setup.settings.clone(),
             ),
             accounts: setup.accounts,
             installation: setup.installation,
@@ -376,6 +388,7 @@ impl Relay {
             public_url: setup.public_url,
             open_host: setup.open_host,
             open_usage: setup.open_usage,
+            settings: setup.settings,
             network: Network::new()?,
             links: Mutex::default(),
             moving: tokio::sync::Mutex::default(),
@@ -443,6 +456,7 @@ impl Relay {
             self.network.clone(),
             Arc::clone(&self.open_host),
             Arc::clone(&self.open_usage),
+            self.settings.clone(),
         );
         if let Some(before) = self.links().insert(owner, Arc::clone(&link)) {
             before.close();
@@ -559,6 +573,7 @@ impl Relay {
         let (address, code) =
             link::address_and_code(optional_str(params, "url")?, require_str(params, "code")?)?;
         let accounts_only = accounts_only(params)?;
+        let follow = optional_bool(params, "follow_settings")?;
         let _one = self.moving.lock().await;
         let current = self.accounts.joined().await.map_err(tool_error)?;
         let current = current
@@ -611,9 +626,45 @@ impl Relay {
             accounts_only,
             "this machine joined another Labby"
         );
+        // Before the first exchange, so that one brings them. What a machine
+        // that joins again had chosen stays unless it says otherwise.
+        if let Some(follow) = follow {
+            self.choose_settings(owner, follow).await?;
+        }
         let link = self.connect(joined);
         link.settled(Duration::from_secs(8)).await;
         self.status(owner).await
+    }
+
+    async fn choose_settings(&self, owner: &OwnerId, follow: bool) -> Result<(), ToolError> {
+        let _held = self.settings.hold().await;
+        let labby = self
+            .accounts
+            .follow_settings(owner, follow)
+            .await
+            .map_err(tool_error)?;
+        tracing::info!(
+            service = SERVICE,
+            event = "relay.settings",
+            labby = %labby,
+            follow,
+            "where this Labby takes its settings from was chosen"
+        );
+        Ok(())
+    }
+
+    /// The Labby whose settings this one takes, by name.
+    pub(super) async fn settings_from(&self) -> Result<Option<String>, ToolError> {
+        let from = self.accounts.settings_from().await.map_err(tool_error)?;
+        Ok(from.map(|(_, labby)| labby))
+    }
+
+    /// Tell the machines when this Labby's settings are others than they were
+    /// last told. For when `config.toml` was changed.
+    pub(crate) async fn settings_changed(&self) {
+        if self.hub.has_new_settings().await {
+            self.hub.tell_all(&ToMachine::Changed);
+        }
     }
 
     async fn leave(&self, owner: &OwnerId) -> Result<Value, ToolError> {
@@ -634,6 +685,7 @@ impl Relay {
             }
             None => false,
         };
+        let _held = self.settings.hold().await;
         self.accounts
             .forget_joined(owner)
             .await
@@ -726,7 +778,12 @@ impl Relay {
                 Ok(view)
             })
             .collect::<Result<Vec<_>, ToolError>>()?;
-        let joined = self.link(owner).map(|link| link.view());
+        let mut joined = self.link(owner).map(|link| link.view());
+        if let Some(joined) = &mut joined {
+            let from = self.accounts.settings_from().await.map_err(tool_error)?;
+            joined["settings"]["following"] =
+                from.is_some_and(|(follower, _)| follower == *owner).into();
+        }
         // A first OAuth upstream is loaded only after restart. Check this
         // daemon's prerequisites before a client persists one on joining.
         let can_add_oauth_upstream = self.public_url.is_some()
@@ -858,6 +915,14 @@ pub(super) async fn dispatch(
             Ok(json!({ "id": id, "label": label, "shared": shared }))
         }
         "agent_host.relay.join" => relay.join(owner, params).await,
+        "agent_host.relay.follow_settings" => {
+            let follow = optional_bool(params, "follow")?.unwrap_or(true);
+            relay.choose_settings(owner, follow).await?;
+            if follow && let Some(link) = relay.link(owner) {
+                link.retry_now().await;
+            }
+            relay.status(owner).await
+        }
         "agent_host.relay.leave" => relay.leave(owner).await,
         "agent_host.relay.retry" => {
             let link = relay.link(owner).ok_or_else(|| {

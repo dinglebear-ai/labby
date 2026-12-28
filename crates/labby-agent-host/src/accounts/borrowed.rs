@@ -47,7 +47,18 @@ CREATE TABLE IF NOT EXISTS borrowed_pools (
     home TEXT NOT NULL,
     home_name TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings_from (
+    only_one INTEGER PRIMARY KEY CHECK (only_one = 1),
+    owner TEXT NOT NULL,
+    labby TEXT NOT NULL
+);
 ";
+
+/// The Labby this whole installation takes its settings from, while the owner
+/// who chose so is joined to it.
+const SETTINGS_FROM: &str = "SELECT joined.owner, joined.labby_name FROM settings_from
+     JOIN joined ON joined.owner = settings_from.owner AND joined.labby = settings_from.labby
+     WHERE joined.ended IS NULL";
 
 /// Where an account is borrowed from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -256,9 +267,67 @@ impl Accounts {
         self.blocking(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute("DELETE FROM joined WHERE owner = ?1", [owner.as_str()])?;
+            tx.execute(
+                "DELETE FROM settings_from WHERE owner = ?1",
+                [owner.as_str()],
+            )?;
             withdraw_all(&tx, &owner, None)?;
             tx.commit()?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Take this installation's settings from the Labby `owner` joined from now
+    /// on, or stop that. They are everybody's here, so only one Labby can give
+    /// them, and only who chose it can stop it. Returns that Labby's name.
+    pub async fn follow_settings(&self, owner: &OwnerId, follow: bool) -> Result<String> {
+        let owner = owner.clone();
+        self.blocking(move |connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let followed = tx
+                .query_row(SETTINGS_FROM, [], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            if let Some((other, labby)) = followed
+                && other != owner.as_str()
+            {
+                return Err(AgentHostError::Conflict(format!(
+                    "another person here has this Labby take its settings from {labby}; they have to stop that first"
+                )));
+            }
+            let joined = tx
+                .query_row(
+                    "SELECT labby, labby_name FROM joined WHERE owner = ?1 AND ended IS NULL",
+                    [owner.as_str()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let (labby, name) = joined
+                .ok_or_else(|| AgentHostError::NotFound("a Labby that this machine joined".into()))?;
+            if follow {
+                tx.execute(
+                    "INSERT OR REPLACE INTO settings_from (only_one, owner, labby) VALUES (1, ?1, ?2)",
+                    params![owner.as_str(), labby],
+                )?;
+            } else {
+                tx.execute("DELETE FROM settings_from", [])?;
+            }
+            tx.commit()?;
+            Ok(name)
+        })
+        .await
+    }
+
+    /// The Labby this installation takes its settings from, by name, and who
+    /// chose that.
+    pub async fn settings_from(&self) -> Result<Option<(OwnerId, String)>> {
+        self.blocking(|connection| {
+            let found = connection.query_row(SETTINGS_FROM, [], |row| {
+                Ok((OwnerId::new(row.get::<_, String>(0)?), row.get(1)?))
+            });
+            Ok(found.optional()?)
         })
         .await
     }

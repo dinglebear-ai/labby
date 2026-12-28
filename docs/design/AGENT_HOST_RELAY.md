@@ -52,6 +52,11 @@ default keeps it.
 - **Labby refreshes no provider login.** The token of `claude setup-token` lasts
   a year, and Codex renews its own. So two machines never race over a refresh.
   "Refresh" below means that a loan gets more time.
+- **Settings are shared by a closed list, and only where the machine's owner asks
+  for it.** They are the whole installation's, so joining alone changes none.
+  Neither side can name another one: the main Labby sends what is on its list, and
+  the machine takes what is on its own. Nothing on it says where a machine keeps
+  files, how it is reached, what runs on it or who may use it.
 - **An account keeps its id** on every machine, so chats, pools, usage and the
   account choice work as they do for an account of the machine's own.
 
@@ -136,6 +141,21 @@ repeated, so nothing has to be replayed:
 A loan's end stops new agents. An agent that runs keeps the login it started
 with. To cut one off, stop its chat, or sign the account out at the provider.
 
+## Settings
+
+The answer to each `sync` has the main Labby's settings as its `config.toml` says
+them, `null` for one it leaves out. A machine that follows them
+(`agent_host.relay.follow_settings`) writes those that differ to its own
+`config.toml` in one go. The watcher of that file then applies them like any other
+change; ACP v2, which the watcher does not apply, is told to the agent host. When
+the main Labby's file changes, it tells its machines `changed`, and they sync.
+
+Who follows is in `accounts.sqlite3`, one row for the installation, and goes with
+the join. A machine that follows gives none in its own answers, so settings never
+go in a circle. An older main Labby gives none either, and the machine shows that
+and keeps what it has. A main Labby whose file cannot be read goes on lending
+accounts.
+
 ## Token use
 
 After each good `sync` a machine sends the rows of its own record of
@@ -182,7 +202,7 @@ machine, the account's name and the reason: `relay.invite`, `relay.join`,
 `relay.leave`, `relay.remove`, `relay.connect`, `relay.connected`, `relay.lost`,
 `relay.ended`, `relay.share`, `relay.shared`, `relay.withdrawn`, `relay.borrow`,
 `relay.refresh`, `relay.return`, `relay.switch`, `relay.open`, `relay.call`,
-`relay.refused`, `relay.usage` and `relay.start`. No record holds a code, a key, a login or
+`relay.refused`, `relay.usage`, `relay.settings` and `relay.start`. No record holds a code, a key, a login or
 anything that passes through a tunnel.
 
 ## Where it is

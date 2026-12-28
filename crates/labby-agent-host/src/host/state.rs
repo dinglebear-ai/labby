@@ -496,7 +496,7 @@ pub(super) struct Core {
     /// stays until its start fails or its dispose finishes.
     pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Where a client's change of the host's own settings goes.
-    settings: Option<mpsc::UnboundedSender<Map<String, Value>>>,
+    settings: Option<mpsc::UnboundedSender<(Source, Map<String, Value>)>>,
     /// What clients can sign in to for an agent, by its provider.
     sign_ins: BTreeMap<ProviderKind, crate::SignInSpec>,
     /// The tokens clients handed over, by whose they are and what for.
@@ -2853,11 +2853,18 @@ impl Core {
     pub(super) fn set_settings(
         &mut self,
         settings: ahp_types::state::RootConfigState,
-    ) -> mpsc::UnboundedReceiver<Map<String, Value>> {
+    ) -> mpsc::UnboundedReceiver<(Source, Map<String, Value>)> {
         let (changes, changed) = mpsc::unbounded_channel();
         self.root.config = Some(settings);
         self.settings = Some(changes);
         changed
+    }
+
+    /// The product changed the host's own settings itself.
+    pub(super) fn settings_changed(&self, change: Map<String, Value>) {
+        if let Some(settings) = &self.settings {
+            drop(settings.send((Source::Host, change)));
+        }
     }
 
     /// Show clients that the host's own settings are these after all, if they
@@ -3252,7 +3259,8 @@ impl Core {
                 if let StateAction::RootConfigChanged(change) = action
                     && let Some(settings) = &self.settings
                 {
-                    drop(settings.send(change.config.clone().into_iter().collect()));
+                    let change = change.config.clone().into_iter().collect();
+                    drop(settings.send((Source::Client, change)));
                 }
             }
             Kind::Root

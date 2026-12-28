@@ -9,6 +9,9 @@ use labby_auth::auth_context::AuthContext;
 /// A missing authentication context represents a trusted local/stdio caller.
 /// Network adapters must establish a verified [`AuthContext`] before calling
 /// this helper so unauthenticated traffic cannot inherit shared credentials.
+///
+/// The static token signs in to upstreams for the installation and never for
+/// itself, so an agent its owner started has no other sign-in than that one.
 pub(crate) fn oauth_upstream_subject_for_request<'a>(
     auth: Option<&AuthContext>,
     request_subject: Option<&'a str>,
@@ -17,9 +20,14 @@ pub(crate) fn oauth_upstream_subject_for_request<'a>(
         None => Some(Cow::Borrowed(
             crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT,
         )),
-        Some(ctx) if ctx.scopes.iter().any(|scope| scope == "lab:admin") => Some(Cow::Borrowed(
-            crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT,
-        )),
+        Some(ctx)
+            if ctx.scopes.iter().any(|scope| scope == "lab:admin")
+                || ctx.is_static_token_agent() =>
+        {
+            Some(Cow::Borrowed(
+                crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT,
+            ))
+        }
         Some(_) => request_subject
             .filter(|subject| !subject.trim().is_empty())
             .map(Cow::Borrowed),
@@ -54,6 +62,23 @@ mod tests {
             oauth_upstream_subject_for_request(Some(&auth(&["lab:admin"])), Some("admin"))
                 .as_deref(),
             Some(shared)
+        );
+    }
+
+    /// Only the auth layer writes this issuer. A caller that has the static
+    /// token's subject by any other way keeps to its own sign-ins.
+    #[test]
+    fn an_agent_of_the_static_token_uses_the_installations_sign_ins() {
+        let mut agent = auth(&["lab", "lab:read"]);
+        agent.sub = "static-bearer".into();
+        assert_eq!(
+            oauth_upstream_subject_for_request(Some(&agent), Some("static-bearer")).as_deref(),
+            Some("static-bearer")
+        );
+        agent.issuer = labby_auth::auth_context::STATIC_TOKEN_AGENT_ISSUER.into();
+        assert_eq!(
+            oauth_upstream_subject_for_request(Some(&agent), Some("static-bearer")).as_deref(),
+            Some(crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT)
         );
     }
 

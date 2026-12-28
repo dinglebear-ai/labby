@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use super::{ACTIONS, AccountProvider, SERVICE, ToolError, find};
@@ -40,6 +40,8 @@ pub enum RelayCommand {
     ///
     /// The code is typed into a hidden prompt or piped to standard input.
     Join(JoinArgs),
+    /// On the other machine: choose whose settings it uses.
+    Settings(SettingsArgs),
     /// On the other machine: leave the main Labby.
     Leave(LeaveArgs),
     /// On the other machine: try the connection again at once.
@@ -93,6 +95,27 @@ pub struct JoinArgs {
     /// this machine. A chat can run any command here.
     #[arg(long)]
     pub open_chats: bool,
+    /// Also take this server's shared settings from the main Labby from now on,
+    /// as `relay settings main` does. They replace the ones here.
+    #[arg(long)]
+    pub follow_settings: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    #[arg(value_enum)]
+    pub from: SettingsFrom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SettingsFrom {
+    /// Those of the main Labby, also when they change there: offering ACP v2,
+    /// when idle agents stop, Code Mode limits, MCP Apps, and upstream timeouts
+    /// and reconnecting. Paths, ports, sign-ins, servers and schedules stay
+    /// this machine's own.
+    Main,
+    /// Its own again, beginning with what they are now.
+    Own,
 }
 
 #[derive(Debug, Args)]
@@ -206,8 +229,15 @@ fn request(
             if let Some(url) = args.url {
                 params["url"] = url.into();
             }
+            if args.follow_settings {
+                params["follow_settings"] = true.into();
+            }
             ("join", params)
         }
+        RelayCommand::Settings(args) => (
+            "follow_settings",
+            json!({ "follow": args.from == SettingsFrom::Main }),
+        ),
         RelayCommand::Leave(_) => ("leave", json!({})),
         RelayCommand::Retry => ("retry", json!({})),
     })
@@ -234,6 +264,25 @@ fn next_step(action: &str, result: &Value) -> Option<String> {
             Some(format!(
                 "Joined, and not connected yet: {reason}. Labby keeps trying; `labby auth account relay status` shows how it goes."
             ))
+        }
+        "agent_host.relay.join" | "agent_host.relay.follow_settings" => {
+            let settings = &result["joined"]["settings"];
+            if settings["following"] != true {
+                return None;
+            }
+            if let Some(problem) = settings["problem"].as_str() {
+                return Some(format!(
+                    "The main Labby's settings are not all used here: {problem}"
+                ));
+            }
+            let late: Vec<_> = settings["needs_restart"].as_array()?.iter().collect();
+            let late: Vec<_> = late.into_iter().filter_map(Value::as_str).collect();
+            (!late.is_empty()).then(|| {
+                format!(
+                    "Restart this machine's Labby to use {} too.",
+                    late.join(", ")
+                )
+            })
         }
         _ => None,
     }
@@ -351,6 +400,13 @@ mod tests {
                 "join",
                 json!({"code": "code", "accounts_only": false}),
             ),
+            (
+                "join --follow-settings",
+                "join",
+                json!({"code": "code", "accounts_only": true, "follow_settings": true}),
+            ),
+            ("settings main", "follow_settings", json!({"follow": true})),
+            ("settings own", "follow_settings", json!({"follow": false})),
             ("leave -y", "leave", json!({})),
             ("retry", "retry", json!({})),
         ] {
@@ -381,5 +437,18 @@ mod tests {
         assert!(said.contains("it is asleep"), "{said}");
         let joined = json!({"joined": {"state": "connected"}});
         assert!(next_step("agent_host.relay.join", &joined).is_none());
+        let after = |settings: Value| {
+            let result = json!({"joined": {"state": "connected", "settings": settings}});
+            next_step("agent_host.relay.follow_settings", &result)
+        };
+        let late = json!(["agent_host.idle_stop_minutes"]);
+        let said = after(json!({"following": true, "problem": null, "needs_restart": late}));
+        assert!(said.unwrap().contains("idle_stop_minutes"));
+        let said = after(json!({"following": true, "problem": "too old", "needs_restart": []}));
+        assert!(said.unwrap().contains("too old"));
+        assert!(after(json!({"following": true, "problem": null, "needs_restart": []})).is_none());
+        assert!(
+            after(json!({"following": false, "problem": "old", "needs_restart": late})).is_none()
+        );
     }
 }

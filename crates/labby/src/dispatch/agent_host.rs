@@ -42,6 +42,7 @@ pub mod mcp_tokens;
 pub mod peers;
 pub mod pulse;
 pub mod relay;
+pub mod shared_settings;
 pub mod usage;
 
 use devices::sharing;
@@ -501,7 +502,27 @@ pub const ACTIONS: &[ActionSpec] = &[
                 required: false,
                 description: "false also lets the main Labby, and the machines it lets do so, open this machine's agent host, which can run any command here (default true)",
             },
+            ParamSpec {
+                name: "follow_settings",
+                ty: "boolean",
+                required: false,
+                description: "true also takes this Labby's shared settings from the main Labby, as agent_host.relay.follow_settings does; left out, nothing changes about that",
+            },
         ],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.follow_settings",
+        description: "Take this Labby's shared settings (offering ACP v2, when idle agents stop, Code Mode limits, MCP Apps, upstream timeouts and reconnecting) from the main Labby this machine joined, now and whenever they change there, or stop that. They replace the ones here and stay after it stops. Paths, ports, sign-ins, servers and schedules are never shared",
+        destructive: false,
+        requires_admin: true,
+        params: &[ParamSpec {
+            name: "follow",
+            ty: "boolean",
+            required: false,
+            description: "false gives this Labby settings of its own again (default true)",
+        }],
         returns: "RelayStatus",
         output_schema: None,
     },
@@ -1285,7 +1306,7 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 /// return the same host, so a configuration change needs a restart.
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
-    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
     gate: automations::AdministratorGate,
 ) -> Result<(LabbyHost, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
@@ -1361,8 +1382,7 @@ pub async fn installation_host(
                 }));
             }
         }
-        // Agents get Labby's tools only where Labby signs its own tokens.
-        let tokens = oauth.map(mcp_tokens::installation);
+        // Agents get Labby's tools only where it can give them a token.
         if let Some(tokens) = &tokens {
             host.set_mcp_tokens(tokens.clone());
         }
@@ -1383,7 +1403,42 @@ pub async fn installation_host(
         Ok((host, tokens, runtime, scheduler, webhooks))
     })
     .await
-    .map(|(host, tokens, ..)| (host.clone(), tokens.clone()))
+    .map(|(host, tokens, runtime, ..)| {
+        take_acp_v2(host, runtime);
+        (host.clone(), tokens.clone())
+    })
+}
+
+/// Whether to offer ACP v2, as another Labby last said and the host has not
+/// heard yet: it can start later, from preferences that are older.
+static ACP_V2_TAKEN: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+fn take_acp_v2(host: &LabbyHost, runtime: &AcpProviderRuntime) {
+    let taken = ACP_V2_TAKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(offer) = taken {
+        runtime.offer_acp_v2(offer);
+        host.settings_changed(serde_json::Map::from_iter([(ACP_V2.into(), offer.into())]));
+    }
+}
+
+/// The installation's own settings, as far as Labbys share them.
+fn installation_settings() -> Result<shared_settings::SharedSettings, ToolError> {
+    let file = crate::config::config_toml_path().map_err(|error| ToolError::Sdk {
+        sdk_kind: "internal_error".into(),
+        message: format!("cannot find config.toml: {error:#}"),
+    })?;
+    let offer = |offer| {
+        *ACP_V2_TAKEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(offer);
+        if let Some((host, _, runtime, ..)) = HOST.get() {
+            take_acp_v2(host, runtime);
+        }
+    };
+    Ok(shared_settings::SharedSettings::new(file, Arc::new(offer)))
 }
 
 /// The webhooks of the installation's agent host, once that runs.
@@ -1441,6 +1496,10 @@ fn offer_settings(
         let Some(offer) = change.get(ACP_V2).and_then(Value::as_bool) else {
             return Ok(());
         };
+        // This runs on a thread that may wait.
+        tokio::runtime::Handle::current()
+            .block_on(shared_settings::may_change(&[shared_settings::ACP_V2]))
+            .map_err(|error| error.user_message().to_owned())?;
         let path = crate::config::config_toml_path().map_err(|error| format!("{error:#}"))?;
         let key = format!("agent_host.{ACP_V2}");
         let patch = ConfigScalarPatch::new(key, ConfigScalarValue::Bool(offer));
@@ -1465,12 +1524,12 @@ const ACP_V2: &str = "acp_v2";
 /// run without anyone connected.
 pub async fn resume_installation_host(
     preferences: &AgentHostPreferences,
-    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
     gate: automations::AdministratorGate,
 ) {
     let used = crate::installation::InstallationPaths::resolve()
         .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
-    if used && let Err(error) = installation_host(preferences, oauth, gate).await {
+    if used && let Err(error) = installation_host(preferences, tokens, gate).await {
         tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
     }
 }

@@ -2297,14 +2297,15 @@ Use the accounts of one Labby on your other machines
 Usage: labby auth account relay [OPTIONS] <COMMAND>
 
 Commands:
-  status   Show the machines that joined this server, and the Labby it joined
-  invite   On the main Labby: make a one-time code for another machine to join with
-  share    On the main Labby: let your joined machines use an account or pool
-  unshare  On the main Labby: stop sharing an account or pool
-  remove   On the main Labby: remove a machine. Its key stops working at once
-  join     On the other machine: join the main Labby with a code from `invite`
-  leave    On the other machine: leave the main Labby
-  retry    On the other machine: try the connection again at once
+  status    Show the machines that joined this server, and the Labby it joined
+  invite    On the main Labby: make a one-time code for another machine to join with
+  share     On the main Labby: let your joined machines use an account or pool
+  unshare   On the main Labby: stop sharing an account or pool
+  remove    On the main Labby: remove a machine. Its key stops working at once
+  join      On the other machine: join the main Labby with a code from `invite`
+  settings  On the other machine: choose whose settings it uses
+  leave     On the other machine: leave the main Labby
+  retry     On the other machine: try the connection again at once
 
 Options:
       --json
@@ -2600,6 +2601,54 @@ Options:
 
       --open-chats
           Also let the main Labby, and the machines it lets do so, open chats on this machine. A chat can run any command here
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --follow-settings
+          Also take this server's shared settings from the main Labby from now on, as `relay settings main` does. They replace the ones here
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account relay settings`
+
+```text
+On the other machine: choose whose settings it uses
+
+Usage: labby auth account relay settings [OPTIONS] <FROM>
+
+Arguments:
+  <FROM>
+          Possible values:
+          - main: Those of the main Labby, also when they change there: offering ACP v2, when idle agents stop, Code Mode limits, MCP Apps, and upstream timeouts and reconnecting. Paths, ports, sign-ins, servers and schedules stay this machine's own
+          - own:  Its own again, beginning with what they are now
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
