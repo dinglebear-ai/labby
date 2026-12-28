@@ -602,16 +602,19 @@ async fn run_server(
                 None
             };
             let local_startup = _recovery_proof.as_ref().is_some_and(|proof| {
-                proof.storage_verified() && proof.matches_startup_config(config).unwrap_or(false)
-            }) && candidate_local_startup_is_supported(
-                config,
-                transport,
-                integrated_trusted_host,
-                args.auto_update,
-                args.agent_messages,
-                &_installation_lifecycle,
-            )
-            .is_ok();
+                proof.storage_verified()
+                    && proof.matches_startup_config(config).unwrap_or(false)
+                    && candidate_local_startup_is_supported(
+                        config,
+                        transport,
+                        integrated_trusted_host,
+                        args.auto_update,
+                        args.agent_messages,
+                        &_installation_lifecycle,
+                        proof,
+                    )
+                    .is_ok()
+            });
             if !local_startup {
                 tracing::warn!(
                     "rolling candidate local initialization unqualified; startup remains held"
@@ -1460,6 +1463,7 @@ fn candidate_local_startup_is_supported(
     auto_update: bool,
     agent_messages: bool,
     lifecycle: &crate::installation::InstallationLifecycleLock,
+    proof: &crate::durable_state::CandidateRecoveryProof,
 ) -> Result<()> {
     #[cfg(all(target_os = "linux", feature = "gateway"))]
     {
@@ -1474,6 +1478,11 @@ fn candidate_local_startup_is_supported(
         anyhow::ensure!(!auto_update, "candidate updater effects unsupported");
         let auth = resolve_auth_for_config(config)?;
         anyhow::ensure!(
+            proof.covers_existing_file(&auth.sqlite_path)
+                && proof.covers_existing_file(&lifecycle.paths().access_db()),
+            "candidate identity stores not covered by authenticated recovery"
+        );
+        anyhow::ensure!(
             matches!(auth.mode, AuthMode::Bearer) && http_token().is_some(),
             "candidate authentication initialization unqualified"
         );
@@ -1482,11 +1491,12 @@ fn candidate_local_startup_is_supported(
         crate::observability::activity::ActorKeyDeriver::load_existing()?;
         if agent_messages {
             anyhow::ensure!(
-                lifecycle
-                    .paths()
-                    .root()
-                    .join("agent-notifications/messaging.key")
-                    .is_file(),
+                proof.covers_existing_file(
+                    &lifecycle
+                        .paths()
+                        .root()
+                        .join("agent-notifications/messaging.key")
+                ),
                 "existing messaging identity unavailable"
             );
         }
@@ -1501,6 +1511,7 @@ fn candidate_local_startup_is_supported(
             auto_update,
             agent_messages,
             lifecycle,
+            proof,
         );
         anyhow::bail!("candidate local startup unsupported")
     }

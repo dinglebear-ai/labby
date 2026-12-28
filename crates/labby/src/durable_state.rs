@@ -398,6 +398,7 @@ pub(crate) struct CandidateRecoveryProof {
     pub(crate) reference: CandidateRecoveryReference,
     root: PathBuf,
     storage_directories: BTreeSet<PathBuf>,
+    covered_files: BTreeSet<PathBuf>,
     storage_started: std::sync::atomic::AtomicBool,
     storage_verified: std::sync::atomic::AtomicBool,
     owners: std::sync::Mutex<Option<CandidateRecoveryOwners>>,
@@ -435,6 +436,13 @@ impl CandidateRecoveryProof {
             serde_json::to_value(checked)? == serde_json::to_value(config)?
                 && crate::config::candidate_dotenv_matches(owner.dotenv.path())?,
         )
+    }
+
+    /// Identity-bearing stores may not be newly created or redirected during
+    /// candidate initialization. The exact existing canonical file must have
+    /// been authenticated in the verified manifest.
+    pub(crate) fn covers_existing_file(&self, path: &Path) -> bool {
+        self.covered_files.contains(path)
     }
 
     pub(crate) fn owners_live(&self) -> bool {
@@ -572,6 +580,7 @@ pub(crate) fn verify_candidate_recovery(
             == expected,
         "candidate durable inventory differs from verified backup"
     );
+    let covered_files = expected.into_iter().cloned().collect();
     for entry in manifest.entries {
         if is_control(&entry.source) {
             continue;
@@ -587,6 +596,7 @@ pub(crate) fn verify_candidate_recovery(
         reference: reference.clone(),
         root: paths.root().to_path_buf(),
         storage_directories,
+        covered_files,
         storage_started: std::sync::atomic::AtomicBool::new(false),
         storage_verified: std::sync::atomic::AtomicBool::new(false),
         owners: std::sync::Mutex::new(Some(CandidateRecoveryOwners {
