@@ -533,7 +533,7 @@ async fn run_server(
         if quarantined && stdio_mode {
             anyhow::bail!("rolling-update candidate is quarantined; stdio startup refused");
         }
-        let gate = crate::update_drain::local::gate(marker);
+        let gate = crate::update_drain::local::gate(installation_paths.root(), marker);
         let control = if stdio_mode {
             None
         } else {
@@ -559,6 +559,8 @@ async fn run_server(
     };
     #[cfg(not(unix))]
     let update_gate = crate::update_drain::DrainGate::unsupported();
+    #[cfg(feature = "gateway")]
+    crate::dispatch::agent_host::set_update_drain_gate(Arc::clone(&update_gate));
     remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
@@ -753,6 +755,7 @@ async fn run_server(
         resource_registry.clone(),
         integrated_trusted_host,
         oauth_theme,
+        Arc::clone(&update_gate),
     )
     .await?;
     #[cfg(feature = "gateway")]
@@ -2418,6 +2421,10 @@ async fn serve_tcp_listener(
         "labby serve ready"
     );
 
+    // The router and listener are initialized. This alone does not certify
+    // detached/background work; the gate requires every owning source proof.
+    status.update_gate.mark_application_ready();
+
     // Without this each small answer that follows another waits for the
     // client's delayed acknowledgement: 40 ms for every key in a terminal.
     let listener = axum::serve::ListenerExt::tap_io(LoggedTcpListener(listener), |stream| {
@@ -2537,6 +2544,8 @@ async fn serve_unix_listener(
         mcp_server_enabled = mount_http_mcp,
         "labby serve ready"
     );
+
+    status.update_gate.mark_application_ready();
 
     use std::future::IntoFuture;
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -2774,6 +2783,7 @@ async fn build_gateway_runtime(
     resource_registry: Option<labby_auth::resource_registry::ResourceRegistry>,
     integrated_trusted_host: bool,
     oauth_theme: CliTheme,
+    update_gate: Arc<crate::update_drain::DrainGate>,
 ) -> Result<Arc<GatewayManager>> {
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
@@ -3034,6 +3044,14 @@ async fn build_gateway_runtime(
         gateway_manager = gateway_manager.with_step_journal(store);
     }
 
+    // Inject both runtime-owner contracts before seeding configuration can
+    // create pools or run work. Owners alone decide when settlement is known.
+    if let (Some(code_mode), Some(upstream)) = (
+        update_gate.runtime_source(crate::update_drain::DrainSource::CodeMode),
+        update_gate.runtime_source(crate::update_drain::DrainSource::UpstreamRuntime),
+    ) {
+        gateway_manager = gateway_manager.with_rolling_drain_sources(code_mode, upstream);
+    }
     gateway_manager.set_notifier(CatalogChangeNotifier::new(notify_tx));
     let gateway_manager = Arc::new(gateway_manager);
     // Seed config for both transports so MCP catalog visibility and code-mode

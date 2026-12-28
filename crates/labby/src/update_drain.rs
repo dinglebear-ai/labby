@@ -4,6 +4,7 @@
 //! not a proof that the full daemon is idle: detached runners, automations,
 //! terminals, and startup workers need their own admission/settlement proof.
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,7 @@ pub(crate) struct DrainGate {
     inner: Mutex<Inner>,
     required_sources: &'static [DrainSource],
     quarantine: Option<Quarantine>,
+    marker_path: Option<PathBuf>,
 }
 
 /// Fixed inventory. Each owning runtime must explicitly register and account
@@ -97,7 +99,7 @@ pub(crate) struct SourceLease {
     source: DrainSource,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Quarantine {
     version: u8,
@@ -166,15 +168,33 @@ impl DrainGate {
             inner: Mutex::default(),
             required_sources: REQUIRED_SOURCES,
             quarantine: None,
+            marker_path: None,
         })
     }
 
-    fn quarantined(marker: Quarantine) -> Arc<Self> {
+    fn quarantined(marker: Quarantine, marker_path: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::default(),
             required_sources: REQUIRED_SOURCES,
             quarantine: Some(marker),
+            marker_path,
         })
+    }
+
+    /// Retire the exact marker before admission opens. A failed or uncertain
+    /// retirement never opens this in-memory gate.
+    fn retire_marker(&self, marker: &Quarantine) -> bool {
+        #[cfg(unix)]
+        {
+            self.marker_path
+                .as_ref()
+                .is_some_and(|path| local::retire_marker(path, marker).is_ok())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (marker, &self.marker_path);
+            false
+        }
     }
 
     fn expire(inner: &mut Inner) {
@@ -329,8 +349,12 @@ impl DrainGate {
                 } = command
                     && candidate_sha256 == marker.expected_sha256
                 {
-                    inner.released = true;
-                    result.phase = Phase::Open;
+                    if self.retire_marker(marker) {
+                        inner.released = true;
+                        result.phase = Phase::Open;
+                    } else {
+                        result.reason = Some("candidate_marker_retirement_unconfirmed");
+                    }
                 }
             }
             return result;
@@ -614,9 +638,8 @@ pub(crate) mod local {
         bail!("running-image identity is unavailable on this platform")
     }
 
-    pub(crate) fn quarantine(root: &Path) -> Result<Option<Quarantine>> {
-        let path = root.join(MARKER_NAME);
-        let metadata = match fs::symlink_metadata(&path) {
+    fn read_marker(path: &Path) -> Result<Option<Quarantine>> {
+        let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -628,7 +651,7 @@ pub(crate) mod local {
                 && metadata.len() <= 4096,
             "rolling-update quarantine marker is not a private regular file"
         );
-        let bytes = crate::installation::secure_file::read_private(&path)
+        let bytes = crate::installation::secure_file::read_private(path)
             .context("read private rolling-update quarantine marker")?;
         ensure!(
             bytes.len() <= 4096,
@@ -640,15 +663,37 @@ pub(crate) mod local {
             marker.version == 1 && valid_id(&marker.id) && valid_digest(&marker.expected_sha256),
             "invalid rolling-update quarantine marker"
         );
-        ensure!(
-            executable_digest()? == marker.expected_sha256,
-            "rolling-update quarantine image mismatch"
-        );
         Ok(Some(marker))
     }
 
-    pub(crate) fn gate(marker: Option<Quarantine>) -> Arc<DrainGate> {
-        marker.map_or_else(DrainGate::unsupported, DrainGate::quarantined)
+    pub(crate) fn quarantine(root: &Path) -> Result<Option<Quarantine>> {
+        let marker = read_marker(&root.join(MARKER_NAME))?;
+        if let Some(marker) = &marker {
+            ensure!(
+                executable_digest()? == marker.expected_sha256,
+                "rolling-update quarantine image mismatch"
+            );
+        }
+        Ok(marker)
+    }
+
+    /// Called only while the daemon owns the installation lifecycle lock and
+    /// its admission mutex. Unlink is atomic; parent sync makes it durable.
+    pub(super) fn retire_marker(path: &Path, expected: &Quarantine) -> Result<()> {
+        ensure!(
+            read_marker(path)?.as_ref() == Some(expected),
+            "rolling-update quarantine marker changed"
+        );
+        fs::remove_file(path).context("retire rolling-update quarantine marker")?;
+        fs::File::open(path.parent().context("quarantine marker parent")?)?
+            .sync_all()
+            .context("persist quarantine marker retirement")
+    }
+
+    pub(crate) fn gate(root: &Path, marker: Option<Quarantine>) -> Arc<DrainGate> {
+        marker.map_or_else(DrainGate::unsupported, |marker| {
+            DrainGate::quarantined(marker, Some(root.join(MARKER_NAME)))
+        })
     }
 
     /// Lifecycle-locked owner socket; not mounted on HTTP or any MCP route.

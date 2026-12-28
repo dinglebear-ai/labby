@@ -8,6 +8,7 @@ fn request_only_fixture() -> Arc<DrainGate> {
         }),
         required_sources: &[],
         quarantine: None,
+        marker_path: None,
     })
 }
 fn prepare(gate: &DrainGate, id: &str) -> Observation {
@@ -133,11 +134,14 @@ fn concurrent_admission_and_prepare_share_the_same_lock_domain() {
 
 #[test]
 fn startup_quarantine_never_fakes_application_readiness_or_releases() {
-    let gate = DrainGate::quarantined(Quarantine {
-        version: 1,
-        id: "candidate".into(),
-        expected_sha256: "a".repeat(64),
-    });
+    let gate = DrainGate::quarantined(
+        Quarantine {
+            version: 1,
+            id: "candidate".into(),
+            expected_sha256: "a".repeat(64),
+        },
+        None,
+    );
     assert!(gate.enter().is_none());
     assert_eq!(status(&gate, "different").phase, Phase::Unsupported);
     let observed = status(&gate, "candidate");
@@ -468,14 +472,25 @@ fn committed_fence_survives_lease_deadline() {
     assert!(owners[0].enter().is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn candidate_requires_application_and_source_readiness_before_release() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(local::MARKER_NAME);
     let digest = "a".repeat(64);
-    let gate = DrainGate::quarantined(Quarantine {
-        version: 1,
-        id: "candidate".into(),
-        expected_sha256: digest.clone(),
-    });
+    let marker_bytes =
+        serde_json::json!({"version": 1, "id": "candidate", "expected_sha256": digest});
+    std::fs::write(&path, serde_json::to_vec(&marker_bytes).unwrap()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let gate = DrainGate::quarantined(
+        Quarantine {
+            version: 1,
+            id: "candidate".into(),
+            expected_sha256: digest.clone(),
+        },
+        Some(path.clone()),
+    );
     let owners: Vec<_> = REQUIRED_SOURCES
         .iter()
         .map(|source| {
@@ -497,6 +512,59 @@ fn candidate_requires_application_and_source_readiness_before_release() {
     assert_eq!(release().phase, Phase::Quarantined);
     assert!(gate.mark_application_ready());
     assert_eq!(release().phase, Phase::Open);
+    assert!(!path.exists());
+    assert_eq!(release().phase, Phase::Open);
     assert!(gate.enter().is_some());
     assert!(owners[0].enter().is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn candidate_never_opens_when_marker_retirement_is_unconfirmed() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(local::MARKER_NAME);
+    let digest = "a".repeat(64);
+    let gate = DrainGate::quarantined(
+        Quarantine {
+            version: 1,
+            id: "candidate".into(),
+            expected_sha256: digest.clone(),
+        },
+        Some(path.clone()),
+    );
+    let owners: Vec<_> = REQUIRED_SOURCES
+        .iter()
+        .map(|source| {
+            let owner = gate.register_source(*source).unwrap();
+            assert!(owner.mark_accounted());
+            owner
+        })
+        .collect();
+    assert!(gate.mark_application_ready());
+    let release = || {
+        gate.observe(
+            Command::Release {
+                id: "candidate".into(),
+                candidate_sha256: digest.clone(),
+            },
+            Some(digest.clone()),
+        )
+    };
+
+    // Missing marker cannot establish a definitive retirement.
+    assert_eq!(release().phase, Phase::Quarantined);
+    assert!(gate.enter().is_none());
+
+    // A different staged generation is not this transaction's marker.
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "version": 1, "id": "other", "expected_sha256": digest,
+    }))
+    .unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(release().phase, Phase::Quarantined);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert!(gate.enter().is_none());
+    assert!(owners[0].enter().is_none());
 }
