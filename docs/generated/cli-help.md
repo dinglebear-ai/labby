@@ -2586,14 +2586,17 @@ Options:
       --json
           Emit machine-readable JSON. Diagnostics never enter stdout
 
-      --url <URL>
-          The main Labby's address, when the code does not hold it
+      --main-upstream <NAME>
+          Also add the main Labby as a trusted MCP upstream, including skills. Requires LABBY_PUBLIC_URL and LABBY_OAUTH_ENCRYPTION_KEY on this server. Restart and run `labby server auth login NAME` here after joining. Leaving the relay does not remove this separate OAuth connection
 
       --color <COLOR>
           Control human-readable CLI styling
 
           [default: auto]
           [possible values: auto, plain, color]
+
+      --url <URL>
+          The main Labby's address, when the code does not hold it
 
       --open-chats
           Also let the main Labby, and the machines it lets do so, open chats on this machine. A chat can run any command here
