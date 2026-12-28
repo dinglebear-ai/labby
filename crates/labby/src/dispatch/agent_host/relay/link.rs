@@ -424,7 +424,7 @@ impl Link {
 
     /// Register every detached local future with the installation relay.
     /// The link token still cancels individual replaced or removed links.
-    fn spawn(&self, future: impl std::future::Future<Output = ()> + Send + 'static) -> bool {
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) -> bool {
         if self.cancel.is_cancelled() {
             return false;
         }

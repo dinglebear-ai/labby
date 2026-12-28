@@ -123,16 +123,11 @@ fn storage_problem_with(
     None
 }
 
+// Strict candidate observation is qualification-only until the real fenced
+// application startup reaches storage readiness.
+#[cfg(all(test, unix))]
 fn strict_storage_problem(directories: &[PathBuf]) -> Option<String> {
-    #[cfg(unix)]
-    {
-        storage_problem_with(directories, true, space)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = directories;
-        Some("storage space observation is unavailable on this platform".to_owned())
-    }
+    storage_problem_with(directories, true, space)
 }
 
 /// Retain both the OS worker and its source lease. A caller timeout is just
@@ -196,6 +191,7 @@ impl<T> Drop for OwnedProbe<T> {
 /// The caller must retain this handle through a timeout and settle it before
 /// claiming the probe stopped. This does not prove write permission or
 /// replace the ordinary persistence/runtime readiness checks.
+#[cfg(all(test, unix))]
 #[must_use = "retain the probe until its actual worker settles"]
 pub(crate) struct CandidateStorageProbe {
     probe: Option<OwnedProbe<Option<String>>>,
@@ -203,6 +199,7 @@ pub(crate) struct CandidateStorageProbe {
     deadline: tokio::time::Instant,
 }
 
+#[cfg(all(test, unix))]
 impl CandidateStorageProbe {
     pub(crate) fn start(directories: Vec<PathBuf>) -> io::Result<Self> {
         Self::start_with(move || strict_storage_problem(&directories), PROBE_TIMEOUT)
@@ -257,7 +254,7 @@ impl CandidateStorageProbe {
     /// must retain the owner, and cannot claim the probe has finished.
     pub(crate) async fn settle(&mut self) {
         if let Some(probe) = self.probe.as_mut() {
-            let _ = probe.finish().await;
+            drop(probe.finish().await);
             self.probe = None;
         }
     }
@@ -362,7 +359,7 @@ async fn watch_with(
         if let Some(source) = &source {
             source.mark_unknown();
         }
-        let _ = check.finish().await;
+        drop(check.finish().await);
     }
 }
 

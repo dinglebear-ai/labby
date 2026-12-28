@@ -157,9 +157,9 @@ The ordinary storage watcher now has an installation-owned launcher,
 cancellation and bounded join observation. Actual OS probe threads retain
 their leases through timeout or waiter cancellation, and disconnected
 observations remain degraded. A strict separate candidate-time storage
-observation refuses unknown or missing volumes, read-only/full state,
-timeout and late results; it is not invoked while candidate startup remains
-held. This is not a write-readiness or whole-background proof.
+observation is exercised in qualification tests for unknown or missing
+volumes, read-only/full state, timeout and late results; it is not compiled
+into the daemon until actual fenced candidate startup reaches that boundary. This is not a write-readiness or whole-background proof.
 
 Config and local skill watcher bursts defer pending changes while admission
 is closed and retain their lease through actual local host/blocking work.

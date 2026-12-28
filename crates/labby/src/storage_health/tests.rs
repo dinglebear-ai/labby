@@ -193,3 +193,19 @@ async fn cancellation_waits_for_timed_out_probe_and_keeps_its_source_lease() {
     assert_eq!(source.count.load(Ordering::SeqCst), 0);
     assert_eq!(launched.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn candidate_observation_uses_actual_selected_local_volume() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().to_path_buf();
+    let expected = space(&path)
+        .unwrap()
+        .is_some_and(|volume| volume.problem().is_none());
+    let mut probe = CandidateStorageProbe::start(vec![path.clone()]).unwrap();
+    assert_eq!(probe.observe().await.is_ok(), expected);
+    probe.settle().await;
+
+    let mut missing = CandidateStorageProbe::start(vec![path.join("missing")]).unwrap();
+    assert!(missing.observe().await.is_err());
+    missing.settle().await;
+}
