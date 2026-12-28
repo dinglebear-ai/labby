@@ -142,6 +142,9 @@ pub struct GatewayOauthConfig {
 impl GatewayManager {
     /// Attach process-owned rolling admission before publishing the manager.
     /// Installing these trackers does not prove preexisting work has settled.
+    /// Do not mark these sources accounted here: the runner's guest cleanup,
+    /// detached telemetry, and upstream-owned asynchronous work (including
+    /// remote task outcomes) are not established by a local permit count.
     pub fn with_rolling_drain_sources(
         mut self,
         code_mode: Arc<dyn labby_runtime::RuntimeDrainSource>,
