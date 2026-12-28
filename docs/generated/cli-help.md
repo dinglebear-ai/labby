@@ -8084,11 +8084,17 @@ Options:
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
 
-      --dry-run
-          Look up the release and print what would be installed, without installing
+      --stage
+          Stage a verified release separately, without replacing or restarting the running gateway
+
+      --rolling
+          Stage and request reversible local update preparation. Unsupported or unverified work defers activation
 
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
+
+      --dry-run
+          Look up the release and print what would be installed, without installing
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
@@ -9206,11 +9212,14 @@ Options:
   -q, --quiet
           Suppress console logs, but always report command errors
 
-      --services <SERVICES>
-          Comma- or space-separated list of services to enable. Empty = all
+      --stage-updates
+          Keep the serving process running and stage verified automatic updates without activating them
 
       --no-input
           Never prompt for missing input or confirmation
+
+      --services <SERVICES>
+          Comma- or space-separated list of services to enable. Empty = all
 
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
@@ -9218,17 +9227,17 @@ Options:
       --host <HOST>
           Bind host for the HTTP transport
 
-      --port <PORT>
-          Bind port for the HTTP transport
-
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
 
-      --log-level <LOG_LEVEL>
-          Override the log filter level for this process. Sets `LABBY_LOG=labby=<level>,warn` before tracing init. Example: `--log-level debug`
+      --port <PORT>
+          Bind port for the HTTP transport
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+      --log-level <LOG_LEVEL>
+          Override the log filter level for this process. Sets `LABBY_LOG=labby=<level>,warn` before tracing init. Example: `--log-level debug`
 
   -h, --help
           Print help
