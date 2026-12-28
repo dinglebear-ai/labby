@@ -707,9 +707,26 @@ async fn admit_allowlisted_identity(state: &AppState, caller: &SessionCaller) ->
             return false;
         }
     }
+    let team_id = match state
+        .config
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.mcp_team_onboarding.as_ref())
+    {
+        Some(onboarding) => {
+            if onboarding.validate().is_err()
+                || auth_state.inbound_provider.kind()
+                    != labby_auth::config::InboundProviderKind::McpTeam
+            {
+                return false;
+            }
+            Some(onboarding.team_id.clone())
+        }
+        None => None,
+    };
     match state
         .access_runtime
-        .provision_allowlisted(caller.identity.clone(), email.clone(), || {
+        .provision_allowlisted_for_team(caller.identity.clone(), email.clone(), team_id, || {
             allowlist_admission(auth_state, config, &email)
         })
         .await

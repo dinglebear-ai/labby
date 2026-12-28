@@ -290,6 +290,7 @@ impl AccessRuntime {
     /// the admission under the access writer; what it returns — not the
     /// caller's earlier lookup — is what gets provisioned. An entry removed
     /// between the two lookups therefore admits nothing.
+    #[cfg(test)]
     pub(crate) async fn provision_allowlisted<F, Fut>(
         &self,
         identity: labby_auth::VerifiedIdentity,
@@ -300,19 +301,47 @@ impl AccessRuntime {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Option<(super::AllowedUserRole, super::AllowlistAdmission)>>,
     {
+        self.provision_allowlisted_for_team(identity, email, None, revalidate)
+            .await
+    }
+
+    pub(crate) async fn provision_allowlisted_for_team<F, Fut>(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+        email: String,
+        team_id: Option<String>,
+        revalidate: F,
+    ) -> Result<super::TeamMemberProvisionOutcome, AllowlistProvisionError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Option<(super::AllowedUserRole, super::AllowlistAdmission)>>,
+    {
         let _writer = self.acquire_allowlist_writer().await?;
         let Some((role, admitted_by)) = revalidate().await else {
             return Err(AllowlistProvisionError::Withdrawn);
         };
-        self.security_store()
+        let store = self
+            .security_store()
             .await
-            .map_err(AllowlistProvisionError::Runtime)?
-            .provision_allowlisted(identity, email, role, admitted_by)
-            .await
-            .map_err(|error| match error {
-                AccessStoreError::NotAuthorized => AllowlistProvisionError::Refused,
-                _ => AllowlistProvisionError::Runtime(AccessRuntimeError::LifecycleUnavailable),
-            })
+            .map_err(AllowlistProvisionError::Runtime)?;
+        let outcome = if let (
+            Some(team_id),
+            super::AllowedUserRole::Member,
+            super::AllowlistAdmission::AllowlistEntry { .. },
+        ) = (&team_id, role, &admitted_by)
+        {
+            store
+                .provision_mcp_team_member(identity, email, team_id.clone(), admitted_by)
+                .await
+        } else {
+            store
+                .provision_allowlisted(identity, email, role, admitted_by)
+                .await
+        };
+        outcome.map_err(|error| match error {
+            AccessStoreError::NotAuthorized => AllowlistProvisionError::Refused,
+            _ => AllowlistProvisionError::Runtime(AccessRuntimeError::LifecycleUnavailable),
+        })
     }
 
     /// Revoke the durable grants allowlist admission created for every

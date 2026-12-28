@@ -740,6 +740,25 @@ impl AccessStore {
         .await
     }
 
+    pub(crate) async fn provision_mcp_team_member(
+        &self,
+        identity: labby_auth::VerifiedIdentity,
+        email: String,
+        team_id: String,
+        admitted_by: super::AllowlistAdmission,
+    ) -> AccessStoreResult<super::TeamMemberProvisionOutcome> {
+        self.with_connection(move |connection| {
+            super::team_provision::mcp_team::provision(
+                connection,
+                &identity,
+                &email,
+                &team_id,
+                &admitted_by,
+            )
+        })
+        .await
+    }
+
     /// [`Self::revoke_allowlisted`] for the account an identity move approved
     /// for `email` at `issuer`: its person may not have picked it up yet.
     pub(crate) async fn revoke_moving(

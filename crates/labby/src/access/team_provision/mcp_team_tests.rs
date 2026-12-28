@@ -1,0 +1,228 @@
+use super::*;
+use crate::access::{
+    AccessStore,
+    domain::{ProjectRole, TeamRole},
+    team::{AddTeamMemberInput, AssignTeamProjectInput, CreateTeamInput},
+    test_support::{fixture, signed_in_at},
+};
+
+fn member(name: &str) -> VerifiedIdentity {
+    signed_in_at("https://login.example.test", name)
+}
+
+fn allowed() -> AllowlistAdmission {
+    AllowlistAdmission::AllowlistEntry {
+        added_by_fingerprint: "fixture-operator".into(),
+    }
+}
+
+async fn grant(
+    store: &AccessStore,
+    identity: VerifiedIdentity,
+    team_id: &str,
+) -> AccessStoreResult<TeamMemberProvisionOutcome> {
+    store
+        .provision_mcp_team_member(
+            identity,
+            "member@example.test".into(),
+            team_id.into(),
+            allowed(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn new_member_joins_only_the_selected_team_and_its_projects() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    store
+        .assign_team_project(
+            AssignTeamProjectInput::new(
+                owner,
+                "selected",
+                bootstrap::PROJECT_ID,
+                ProjectRole::Viewer,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let identity = member("new");
+    assert_eq!(
+        grant(&store, identity.clone(), "selected").await.unwrap(),
+        TeamMemberProvisionOutcome::Created
+    );
+    let snapshot = store.session_authority(identity.clone()).await.unwrap();
+    assert!(is_onboarded_principal(&snapshot.principal_id));
+    assert_eq!(snapshot.teams.len(), 1);
+    assert_eq!(snapshot.teams[0].0, "selected");
+    assert_eq!(snapshot.teams[0].1, TeamRole::Member);
+    assert_eq!(
+        snapshot.projects,
+        vec![(bootstrap::PROJECT_ID.into(), ProjectRole::Viewer)]
+    );
+    assert!(!snapshot.platform_administrator);
+    let direct_count: i64 = store.with_connection(|conn| conn.query_row(
+        "SELECT count(*) FROM project_memberships WHERE principal_id LIKE 'mcp-team-onboarded-%'", [], |row| row.get(0)).map_err(map_sqlite_error)).await.unwrap();
+    assert_eq!(direct_count, 0);
+    assert!(grant(&store, identity.clone(), "selected").await.is_err());
+    assert_eq!(store.session_authority(identity).await.unwrap(), snapshot);
+}
+
+#[tokio::test]
+async fn missing_suspended_or_elevated_team_refuses_without_writes() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "suspended", "Suspended").unwrap())
+        .await
+        .unwrap();
+    store
+        .suspend_team(owner.clone(), "suspended".into())
+        .await
+        .unwrap();
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "elevated", "Elevated").unwrap())
+        .await
+        .unwrap();
+    store
+        .assign_team_project(
+            AssignTeamProjectInput::new(
+                owner,
+                "elevated",
+                bootstrap::PROJECT_ID,
+                ProjectRole::Admin,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    for (name, team) in [("a", "missing"), ("b", "suspended"), ("c", "elevated")] {
+        let identity = member(name);
+        assert!(matches!(
+            grant(&store, identity.clone(), team).await,
+            Err(AccessStoreError::NotAuthorized)
+        ));
+        assert!(matches!(
+            store.session_authority(identity).await,
+            Err(AccessStoreError::IdentityUnavailable)
+        ));
+    }
+    let count: i64 = store
+        .with_connection(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM principals WHERE principal_id LIKE 'mcp-team-onboarded-%'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite_error)
+        })
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn allowlist_removal_revokes_only_automatic_grant_and_not_manual_grants() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "manual", "Manual").unwrap())
+        .await
+        .unwrap();
+    let identity = member("new");
+    grant(&store, identity.clone(), "selected").await.unwrap();
+    let principal = store
+        .session_authority(identity.clone())
+        .await
+        .unwrap()
+        .principal_id;
+    store
+        .add_team_member(
+            AddTeamMemberInput::new(owner, "manual", principal, TeamRole::Admin).unwrap(),
+        )
+        .await
+        .unwrap();
+    let outcome = store
+        .revoke_allowlisted(identity.clone(), "fixture".into())
+        .await
+        .unwrap();
+    assert!(outcome.team_membership);
+    assert!(!outcome.project_membership && !outcome.platform_administrator);
+    let snapshot = store.session_authority(identity.clone()).await.unwrap();
+    assert_eq!(snapshot.teams.len(), 1);
+    assert_eq!(snapshot.teams[0].0, "manual");
+    assert_eq!(snapshot.teams[0].1, TeamRole::Admin);
+    assert!(
+        !store
+            .revoke_allowlisted(identity.clone(), "fixture".into())
+            .await
+            .unwrap()
+            .revoked_anything()
+    );
+    assert!(grant(&store, identity, "selected").await.is_err());
+}
+
+#[tokio::test]
+async fn manually_changed_role_is_no_longer_automatic_even_if_returned_to_member() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    let identity = member("new");
+    grant(&store, identity.clone(), "selected").await.unwrap();
+    let principal = store
+        .session_authority(identity.clone())
+        .await
+        .unwrap()
+        .principal_id;
+    for role in [TeamRole::Admin, TeamRole::Member] {
+        store
+            .set_team_member_role(
+                AddTeamMemberInput::new(owner.clone(), "selected", principal.clone(), role)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        !store
+            .revoke_allowlisted(identity.clone(), "fixture".into())
+            .await
+            .unwrap()
+            .revoked_anything()
+    );
+    assert_eq!(
+        store.session_authority(identity).await.unwrap().teams[0].1,
+        TeamRole::Member
+    );
+}
+
+#[tokio::test]
+async fn existing_account_and_configured_admin_are_not_onboarded() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    let original = store.session_authority(owner.clone()).await.unwrap();
+    assert!(grant(&store, owner.clone(), "selected").await.is_err());
+    assert_eq!(store.session_authority(owner).await.unwrap(), original);
+    assert!(
+        store
+            .provision_mcp_team_member(
+                member("admin"),
+                "admin@example.test".into(),
+                "selected".into(),
+                AllowlistAdmission::ConfiguredAdminEmail
+            )
+            .await
+            .is_err()
+    );
+}

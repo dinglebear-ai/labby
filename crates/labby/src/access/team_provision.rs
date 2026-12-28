@@ -55,6 +55,8 @@ pub(super) fn provision_viewer(
     provision_with_role(connection, identity, None, project_id, InitialRole::Viewer)
 }
 
+pub(super) mod mcp_team;
+
 const INITIAL_TEAM_ID: &str = "bootstrap-initial-team";
 
 /// Who authorized an allowlist admission. Recorded on the
@@ -262,6 +264,23 @@ pub(super) fn revoke_sign_in(
         transaction.commit().map_err(map_sqlite_error)?;
         return Ok(AllowlistRevocationOutcome::default());
     };
+    // New opt-in admissions never owned the legacy Initial Team/default Project
+    // or platform grants. Even if the host policy changed later, only the
+    // independently identifiable automatic member grant may be revoked.
+    if mcp_team::is_onboarded_principal(&principal_id) {
+        let team_membership = mcp_team::revoke(
+            &transaction,
+            &organization_id,
+            &principal_id,
+            revoked_by_fingerprint,
+            now,
+        )?;
+        transaction.commit().map_err(map_sqlite_error)?;
+        return Ok(AllowlistRevocationOutcome {
+            team_membership,
+            ..Default::default()
+        });
+    }
     let team_owner: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM team_memberships
@@ -380,6 +399,10 @@ pub(super) fn end_project_access_without_team(
     principal_id: &str,
     now: i64,
 ) -> AccessStoreResult<bool> {
+    // The opt-in team path did not create any direct project grant.
+    if mcp_team::is_onboarded_principal(principal_id) {
+        return Ok(false);
+    }
     transaction
         .execute(
             "UPDATE project_memberships SET status='disabled',updated_at=?1
