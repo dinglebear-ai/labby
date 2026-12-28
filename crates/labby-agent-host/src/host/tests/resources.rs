@@ -1853,3 +1853,36 @@ async fn file_requests_wait_while_a_client_leaves_large_answers() {
         desk.alice.wait(|m| m["id"] == id).await;
     }
 }
+
+#[tokio::test]
+async fn unsubscribing_from_root_keeps_a_watch_awaiting_its_first_subscriber() {
+    let mut desk = Desk::new().await;
+    let made = desk
+        .ok("createResourceWatch", json!({"uri": desk.uri("work")}))
+        .await;
+    desk.alice
+        .send(json!({
+            "jsonrpc": "2.0", "method": "unsubscribe", "params": {"channel": "ahp-root://"},
+        }))
+        .await;
+    let answer = desk
+        .alice
+        .call("subscribe", json!({"channel": made["channel"]}))
+        .await;
+    assert!(answer["result"]["snapshot"].is_object(), "{answer}");
+}
+
+#[tokio::test]
+async fn a_watch_awaiting_its_first_subscriber_ends_with_an_unsubscribed_creator() {
+    let mut desk = Desk::new().await;
+    desk.alice
+        .send(json!({
+            "jsonrpc": "2.0", "method": "unsubscribe", "params": {"channel": "ahp-root://"},
+        }))
+        .await;
+    desk.ok("createResourceWatch", json!({"uri": desk.uri("work")}))
+        .await;
+    let gone = Client::new(&desk.host, "alice");
+    drop(std::mem::replace(&mut desk.alice, gone));
+    desk.no_watches().await;
+}

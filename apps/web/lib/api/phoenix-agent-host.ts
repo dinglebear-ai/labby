@@ -411,6 +411,7 @@ export class PhoenixAgentHost {
   async configure(sessionId: string, id: string, value: PhoenixSettingValue): Promise<void> {
     await this.subscribe(sessionId)
     const client = await this.connection()
+    if (this.gone.has(sessionId)) throw new Error(CLOSED)
     // Once a refusal is shown, only what is asked from here on counts.
     this.asked.set(sessionId, { ...(this.settingErrors.has(sessionId) ? {} : this.asked.get(sessionId)), [id]: value })
     this.settingErrors.delete(sessionId)
@@ -447,6 +448,7 @@ export class PhoenixAgentHost {
   // The host closes a session without an action that ends its turn.
   private sessionClosed(sessionId: string) {
     this.removed.add(sessionId)
+    this.watching.delete(sessionId)
     const uri = this.mirror.getSession(sessionId)?.defaultChat
     const chat = uri ? this.chats.get(uri) : undefined
     if (uri && chat?.activeTurn) this.chats.set(uri, chatReducer(chat, cancelled(chat.activeTurn)))
@@ -520,7 +522,8 @@ export class PhoenixAgentHost {
       return state?.defaultChat
     })
     await this.subscribe(chat)
-    this.watching.add(sessionId)
+    // A final read can still show the cancelled turn after removal.
+    if (!this.removed.has(sessionId)) this.watching.add(sessionId)
     return chat
   }
 
@@ -613,6 +616,7 @@ export class PhoenixAgentHost {
     try {
       await this.subscribe(sessionId)
       await this.waitFor(() => {
+        this.checkOpen(sessionId)
         const state = this.mirror.getSession(sessionId)
         if (String(state?.lifecycle) === 'failed') throw new Error(state?.creationError?.message ?? 'The agent host could not start the session')
         return String(state?.lifecycle) === 'ready' ? true : undefined
@@ -651,6 +655,7 @@ export class PhoenixAgentHost {
   async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = [], waitForReopen = false): Promise<PhoenixSession> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
+    this.checkOpen(sessionId)
     const turnId = uuid()
     const { generation, shutdowns } = this
     client.dispatch(chat, { type: 'chat/turnStarted', turnId, startedAt: new Date().toISOString(), message: userMessage(input, attachments) } as unknown as StateAction)
@@ -691,17 +696,17 @@ export class PhoenixAgentHost {
   async steer(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixTurnControl> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
+    this.checkOpen(sessionId)
     client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id: uuid(), message: userMessage(input, attachments) } as unknown as StateAction)
     return { session_id: sessionId, status: 'steered' }
   }
 
   async interrupt(sessionId: string): Promise<PhoenixTurnControl> {
     const chat = await this.chatOf(sessionId)
+    const client = await this.connection()
+    this.checkOpen(sessionId)
     const active = this.chats.get(chat)?.activeTurn
-    if (active) {
-      const client = await this.connection()
-      client.dispatch(chat, cancelled(active))
-    }
+    if (active) client.dispatch(chat, cancelled(active))
     return { session_id: sessionId, status: 'interrupting', turn_id: active?.id }
   }
 
@@ -724,9 +729,7 @@ export class PhoenixAgentHost {
   async close(sessionId: string): Promise<{ session_id: string; status: 'closed' }> {
     const client = await this.connection()
     await client.request('disposeSession', { channel: sessionId })
-    this.subscribed.delete(sessionId)
-    this.watching.delete(sessionId)
-    this.forgetSettings(sessionId)
+    await this.release(sessionId)
     return { session_id: sessionId, status: 'closed' }
   }
 
@@ -762,6 +765,7 @@ export class PhoenixAgentHost {
   private async answer(sessionId: string, asker: PhoenixAsker | undefined, id: string, action: object, waits: (session: PhoenixSession) => boolean): Promise<void> {
     const open = await this.chatOf(sessionId)
     const client = await this.connection()
+    this.checkOpen(sessionId)
     const chat = asker?.chat ?? open
     // The host tells a refusal on the chat, also to a client that does not watch it.
     if (!this.subscribed.has(chat) && !this.answered.has(chat)) {

@@ -639,9 +639,11 @@ async fn old_runs_page_and_are_forgotten_past_the_limit() {
         shown += 25;
     }
     assert_eq!(entry["runs"].as_array().unwrap().len(), 100);
-    let bad = json!({"channel": CATALOGUE, "automation": A, "cursor": "x"});
-    let answer = alice.call("fetchAutomationRuns", bad).await;
-    assert_eq!(answer["error"]["code"], -32602);
+    for cursor in ["x", "26", "025", "+25", "100"] {
+        let bad = json!({"channel": CATALOGUE, "automation": A, "cursor": cursor});
+        let answer = alice.call("fetchAutomationRuns", bad).await;
+        assert_eq!(answer["error"]["code"], -32602, "{cursor}: {answer}");
+    }
     // The request of one that is gone still does not start another.
     assert_eq!(run(&mut alice, "0").await["result"], first);
     let (_, runs) = rig.store.load_automations().await.unwrap();

@@ -4,5 +4,5 @@
 # to each package engine contract (Gateway Admin requires Node 22.x).
 [tools]
 just = "1.56.0"
-"cargo:cargo-nextest" = "0.9.140"
+"cargo:cargo-nextest" = "0.9.154"
 pnpm = "9.15.9"

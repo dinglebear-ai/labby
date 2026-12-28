@@ -823,6 +823,7 @@ impl Core {
         for uri in subs {
             self.drop_subscriber(conn, uri);
         }
+        self.release_watches(Some(conn));
     }
 
     fn drop_subscriber(&mut self, conn: ConnId, uri: &str) {
@@ -832,7 +833,6 @@ impl Core {
         if let Some(chat) = self.chats.get_mut(uri) {
             chat.views.remove(&conn);
         }
-        self.release_watches(Some(conn));
     }
 
     fn subscribers_mut(&mut self, uri: &str) -> Option<&mut HashSet<ConnId>> {
