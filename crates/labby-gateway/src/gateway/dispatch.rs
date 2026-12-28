@@ -1514,29 +1514,38 @@ async fn handle_skills_list(
     let concurrency = crate::upstream::pool::upstream_discovery_concurrency(
         cfg.gateway.upstream_discovery_concurrency,
     );
+    let subject = enrichment_scope.oauth_subject.as_deref();
     let mut inspections = stream::iter(configs.into_iter().map(|config| {
         let pool = pool.clone();
         async move {
-            let fallback_support = pool
-                .cached_upstream_summary(&config.name)
-                .await
-                .and_then(|summary| summary.supports_skills);
-            let inspection = match pool.upstream_skills_operator(&config).await {
-                Ok(operator) => {
-                    let refresh_error = pool.upstream_skills_last_error(&config.name).await;
-                    (
-                        operator.supports_skills.or(fallback_support),
-                        project_operator_skills(&operator),
-                        operator.truncated,
-                        operator.age_secs,
-                        operator.refreshing,
-                        operator.refresh_age_secs,
-                        operator.retry_after_ms,
-                        refresh_error,
-                    )
-                }
+            let result = pool.upstream_skills_operator(&config, subject).await;
+            // Observe the same credential as discovery, including on failures.
+            let (supports_skills, refresh_error) = if config.oauth.is_some() {
+                let scoped = pool.cached_subject_summary(&config, subject).await;
+                (
+                    scoped.summary.supports_skills,
+                    scoped.skills_observation.error,
+                )
+            } else {
+                let support = pool
+                    .cached_upstream_summary(&config.name)
+                    .await
+                    .and_then(|summary| summary.supports_skills);
+                (support, pool.upstream_skills_last_error(&config.name).await)
+            };
+            let inspection = match result {
+                Ok(operator) => (
+                    supports_skills,
+                    project_operator_skills(&operator),
+                    operator.truncated,
+                    operator.age_secs,
+                    operator.refreshing,
+                    operator.refresh_age_secs,
+                    operator.retry_after_ms,
+                    refresh_error,
+                ),
                 Err(error) => (
-                    fallback_support,
+                    supports_skills,
                     OperatorSkillsProjection::default(),
                     false,
                     0,
