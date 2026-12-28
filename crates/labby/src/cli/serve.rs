@@ -2006,6 +2006,8 @@ async fn run_http(
     let listener_status = HostedListenerStatus {
         update_gate,
         #[cfg(unix)]
+        background_drain: background_drain.clone(),
+        #[cfg(unix)]
         stopping,
         auto_update,
         stage_updates,
@@ -2205,6 +2207,8 @@ async fn prune_resource_leases(
 struct HostedListenerStatus {
     update_gate: Arc<crate::update_drain::DrainGate>,
     #[cfg(unix)]
+    background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    #[cfg(unix)]
     stopping: tokio_util::sync::CancellationToken,
     auto_update: bool,
     stage_updates: bool,
@@ -2286,7 +2290,7 @@ pub fn hold_reload_signal(args: impl IntoIterator<Item = std::ffi::OsString>) {
 #[cfg(unix)]
 async fn wait_for_reload_signals(
     transport: &'static str,
-    update_gate: &Arc<crate::update_drain::DrainGate>,
+    background_drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
@@ -2302,7 +2306,7 @@ async fn wait_for_reload_signals(
     };
     loop {
         sigusr1.recv().await;
-        let Some(_lease) = update_gate.enter() else {
+        let Some(_lease) = background_drain.and_then(|source| source.enter()) else {
             tracing::warn!(
                 surface = "api",
                 service = transport,
@@ -2485,10 +2489,11 @@ async fn hosted_shutdown(
     auto_update: bool,
     stage_updates: bool,
     update_gate: &Arc<crate::update_drain::DrainGate>,
+    background_drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Result<()> {
     let result = tokio::select! {
         result = wait_for_shutdown_signal(transport) => result,
-        result = wait_for_reload_signals(transport, update_gate) => result,
+        result = wait_for_reload_signals(transport, background_drain) => result,
         () = crate::self_update::server_update_loop(stage_updates), if auto_update => Ok(()),
     };
     update_gate.clear_application_readiness();
@@ -2768,6 +2773,7 @@ async fn serve_tcp_listener(
                 status.auto_update,
                 status.stage_updates,
                 &status.update_gate,
+                status.background_drain.as_ref(),
             ),
             &status.stopping,
             SHUTDOWN_CALL_GRACE,
@@ -2887,6 +2893,7 @@ async fn serve_unix_listener(
             status.auto_update,
             status.stage_updates,
             &status.update_gate,
+            status.background_drain.as_ref(),
         ),
         &status.stopping,
         SHUTDOWN_CALL_GRACE,
