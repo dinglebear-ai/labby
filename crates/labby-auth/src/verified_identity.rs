@@ -385,12 +385,10 @@ pub fn verified_browser_session_identity(
     subject: &str,
     config: &crate::config::AuthConfig,
 ) -> Result<VerifiedIdentity, VerifiedIdentityError> {
-    if subject.starts_with("mcp-team:")
-        || matches!(
-            config.resolved_inbound_provider(),
-            Ok(crate::config::InboundProviderKind::McpTeam)
-        )
-    {
+    if matches!(
+        config.resolved_inbound_provider(),
+        Ok(crate::config::InboundProviderKind::McpTeam)
+    ) {
         verified_mcp_team_identity(
             Authenticator::BrowserSession,
             "browser-session",
@@ -432,14 +430,13 @@ pub fn verified_identity_from_access_claims(
         claims.identity_credential_id.as_deref(),
     ) {
         (Some(issuer), None)
-            if claims.sub.starts_with("mcp-team:")
-                || (matches!(
-                    config.resolved_inbound_provider(),
-                    Ok(crate::config::InboundProviderKind::McpTeam)
-                ) && config
-                    .mcp_team
-                    .as_ref()
-                    .is_some_and(|staff| issuer == staff.identity_issuer())) =>
+            if matches!(
+                config.resolved_inbound_provider(),
+                Ok(crate::config::InboundProviderKind::McpTeam)
+            ) && config.mcp_team.as_ref().is_some_and(|staff| {
+                canonicalize_issuer(issuer)
+                    .is_ok_and(|canonical| canonical == staff.identity_issuer())
+            }) =>
         {
             verified_mcp_team_identity(
                 Authenticator::OauthBearer,

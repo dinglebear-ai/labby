@@ -295,3 +295,64 @@ async fn mcp_team_rejects_metadata_with_a_different_issuer_before_registration()
         Err(AuthError::Config(_))
     ));
 }
+
+#[test]
+fn mcp_team_subject_namespace_does_not_reserve_opaque_oidc_subjects() {
+    use crate::config::OidcConfig;
+    use crate::jwt::AccessClaims;
+    let issuer = "https://oidc.example.test";
+    let auth = AuthConfig {
+        mode: AuthMode::OAuth,
+        inbound_provider: Some(InboundProviderKind::Oidc),
+        oidc: Some(OidcConfig {
+            issuer_url: Url::parse(issuer).unwrap(),
+            client_id: "fixture-client".into(),
+        }),
+        ..AuthConfig::default()
+    };
+    let subject = "mcp-team:opaque-from-another-provider";
+    let expected = crate::PrincipalLink::External {
+        issuer: issuer.into(),
+        subject: subject.into(),
+    };
+    assert_eq!(
+        crate::verified_identity::verified_browser_session_identity(issuer, subject, &auth)
+            .unwrap()
+            .principal_link(),
+        &expected
+    );
+    let claims = AccessClaims {
+        iss: "https://labby.example.test".into(),
+        identity_issuer: Some(issuer.into()),
+        sub: subject.into(),
+        ..AccessClaims::default()
+    };
+    assert_eq!(
+        crate::verified_identity::verified_identity_from_access_claims(&claims, &auth)
+            .unwrap()
+            .principal_link(),
+        &expected
+    );
+
+    let team = config();
+    let team_auth = AuthConfig {
+        mode: AuthMode::OAuth,
+        inbound_provider: Some(InboundProviderKind::McpTeam),
+        mcp_team: Some(team.clone()),
+        ..AuthConfig::default()
+    };
+    let mut claims = AccessClaims {
+        iss: "https://labby.example.test".into(),
+        identity_issuer: Some(team.identity_issuer().into()),
+        sub: team.subject("native-123").unwrap(),
+        ..AccessClaims::default()
+    };
+    assert!(
+        crate::verified_identity::verified_identity_from_access_claims(&claims, &team_auth).is_ok()
+    );
+    claims.sub = subject.into();
+    assert!(
+        crate::verified_identity::verified_identity_from_access_claims(&claims, &team_auth)
+            .is_err()
+    );
+}
