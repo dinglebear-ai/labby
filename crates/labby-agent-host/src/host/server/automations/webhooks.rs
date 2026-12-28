@@ -314,11 +314,12 @@ async fn receive<S, P, A, M>(
     let received = event.received.take();
     run.event = Some(Arc::new(*event));
     // Answered only once it is stored: the sender does not send it again.
+    let claim = automations.protect_update_claim(lease);
     if let Err(error) = automations.store.claim_run(&run, Some(&record)).await {
         return unavailable(automation, &error);
     }
     log_queued(&run);
-    automations.retain_update_run(&run, lease);
+    automations.retain_update_run(&run, claim.confirmed());
     if let Some(received) = received {
         call(automations, &run, "received", received);
     }
@@ -338,12 +339,21 @@ pub(super) fn call(automations: &Automations, run: &RunRecord, when: &'static st
     let id = last_part(&run.state.resource).to_owned();
     let session = run.state.primary_session.as_deref().map(last_part);
     let session = session.map(str::to_owned);
-    let lease = automations.update_run_lease(run);
+    let outcome = automations
+        .update_run_lease(run)
+        .map(|lease| automations.protect_update_claim(lease));
     tokio::spawn(async move {
-        let _lease = lease;
         let calling = gate.call(&owner, &call.tool, call.arguments);
         let done = tokio::time::timeout(CALL_TIME, calling).await;
         let done = done.unwrap_or_else(|_| Err("it took more than 30 seconds".to_owned()));
+        // A local timeout or tool error cannot establish the remote outcome.
+        // Keep the same uncertainty blocker on cancellation/error; do not
+        // replay callbacks or change their ordinary success/error reporting.
+        if done.is_ok()
+            && let Some(outcome) = outcome
+        {
+            drop(outcome.confirmed());
+        }
         let (action, tool) = ("webhook.call", &call.tool);
         match done {
             Ok(()) => tracing::info!(
