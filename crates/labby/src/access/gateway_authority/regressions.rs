@@ -143,3 +143,26 @@ async fn finished_work_belongs_to_the_principal_that_started_it() {
         "authority_changed"
     );
 }
+
+#[test]
+fn login_diagnostic_shared_upstream_denial_preserves_authority() {
+    for action in ["gateway.oauth.start", "gateway.oauth.wait"] {
+        let failure = map_authority_error(action, crate::access::AccessStoreError::NotAuthorized);
+        assert_eq!(failure.kind(), "forbidden");
+        let message = failure.user_message();
+        assert!(message.contains("admitted platform administrator"));
+        assert!(message.contains("selected server"));
+        assert!(message.contains("labby auth status"));
+        assert!(message.contains("owner recovery"));
+        assert!(gateway_transport_requires_admin(action));
+    }
+    let failure = map_authority_error(
+        "gateway.oauth.authorize",
+        crate::access::AccessStoreError::NotAuthorized,
+    );
+    assert_eq!(
+        failure.user_message(),
+        "Gateway operation is not authorized"
+    );
+    assert!(!gateway_transport_requires_admin("gateway.oauth.authorize"));
+}

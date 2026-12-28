@@ -52,6 +52,7 @@ pub(super) async fn cached_refresh_response(
         },
         crate::config::InboundProviderKind::Authelia
         | crate::config::InboundProviderKind::Oidc
+        | crate::config::InboundProviderKind::McpTeam
         | crate::config::InboundProviderKind::Linear => match state
             .store
             .current_verified_inbound_email(&binding.identity_issuer, &replacement.subject)

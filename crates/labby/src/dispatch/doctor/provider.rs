@@ -23,7 +23,9 @@ pub async fn live_probe(config: Option<&labby_auth::config::AuthConfig>) -> Find
                 message: format!("kind=config_error; {error}"),
             };
         }
-        Ok(InboundProvider::Google(_) | InboundProvider::Linear(_)) => {
+        Ok(
+            InboundProvider::Google(_) | InboundProvider::Linear(_) | InboundProvider::McpTeam(_),
+        ) => {
             return Finding {
                 service: "auth".into(),
                 check: "auth:live-provider-probe".into(),

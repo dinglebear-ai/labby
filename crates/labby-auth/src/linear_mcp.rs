@@ -40,7 +40,8 @@ const RECHECK_PAUSE: Duration = Duration::from_hours(4);
 const GATEWAY_SUBJECT: &str = "gateway";
 
 #[derive(Clone, Debug)]
-pub(crate) struct McpLogin {
+pub struct McpLogin {
+    mcp_team: Option<crate::config::McpTeamConfig>,
     pub(crate) upstream: String,
     url: Url,
     redirect_uri: Url,
@@ -81,9 +82,7 @@ impl LinearUser {
 
     fn verified_email(&self) -> Result<String, AuthError> {
         if self.id.is_nil() {
-            return Err(AuthError::AuthFailed(
-                "Linear MCP did not verify the identity".into(),
-            ));
+            return Err(identity_lookup_failed(false));
         }
         let email = crate::util::normalize_email(&self.email);
         if !email.split_once('@').is_some_and(|(local, domain)| {
@@ -99,6 +98,77 @@ impl LinearUser {
         Ok(email)
     }
 }
+
+#[derive(Deserialize)]
+struct TeamProfile {
+    ok: bool,
+    status: u16,
+    data: TeamProfileData,
+}
+
+#[derive(Deserialize)]
+struct TeamProfileData {
+    authenticated: bool,
+    user: McpTeamUser,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpTeamUser {
+    id: String,
+    email: String,
+    email_verified: bool,
+    active: bool,
+    is_agent: bool,
+}
+
+enum McpUser {
+    Linear(LinearUser),
+    McpTeam(McpTeamUser),
+}
+
+impl McpUser {
+    fn verified(
+        self,
+        staff: Option<&crate::config::McpTeamConfig>,
+        workspace: Option<Uuid>,
+    ) -> Result<(String, String), AuthError> {
+        let failed = || AuthError::AuthFailed("MCP login did not verify the identity".into());
+        match (self, staff, workspace) {
+            (Self::Linear(user), None, Some(workspace)) => {
+                Ok((user.subject(workspace), user.verified_email()?))
+            }
+            (Self::McpTeam(user), Some(config), None)
+                if user.email_verified && user.active && !user.is_agent =>
+            {
+                let subject = config.subject(&user.id).ok_or_else(failed)?;
+                if !user.email.trim().is_ascii() {
+                    return Err(failed());
+                }
+                let email = crate::util::normalize_email(&user.email);
+                if crate::config::plain_email_domain(&email).is_none() {
+                    return Err(failed());
+                }
+                Ok((subject, email))
+            }
+            _ => Err(failed()),
+        }
+    }
+}
+
+fn team_profile(value: Option<serde_json::Value>) -> Result<McpUser, AuthError> {
+    value
+        .and_then(|value| serde_json::from_value::<TeamProfile>(value).ok())
+        .filter(|profile| profile.ok && profile.status == 200 && profile.data.authenticated)
+        .map(|profile| McpUser::McpTeam(profile.data.user))
+        .ok_or_else(|| {
+            AuthError::AuthFailed("Verified team MCP did not verify the identity".into())
+        })
+}
+
+#[cfg(test)]
+#[path = "mcp_team_tests.rs"]
+mod mcp_team_tests;
 
 /// What the stored upstream grants say about a user who signed in with one.
 #[derive(Clone, Debug)]
@@ -130,6 +200,7 @@ impl McpLogin {
         http: reqwest::Client,
     ) -> Self {
         Self {
+            mcp_team: None,
             upstream: config.upstream,
             url: config.url,
             redirect_uri,
@@ -140,15 +211,69 @@ impl McpLogin {
         }
     }
 
+    pub(crate) fn new_mcp_team(
+        config: crate::config::McpTeamConfig,
+        redirect_uri: Url,
+        key: EncryptionKey,
+    ) -> Result<Self, AuthError> {
+        config.validate()?;
+        crate::provider_http::install_rustls_default_once();
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| {
+                AuthError::Config("could not create the Verified team MCP OAuth client".into())
+            })?;
+        let mut login = Self::new(config.mcp.clone(), redirect_uri, key, http);
+        login.mcp_team = Some(config);
+        Ok(login)
+    }
+
+    pub(crate) fn identity_issuer(&self) -> &str {
+        self.mcp_team
+            .as_ref()
+            .map_or(crate::linear::LINEAR_ISSUER, |config| {
+                config.identity_issuer()
+            })
+    }
+
+    pub(crate) fn configured_client(&self) -> &str {
+        &self.upstream
+    }
+
+    fn provider_label(&self) -> &'static str {
+        if self.mcp_team.is_some() {
+            "Verified team MCP"
+        } else {
+            "Linear MCP"
+        }
+    }
+
+    fn identity_label(&self) -> &'static str {
+        if self.mcp_team.is_some() {
+            "MCP team"
+        } else {
+            "Linear"
+        }
+    }
+
     // Endpoints must stay on the upstream's own origin so the metadata
     // document cannot send the browser or the code to another host.
     fn same_origin(&self, url: &Url) -> Result<(), AuthError> {
-        if url.origin() == self.url.origin() {
+        if url.origin() == self.url.origin()
+            && (self.mcp_team.is_none()
+                || (url.username().is_empty()
+                    && url.password().is_none()
+                    && url.fragment().is_none()))
+        {
             Ok(())
         } else {
-            Err(AuthError::Config(
-                "Linear MCP OAuth endpoints must share the upstream origin".into(),
-            ))
+            Err(AuthError::Config(format!(
+                "{} OAuth endpoints must share the upstream origin",
+                self.provider_label()
+            )))
         }
     }
 
@@ -160,7 +285,11 @@ impl McpLogin {
             .get_or_try_init(|| async {
                 let failed = |what: &'static str| {
                     move |error: rmcp::transport::auth::AuthError| {
-                        AuthError::Config(format!("Linear MCP {what} failed: {error}"))
+                        AuthError::Config(if self.mcp_team.is_some() {
+                            format!("Verified team MCP {what} failed")
+                        } else {
+                            format!("Linear MCP {what} failed: {error}")
+                        })
                     }
                 };
                 let mut manager = crate::upstream::http_client::authorization_manager_for_upstream(
@@ -179,19 +308,44 @@ impl McpLogin {
                     .flatten()
                     .any(|method| method == "S256")
                 {
-                    return Err(AuthError::Config(
-                        "Linear MCP upstream does not support S256 PKCE".into(),
-                    ));
+                    return Err(AuthError::Config(format!(
+                        "{} upstream does not support S256 PKCE",
+                        self.provider_label()
+                    )));
                 }
                 let parse = |value: &str| {
-                    Url::parse(value)
-                        .map_err(|_| AuthError::Config("invalid Linear MCP OAuth endpoint".into()))
+                    Url::parse(value).map_err(|_| {
+                        AuthError::Config(format!(
+                            "invalid {} OAuth endpoint",
+                            self.provider_label()
+                        ))
+                    })
                 };
                 let authorization_endpoint = parse(&metadata.authorization_endpoint)?;
                 let token_endpoint = parse(&metadata.token_endpoint)?;
                 self.same_origin(&authorization_endpoint)?;
                 self.same_origin(&token_endpoint)?;
                 let issuer = metadata.issuer.clone();
+                if let Some(config) = &self.mcp_team {
+                    let matched = issuer
+                        .as_deref()
+                        .and_then(|value| Url::parse(value).ok())
+                        .is_some_and(|value| value == config.issuer_url);
+                    if !matched {
+                        return Err(AuthError::Config(
+                            "Verified team MCP OAuth issuer did not match the trusted worker"
+                                .into(),
+                        ));
+                    }
+                    let registration_endpoint =
+                        metadata.registration_endpoint.as_deref().ok_or_else(|| {
+                            AuthError::Config(
+                                "Verified team MCP worker does not advertise client registration"
+                                    .into(),
+                            )
+                        })?;
+                    self.same_origin(&parse(registration_endpoint)?)?;
+                }
                 manager.set_metadata(metadata);
                 let client = manager
                     .register_client("Labby", self.redirect_uri.as_str(), &[])
@@ -219,6 +373,15 @@ impl McpLogin {
         &self,
         request: &AuthorizeUrlRequest,
     ) -> Result<Url, AuthError> {
+        if self.mcp_team.is_some()
+            && (request.code_challenge_method != "S256"
+                || request.code_challenge.is_empty()
+                || request.state.is_empty())
+        {
+            return Err(AuthError::Validation(
+                "Verified team MCP OAuth requires state and S256 PKCE".into(),
+            ));
+        }
         let registration = self.registration().await?;
         let mut url = registration.authorization_endpoint.clone();
         url.query_pairs_mut()
@@ -240,8 +403,13 @@ impl McpLogin {
         &self,
         code: &str,
         verifier: &str,
-        workspace_id: Uuid,
+        workspace_id: Option<Uuid>,
     ) -> Result<ProviderExchange, AuthError> {
+        if code.is_empty() || verifier.is_empty() {
+            return Err(AuthError::InvalidGrant(
+                "MCP login code or verifier missing".into(),
+            ));
+        }
         let registration = self.registration().await?;
         let response = self
             .http
@@ -256,13 +424,24 @@ impl McpLogin {
             ])
             .send()
             .await
-            .map_err(|_| AuthError::Network("Linear MCP token exchange failed".into()))?;
+            .map_err(|_| {
+                AuthError::Network(format!("{} token exchange failed", self.provider_label()))
+            })?;
         if !response.status().is_success() {
-            return Err(AuthError::InvalidGrant(
-                "Linear MCP rejected the authorization code".into(),
-            ));
+            return Err(AuthError::InvalidGrant(format!(
+                "{} rejected the authorization code",
+                self.provider_label()
+            )));
         }
-        let token: serde_json::Value = bounded_json(response, "Linear MCP token response").await?;
+        let token: serde_json::Value = bounded_json(
+            response,
+            if self.mcp_team.is_some() {
+                "Verified team MCP token response"
+            } else {
+                "Linear MCP token response"
+            },
+        )
+        .await?;
         let access_token = token
             .get("access_token")
             .and_then(serde_json::Value::as_str)
@@ -274,13 +453,16 @@ impl McpLogin {
                     .is_some_and(|kind| kind.eq_ignore_ascii_case("bearer"))
             })
             .ok_or_else(|| {
-                AuthError::InvalidGrant("Linear MCP did not return a bearer token".into())
+                AuthError::InvalidGrant(format!(
+                    "{} did not return a bearer token",
+                    self.provider_label()
+                ))
             })?
             .to_string();
         let user = self.current_user(&access_token).await?;
-        let email = user.verified_email()?;
+        let (subject, email) = user.verified(self.mcp_team.as_ref(), workspace_id)?;
         Ok(ProviderExchange {
-            subject: user.subject(workspace_id),
+            subject,
             email: Some(email),
             email_verified: Some(true),
             hosted_domain: None,
@@ -299,17 +481,17 @@ impl McpLogin {
 
     /// The user `access_token` belongs to. `InvalidAccessToken` only when the
     /// upstream answered 401.
-    async fn current_user(&self, access_token: &str) -> Result<LinearUser, AuthError> {
+    async fn current_user(&self, access_token: &str) -> Result<McpUser, AuthError> {
         use rmcp::ServiceExt;
         use rmcp::model::CallToolRequestParams;
         use rmcp::transport::StreamableHttpClientTransport;
         use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 
         let failed = |rejected: bool| {
-            if rejected {
-                AuthError::InvalidAccessToken
+            if self.mcp_team.is_some() && !rejected {
+                AuthError::AuthFailed("Verified team MCP did not verify the identity. Sign in with your verified team account and approve the worker's read workflow with profile details.".into())
             } else {
-                AuthError::AuthFailed("Linear MCP did not verify the identity".into())
+                identity_lookup_failed(rejected)
             }
         };
         let mut config = StreamableHttpClientTransportConfig::with_uri(self.url.to_string());
@@ -318,9 +500,14 @@ impl McpLogin {
         let call = async {
             let client = ().serve(transport).await.map_err(|error| login_refused(&error))?;
             let mut arguments = serde_json::Map::new();
-            arguments.insert("query".into(), "me".into());
+            let tool = if self.mcp_team.is_some() {
+                "get_current_user"
+            } else {
+                arguments.insert("query".into(), "me".into());
+                "get_user"
+            };
             let result = client
-                .call_tool(CallToolRequestParams::new("get_user").with_arguments(arguments))
+                .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments))
                 .await
                 .map_err(|error| match &error {
                     rmcp::ServiceError::TransportSend(error) => refused(error),
@@ -331,14 +518,22 @@ impl McpLogin {
         };
         let result = tokio::time::timeout(Duration::from_secs(15), call)
             .await
-            .map_err(|_| AuthError::Network("Linear MCP identity lookup timed out".into()))?
+            .map_err(|_| {
+                AuthError::Network(format!(
+                    "{} identity lookup timed out",
+                    self.provider_label()
+                ))
+            })?
             .map_err(failed)?;
         if result.is_error == Some(true) {
             return Err(failed(false));
         }
+        if self.mcp_team.is_some() {
+            return team_profile(result.structured_content);
+        }
         if let Some(value) = result.structured_content {
             if let Ok(user) = serde_json::from_value(value) {
-                return Ok(user);
+                return Ok(McpUser::Linear(user));
             }
         }
         result
@@ -346,6 +541,7 @@ impl McpLogin {
             .iter()
             .filter_map(|content| content.as_text())
             .find_map(|text| serde_json::from_str(&text.text).ok())
+            .map(McpUser::Linear)
             .ok_or_else(|| failed(false))
     }
 
@@ -356,13 +552,14 @@ impl McpLogin {
     pub(crate) async fn recheck_user(
         &self,
         managers: &UpstreamOauthManagerLookup,
-        workspace_id: Uuid,
+        workspace_id: Option<Uuid>,
         subject: &str,
         overdue: bool,
     ) -> Recheck {
         let last = Arc::clone(&self.rechecks.entry(subject.to_string()).or_default());
         let mut last = last.lock().await;
-        if let Some((at, result)) = &last.result
+        if self.mcp_team.is_none()
+            && let Some((at, result)) = &last.result
             && at.elapsed() < RECHECK_REUSE
         {
             return result.clone();
@@ -374,7 +571,7 @@ impl McpLogin {
         )
         .await
         .unwrap_or_else(|_| {
-            tracing::warn!(upstream = %self.upstream, kind = "timeout", "no answer about a signed-in Linear user");
+            tracing::warn!(upstream = %self.upstream, kind = "timeout", "no answer about a signed-in {} user", self.identity_label());
             Recheck::NoAnswer
         });
         let resumed = last
@@ -387,7 +584,7 @@ impl McpLogin {
         if overdue && matches!(result, Recheck::NoAnswer) {
             let since = *last.unanswered_since.get_or_insert(asked);
             if since.elapsed() >= RECHECK_OUTAGE_LIMIT {
-                tracing::warn!(upstream = %self.upstream, "still no answer about a signed-in Linear user; only a new sign-in can prove them");
+                tracing::warn!(upstream = %self.upstream, "still no answer about a signed-in {} user; only a new sign-in can prove them", self.identity_label());
                 result = Recheck::NoGrant;
             }
         }
@@ -413,23 +610,31 @@ impl McpLogin {
     async fn ask_about(
         &self,
         managers: &UpstreamOauthManagerLookup,
-        workspace_id: Uuid,
+        workspace_id: Option<Uuid>,
         subject: &str,
     ) -> Recheck {
         let asked_at = crate::util::now_unix();
         let mut outcome = Recheck::NoGrant;
-        // One user can hold both: an admin session leaves the shared grant, any
-        // other their own. Either proves them, because the answer must name them.
-        for credential in [subject, GATEWAY_SUBJECT] {
+        // Verified team identities always own a dedicated subject grant.
+        // Legacy Linear alone can use its shared administrative grant.
+        let credentials: &[&str] = if self.mcp_team.is_some() {
+            &[subject]
+        } else {
+            &[subject, GATEWAY_SUBJECT]
+        };
+        for &credential in credentials {
             match self.grant_user(managers, credential).await {
-                Ok(Some(user)) if user.subject(workspace_id) == subject => {
-                    if let Ok(email) = user.verified_email() {
+                Ok(Some(user)) => {
+                    if let Ok((verified_subject, email)) =
+                        user.verified(self.mcp_team.as_ref(), workspace_id)
+                        && verified_subject == subject
+                    {
                         return Recheck::SameUser { email, asked_at };
                     }
                 }
                 Ok(_) => {}
                 Err(kind) => {
-                    tracing::warn!(upstream = %self.upstream, kind, shared = credential == GATEWAY_SUBJECT, "no answer about a signed-in Linear user");
+                    tracing::warn!(upstream = %self.upstream, kind, shared = credential == GATEWAY_SUBJECT, "no answer about a signed-in {} user", self.identity_label());
                     outcome = Recheck::NoAnswer;
                 }
             }
@@ -443,7 +648,7 @@ impl McpLogin {
         &self,
         managers: &UpstreamOauthManagerLookup,
         credential: &str,
-    ) -> Result<Option<LinearUser>, &'static str> {
+    ) -> Result<Option<McpUser>, &'static str> {
         let Some(manager) = managers(self.upstream.clone(), credential.to_string())
             .await
             .map_err(|error| error.kind())?
@@ -453,6 +658,45 @@ impl McpLogin {
         let url = manager.upstream_config().url.as_deref();
         if url.and_then(|url| Url::parse(url).ok()).as_ref() != Some(&self.url) {
             return Ok(None);
+        }
+        if let Some(staff) = &self.mcp_team {
+            let token = match manager
+                .team_access_token_at_issuer(credential, &staff.issuer_url)
+                .await
+            {
+                Ok(token) => token,
+                Err(OauthError::NeedsReauth(_)) => return Ok(None),
+                Err(error) => return Err(error.kind()),
+            };
+            let user = self.current_user(&token).await;
+            let user = if matches!(user, Err(AuthError::InvalidAccessToken)) {
+                // A rejected access token is not proof that the identity grant
+                // ended. Try the canonical renewal once at the pinned issuer.
+                match manager
+                    .refresh_rejected_team_auth_client(credential, &token, &staff.issuer_url)
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(OauthError::NeedsReauth(_)) => return Ok(None),
+                    Err(error) => return Err(error.kind()),
+                }
+                let token = match manager
+                    .team_access_token_at_issuer(credential, &staff.issuer_url)
+                    .await
+                {
+                    Ok(token) => token,
+                    Err(OauthError::NeedsReauth(_)) => return Ok(None),
+                    Err(error) => return Err(error.kind()),
+                };
+                self.current_user(&token).await
+            } else {
+                user
+            };
+            return match user {
+                Ok(user) => Ok(Some(user)),
+                Err(AuthError::InvalidAccessToken) => Ok(None),
+                Err(error) => Err(error.kind()),
+            };
         }
         let asked = async {
             // Renewing first tells a grant the upstream ended from one it
@@ -474,7 +718,7 @@ impl McpLogin {
         match asked.await {
             Ok(user) => user.map(Some).map_err(|error| error.kind()),
             Err(error @ OauthError::NeedsReauth(_)) => {
-                tracing::warn!(upstream = %self.upstream, kind = error.kind(), shared = credential == GATEWAY_SUBJECT, "a stored Linear grant is no longer usable");
+                tracing::warn!(upstream = %self.upstream, kind = error.kind(), shared = credential == GATEWAY_SUBJECT, "a stored {} grant is no longer usable", self.identity_label());
                 Ok(None)
             }
             Err(error) => Err(error.kind()),
@@ -492,9 +736,14 @@ impl McpLogin {
     ) -> Result<(), AuthError> {
         use rmcp::transport::auth::{CredentialStore, OAuthTokenResponse, StoredCredentials};
 
-        let subject = credential_subject(subject, scope);
-        let token: OAuthTokenResponse = serde_json::from_value(grant.token)
-            .map_err(|_| AuthError::Decode("invalid Linear MCP token response".into()))?;
+        let subject = if self.mcp_team.is_some() {
+            subject
+        } else {
+            credential_subject(subject, scope)
+        };
+        let token: OAuthTokenResponse = serde_json::from_value(grant.token).map_err(|_| {
+            AuthError::Decode(format!("invalid {} token response", self.provider_label()))
+        })?;
         let granted_scopes = oauth2::TokenResponse::scopes(&token)
             .map(|scopes| scopes.iter().map(|scope| scope.to_string()).collect())
             .unwrap_or_default();
@@ -513,9 +762,27 @@ impl McpLogin {
                 .with_issuer(grant.issuer),
         )
         .await
-        .map_err(|error| AuthError::Storage(format!("save Linear MCP grant: {error}")))
+        .map_err(|error| {
+            AuthError::Storage(format!("save {} grant: {error}", self.provider_label()))
+        })
     }
 }
+
+// The upstream may authenticate its own account without implementing Linear's
+// identity contract. Never infer a Labby identity from that consent alone.
+fn identity_lookup_failed(rejected: bool) -> AuthError {
+    if rejected {
+        AuthError::InvalidAccessToken
+    } else {
+        AuthError::AuthFailed(
+            "Linear MCP did not verify the identity: inbound Linear sign-in requires get_user(me) to return a valid Linear user ID and email. Signing in to an upstream service is separate from signing in to Labby. If the upstream has moved to a different identity contract, ask the gateway owner to review the configured Labby login and owner recovery before reconnecting the upstream.".into(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "linear_mcp/diagnostics.rs"]
+mod diagnostics;
 
 /// Whether starting the session failed because the upstream answered 401.
 fn login_refused(error: &rmcp::service::ClientInitializeError) -> bool {

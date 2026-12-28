@@ -391,7 +391,7 @@ fn map_authority_error(action: &str, error: crate::access::AccessStoreError) -> 
         crate::access::AccessStoreError::NotAuthorized
         | crate::access::AccessStoreError::IdentityUnavailable
         | crate::access::AccessStoreError::ProjectAccessUnavailable
-        | crate::access::AccessStoreError::TeamUnavailable => denied(),
+        | crate::access::AccessStoreError::TeamUnavailable => denied_for_action(action),
         other => {
             tracing::warn!(
                 service = "gateway",
@@ -405,11 +405,23 @@ fn map_authority_error(action: &str, error: crate::access::AccessStoreError) -> 
     }
 }
 
-fn denied() -> ToolError {
+pub(crate) fn gateway_denial_message(action: &str) -> &'static str {
+    if matches!(action, "gateway.oauth.start" | "gateway.oauth.wait") {
+        "Gateway operation is not authorized. Shared upstream sign-in requires an admitted platform administrator on the selected Labby gateway. Check the selected server and saved Labby sign-in with labby auth status (an offline check, not proof of authority). Upstream consent and local OS ownership do not grant this authority. If the owner cannot sign in, use the documented owner recovery workflow rather than resetting access."
+    } else {
+        "Gateway operation is not authorized"
+    }
+}
+
+fn denied_for_action(action: &str) -> ToolError {
     ToolError::Forbidden {
-        message: "Gateway operation is not authorized".into(),
+        message: gateway_denial_message(action).into(),
         required_scopes: Vec::new(),
     }
+}
+
+fn denied() -> ToolError {
+    denied_for_action("")
 }
 
 /// A store outage is not a denial: the caller retries, and the log carries
