@@ -207,7 +207,19 @@ Qualification order:
    cannot prove a complete owner census.
 4. Reconcile durable provider, terminal, automation, webhook, AgentEvents
    and Code Mode work using verified process and claim identity. Preserve
-   existing session state and never replay ambiguous work.
+   existing session state and never replay ambiguous work. AgentHost now
+   retains one bounded blocker for ambiguous original automation history,
+   claim cancellation/error, failed webhook callbacks, and missing or pruned
+   terminal writes instead of treating local restart recovery as proof.
+   Its existing scheduler, retries and UI state remain unchanged. AgentEvents
+   still needs exact per-attempt durable evidence: record claim identity
+   before dispatch, distinguish never offered from acknowledged delivery,
+   retain unknown outcomes across retries, lease expiry and pruning, and
+   require real terminal evidence to clear uncertainty. Delivery acknowledgment
+   is not proof of remote application work. Old pruned history cannot be
+   reconstructed or silently cleared. A new receipt schema is deferred until
+   verified prior-state recovery and compatibility are proven; the first
+   capable release requires ordinary verified maintenance transition.
 5. Complete upstream lifecycle ownership for discovery, recovery,
    notifications and replacement pools. A locally ended permit cannot prove
    an unfinished remote MCP call or task ended; resolve its terminal
