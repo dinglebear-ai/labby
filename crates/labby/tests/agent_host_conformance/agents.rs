@@ -15,13 +15,13 @@ pub(crate) const REPLY: &str = "a conforming reply";
 /// The file `rewinder` waits for before it starts a session.
 pub(crate) const GO: &str = "go";
 
-/// Labby's config: every agent below, and the ACP version the last two speak.
+/// Leave ACP negotiation at its default for both v1 and v2 agents.
 pub(crate) fn config(scripts: &Path, transcripts: &Path) -> Result<String, String> {
     std::fs::write(scripts.join("v1.py"), V1).map_err(super::peer::text)?;
     std::fs::write(scripts.join("v2.py"), V2).map_err(super::peer::text)?;
     let once = scripts.join("crashed").display().to_string();
     let go = transcripts.join(GO).display().to_string();
-    let mut host = json!({"acp_v2": true});
+    let mut host = json!({});
     for (name, script, profile) in [
         ("talker", "v1.py", talker()),
         ("asker", "v1.py", asker()),

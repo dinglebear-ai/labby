@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-25"
+updated: "2026-12-28"
 ---
 
 # Agent host
@@ -9,7 +9,7 @@ updated: "2026-12-25"
 The agent host lets AHP clients start, watch and steer coding agents through
 Labby. It speaks the [Agent Host Protocol](https://github.com/microsoft/agent-host-protocol)
 (AHP) 1.1 to any number of clients over one WebSocket, and drives Claude and
-Codex over ACP v1 through their official adapters (`claude-agent-acp`,
+Codex over ACP through their official adapters (`claude-agent-acp`,
 `codex-acp`), each under one of the owner's accounts, and any other ACP agent
 configured under `[agent_host.<name>]`, which runs with its own login. Every
 client subscribed to a session sees the same ordered action stream, and every
@@ -1322,11 +1322,11 @@ runs; one known not to fork is refused at once.
 
 ## ACP v2
 
-ACP v2 is a draft, so the host offers it only with `acp_v2 = true` under
-`[agent_host]` (see [Configuration](../runtime/CONFIG.md#supported-sections)), which
-clients can change as a [host setting](#contract).
-Off, the host sends what it sent before v2. On, it offers version 2 first. An
-agent that answers with an error or with version 1 is stopped and started again
+The host offers the draft ACP v2 first by default. To use only ACP v1, set
+`acp_v2 = false` under `[agent_host]` in [Configuration](../runtime/CONFIG.md#supported-sections).
+Clients can change this [host setting](#contract) for newly started agents.
+
+If an agent replies with an error or selects v1, Labby restarts it
 with a version 1 `initialize`.
 It is not offered v2 again until Labby restarts, its `agentInfo` changes or it no
 longer starts with version 1. An agent that exits on the offer, or does not

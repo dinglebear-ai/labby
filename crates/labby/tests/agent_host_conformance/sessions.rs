@@ -836,6 +836,11 @@ async fn settings(host: &Host, report: &Report, peer: &Peer, session: &Session) 
     report
         .check("action/root/configChanged/ok", async {
             let state = peer.state(ROOT).await?;
+            ensure(
+                state["config"]["schema"]["properties"]["acp_v2"]["default"] == true
+                    && state["config"]["values"]["acp_v2"] == true,
+                "the host should advertise and offer ACP v2 by default",
+            )?;
             let properties = state["config"]["schema"]["properties"].as_object();
             let key = properties
                 .into_iter()

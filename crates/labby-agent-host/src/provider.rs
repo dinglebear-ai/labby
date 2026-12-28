@@ -284,7 +284,7 @@ impl Default for ProviderConfig {
             answer_timeout: Duration::from_secs(5),
             close_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(3),
-            acp_v2: false,
+            acp_v2: true,
         }
     }
 }

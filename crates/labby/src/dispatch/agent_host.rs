@@ -1429,7 +1429,7 @@ fn offer_settings(
             "type": "boolean",
             "title": "Offer ACP v2",
             "description": "Speak version 2 of the Agent Client Protocol, a draft, with agents that take it. Counts for agents that start from now on.",
-            "default": false,
+            "default": true,
         }}},
         "values": {ACP_V2: acp_v2},
     }));
