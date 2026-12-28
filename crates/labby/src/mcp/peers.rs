@@ -347,6 +347,10 @@ pub struct PeerRegistryState {
     /// Cancelled when the server stops, so that subscriptions end at once and
     /// the shutdown waits only for running calls.
     pub(crate) stopping: tokio_util::sync::CancellationToken,
+    /// Local ownership for coalesced catalog flushes. Other direct peer
+    /// notifications and external receiver processing remain unaccounted.
+    catalog_drain: std::sync::OnceLock<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    pub(super) catalog_flush_tasks: tokio_util::task::TaskTracker,
 }
 
 impl Deref for PeerRegistryState {
@@ -358,6 +362,26 @@ impl Deref for PeerRegistryState {
 }
 
 impl PeerRegistryState {
+    /// Install before any catalog producer starts.
+    pub(crate) fn set_catalog_drain(
+        &self,
+        source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) {
+        if let Some(source) = source
+            && let Err(source) = self.catalog_drain.set(source)
+        {
+            // A subsequent installation cannot establish prior work proof.
+            source.mark_unknown();
+            if let Some(previous) = self.catalog_drain.get() {
+                previous.mark_unknown();
+            }
+        }
+    }
+
+    pub(super) fn catalog_drain(&self) -> Option<Arc<dyn labby_runtime::RuntimeDrainSource>> {
+        self.catalog_drain.get().cloned()
+    }
+
     /// Journal an Events list change before it is fanned out.
     pub(crate) fn record_events_list_change(&self, upstream: Option<&str>) {
         *self
