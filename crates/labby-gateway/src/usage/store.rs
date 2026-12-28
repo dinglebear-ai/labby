@@ -1298,6 +1298,7 @@ fn storage_error(message: String) -> ToolError {
 }
 
 #[cfg(test)]
+#[path = "store"]
 mod tests {
     mod rankings;
 
