@@ -195,9 +195,12 @@ The controller now records the exact authenticated backup manifest digest in
 the transaction journal and a version-2 candidate marker, together with the
 canonical bundle and external recovery-key path (never key bytes). The
 candidate, already holding the installation lifecycle, acquires the separate
-bridge-store and browser storage owners without reacquiring lifecycle.
+bridge-store, browser storage, and existing host config/dotenv writer locks
+without reacquiring lifecycle or recursively locking the config reader.
 It authenticates the exact manifest bytes, validates payloads, and compares
 the current durable file inventory, modes and hashes against that manifest
+(excluding the two exact host writer lock placeholders, which are control
+files rather than data; existing backup/restore behavior is unchanged)
 before any application initialization. A changed/missing/extra file, unknown
 storage location, active bridge or invalid authentication withholds the
 separate private recovery precondition. The candidate retains those owners

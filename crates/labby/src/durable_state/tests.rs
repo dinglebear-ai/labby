@@ -1652,6 +1652,15 @@ async fn candidate_recovery_requires_exact_authenticated_live_inventory_under_li
     let lifecycle = InstallationLifecycleLock::acquire_daemon(&paths).unwrap();
     let proof = std::sync::Arc::new(verify_candidate_recovery(&lifecycle, &reference).unwrap());
     assert_eq!(proof.reference, reference);
+    for path in [paths.config_toml(), paths.dotenv()] {
+        assert!(
+            crate::config::host_write::HostConfigLock::acquire_with_timeout(
+                &path,
+                std::time::Duration::from_millis(1)
+            )
+            .is_err()
+        );
+    }
     let marker = serde_json::from_value(serde_json::json!({
         "version":2,"id":"fixture","expected_sha256":"a".repeat(64),"recovery": &reference
     }))
@@ -1675,6 +1684,15 @@ async fn candidate_recovery_requires_exact_authenticated_live_inventory_under_li
     #[cfg(feature = "gateway")]
     assert!(crate::installation::bridge_lock::BridgeLease::acquire(&paths).is_err());
     drop(proof);
+    for path in [paths.config_toml(), paths.dotenv()] {
+        assert!(
+            crate::config::host_write::HostConfigLock::acquire_with_timeout(
+                &path,
+                std::time::Duration::from_millis(1)
+            )
+            .is_ok()
+        );
+    }
     let report = crate::self_update::rolling::control(paths.root(), &status)
         .await
         .unwrap();

@@ -2433,30 +2433,36 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
             Ok(_) => {
                 let lock = host_write::HostConfigLock::acquire(path)
                     .map_err(|error| host_config_open_error(path, error))?;
-                let raw = lock.read_raw()?;
-                // Before anything else reads the text, so no later error can
-                // carry the parser's own message, which quotes the file.
-                ensure_toml_syntax(path, &raw)?;
-                reject_unsupported_config_version(&raw)
-                    .with_context(|| format!("invalid config {}", path.display()))?;
-                validate_top_level_extension_boundary(&raw)
-                    .with_context(|| format!("failed to parse {}", path.display()))?;
-                reject_leftover_virtual_server_limits(&raw)
-                    .with_context(|| format!("invalid config {}", path.display()))?;
-                let mut cfg = toml::from_str::<LabConfig>(&raw)
-                    .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
-                cfg.normalize_protected_mcp_routes()
-                    .with_context(|| format!("invalid config {}", path.display()))?;
-                // Validate all upstream configs eagerly at startup so that
-                // invalid configuration (conflicting auth, bad URL scheme, etc.)
-                // is discovered immediately rather than at first OAuth attempt.
-                cfg.validate()
-                    .with_context(|| format!("invalid config {}", path.display()))?;
-                return Ok(cfg);
+                return load_toml_from_held_lock(&lock);
             }
         }
     }
     Ok(LabConfig::default())
+}
+
+/// Read and validate while the caller retains the exact existing host lock.
+pub(crate) fn load_toml_from_held_lock(lock: &host_write::HostConfigLock) -> Result<LabConfig> {
+    let path = lock.path();
+    let raw = lock.read_raw()?;
+    // Before anything else reads the text, so no later error can
+    // carry the parser's own message, which quotes the file.
+    ensure_toml_syntax(path, &raw)?;
+    reject_unsupported_config_version(&raw)
+        .with_context(|| format!("invalid config {}", path.display()))?;
+    validate_top_level_extension_boundary(&raw)
+        .with_context(|| format!("failed to parse {}", path.display()))?;
+    reject_leftover_virtual_server_limits(&raw)
+        .with_context(|| format!("invalid config {}", path.display()))?;
+    let mut cfg = toml::from_str::<LabConfig>(&raw)
+        .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
+    cfg.normalize_protected_mcp_routes()
+        .with_context(|| format!("invalid config {}", path.display()))?;
+    // Validate all upstream configs eagerly at startup so that
+    // invalid configuration (conflicting auth, bad URL scheme, etc.)
+    // is discovered immediately rather than at first OAuth attempt.
+    cfg.validate()
+        .with_context(|| format!("invalid config {}", path.display()))?;
+    Ok(cfg)
 }
 
 /// Refuse text that is not TOML, naming the line but never its contents.

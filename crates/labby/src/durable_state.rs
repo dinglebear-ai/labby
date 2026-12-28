@@ -218,7 +218,28 @@ fn lock_for_recovery(
 fn durable_sources(paths: &InstallationPaths) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
     collect_files(paths.root(), paths.root(), &mut sources)?;
-    for external in configured_external_files(paths, Unreadable::Refuse)? {
+    add_external_sources(
+        paths,
+        sources,
+        configured_external_files(paths, Unreadable::Refuse)?,
+    )
+}
+
+fn durable_sources_with_external(
+    paths: &InstallationPaths,
+    external: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    collect_files(paths.root(), paths.root(), &mut sources)?;
+    add_external_sources(paths, sources, external)
+}
+
+fn add_external_sources(
+    paths: &InstallationPaths,
+    mut sources: Vec<PathBuf>,
+    external: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    for external in external {
         ensure!(
             !external
                 .strip_prefix(paths.root())
@@ -377,6 +398,8 @@ pub(crate) struct CandidateRecoveryProof {
     pub(crate) reference: CandidateRecoveryReference,
     _bridges: crate::installation::bridge_lock::RecoveryLease,
     _browser: Option<labby_browser::BrowserStorageLock>,
+    _config: crate::config::host_write::HostConfigLock,
+    _dotenv: crate::config::host_write::HostConfigLock,
 }
 
 #[cfg(unix)]
@@ -397,6 +420,10 @@ pub(crate) fn verify_candidate_recovery(
     let browser = labby_browser::BrowserStorageLock::acquire_existing(
         &paths.root().join("browser/browser.db"),
     )?;
+    // Config and dotenv writers already serialize on these exact host locks.
+    // Use the held config reader below rather than recursively acquiring it.
+    let config_lock = crate::config::host_write::HostConfigLock::acquire(&paths.config_toml())?;
+    let dotenv_lock = crate::config::host_write::HostConfigLock::acquire(&paths.dotenv())?;
     let key = read_recovery_key(&reference.key_path, paths, bundle)?;
     let raw = authenticated_manifest(bundle, &key)?;
     ensure!(
@@ -404,13 +431,36 @@ pub(crate) fn verify_candidate_recovery(
         "candidate backup manifest differs from controller proof"
     );
     let manifest = verify_manifest_payloads(bundle, Some(paths.root()), &raw)?;
-    let sources = durable_sources(paths)?;
-    let expected: BTreeSet<_> = manifest.entries.iter().map(|entry| &entry.source).collect();
+    let external =
+        configured_external_files_with_lock(paths, Unreadable::Refuse, Some(&config_lock))?;
+    // Existing bundles may contain host lock placeholders. They are not
+    // application data; the actual held inode is the synchronization proof.
+    let config_control = paths.root().join("config.toml.lock");
+    let dotenv_control = paths.root().join(".env.lock");
+    let is_control = |path: &Path| path == config_control || path == dotenv_control;
     ensure!(
-        sources.iter().collect::<BTreeSet<_>>() == expected,
+        !external.iter().any(|path| is_control(path)),
+        "configured external durable state conflicts with host lock"
+    );
+    let sources = durable_sources_with_external(paths, external)?;
+    let expected: BTreeSet<_> = manifest
+        .entries
+        .iter()
+        .filter(|entry| !is_control(&entry.source))
+        .map(|entry| &entry.source)
+        .collect();
+    ensure!(
+        sources
+            .iter()
+            .filter(|path| !is_control(path))
+            .collect::<BTreeSet<_>>()
+            == expected,
         "candidate durable inventory differs from verified backup"
     );
     for entry in manifest.entries {
+        if is_control(&entry.source) {
+            continue;
+        }
         validate_regular_source(&entry.source)?;
         let (size, digest) = digest_file(&entry.source)?;
         ensure!(
@@ -422,6 +472,8 @@ pub(crate) fn verify_candidate_recovery(
         reference: reference.clone(),
         _bridges: bridges,
         _browser: browser,
+        _config: config_lock,
+        _dotenv: dotenv_lock,
     })
 }
 
@@ -1266,8 +1318,20 @@ fn configured_external_files(
     paths: &InstallationPaths,
     unreadable: Unreadable,
 ) -> Result<Vec<PathBuf>> {
+    configured_external_files_with_lock(paths, unreadable, None)
+}
+
+fn configured_external_files_with_lock(
+    paths: &InstallationPaths,
+    unreadable: Unreadable,
+    config_lock: Option<&crate::config::host_write::HostConfigLock>,
+) -> Result<Vec<PathBuf>> {
     if paths.config_toml().is_file() {
-        match crate::config::load_toml(&[paths.config_toml()]) {
+        let config = match config_lock {
+            Some(lock) => crate::config::load_toml_from_held_lock(lock),
+            None => crate::config::load_toml(&[paths.config_toml()]),
+        };
+        match config {
             Ok(config) if config.file_stash.root.is_some() => {
                 let stash_root = crate::config::file_stash_root_path(&config)?;
                 ensure!(
