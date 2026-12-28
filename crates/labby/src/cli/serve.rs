@@ -785,8 +785,9 @@ async fn run_server(
             }
             startup_effects.start_or_hold(launch);
         }
+        let watch_drain = background_drain.clone();
         startup_effects.start_or_hold(move || {
-            crate::skills::watch::spawn(move || notify_skills());
+            crate::skills::watch::spawn(move || notify_skills(), watch_drain);
         });
     }
     config
@@ -3306,8 +3307,9 @@ async fn build_gateway_runtime(
         // SIGUSR1 needed. Recursive stdio children leave that to their parent.
         let manager = Arc::clone(&gateway_manager);
         let config_path = gateway_manager.config_path().to_path_buf();
+        let watch_drain = background_drain.clone();
         startup_effects.start_or_hold(move || {
-            crate::config::watch::spawn(manager, config_path);
+            crate::config::watch::spawn(manager, config_path, watch_drain);
         });
     }
     if !suppress_upstream_runtime {
