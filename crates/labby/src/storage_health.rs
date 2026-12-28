@@ -263,11 +263,6 @@ impl CandidateStorageProbe {
     }
 }
 
-/// Keep `health` up to date on whether `directories` can take more state.
-pub(crate) async fn watch(directories: Vec<PathBuf>, health: Arc<SubsystemHealth>) {
-    watch_owned(directories, health, CancellationToken::new(), None).await;
-}
-
 /// Run under the daemon's owned worker lifetime. Cancellation stops new
 /// probes; an already admitted blocking probe keeps its lease and is joined
 /// rather than silently dropped. A nonresponding OS call cannot be interrupted.
