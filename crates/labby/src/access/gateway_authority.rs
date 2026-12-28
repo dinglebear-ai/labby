@@ -160,7 +160,7 @@ pub(crate) async fn prepare_gateway_action_params(
             .map(|name| format!("code_mode.{name}"))
             .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        crate::dispatch::agent_host::shared_settings::may_change(&names).await?;
+        crate::config::followed::may_change(&names)?;
     }
     qualify_team_gateway_params(action, team_id, params)
 }

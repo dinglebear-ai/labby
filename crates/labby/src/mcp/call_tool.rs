@@ -1239,9 +1239,7 @@ impl LabMcpServer {
                     // `codemode` stays each Labby's own, and `all` covers the others.
                     let shared = if target == "all" { "manager" } else { target };
                     let shared = format!("mcp_apps.{shared}");
-                    if let Err(error) =
-                        crate::dispatch::agent_host::shared_settings::may_change(&[&shared]).await
-                    {
+                    if let Err(error) = crate::config::followed::may_change(&[&shared]) {
                         let envelope = tool_error_envelope(&service, synthetic_action, &error);
                         return Ok(error_result_from_envelope(envelope).into());
                     }

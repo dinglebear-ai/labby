@@ -16,44 +16,16 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use labby_agent_host::accounts::Accounts;
 use serde_json::Value;
 
+use crate::config::followed::{ACP_V2, IDLE_STOP, SETTINGS};
 use crate::config::{ConfigScalarPatch, ConfigScalarValue};
-use crate::dispatch::error::ToolError;
 
 /// What the main Labby has of each setting; `null` for one it leaves out.
 pub type Given = BTreeMap<String, Value>;
 
-/// The switch that agents hear of at once.
-pub(super) const ACP_V2: &str = "agent_host.acp_v2";
-/// Read when the agent host starts.
-const IDLE_STOP: &str = "agent_host.idle_stop_minutes";
-
-/// The settings that are shared.
-pub const SETTINGS: &[&str] = &[
-    ACP_V2,
-    IDLE_STOP,
-    "code_mode.max_log_bytes",
-    "code_mode.max_log_entries",
-    "code_mode.max_programmatic_response_bytes",
-    "code_mode.max_response_bytes",
-    "code_mode.max_response_tokens",
-    "code_mode.max_source_bytes",
-    "code_mode.timeout_ms",
-    "code_mode.token_estimate_divisor",
-    "code_mode.trace_params",
-    "gateway.auto_reconnect",
-    "mcp_apps.add_server",
-    "mcp_apps.gateway_status",
-    "mcp_apps.manager",
-    "mcp_apps.server_logs",
-    "mcp_apps.settings",
-    "mcp_apps.skill_library",
-    "upstream_relay_timeout_ms",
-    "upstream_request_timeout_ms",
-];
-
-/// What [`SharedSettings::take`] did.
+/// What taking the main Labby's settings did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Taken {
     /// The settings that are others now.
@@ -70,6 +42,8 @@ pub struct SharedSettings {
     file: PathBuf,
     /// Offers agents ACP v2, or stops that, without a restart.
     offer_acp_v2: Arc<dyn Fn(bool) + Send + Sync>,
+    /// Hears whose settings are taken here now, by that Labby's name.
+    followed: Arc<dyn Fn(Option<String>) + Send + Sync>,
     /// See [`Self::hold`].
     choice: Arc<tokio::sync::Mutex<()>>,
 }
@@ -82,7 +56,28 @@ impl SharedSettings {
         Self {
             file,
             offer_acp_v2,
+            followed: Arc::new(|_| {}),
             choice: Arc::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_followed(mut self, followed: Arc<dyn Fn(Option<String>) + Send + Sync>) -> Self {
+        self.followed = followed;
+        self
+    }
+
+    /// Say whose settings are taken here, after that can have changed.
+    pub(super) async fn say_followed(&self, accounts: &Accounts) {
+        match accounts.settings_from().await {
+            Ok(from) => (self.followed)(from.map(|(_, labby)| labby)),
+            Err(error) => tracing::warn!(
+                service = super::SERVICE,
+                event = "relay.settings",
+                outcome = "failed",
+                reason = %error,
+                "whose settings this Labby takes could not be read"
+            ),
         }
     }
 
@@ -183,43 +178,18 @@ fn given(text: &str) -> Result<Given, String> {
         .collect())
 }
 
-/// `value` for the setting `name`, held to what the settings page allows.
+/// `value` for the setting `name`. Whether it can be that is checked as the
+/// file is written, by reading it the way Labby does when it starts.
 fn patch(name: &'static str, value: &Value) -> Result<ConfigScalarPatch, String> {
-    if value.is_null() {
-        return Ok(ConfigScalarPatch::new(
-            name,
-            ConfigScalarValue::UnsetOptional,
-        ));
-    }
-    if let Some(patch) = crate::dispatch::setup::patch_for_key(name, value) {
-        return patch.map_err(|error| error.user_message().to_owned());
-    }
-    let value = match (value.as_bool(), value.as_i64()) {
-        (Some(on), _) if name != IDLE_STOP => ConfigScalarValue::Bool(on),
-        (_, Some(number)) if name == IDLE_STOP && number > 0 => ConfigScalarValue::I64(number),
+    let value = match value {
+        Value::Null => ConfigScalarValue::UnsetOptional,
+        Value::Bool(on) => ConfigScalarValue::Bool(*on),
+        Value::Number(number) if number.is_i64() => {
+            ConfigScalarValue::I64(number.as_i64().unwrap_or_default())
+        }
         _ => return Err("the value is of another kind".into()),
     };
     Ok(ConfigScalarPatch::new(name, value))
-}
-
-/// Refuse to change `names` here while they come from another Labby, since the
-/// next `sync` would take the change back.
-pub(crate) async fn may_change(names: &[&str]) -> Result<(), ToolError> {
-    let Some(name) = names.iter().find(|name| SETTINGS.contains(name)) else {
-        return Ok(());
-    };
-    let Some(relay) = super::relay::installation_relay() else {
-        return Ok(());
-    };
-    match relay.settings_from().await? {
-        None => Ok(()),
-        Some(labby) => Err(ToolError::Conflict {
-            message: format!(
-                "`{name}` comes from {labby}: change it there. To have settings of its own here, turn that off under Settings, Agent accounts, or run `labby auth account relay settings own`"
-            ),
-            existing_id: labby,
-        }),
-    }
 }
 
 #[cfg(test)]

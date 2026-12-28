@@ -329,24 +329,6 @@ async fn code_mode_manager(
     manager
 }
 
-fn test_labby_runner_spawn() -> crate::dispatch::gateway::code_mode::RunnerSpawn {
-    let current = std::env::current_exe().expect("current test executable");
-    let debug_dir = current
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("target debug directory");
-    let program = debug_dir.join(format!("labby{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        program.is_file(),
-        "test Labby binary missing: {}",
-        program.display()
-    );
-    crate::dispatch::gateway::code_mode::RunnerSpawn {
-        program,
-        args: vec!["internal".to_string(), "code-mode-runner".to_string()],
-    }
-}
-
 async fn code_mode_manager_with_test_runner(
     enabled: bool,
     upstreams: Vec<crate::config::UpstreamConfig>,
@@ -361,7 +343,9 @@ async fn code_mode_manager_with_test_runner(
             std::path::PathBuf::from("config.toml"),
             runtime,
         )
-        .with_code_mode_runner_spawn(test_labby_runner_spawn()),
+        .with_code_mode_runner_spawn(
+            crate::dispatch::gateway::config_store::test_labby_runner_spawn(),
+        ),
     );
     manager
         .seed_config_unchecked_for_tests(

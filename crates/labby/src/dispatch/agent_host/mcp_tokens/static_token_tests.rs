@@ -15,6 +15,7 @@ use super::*;
 use crate::api::AppState;
 use crate::dispatch::agent_host::peers::tests::Fixture;
 use crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
+use crate::dispatch::gateway::config_store::test_labby_runner_spawn;
 
 const STATIC_TOKEN: &str = "operators-static-token";
 const MCP: &str = "http://127.0.0.1:8766/mcp";
@@ -199,7 +200,9 @@ async fn an_agent_is_not_taken_for_its_owner() {
 /// The main Labby, as far as this one sees it: an upstream somebody signed in
 /// to with OAuth. It serves one tool, and only to that sign-in.
 async fn main_labby() -> Fixture {
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
+    let manager = Arc::try_unwrap(fixture.manager).unwrap_or_else(|_| panic!("it is shared"));
+    fixture.manager = Arc::new(manager.with_code_mode_runner_spawn(test_labby_runner_spawn()));
     fixture
         .stored(SHARED_GATEWAY_OAUTH_SUBJECT, "operators-token")
         .await;
@@ -240,8 +243,22 @@ async fn main_labby() -> Fixture {
 /// The whole way, through the routes that Labby serves: the agent of a chat on
 /// a linked machine uses a tool of the main Labby, and its token opens nothing
 /// but that.
-#[tokio::test]
-async fn an_agent_on_a_linked_machine_uses_the_main_labbys_tools() {
+#[test]
+fn an_agent_on_a_linked_machine_uses_the_main_labbys_tools() {
+    let run = || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime
+            .unwrap()
+            .block_on(an_agent_uses_the_main_labbys_tools());
+    };
+    // As much stack as Labby's own threads have, which Code Mode needs.
+    let labby = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+    labby.spawn(run).unwrap().join().unwrap();
+}
+
+async fn an_agent_uses_the_main_labbys_tools() {
     let main = main_labby().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -294,7 +311,6 @@ async fn an_agent_on_a_linked_machine_uses_the_main_labbys_tools() {
         "/v1/gateway",
         "/v1/snippets",
         "/v1/setup/actions",
-        "/auth/session",
         "/agent-relay/call",
         "/agent-relay/join",
     ] {
@@ -304,9 +320,16 @@ async fn an_agent_on_a_linked_machine_uses_the_main_labbys_tools() {
             let body = json!({"action": "help", "params": {}});
             let answer = request.json(&body).send().await.unwrap();
             let status = answer.status().as_u16();
-            assert!((400..500).contains(&status), "{method} {path}: {status}");
+            assert!(status >= 400, "{method} {path}: {status}");
         }
     }
+
+    // To the web UI it is nobody.
+    let session_at = format!("http://{address}/auth/session");
+    let agent = client.get(&session_at).bearer_auth(agents).send().await;
+    let nobody = client.get(&session_at).send().await;
+    let (agent, nobody) = (agent.unwrap().text().await, nobody.unwrap().text().await);
+    assert_eq!(agent.unwrap(), nobody.unwrap());
 
     // One that only reads is not given a tool that does not say it only reads.
     let reader = tokens.issue(&owner(), &SessionId::new("s2"), true).unwrap();

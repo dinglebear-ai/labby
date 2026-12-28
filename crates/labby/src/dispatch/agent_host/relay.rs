@@ -427,6 +427,7 @@ impl Relay {
             self.connect(joined);
             count += 1;
         }
+        self.settings.say_followed(&self.accounts).await;
         Ok(count)
     }
 
@@ -650,13 +651,8 @@ impl Relay {
             follow,
             "where this Labby takes its settings from was chosen"
         );
+        self.settings.say_followed(&self.accounts).await;
         Ok(())
-    }
-
-    /// The Labby whose settings this one takes, by name.
-    pub(super) async fn settings_from(&self) -> Result<Option<String>, ToolError> {
-        let from = self.accounts.settings_from().await.map_err(tool_error)?;
-        Ok(from.map(|(_, labby)| labby))
     }
 
     /// Tell the machines when this Labby's settings are others than they were
@@ -690,6 +686,7 @@ impl Relay {
             .forget_joined(owner)
             .await
             .map_err(tool_error)?;
+        self.settings.say_followed(&self.accounts).await;
         tracing::info!(
             service = SERVICE,
             event = "relay.leave",

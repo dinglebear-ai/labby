@@ -46,6 +46,8 @@ struct Labby {
     records: Arc<AtomicBool>,
     open_usage: OpenUsage,
     config: std::path::PathBuf,
+    /// Whose settings it says it takes.
+    followed: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Labby {
@@ -97,8 +99,11 @@ impl Labby {
             })
         });
         let config = folder.path().join(format!("{name}.toml"));
+        let followed = Arc::<std::sync::Mutex<Option<String>>>::default();
+        let says = Arc::clone(&followed);
         let relay = Relay::new(Setup {
-            settings: SharedSettings::new(config.clone(), Arc::new(|_| {})),
+            settings: SharedSettings::new(config.clone(), Arc::new(|_| {}))
+                .with_followed(Arc::new(move |labby| *says.lock().unwrap() = labby)),
             accounts: Arc::clone(&accounts),
             installation: format!("installation-{name}"),
             name: name.into(),
@@ -115,7 +120,12 @@ impl Labby {
             records,
             open_usage,
             config,
+            followed,
         }
+    }
+
+    fn followed(&self) -> Option<String> {
+        self.followed.lock().unwrap().clone()
     }
 
     /// Save `config.toml` as a person does, with the watcher seeing it.
@@ -1278,6 +1288,8 @@ async fn a_machine_takes_the_main_labbys_settings_only_when_it_is_told_to() {
         "{saved}"
     );
 
+    assert_eq!(laptop.followed().as_deref(), Some("main"));
+
     // A change goes out at once.
     main.save("upstream_request_timeout_ms = 80000\n[agent_host]\nidle_stop_minutes = 7\n")
         .await;
@@ -1299,6 +1311,7 @@ async fn a_machine_takes_the_main_labbys_settings_only_when_it_is_told_to() {
         .ask("relay.follow_settings", json!({"follow": false}))
         .await;
     assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
+    assert_eq!(laptop.followed(), None);
     main.save("upstream_request_timeout_ms = 70000\n").await;
     laptop.ask("relay.retry", json!({})).await;
     assert!(laptop.saved().contains("80000"), "{}", laptop.saved());
@@ -1306,6 +1319,14 @@ async fn a_machine_takes_the_main_labbys_settings_only_when_it_is_told_to() {
     let status = desk.ask("relay.follow_settings", json!({})).await;
     assert_eq!(status["joined"]["settings"]["following"], true, "{status}");
     desk.takes("70000").await;
+
+    // Also when the main Labby ends it. The settings stay.
+    assert_eq!(desk.followed().as_deref(), Some("main"));
+    main.ask("relay.remove", json!({"machine": "desk"})).await;
+    desk.until("ended", |status| status["joined"]["state"] == "ended")
+        .await;
+    assert_eq!(desk.followed(), None);
+    assert!(desk.saved().contains("70000"), "{}", desk.saved());
 }
 
 /// The settings are the whole installation's, so one person's choice stands

@@ -847,6 +847,7 @@ impl Link {
                 "that this machine's link ended could not be kept"
             ),
         }
+        self.settings.say_followed(&self.accounts).await;
         self.enter(Phase::Ended { reason: why });
         {
             let mut state = self.state();

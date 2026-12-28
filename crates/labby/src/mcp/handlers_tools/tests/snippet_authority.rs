@@ -113,7 +113,7 @@ async fn manager(
         crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
     )
     .with_step_journal(journal)
-    .with_code_mode_runner_spawn(test_labby_runner_spawn());
+    .with_code_mode_runner_spawn(crate::dispatch::gateway::config_store::test_labby_runner_spawn());
     let config = crate::config::LabConfig {
         upstream: upstreams,
         code_mode: crate::config::CodeModeConfig {

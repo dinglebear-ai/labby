@@ -158,7 +158,7 @@ const ACTIVITY_ONLY: ParamSpec = ParamSpec {
 /// Action catalog for the agent host's accounts, linked Labbys and devices.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
-        name: MOVE_SESSION,
+        name: "agent_host.sessions.move",
         description: "Move one of your Claude or Codex sessions to a linked Labby or your device, or from it to this one, as the same session with its history, settings, MCP servers and instructions. It stops here first and can then only go on there. Project files are not copied. Ask again to finish a move that broke off",
         destructive: true,
         requires_admin: true,
@@ -1503,7 +1503,8 @@ fn installation_settings() -> Result<shared_settings::SharedSettings, ToolError>
             take_acp_v2(host, runtime);
         }
     };
-    Ok(shared_settings::SharedSettings::new(file, Arc::new(offer)))
+    let settings = shared_settings::SharedSettings::new(file, Arc::new(offer));
+    Ok(settings.with_followed(Arc::new(crate::config::followed::set)))
 }
 
 /// The webhooks of the installation's agent host, once that runs.
@@ -1561,9 +1562,7 @@ fn offer_settings(
         let Some(offer) = change.get(ACP_V2).and_then(Value::as_bool) else {
             return Ok(());
         };
-        // This runs on a thread that may wait.
-        tokio::runtime::Handle::current()
-            .block_on(shared_settings::may_change(&[shared_settings::ACP_V2]))
+        crate::config::followed::may_change(&[crate::config::followed::ACP_V2])
             .map_err(|error| error.user_message().to_owned())?;
         let path = crate::config::config_toml_path().map_err(|error| format!("{error:#}"))?;
         let key = format!("agent_host.{ACP_V2}");

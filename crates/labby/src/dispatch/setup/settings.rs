@@ -1378,24 +1378,6 @@ pub fn expected_config_scalars(
     Ok(expected)
 }
 
-/// The write of `value` to the setting `key`, held to what this page allows of
-/// it. `None` when the page does not have it.
-pub(crate) fn patch_for_key(
-    key: &str,
-    value: &Value,
-) -> Option<Result<crate::config::ConfigScalarPatch, ToolError>> {
-    let fields = settings_fields_by_key();
-    let field = fields.get(key)?;
-    let entry = SettingsUpdateEntry {
-        key: key.to_owned(),
-        value: value.clone(),
-        previous: Value::Null,
-        unset: false,
-        previous_present: false,
-    };
-    Some(config_patch_for_field(field, &entry))
-}
-
 fn config_patch_for_field(
     field: &SettingsFieldSpec,
     entry: &SettingsUpdateEntry,

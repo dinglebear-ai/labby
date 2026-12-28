@@ -17,6 +17,8 @@
 pub mod cli;
 pub mod env_merge;
 mod env_writer;
+#[cfg(feature = "gateway")]
+pub mod followed;
 pub mod host_write;
 #[cfg(test)]
 mod host_write_tests;

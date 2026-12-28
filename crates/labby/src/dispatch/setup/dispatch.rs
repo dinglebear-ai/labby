@@ -134,7 +134,7 @@ async fn dispatch_inner(
             {
                 let entries = parse_update_entries(params)?;
                 let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
-                crate::dispatch::agent_host::shared_settings::may_change(&keys).await?;
+                crate::config::followed::may_change(&keys)?;
             }
             blocking_params(
                 "settings.config.update",
