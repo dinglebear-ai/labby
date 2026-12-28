@@ -1,5 +1,4 @@
 //! Execution-wide quotas include both runner writes and final preservation.
-#![cfg(feature = "gateway")]
 use serde_json::Value;
 use std::time::Duration;
 

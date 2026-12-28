@@ -1419,3 +1419,23 @@ async fn a_chat_without_folders_of_its_own_stays_in_its_sessions() {
     let extras = store.1.lock().unwrap();
     assert!(extras.values().all(|extras| !extras.own_directories));
 }
+
+#[tokio::test]
+async fn a_side_chat_keeps_the_recent_end_of_a_long_preceding_turn() {
+    let mut rig = rig(Limits::default()).await;
+    let long = format!("old{}recent", "é".repeat(100_000));
+    ask(&mut rig.alice, &rig.first, 1, "t1", &long).await;
+    ask(&mut rig.alice, &rig.first, 2, "t2", "continue").await;
+    let source = json!({"kind": "sideChat", "chat": rig.first, "turnId": "t2"});
+    created(
+        &mut rig.alice,
+        S1,
+        "ahp-chat:/side",
+        json!({"source": source}),
+    )
+    .await;
+    let calls = rig.provider.calls();
+    let context = calls.iter().find(|c| c.starts_with("context ")).unwrap();
+    assert!(context.contains("recent") && context.contains("continue"));
+    assert!(!context.contains("User: old") && context.contains("left out"));
+}

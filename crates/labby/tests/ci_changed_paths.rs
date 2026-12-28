@@ -1526,27 +1526,26 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     let parsed = ci_workflow_yaml(&workflow);
     let builds = &parsed["jobs"]["test-build"]["strategy"]["matrix"];
     assert_eq!(builds["suite"], serde_json::json!(["labby"]));
-    assert_eq!(
-        builds["archive"],
-        serde_json::json!(["labby", "integration"])
-    );
+    assert_eq!(builds["archive"], serde_json::json!(["integration"]));
     let gateway = &parsed["jobs"]["gateway-test-build"]["strategy"]["matrix"];
     assert_eq!(gateway["suite"], serde_json::json!(["gateway"]));
     assert_eq!(gateway["archive"], builds["archive"]);
     assert_eq!(gateway["include"], builds["include"]);
     assert_eq!(
         builds["include"],
+        serde_json::json!([{"archive": "integration", "targets": "--bins --test '*'"}])
+    );
+    let libraries = &parsed["jobs"]["libraries-test-build"]["strategy"]["matrix"];
+    assert_eq!(libraries["archive"], serde_json::json!(["labby"]));
+    assert_eq!(
+        libraries["include"],
         serde_json::json!([
             {"archive": "labby", "targets": "--lib"},
-            {"archive": "integration", "targets": "--bins --test '*'"},
+            {"suite": "labby", "archive": "libraries", "targets": "--exclude labby --lib"}
         ])
     );
-    assert_eq!(
-        parsed["jobs"]["libraries-test-build"]["strategy"]["matrix"]["include"],
-        serde_json::json!([{"suite": "labby", "archive": "libraries", "targets": "--exclude labby --lib"}])
-    );
     for required in [
-        "cargo nextest archive --locked --timings",
+        "cargo nextest archive --locked --timings --zstd-long",
         "target/cargo-timings/cargo-timing.html",
         "(matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace'",
         "matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features'",
@@ -1910,7 +1909,9 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         "package(labby) & kind(lib) & test(mcp::handlers_tools::tests)",
         "package(labby) & (kind(bin) | kind(test)) &",
         "not package(labby) & (kind(bin) | kind(test))",
-        "--partition \"slice:${index}/${labby_integration_shards}\"",
+        "slices=$((labby_integration_shards - 4))",
+        "waits=\"not ($waits)\"",
+        "--partition \"slice:${index}/${slices}\"",
     ] {
         assert!(
             shard_runner.contains(required),

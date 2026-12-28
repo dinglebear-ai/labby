@@ -67,7 +67,7 @@ runs:
         fi
         # shellcheck disable=SC2086
         # A stalled mirror held a PR runner here for over 22 minutes.
-        if ! $sudo_prefix timeout 60s apt-get update; then
+        if ! $sudo_prefix timeout 60s apt-get -o Acquire::Languages=none update; then
           echo "::warning::apt-get update failed or timed out. Trying the available package indexes."
         fi
         # shellcheck disable=SC2086

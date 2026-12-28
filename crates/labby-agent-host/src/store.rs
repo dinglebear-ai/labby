@@ -128,7 +128,7 @@ impl SqliteSessionStore {
 
     async fn list(&self, owner: Option<&OwnerId>) -> Result<Vec<SessionRecord>> {
         let owner = owner.map(|owner| owner.as_str().to_owned());
-        let rows: Vec<RawRecord> = self
+        let rows = self
             .run(move |db| {
                 let mut query = db.prepare_cached(&format!(
                     "SELECT {COLUMNS} FROM agent_sessions {} ORDER BY updated_at DESC, id",
@@ -136,19 +136,25 @@ impl SqliteSessionStore {
                         .as_ref()
                         .map_or("WHERE ?1 IS NULL", |_| "WHERE owner = ?1")
                 ))?;
-                let rows = query.query_map([owner], raw_row)?;
-                Ok(rows.collect::<rusqlite::Result<_>>()?)
+                // Keep row decoding separate from stepping the query. A bad
+                // column affects one session, a failed query affects the list.
+                let rows = query.query_map([owner], |row| {
+                    Ok((row.get::<_, String>(0).ok(), raw_row(row)))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .await?;
         let mut records = Vec::with_capacity(rows.len());
-        for row in rows {
-            let session = row.id.clone();
-            match row.into_record() {
+        for (session, row) in rows {
+            match row
+                .map_err(AgentHostError::from)
+                .and_then(RawRecord::into_record)
+            {
                 Ok(record) => records.push(record),
                 Err(error) => tracing::warn!(
                     surface = "agent_host",
                     action = "restore",
-                    %session,
+                    session = %session.as_deref().unwrap_or("<unreadable>"),
                     kind = error.kind(),
                     %error,
                     "left out a session whose row in the index is damaged"
@@ -165,12 +171,6 @@ impl SessionStore for SqliteSessionStore {
         self.run(move |db| {
             let tx = db.unchecked_transaction()?;
             put_row(&tx, &record)?;
-            if let (true, Some(id)) = (record.read_only, &record.provider_session_id) {
-                tx.execute(
-                    "INSERT OR IGNORE INTO agent_read_only_sessions VALUES (?1)",
-                    [id],
-                )?;
-            }
             tx.commit()?;
             Ok(())
         })
@@ -257,9 +257,11 @@ impl SessionStore for SqliteSessionStore {
     async fn delete_session(&self, session_id: &SessionId) -> Result<()> {
         let id = session_id.as_str().to_owned();
         self.run(move |db| {
-            keep_owner(db, &id, None)?;
-            db.execute("DELETE FROM agent_session_extras WHERE id = ?1", [&id])?;
-            db.execute("DELETE FROM agent_sessions WHERE id = ?1", [&id])?;
+            let tx = db.unchecked_transaction()?;
+            keep_owner(&tx, &id, None)?;
+            tx.execute("DELETE FROM agent_session_extras WHERE id = ?1", [&id])?;
+            tx.execute("DELETE FROM agent_sessions WHERE id = ?1", [&id])?;
+            tx.commit()?;
             Ok(())
         })
         .await
@@ -349,21 +351,22 @@ impl SessionStore for SqliteSessionStore {
 
 /// Remember whose the agent session of row `id` is, before the row goes or
 /// names another one, `next`.
-fn keep_owner(db: &Connection, id: &str, next: Option<&str>) -> rusqlite::Result<usize> {
+fn keep_owner(db: &Connection, id: &str, next: Option<&SessionRecord>) -> rusqlite::Result<usize> {
     db.prepare_cached(
         "INSERT OR REPLACE INTO agent_session_owners (provider_session_id, provider, owner) \
          SELECT provider_session_id, provider, owner FROM agent_sessions \
-         WHERE id = ?1 AND provider_session_id IS NOT NULL AND provider_session_id IS NOT ?2",
+         WHERE id = ?1 AND provider_session_id IS NOT NULL \
+         AND (provider_session_id IS NOT ?2 OR provider IS NOT ?3)",
     )?
-    .execute(params![id, next])
+    .execute(params![
+        id,
+        next.and_then(|record| record.provider_session_id.as_deref()),
+        next.map(|record| record.provider.as_str())
+    ])
 }
 
 fn put_row(db: &Connection, record: &SessionRecord) -> Result<()> {
-    keep_owner(
-        db,
-        record.id.as_str(),
-        record.provider_session_id.as_deref(),
-    )?;
+    keep_owner(db, record.id.as_str(), Some(record))?;
     db.prepare_cached(&format!(
         "INSERT OR REPLACE INTO agent_sessions ({COLUMNS}) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
@@ -380,6 +383,12 @@ fn put_row(db: &Connection, record: &SessionRecord) -> Result<()> {
         timestamp_ns(record.updated_at)?,
         record.read_only,
     ])?;
+    if let (true, Some(id)) = (record.read_only, &record.provider_session_id) {
+        db.execute(
+            "INSERT OR IGNORE INTO agent_read_only_sessions VALUES (?1)",
+            [id],
+        )?;
+    }
     Ok(())
 }
 

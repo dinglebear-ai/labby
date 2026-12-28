@@ -1,5 +1,9 @@
 //! Authoritative metadata preview and guarded rerun through real product dispatch.
 #![cfg(feature = "gateway")]
+
+#[path = "snippet_preview/receipts.rs"]
+mod receipts;
+
 use labby::dispatch::snippets::dispatch::{
     SnippetDispatchContext, dispatch_with_manager_and_context,
 };

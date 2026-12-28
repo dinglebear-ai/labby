@@ -69,14 +69,44 @@ class CiPlatformPolicyTests(unittest.TestCase):
         commands = {s["run"]: s.get("if") for s in action["runs"]["steps"] if "run" in s}
         for command in ("pnpm run test:install-script", "pnpm run test:unit", "pnpm exec tsc --noEmit"):
             self.assertEqual(commands[command], "inputs.phase != 'export'")
-        self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks'")
+        self.assertEqual(commands["pnpm exec next typegen"], "inputs.phase == 'checks'")
+        self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks' && steps.export.outputs.cache-hit != 'true'")
+        restore = {s["id"]: s for s in action["runs"]["steps"] if s.get("uses", "").startswith("actions/cache/restore@")}
+        self.assertIn("env.NEXT_BUILD_ID", restore["export"]["with"]["key"])
+        self.assertIn("inputs.enable-cache == 'true'", restore["export"]["if"])
+        self.assertNotIn("restore-keys", restore["export"]["with"])
+        self.assertEqual(restore["turbo"]["with"]["path"], "apps/web/.next/cache")
+        saves = [s for s in action["runs"]["steps"] if s.get("uses", "").startswith("actions/cache/save@")]
+        self.assertCountEqual([s["with"]["path"] for s in saves], [s["with"]["path"] for s in restore.values()])
+        for step in saves:
+            self.assertIn("github.ref == 'refs/heads/main'", step["if"])
+        cached = next(cmd for cmd in commands if "pnpm run postbuild" in cmd)
+        self.assertIn("pnpm run prebuild", cached)
+        self.assertEqual(commands[cached], "steps.export.outputs.cache-hit == 'true'")
         for build, consumer in (("test-build", "test"), ("libraries-test-build", "libraries-test"),
                                 ("gateway-test-build", "gateway-slice-tests")):
-            self.assertCountEqual(jobs[build]["needs"], ["changes", "frontend-assets"])
             self.assertEqual(jobs[build]["steps"], jobs["test-build"]["steps"])
-            self.assertCountEqual(jobs[consumer]["needs"], ["changes", "frontend-assets", build])
-        download = next(s for s in jobs["test-build"]["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
+            needs = ["changes", "frontend-assets", "libraries-test-build"]
+            if build == "libraries-test-build":
+                self.assertCountEqual(jobs[build]["needs"], ["changes", "frontend-assets"])
+            else:
+                self.assertEqual(jobs[build]["needs"], "changes")
+                needs.append(build)
+            self.assertCountEqual(jobs[consumer]["needs"], needs)
+        libraries = jobs["libraries-test-build"]
+        self.assertEqual(libraries["strategy"]["matrix"]["suite"],
+                         """${{ fromJSON(needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true' && '["labby","gateway"]' || '["labby"]') }}""")
+        download = next(s for s in libraries["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
+        self.assertEqual(download["if"], "matrix.archive != 'integration'")
         self.assertEqual(download["with"], {"name": "gateway-admin-out", "path": "apps/web/out"})
+
+    def test_nextest_install_matches_the_repository_pin(self) -> None:
+        version = re.search(r'"cargo:cargo-nextest" = "([^"]+)"', (ROOT / ".mise.toml").read_text())[1]
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        for job in ("test-build", "gateway-slice-tests", "test", "mcp-conformance", "verification"):
+            tools = [s.get("with", {}).get("tool") for s in jobs[job]["steps"]
+                     if s.get("uses", "").startswith("taiki-e/install-action@")]
+            self.assertIn(f"cargo-nextest@{version}", tools, job)
 
     def test_macos_installer_runs_each_contract_once(self) -> None:
         job = yaml.safe_load(self.workflow)["jobs"]["macos-installer"]

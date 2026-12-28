@@ -316,8 +316,9 @@ async fn a_machine_joins_borrows_and_leaves() {
     assert_eq!(listed[0]["borrowed"]["name"], "main", "{listed}");
     assert_eq!(laptop.token(None).await.unwrap(), TOKEN);
     let status = main
-        .until("connected", |status| {
-            status["machines"][0]["connected"] == true
+        .until("connected with a loan", |status| {
+            let machine = &status["machines"][0];
+            machine["connected"] == true && !machine["loans"][0].is_null()
         })
         .await;
     assert_eq!(
