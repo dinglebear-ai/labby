@@ -270,3 +270,88 @@ async fn removed_member_cannot_return_under_another_subject_with_same_address() 
         Err(AccessStoreError::IdentityUnavailable)
     ));
 }
+
+#[tokio::test]
+async fn automatic_revocation_preserves_independent_direct_project_and_platform_grants() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    let identity = member("new");
+    grant(&store, identity.clone(), "selected").await.unwrap();
+    let principal = store
+        .session_authority(identity.clone())
+        .await
+        .unwrap()
+        .principal_id;
+    store
+        .grant_platform_administrator(
+            crate::access::team::PlatformAdministratorInput::new(owner, principal.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    store.with_connection(move |conn| {
+        conn.execute("INSERT INTO project_memberships(membership_id,organization_id,project_id,principal_id,role,status,created_by,created_at,updated_at)
+            VALUES('independent-project-grant','bootstrap-local','bootstrap-default',?1,'viewer','active','bootstrap-owner',1,1)",[principal]).map_err(map_sqlite_error)?;
+        Ok(())
+    }).await.unwrap();
+    assert!(
+        store
+            .revoke_allowlisted(identity.clone(), "fixture".into())
+            .await
+            .unwrap()
+            .team_membership
+    );
+    let snapshot = store.session_authority(identity).await.unwrap();
+    assert!(snapshot.platform_administrator);
+    assert_eq!(
+        snapshot.projects,
+        vec![(bootstrap::PROJECT_ID.into(), ProjectRole::Viewer)]
+    );
+    assert!(snapshot.teams.is_empty());
+}
+
+#[tokio::test]
+async fn runtime_rechecks_allowlist_under_writer_and_keeps_admin_admission_unchanged() {
+    let (dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner, "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    drop(store);
+    let runtime = crate::access::AccessRuntime::initialize(dir.path().join("access.db")).await;
+    let absent = member("withdrawn");
+    let result = runtime
+        .provision_allowlisted_for_team(
+            absent.clone(),
+            "withdrawn@example.test".into(),
+            Some("selected".into()),
+            || async { None },
+        )
+        .await;
+    assert_eq!(
+        result.unwrap_err(),
+        crate::access::AllowlistProvisionError::Withdrawn
+    );
+    let admin = member("admin");
+    runtime
+        .provision_allowlisted_for_team(
+            admin.clone(),
+            "admin@example.test".into(),
+            Some("selected".into()),
+            || async { Some((AllowedUserRole::Admin, allowed())) },
+        )
+        .await
+        .unwrap();
+    let store = runtime.store().await.unwrap();
+    assert!(matches!(
+        store.session_authority(absent).await,
+        Err(AccessStoreError::IdentityUnavailable)
+    ));
+    let snapshot = store.session_authority(admin).await.unwrap();
+    assert!(snapshot.platform_administrator);
+    assert_eq!(snapshot.teams.len(), 1);
+    assert_eq!(snapshot.teams[0].0, "bootstrap-initial-team");
+    assert_eq!(snapshot.teams[0].1, TeamRole::Admin);
+}
