@@ -243,6 +243,42 @@ checks public readiness on that same generation. An unverified post-release
 result is recovery-required and never authorizes restoration over possible
 new writes.
 
+### Durable rolling generation
+
+The installation now records a private generation journal before opening
+runtime stores. Initial qualification requires a newly created installation
+identity and an exact fresh local inventory (only config, lifecycle/control
+and log placeholders; existing runtime/identity data or external state
+destinations refuse that baseline). An erased or manually replaced
+installation is not a supported way to clear legacy work. A missing journal
+on an existing installation, an open/fenced-but-not-settled predecessor,
+unclean restart or mismatched transaction/image is unknown. A malformed or
+unreadable receipt that cannot be safely invalidated may refuse startup rather
+than leave a potentially stale clean receipt usable.
+
+Every source must have both a known generation baseline and complete,
+source-specific admission and settlement evidence before contributing to
+the common gate. Explicit unknown is sticky within that generation. An
+ordinary successful return or dropped registration is not a shutdown
+receipt. After exact zero-work commit, the old generation durably records a
+fence bound to the transaction and candidate image before acknowledging stop.
+Only after actual shutdown settlement from every owner (and no unknown or
+remaining leases) may it record Settled; the controller verifies this exact
+service-user receipt after stopping before taking the authenticated backup.
+A failure after the stop requires recovery, not an invented clean baseline.
+A committed cancel must durably reopen the generation before reopening
+admission. A candidate consumes only the exact authenticated Settled
+predecessor matching the controller transaction and old/new image.
+
+An ordinary shutdown with an already known and fully accounted idle
+generation may instead durably fence a distinct maintenance transaction
+before teardown. It cannot reopen admission mid-shutdown, and only real
+all-owner shutdown receipts make it Settled. Exact same-image restart from
+that receipt preserves the known baseline; maintenance receipts cannot
+authorize a rolling controller or a different-image update. Busy/unqualified
+ordinary shutdown remains available, with unknown baseline rather than a
+false clean record. No legacy history is reset automatically.
+
 ### Remaining dependencies for the existing full-feature gateway
 
 The initial and replacement upstream pools now share the exact installation
@@ -307,6 +343,15 @@ Qualification order:
    notifications and replacement pools. A locally ended permit cannot prove
    an unfinished remote MCP call or task ended; resolve its terminal
    disposition or keep it unknown.
+   Actual admitted Stash transfers now retain their owner through blocking
+   file I/O and durable settlement/compensation; send buffers and recovery
+   census remain distinct. Promoted Code Mode task receipt ownership remains
+   until exact authorized terminal observation plus local operation
+   completion witness; unobserved/canceled/failed/TTL or pending delivery is
+   unknown. Actual pooled synchronous typed RPC responses (including exact
+   catalog-bound calls) settle only the local call; transport uncertainty,
+   dropped polls or asynchronous continuation withdraw proof. None imply
+   remote application completion.
 6. Extend actual fenced local initialization beyond the current covered
    standalone lazy topology, including all configured provider/storage
    conditions; prove exact durable migrations and any owned effects before
