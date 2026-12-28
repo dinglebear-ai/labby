@@ -278,6 +278,16 @@ impl FileStashRuntime {
     }
 }
 
+impl Drop for FileStashRuntime {
+    fn drop(&mut self) {
+        // Startup can fail before the explicit async shutdown path owns this
+        // runtime. Stop admitting hygiene and wake a parked worker. Drop
+        // cannot join a running worker or prove that persistence settled.
+        self.janitor_admission.close();
+        self.janitor_cancel.cancel();
+    }
+}
+
 fn spawn_recovery_and_janitor(
     blobs: BlobStore,
     state: Arc<Mutex<State>>,

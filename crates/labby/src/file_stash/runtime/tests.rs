@@ -826,3 +826,38 @@ async fn shutdown_of_held_janitor_never_starts_hygiene_on_late_release() {
     assert!(orphan.exists());
     assert!(root.join("blobs").join(&id).exists());
 }
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn dropping_a_held_runtime_cancels_the_worker_without_admitting_hygiene() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = root(&temp, "stash");
+    let id = populated(&root).await;
+    let orphan = root.join("blobs/01J00000000000000000000000");
+    std::fs::write(&orphan, b"orphan").unwrap();
+    private(&orphan);
+    let runtime = FileStashRuntime::initialize_with_preferences_deferred(
+        root.clone(),
+        FileStashPreferences::default(),
+    )
+    .await;
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+
+    // Keep the join handle only in this fixture to observe worker exit. In
+    // production the synchronous drop fallback only sends cancellation.
+    let worker = runtime.janitor_task.lock().await.take().unwrap();
+    let start = runtime.janitor_start.clone();
+    let admission = runtime.janitor_admission.clone();
+    let cancel = runtime.janitor_cancel.clone();
+    drop(runtime);
+    assert!(admission.is_closed());
+    assert!(cancel.is_cancelled());
+    // Simulate a release racing with or arriving after the owner drop.
+    start.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .expect("parked worker must exit after owner drop")
+        .expect("parked worker must not panic");
+    assert!(orphan.exists());
+    assert!(root.join("blobs").join(&id).exists());
+}
