@@ -1095,21 +1095,30 @@ async fn run_server(
     }
 
     let oauth_state = if matches!(auth_config.mode, AuthMode::OAuth) {
-        Some(
-            labby_auth::state::AuthState::new_with_resource_registry(
+        let resources = resource_registry
+            .clone()
+            .expect("OAuth mode initializes a resource registry");
+        let state = if candidate_fenced {
+            labby_auth::state::AuthState::new_candidate_with_resource_registry(
                 auth_config.clone(),
-                resource_registry
-                    .clone()
-                    .expect("OAuth mode initializes a resource registry"),
+                resources,
             )
             .await
-            .with_context(|| {
-                format!(
-                    "initialize labby-auth OAuth state with the auth store {}",
-                    auth_config.sqlite_path.display()
-                )
-            })?,
-        )
+        } else {
+            labby_auth::state::AuthState::new_with_resource_registry(auth_config.clone(), resources)
+                .await
+        }
+        .with_context(|| {
+            format!(
+                "initialize labby-auth OAuth state with the auth store {}",
+                auth_config.sqlite_path.display()
+            )
+        })?;
+        if candidate_fenced {
+            let cleanup_state = state.clone();
+            startup_effects.start_or_hold(move || cleanup_state.start_deferred_cleanup());
+        }
+        Some(state)
     } else {
         None
     };
@@ -1482,10 +1491,23 @@ fn candidate_local_startup_is_supported(
                 && proof.covers_existing_file(&lifecycle.paths().access_db()),
             "candidate identity stores not covered by authenticated recovery"
         );
-        anyhow::ensure!(
-            matches!(auth.mode, AuthMode::Bearer) && http_token().is_some(),
-            "candidate authentication initialization unqualified"
-        );
+        match auth.mode {
+            AuthMode::Bearer => anyhow::ensure!(
+                http_token().is_some(),
+                "existing candidate bearer identity unavailable"
+            ),
+            AuthMode::OAuth => {
+                anyhow::ensure!(
+                    proof.covers_existing_file(&auth.key_path),
+                    "candidate signing identity not covered by authenticated recovery"
+                );
+                anyhow::ensure!(
+                    auth.resolved_inbound_provider()?
+                        != labby_auth::config::InboundProviderKind::Authelia,
+                    "candidate OAuth provider requires remote discovery"
+                );
+            }
+        }
         crate::config::validate_for_serve(config)?;
         crate::dispatch::setup::access_bootstrap::check_candidate_prepare_journals(lifecycle)?;
         crate::observability::activity::ActorKeyDeriver::load_existing()?;
