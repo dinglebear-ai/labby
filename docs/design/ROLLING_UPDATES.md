@@ -272,7 +272,8 @@ predecessor matching the controller transaction and old/new image.
 
 An ordinary shutdown with an already known and fully accounted idle
 generation may instead durably fence a distinct maintenance transaction
-before teardown. It cannot reopen admission mid-shutdown, and only real
+before teardown. It cannot reopen admission mid-shutdown, and holds actual exclusive local
+bridge admission through settlement. Only real
 all-owner shutdown receipts make it Settled. Exact same-image restart from
 that receipt preserves the known baseline; maintenance receipts cannot
 authorize a rolling controller or a different-image update. Busy/unqualified
@@ -332,6 +333,19 @@ Qualification order:
    This proof covers participating binaries only: the first maintenance
    update must establish that older bridge processes are stopped. No
    ordinary bridge is forcibly closed, and whole-source proof is not implied.
+   The private gate now verifies exclusive admission on the actual private
+   bridge inode (a read lock is refused with WouldBlock), and the ordinary
+   maintenance path itself acquires that owner. The local shared inbox is
+   bound to its source before listener admission even in poll/push-only mode.
+   A fresh-known generation with exact clean local receipts and no configured
+   external enrollment route may account that local owner; each private
+   readiness/drain observation rechecks durable receipts under actual bridge
+   exclusion. Open receipts remain busy until an exact later clean census,
+   and unexpected ownerless/open or sticky-unknown history withdraws proof.
+   Existing admitted ingress work may finish locally but an unowned store
+   operation withdraws source proof before proceeding. Configured webhook
+   enrollment/verification and nonparticipating older writers remain
+   unqualified; no configuration is changed to manufacture absence.
    Delivery acknowledgment is not proof of remote application work. Old
    pruned v2+ history remains unknown, including empty surviving history;
    no ordinary retry or GC clears it. The isolated two-build recovery
