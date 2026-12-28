@@ -72,16 +72,12 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
-    subprocess.run(cmd, cwd=cwd, env=env, check=True, stdout=subprocess.DEVNULL)
+def run(cmd: list[str], cwd: Path) -> None:
+    subprocess.run(cmd, cwd=cwd, check=True, stdout=subprocess.DEVNULL)
 
 
-def npm_env(work: Path) -> dict[str, str]:
-    return {**os.environ, "npm_config_cache": str(work / "npm-cache")}
-
-
-def npm_ci(directory: Path, work: Path) -> None:
-    run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], directory, npm_env(work))
+def npm_ci(directory: Path) -> None:
+    run(["npm", "ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund"], directory)
 
 
 def checkout_runner(repository: str, commit: str, work: Path) -> Path:
@@ -98,8 +94,8 @@ def checkout_runner(repository: str, commit: str, work: Path) -> Path:
     ).stdout.strip()
     if actual != commit:
         raise RuntimeError(f"runner resolved to {actual}, expected {commit}")
-    npm_ci(target, work)
-    run(["npm", "run", "build"], target, npm_env(work))
+    npm_ci(target)
+    run(["npm", "run", "build"], target)
     return target
 
 
@@ -299,7 +295,7 @@ def main() -> int:
         events_dir = work / "events-fixture"
         shutil.rmtree(events_dir, ignore_errors=True)
         shutil.copytree(EVENTS_FIXTURE, events_dir)
-        npm_ci(events_dir, work)
+        npm_ci(events_dir)
         events = Fixture(
             "events", ["node", "--import", "tsx", "server.ts"], events_dir,
             args.output / "events-fixture.log", {**os.environ, "PORT": "0"},
@@ -309,7 +305,7 @@ def main() -> int:
         files_checkout = runners.get("files") or checkout_runner(
             pins["repository"], pins["runners"]["files"]["commit"], work
         )
-        npm_ci(files_checkout / FILES_FIXTURE_DEPS, work)
+        npm_ci(files_checkout / FILES_FIXTURE_DEPS)
         files = Fixture(
             "files",
             [str(files_checkout / FILES_FIXTURE_DEPS / "node_modules/.bin/tsx"), FILES_FIXTURE],
