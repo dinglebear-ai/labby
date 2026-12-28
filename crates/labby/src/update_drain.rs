@@ -213,6 +213,16 @@ impl DrainGate {
         })
     }
 
+    /// Injection into the owning lower-layer runtime, without a product
+    /// dependency from that runtime.
+    pub(crate) fn runtime_source(
+        self: &Arc<Self>,
+        source: DrainSource,
+    ) -> Option<Arc<dyn labby_runtime::RuntimeDrainSource>> {
+        self.register_source(source)
+            .map(|owner| Arc::new(owner) as Arc<dyn labby_runtime::RuntimeDrainSource>)
+    }
+
     /// Called only once application initialization is proved complete by the
     /// startup owner, not merely when the private socket starts listening.
     pub(crate) fn mark_application_ready(&self) -> bool {
@@ -499,6 +509,23 @@ impl SourceRegistration {
         }
         state.accounted = true;
         true
+    }
+}
+
+impl labby_runtime::RuntimeDrainLease for SourceLease {}
+
+impl labby_runtime::RuntimeDrainSource for SourceRegistration {
+    fn enter(&self) -> Option<Arc<dyn labby_runtime::RuntimeDrainLease>> {
+        SourceRegistration::enter(self)
+            .map(|lease| Arc::new(lease) as Arc<dyn labby_runtime::RuntimeDrainLease>)
+    }
+
+    fn mark_accounted(&self) -> bool {
+        SourceRegistration::mark_accounted(self)
+    }
+
+    fn mark_unknown(&self) {
+        SourceRegistration::mark_unknown(self);
     }
 }
 
