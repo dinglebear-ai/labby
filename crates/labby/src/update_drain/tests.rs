@@ -338,3 +338,19 @@ async fn actual_listener_keeps_body_and_upgrade_leases_until_finished() {
     task.abort();
     result.expect("isolated listener drain completed");
 }
+
+#[test]
+fn safe_automatic_staging_is_explicit_opt_in() {
+    use clap::Parser as _;
+    #[derive(clap::Parser)]
+    struct Fixture {
+        #[command(flatten)]
+        args: crate::cli::serve::ServeArgs,
+    }
+    let ordinary = Fixture::try_parse_from(["fixture", "--auto-update"]).unwrap();
+    assert!(ordinary.args.auto_update);
+    assert!(!ordinary.args.stage_updates);
+    let staged = Fixture::try_parse_from(["fixture", "--auto-update", "--stage-updates"]).unwrap();
+    assert!(staged.args.stage_updates);
+    assert!(Fixture::try_parse_from(["fixture", "--stage-updates"]).is_err());
+}

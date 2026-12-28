@@ -131,9 +131,12 @@ pub struct ServeArgs {
     pub(crate) claude_channel: bool,
     #[arg(skip)]
     pub(crate) no_bundled_skills: bool,
-    /// Check daily for verified updates and stage while Labby runs; unsupported activation defers (macOS Apple Silicon).
+    /// Check daily for verified updates and exit after installation so a supervisor can restart Labby (macOS Apple Silicon).
     #[arg(long)]
     pub auto_update: bool,
+    /// Keep the serving process running and stage verified automatic updates without activating them.
+    #[arg(long, requires = "auto_update")]
+    pub stage_updates: bool,
     /// Comma- or space-separated list of services to enable. Empty = all.
     #[arg(long, value_delimiter = ',')]
     pub services: Vec<String>,
@@ -168,6 +171,7 @@ pub async fn run_mcp(
             claude_channel: args.claude_channel,
             no_bundled_skills: args.no_bundled_skills,
             auto_update: false,
+            stage_updates: false,
             services: args.services,
             transport: Some(Transport::Stdio),
             host: None,
@@ -1297,6 +1301,7 @@ async fn run_server(
         unix_listener_config,
         peer_auth_enabled,
         args.auto_update,
+        args.stage_updates,
         update_gate,
     )
     .await;
@@ -1599,6 +1604,7 @@ async fn run_http(
     unix_listener_config: Option<HostedUnixConfig>,
     peer_auth_enabled: bool,
     auto_update: bool,
+    stage_updates: bool,
     update_gate: Arc<crate::update_drain::DrainGate>,
 ) -> Result<ExitCode> {
     #[cfg(feature = "gateway")]
@@ -1752,6 +1758,7 @@ async fn run_http(
         #[cfg(unix)]
         stopping,
         auto_update,
+        stage_updates,
         web_assets_enabled,
         bearer_token_configured,
         mount_http_mcp,
@@ -1902,6 +1909,7 @@ struct HostedListenerStatus {
     #[cfg(unix)]
     stopping: tokio_util::sync::CancellationToken,
     auto_update: bool,
+    stage_updates: bool,
     web_assets_enabled: bool,
     bearer_token_configured: bool,
     mount_http_mcp: bool,
@@ -2162,11 +2170,15 @@ async fn wait_for_shutdown_signal(transport: &'static str) -> Result<()> {
 }
 
 #[cfg(unix)]
-async fn hosted_shutdown(transport: &'static str, auto_update: bool) -> Result<()> {
+async fn hosted_shutdown(
+    transport: &'static str,
+    auto_update: bool,
+    stage_updates: bool,
+) -> Result<()> {
     let result = tokio::select! {
         result = wait_for_shutdown_signal(transport) => result,
         result = wait_for_reload_signals(transport) => result,
-        () = crate::self_update::server_update_loop(), if auto_update => Ok(()),
+        () = crate::self_update::server_update_loop(stage_updates), if auto_update => Ok(()),
     };
     // Before the drain: systemd signals the agents together with Labby, and
     // clients still hear why their replies end.
@@ -2433,7 +2445,7 @@ async fn serve_tcp_listener(
         run_until_shutdown(
             server,
             stop,
-            hosted_shutdown("http", status.auto_update),
+            hosted_shutdown("http", status.auto_update, status.stage_updates),
             &status.stopping,
             SHUTDOWN_CALL_GRACE,
         )
@@ -2441,7 +2453,7 @@ async fn serve_tcp_listener(
     }
     #[cfg(not(unix))]
     {
-        let _ = status.auto_update;
+        let _ = (status.auto_update, status.stage_updates);
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
         let service = bounded_service_with_drain(router, Arc::clone(&status.update_gate));
         axum::serve(listener, service).await?;
@@ -2544,7 +2556,7 @@ async fn serve_unix_listener(
     run_until_shutdown(
         server,
         stop,
-        hosted_shutdown("unix_socket", status.auto_update),
+        hosted_shutdown("unix_socket", status.auto_update, status.stage_updates),
         &status.stopping,
         SHUTDOWN_CALL_GRACE,
     )
