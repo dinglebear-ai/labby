@@ -157,6 +157,20 @@ The initial storage health probe still needs explicit candidate-time
 qualification; deferring its watch does not prove storage readiness.
 Early candidate quarantine remains unchanged.
 
+The Linux disposable real-process fixture
+`crates/labby/tests/rolling_update_runtime.rs` now verifies the actual
+configured local gateway, read-only synthetic upstream calls, persisted
+snippet/config state, failed live backup while the old process owns the
+installation, authenticated offline export, private candidate control with
+exact PID/image identity, and refused release while application readiness and
+work remain unproven. It verifies marker preservation and restoration of a
+known offline fixture edit, then performs an explicit fixture-owner maintenance
+restart and exercises the restored state. It uses one compiled image in two
+process generations; it is negative qualification, not automatic rolling
+activation, old/new release compatibility or complete supervisor qualification.
+The first release containing a fully qualified capability cannot roll from a
+previous release that lacks that capability.
+
 A supported candidate needs an initialization boundary separating durable
 local setup from effects that can escape the process: provider recovery,
 webhook/event and automation claims, relay, external upstream discovery and
