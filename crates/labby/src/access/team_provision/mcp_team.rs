@@ -19,6 +19,12 @@ use sha2::{Digest, Sha256};
 const PRINCIPAL_PREFIX: &str = "mcp-team-onboarded-";
 const MEMBERSHIP_PREFIX: &str = "mcp-team-onboarding-";
 
+/// The namespace is reserved for server-generated onboarding IDs, including
+/// local testkit fixtures that otherwise accept caller-chosen principal IDs.
+pub(in crate::access) fn reserved_principal_namespace(id: &str) -> bool {
+    id.starts_with(PRINCIPAL_PREFIX)
+}
+
 pub(in crate::access) fn is_onboarded_principal(id: &str) -> bool {
     id.strip_prefix(PRINCIPAL_PREFIX).is_some_and(is_digest)
 }

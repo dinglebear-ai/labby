@@ -355,3 +355,58 @@ async fn runtime_rechecks_allowlist_under_writer_and_keeps_admin_admission_uncha
     assert_eq!(snapshot.teams[0].0, "bootstrap-initial-team");
     assert_eq!(snapshot.teams[0].1, TeamRole::Admin);
 }
+
+#[tokio::test]
+async fn suspended_automatic_grant_remains_blocked_and_can_be_revoked() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner.clone(), "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    let identity = member("new");
+    grant(&store, identity.clone(), "selected").await.unwrap();
+    let principal = store
+        .session_authority(identity.clone())
+        .await
+        .unwrap()
+        .principal_id;
+    store
+        .suspend_team_member(team::TeamMembershipInput::new(owner, "selected", principal).unwrap())
+        .await
+        .unwrap();
+    let email = "member@example.test".to_owned();
+    assert!(matches!(
+        store
+            .sign_in_refusal(identity.clone(), email.clone())
+            .await
+            .unwrap(),
+        Some(identity_move::MoveRefusal::Blocked)
+    ));
+    assert!(
+        store
+            .revoke_allowlisted(identity.clone(), "fixture".into())
+            .await
+            .unwrap()
+            .team_membership
+    );
+    assert!(matches!(
+        store.sign_in_refusal(identity, email).await.unwrap(),
+        Some(identity_move::MoveRefusal::Blocked)
+    ));
+}
+
+#[tokio::test]
+async fn local_fixture_cannot_choose_the_automatic_principal_namespace() {
+    let (_dir, store, _owner) = fixture().await;
+    assert!(matches!(
+        store
+            .provision_file_stash_recipient_fixture(
+                "synthetic-owner".into(),
+                format!("{PRINCIPAL_PREFIX}{}", "0".repeat(64)),
+                "Synthetic".into(),
+                "fixture-credential".into(),
+            )
+            .await,
+        Err(AccessStoreError::MalformedVocabulary)
+    ));
+}

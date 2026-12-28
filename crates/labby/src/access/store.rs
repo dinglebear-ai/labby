@@ -413,7 +413,8 @@ impl AccessStore {
         display_name: String,
         recipient_credential_id: String,
     ) -> AccessStoreResult<()> {
-        if principal_id.is_empty()
+        if super::team_provision::mcp_team::reserved_principal_namespace(&principal_id)
+            || principal_id.is_empty()
             || principal_id.len() > 255
             || principal_id.chars().any(char::is_control)
             || display_name.trim().is_empty()
