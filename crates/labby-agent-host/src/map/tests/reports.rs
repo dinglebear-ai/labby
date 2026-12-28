@@ -267,14 +267,14 @@ async fn a_replayed_side_chat_shows_what_the_person_wrote() {
     let source = serde_json::from_value(source).unwrap();
     let context = crate::side_chat::context(&source, "t1", None).unwrap();
     f.notify(HISTORY_STARTED_METHOD, json!({})).await;
-    for text in [context.as_str(), "what is it?"] {
+    for text in [context.as_str(), "    what is it?"] {
         let mut chunk = message("u1", text);
         chunk["sessionUpdate"] = json!("user_message_chunk");
         f.update(chunk).await;
     }
     f.update(message("m1", "A plan.")).await;
     f.notify(HISTORY_LOADED_METHOD, json!({})).await;
-    assert_eq!(f.chat_state().turns[0].message.text, "what is it?");
+    assert_eq!(f.chat_state().turns[0].message.text, "    what is it?");
 }
 
 #[tokio::test]
@@ -415,4 +415,17 @@ async fn cursors_outlive_the_agent_process() {
     let listed = session_meta(&f, "acpCursors");
     assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
     assert_eq!(listed[0]["chat"], json!(chat));
+}
+
+#[tokio::test]
+async fn a_replayed_message_can_quote_the_side_chat_tags() {
+    let f = Fixture::restored().await;
+    let text = "<labby-source-chat>example</labby-source-chat> what does this mean?";
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    let mut chunk = message("u1", text);
+    chunk["sessionUpdate"] = json!("user_message_chunk");
+    f.update(chunk).await;
+    f.update(message("m1", "It is an example.")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns[0].message.text, text);
 }
