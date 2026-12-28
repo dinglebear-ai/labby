@@ -6,7 +6,7 @@
 //! commands acquire the separate store file exclusively after lifecycle
 //! ownership. The controller and its same-user offline child therefore never
 //! need to reacquire each other's lock.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::fs;
 use std::fs::File;
 use std::path::Path;
@@ -53,7 +53,7 @@ fn open_current_user(paths: &InstallationPaths, name: &str) -> Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        let current = std::fs::symlink_metadata(&path)?;
+        let current = fs::symlink_metadata(&path)?;
         let opened = file.metadata()?;
         anyhow::ensure!(
             current.is_file() && current.dev() == opened.dev() && current.ino() == opened.ino(),

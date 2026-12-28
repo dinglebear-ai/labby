@@ -10,7 +10,7 @@ use super::*;
 fn owned_bridge_child() {
     let paths = InstallationPaths::resolve().unwrap();
     let _lease = BridgeLease::acquire(&paths).unwrap();
-    std::fs::write(paths.root().join("fixture-ready"), b"ready").unwrap();
+    fs::write(paths.root().join("fixture-ready"), b"ready").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !paths.root().join("fixture-release").exists() {
         assert!(Instant::now() < deadline, "bridge fixture deadline");
@@ -22,15 +22,17 @@ struct ChildOwner(Child);
 impl Drop for ChildOwner {
     fn drop(&mut self) {
         if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            drop(self.0.kill());
+            drop(self.0.wait());
         }
     }
 }
 
 #[test]
 fn independent_bridge_blocks_transition_and_recovery_without_nested_deadlock() {
+    use std::os::unix::fs::PermissionsExt as _;
     let directory = tempfile::tempdir().unwrap();
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let paths = InstallationPaths::from_root(directory.path()).unwrap();
     prepare(&paths).unwrap();
     let mut child = ChildOwner(
@@ -59,7 +61,7 @@ fn independent_bridge_blocks_transition_and_recovery_without_nested_deadlock() {
     assert!(RecoveryLease::acquire(&paths).is_err());
     // A second ordinary bridge can coexist with the first.
     drop(BridgeLease::acquire(&paths).unwrap());
-    std::fs::write(paths.root().join("fixture-release"), b"release").unwrap();
+    fs::write(paths.root().join("fixture-release"), b"release").unwrap();
     assert!(child.0.wait().unwrap().success());
     let transition = TransitionLease::acquire(paths.root(), uid).unwrap();
     assert!(BridgeLease::acquire(&paths).is_err());
@@ -71,7 +73,7 @@ fn independent_bridge_blocks_transition_and_recovery_without_nested_deadlock() {
     assert!(BridgeLease::acquire(&paths).is_ok());
 
     // Missing service-owned proof never creates a file as controller root.
-    std::fs::remove_file(paths.root().join(STORE_FILE)).unwrap();
+    fs::remove_file(paths.root().join(STORE_FILE)).unwrap();
     assert!(TransitionLease::acquire(paths.root(), uid).is_err());
     assert!(!paths.root().join(STORE_FILE).exists());
 }

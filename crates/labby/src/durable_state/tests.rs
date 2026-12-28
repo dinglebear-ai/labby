@@ -1617,6 +1617,7 @@ fn rolling_control_paths_are_not_durable_data_or_restore_destinations() {
 fn offline_recovery_refuses_active_bridge_even_without_daemon() {
     use crate::installation::bridge_lock::{BridgeLease, TransitionLease};
     let temp = tempfile::tempdir().unwrap();
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let paths = InstallationPaths::from_root(temp.path()).unwrap();
     let bridge = BridgeLease::acquire(&paths).unwrap();
     assert!(lock_for_recovery(&paths).is_err());
