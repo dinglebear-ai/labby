@@ -72,6 +72,7 @@ pub(crate) enum DrainSource {
     Terminals,
     Relay,
     BackgroundWorkers,
+    AgentEvents,
     UpstreamRuntime,
 }
 
@@ -82,6 +83,7 @@ const REQUIRED_SOURCES: &[DrainSource] = &[
     DrainSource::Terminals,
     DrainSource::Relay,
     DrainSource::BackgroundWorkers,
+    DrainSource::AgentEvents,
     DrainSource::UpstreamRuntime,
 ];
 
@@ -208,6 +210,25 @@ impl DrainGate {
 
     async fn wait_for_startup_admission(&self) {
         self.initial_startup_admitted.cancelled().await;
+    }
+
+    /// Worker stays owned by its existing cancellation/join lifecycle. Do
+    /// not race an already started worker against cancellation: it must
+    /// settle and join its own asynchronous operations before returning.
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) async fn run_owned_after_startup_admission(
+        &self,
+        cancel: &CancellationToken,
+        worker: impl std::future::Future<Output = ()>,
+    ) {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            () = self.wait_for_startup_admission() => {}
+        }
+        if !cancel.is_cancelled() {
+            worker.await;
+        }
     }
 
     /// Retire the exact marker before admission opens. A failed or uncertain

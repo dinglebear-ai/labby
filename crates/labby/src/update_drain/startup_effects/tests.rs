@@ -161,3 +161,69 @@ async fn a_late_registration_cannot_overtake_already_held_effects() {
     effects.start_after_admission().await;
     assert_eq!(*seen.lock().unwrap(), [1, 2]);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owned_worker_cancelled_while_held_never_starts_after_release() {
+    use super::super::{Command, Phase};
+    use tokio_util::sync::CancellationToken;
+
+    let (_root, gate, _owners, digest) = quarantine_fixture();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let counter = Arc::clone(&seen);
+    let cancel = CancellationToken::new();
+    let worker_cancel = cancel.clone();
+    let worker_gate = Arc::clone(&gate);
+    let worker = tokio::spawn(async move {
+        worker_gate
+            .run_owned_after_startup_admission(&worker_cancel, async move {
+                counter.lock().unwrap().push(1);
+            })
+            .await;
+    });
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(1), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(gate.mark_application_ready());
+    assert_eq!(
+        gate.observe(
+            Command::Release {
+                id: "candidate".into(),
+                candidate_sha256: digest.clone(),
+            },
+            Some(digest)
+        )
+        .phase,
+        Phase::Open
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn admitted_owned_worker_finishes_its_own_cancellation_cleanup() {
+    use tokio_util::sync::CancellationToken;
+
+    let gate = DrainGate::unsupported();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let counter = Arc::clone(&seen);
+    let cancel = CancellationToken::new();
+    let worker_cancel = cancel.clone();
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let worker = tokio::spawn(async move {
+        gate.run_owned_after_startup_admission(&worker_cancel, async {
+            started.send(()).unwrap();
+            worker_cancel.cancelled().await;
+            // The outer admission waiter must not race cancellation against
+            // this worker and discard its owned cleanup.
+            tokio::task::yield_now().await;
+            counter.lock().unwrap().push(1);
+        })
+        .await;
+    });
+    entered.await.unwrap();
+    cancel.cancel();
+    worker.await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), [1]);
+}

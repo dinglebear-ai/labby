@@ -1794,6 +1794,8 @@ async fn run_http(
         http_mcp_enabled = mount_http_mcp,
         "http router ready"
     );
+    #[cfg(feature = "gateway")]
+    let event_update_gate = Arc::clone(&update_gate);
     let listener_status = HostedListenerStatus {
         update_gate,
         #[cfg(unix)]
@@ -1865,7 +1867,18 @@ async fn run_http(
         .map(|events| {
             let cancel = tokio_util::sync::CancellationToken::new();
             let guard = cancel.clone().drop_guard();
-            (guard, tokio::spawn(events.run(cancel)))
+            let drain =
+                event_update_gate.runtime_source(crate::update_drain::DrainSource::AgentEvents);
+            let worker_gate = Arc::clone(&event_update_gate);
+            let worker = tokio::spawn(async move {
+                worker_gate
+                    .run_owned_after_startup_admission(
+                        &cancel,
+                        events.run_with_drain(cancel.clone(), drain),
+                    )
+                    .await;
+            });
+            (guard, worker)
         });
     let hosted_result = if let Some(registry) = resource_registry {
         tokio::select! {

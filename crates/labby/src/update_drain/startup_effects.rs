@@ -18,6 +18,12 @@ impl StartupEffects {
         }
     }
 
+    /// Local initialization owners may choose a preparation-only path for a
+    /// future quarantined application startup. This is not idle evidence.
+    pub(crate) fn initial_admission_open(&self) -> bool {
+        self.gate.startup_admitted()
+    }
+
     /// Ordinary startup keeps its existing synchronous launch order. A
     /// quarantined candidate retains the callback without invoking it.
     /// This is not an active-work settlement proof; each spawned runtime
