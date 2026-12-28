@@ -535,7 +535,7 @@ impl GatewayManager {
         // background when auto-reconnect is enabled. Once a real tool is
         // available, a request can use that catalog instead of waiting for an
         // unrelated slow upstream to consume the full refresh budget.
-        let config_generation = self.current_runtime_config_generation();
+        let warm_config_generation = self.current_runtime_config_generation();
         let mut warm_global = None;
         let has_warm_catalog = if allow_cold_connect {
             let auto_reconnect = self.config.read().await.gateway.auto_reconnect;
@@ -591,13 +591,25 @@ impl GatewayManager {
             )
             .await?;
         }
+        // The startup watcher can republish config during warm-up. Take the
+        // subject snapshot now and reuse only a matching public projection.
+        let guard = self.publication_barrier.read().await;
+        let config_generation = self.current_runtime_config_generation();
         let publication = self.runtime.published_pool_snapshot();
         let pool_generation = publication.generation();
         let Some(pool) = publication.into_pool() else {
             return Ok((Vec::new(), None));
         };
+        let subject_config = match oauth_subject {
+            Some(subject) => Some((subject, self.config.read().await.clone())),
+            None => None,
+        };
+        drop(guard);
         let (global, generation) = match warm_global {
-            Some((warm_pool, tools, generation)) if Arc::ptr_eq(&warm_pool, &pool) => {
+            Some((warm_pool, tools, generation))
+                if warm_config_generation == config_generation
+                    && Arc::ptr_eq(&warm_pool, &pool) =>
+            {
                 (tools, generation)
             }
             _ => healthy_tools_with_generation(&pool, allowed_upstreams).await,
@@ -606,13 +618,7 @@ impl GatewayManager {
             self.schedule_code_mode_catalog_cache_sync(Arc::clone(&pool))
                 .await;
         }
-        let subject_scoped = if let Some(subject) = oauth_subject {
-            let (cfg, published_pool) = self.published_config_and_pool().await;
-            if !published_pool.is_some_and(|current| Arc::ptr_eq(&current, &pool))
-                || self.current_runtime_config_generation() != config_generation
-            {
-                return Ok((Vec::new(), None));
-            }
+        let subject_scoped = if let Some((subject, cfg)) = subject_config {
             if has_warm_catalog {
                 self.spawn_code_mode_upstream_connections(
                     Arc::clone(&pool),

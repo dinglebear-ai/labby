@@ -1391,6 +1391,24 @@ async fn warm_public_catalog_bounds_cold_oauth_subject_enumeration() {
         assert_eq!(tool_ids(&tools), vec!["public::ping"]);
     }
 
+    // Startup can republish an unchanged config before subject discovery begins.
+    let allowed = names(&["public"]);
+    let writer = pool.hold_catalog_writer_for_tests().await;
+    let catalog =
+        manager.code_mode_catalog_tools_allowed(true, None, Some("alice"), Some(&allowed));
+    tokio::pin!(catalog);
+    assert!(futures::poll!(&mut catalog).is_pending());
+    {
+        let _publication = manager.publication_barrier.write().await;
+        let cfg = manager.config.read().await.clone();
+        manager.publish_runtime_config(cfg).await;
+    }
+    drop(writer);
+    assert_eq!(
+        tool_ids(&catalog.await.expect("public catalog")),
+        vec!["public::ping"]
+    );
+
     for replace_pool in [false, true] {
         let catalog = manager.code_mode_catalog_tools(true, None, Some("alice"));
         tokio::pin!(catalog);
