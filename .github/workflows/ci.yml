@@ -387,7 +387,7 @@ jobs:
         name: Select the Labby MinIO cache
         id: minio
         if: >-
-          matrix.suite != 'installer' && (
+          matrix.suite != '' && matrix.suite != 'installer' && (
             (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
             (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
           )
@@ -1319,6 +1319,14 @@ jobs:
       fail-fast: false
       matrix:
         lane: [auth, openai-auth, protocol]
+        # Read the all-feature integration manifest on same-repo PRs only.
+        include:
+          - lane: protocol
+            suite: ${{ github.event_name == 'pull_request' && 'labby' || '' }}
+            archive: integration
+    environment:
+      name: labby-kache-read
+      deployment: false
     env:
       # Overrides the workflow-level `RUSTFLAGS: -D warnings`, which the
       # vendored `mcp-conformance` SDK checkout cannot build under. The script
@@ -1341,6 +1349,11 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "22"
+          cache: ${{ matrix.lane == 'protocol' && 'npm' || '' }}
+          cache-dependency-path: |
+            tools/verification/conformance/package-lock.json
+            tools/verification/conformance/extensions/events-fixture/package-lock.json
+            tools/verification/conformance/extensions/pins.json
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:
@@ -1372,6 +1385,8 @@ jobs:
       - name: Verify requirement-specific OpenAI authentication contracts
         if: ${{ !cancelled() && matrix.lane == 'openai-auth' && steps.openai_denominator.outcome != 'failure' }}
         run: scripts/ci/openai-auth-conformance.sh
+      - *select-minio
+      - *cache-compilations
       - name: Checkout immutable MCP specification source
         if: matrix.lane == 'protocol'
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd

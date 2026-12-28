@@ -151,6 +151,13 @@ class CiPlatformPolicyTests(unittest.TestCase):
             self.assertEqual(environment["name"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite != 'installer' && 'labby-kache-main' || 'labby-kache-read' }}")
             self.assertIn(remote, jobs[job]["steps"])
             self.assertIn(kache, jobs[job]["steps"])
+        mcp = jobs["mcp-conformance"]
+        self.assertEqual(mcp["environment"], {"name": "labby-kache-read", "deployment": False})
+        self.assertIn(remote, mcp["steps"])
+        self.assertIn(kache, mcp["steps"])
+        self.assertEqual(mcp["strategy"]["matrix"]["include"],
+                         [{"lane": "protocol", "archive": "integration",
+                           "suite": "${{ github.event_name == 'pull_request' && 'labby' || '' }}"}])
         self.assertEqual(inputs["manifest-key"], "${{ matrix.suite }}-${{ matrix.archive }}")
         self.assertLess(steps.index(remote), steps.index(kache))
         self.assertIn("anonymous = true", remote["run"])
@@ -175,6 +182,14 @@ class CiPlatformPolicyTests(unittest.TestCase):
                        "github.event.pull_request.head.repo.full_name": head, "github.ref": ref}
             for key in ("s3-access-key-id", "s3-secret-access-key"):
                 self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_", inputs[key])
+            for lane in mcp["strategy"]["matrix"]["lane"]:
+                read = lane == "protocol" and event == "pull_request" and minio
+                suite = "labby" if lane == "protocol" and event == "pull_request" else ""
+                values = {**context, "matrix.suite": suite, "matrix.archive": "integration",
+                          "steps.minio.outputs.bucket": "labby-ci-kache" if read else ""}
+                self.assertEqual(evaluate_condition(remote["if"], values), read)
+                self.assertEqual(evaluate_condition(kache["if"], values), read)
+                self.assertFalse(read and evaluate_condition(inputs["save-cache"], values))
             for suite, archive in (("labby", "labby"), ("labby", "integration"), ("labby", "libraries"),
                                    ("gateway", "labby"), ("gateway", "integration"),
                                    ("updater", "macos"), ("recovery", "macos"), ("installer", "macos")):

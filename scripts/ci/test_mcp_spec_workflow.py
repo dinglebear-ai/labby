@@ -22,6 +22,17 @@ class McpSpecWorkflowTests(unittest.TestCase):
     def step(self, prefix: str) -> dict:
         return next(step for step in self.steps if step.get("name", "").startswith(prefix))
 
+    def test_protocol_suites_share_the_locked_npm_cache(self) -> None:
+        node = next(step["with"] for step in self.steps if step.get("uses", "").startswith("actions/setup-node@"))
+        self.assertEqual(node["cache"], "${{ matrix.lane == 'protocol' && 'npm' || '' }}")
+        self.assertEqual(node["cache-dependency-path"].splitlines(), [
+            "tools/verification/conformance/package-lock.json",
+            "tools/verification/conformance/extensions/events-fixture/package-lock.json",
+            "tools/verification/conformance/extensions/pins.json",
+        ])
+        for script in ("mcp-conformance.sh", "mcp_extension_conformance.py"):
+            self.assertNotIn("npm_config_cache", (ROOT / "scripts/ci" / script).read_text())
+
     def test_source_checkout_is_immutable_and_credentialless(self) -> None:
         checkout = self.step("Checkout immutable MCP specification")
         self.assertEqual(
