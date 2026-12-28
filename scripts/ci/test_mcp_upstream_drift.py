@@ -237,7 +237,7 @@ class OwnershipMappingTest(unittest.TestCase):
         self.assertIn("--no-default-features --features skills", workflow)
         self.assertIsNotNone(SKILLS_REGRESSION_COMMAND.search(workflow))
         self.assertIn(
-            "cargo test -p labby --all-features --locked mcp::skills",
+            "cargo test -p labby --all-features --locked --lib mcp::skills",
             workflow,
         )
 
