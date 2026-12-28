@@ -367,6 +367,10 @@ impl DrainGate {
         if let Ok(mut inner) = self.inner.lock() {
             inner.application_ready = false;
             inner.readiness_state = None;
+            #[cfg(feature = "gateway")]
+            {
+                inner.event_receipts_observed = None;
+            }
         }
     }
 
@@ -380,6 +384,10 @@ impl DrainGate {
                 return;
             };
             inner.application_ready = false;
+            #[cfg(feature = "gateway")]
+            {
+                inner.event_receipts_observed = None;
+            }
             inner.readiness_state.clone()
         };
         let Some((generation, source)) = source else {
@@ -394,6 +402,27 @@ impl DrainGate {
         )
         .await
         .unwrap_or(false);
+        // An independent bridge may have touched the durable receipt state
+        // between startup and drain. Read it under actual store ownership only
+        // while a verified exclusive participating-bridge owner excludes new
+        // bridge work. A timed-out observation never reuses an old snapshot.
+        #[cfg(feature = "gateway")]
+        let event_receipts = if self
+            .inner
+            .lock()
+            .is_ok_and(|inner| Self::bridge_excluded(&inner))
+            && state.agent_notifications.is_enabled()
+        {
+            tokio::time::timeout(
+                Duration::from_millis(300),
+                state.agent_notifications.event_receipt_snapshot(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+        } else {
+            None
+        };
         if let Ok(mut inner) = self.inner.lock()
             && inner
                 .readiness_state
@@ -403,6 +432,26 @@ impl DrainGate {
             // Shutdown/source replacement could have invalidated the probe
             // while it awaited a local subsystem lock. Never revive that proof.
             inner.application_ready = ready;
+            #[cfg(feature = "gateway")]
+            if let Some(evidence) = event_receipts {
+                if evidence.unknown
+                    || (evidence.open
+                        && inner
+                            .sources
+                            .get(&DrainSource::AgentEvents)
+                            .is_none_or(|state| state.active == 0))
+                {
+                    if let Some(source) = inner.sources.get_mut(&DrainSource::AgentEvents) {
+                        source.accounted = false;
+                        source.unknown = true;
+                        source.shutdown_settled = false;
+                    }
+                } else {
+                    // An open receipt is locally busy until a later clean
+                    // snapshot, even if its in-memory lease drops meanwhile.
+                    inner.event_receipts_observed = Some(evidence.open);
+                }
+            }
         }
     }
 
@@ -984,6 +1033,10 @@ impl Drop for ReadinessRegistration {
         {
             inner.application_ready = false;
             inner.readiness_state = None;
+            #[cfg(feature = "gateway")]
+            {
+                inner.event_receipts_observed = None;
+            }
         }
     }
 }

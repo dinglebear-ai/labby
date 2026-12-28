@@ -1910,10 +1910,30 @@ async fn run_http(
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
     #[cfg(feature = "gateway")]
-    let event_drain = agent_events
-        .as_ref()
-        .filter(|events| events.webhooks_enabled())
-        .and_then(|_| event_delivery_admission(&update_gate, &state.subsystem_health));
+    let event_store = state.agent_notifications.clone();
+    #[cfg(feature = "gateway")]
+    let event_drain = event_store
+        .is_enabled()
+        .then(|| event_delivery_admission(&update_gate, &state.subsystem_health))
+        .flatten();
+    #[cfg(feature = "gateway")]
+    if let Some(source) = &event_drain {
+        match event_store.bind_event_receipts(source.clone()).await {
+            Ok(evidence) if !evidence.unknown && !evidence.open => {
+                // Poll/push-only local inbox work is covered by the shared
+                // clone-store observer. Configured external webhook enrollment
+                // still lacks its full request/DNS owner census.
+                if agent_events
+                    .as_ref()
+                    .is_none_or(|events| !events.webhooks_enabled())
+                    && source.baseline_known()
+                {
+                    source.mark_accounted();
+                }
+            }
+            _ => source.mark_unknown(),
+        }
+    }
     #[cfg(feature = "gateway")]
     let agent_host = (state.config.clone(), Arc::clone(&state.access_runtime));
     // ── Single-master lock ────────────────────────────────────────────────────
@@ -2155,7 +2175,7 @@ async fn run_http(
     #[cfg(feature = "gateway")]
     let event_worker = agent_events
         .filter(|events| events.webhooks_enabled())
-        .zip(event_drain)
+        .zip(event_drain.clone())
         .map(|(events, drain)| {
             let cancel = tokio_util::sync::CancellationToken::new();
             let guard = cancel.clone().drop_guard();
@@ -2212,6 +2232,17 @@ async fn run_http(
     crate::dispatch::agent_host::relay::shut_down().await;
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::shutdown_installation_host().await;
+    #[cfg(feature = "gateway")]
+    if let Some(source) = &event_drain {
+        if hosted_result.is_ok()
+            && matches!(event_store.event_receipt_snapshot().await,
+            Ok(evidence) if !evidence.unknown && !evidence.open)
+        {
+            source.mark_shutdown_settled();
+        } else {
+            source.mark_unknown();
+        }
+    }
     hosted_result?;
     Ok(ExitCode::SUCCESS)
 }
