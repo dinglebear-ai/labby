@@ -33,14 +33,14 @@ test("server names remain readable while unavailable details and logs stop being
     for (const capabilities of [authority.capabilities, [...new Set([...authority.capabilities, required])]]) {
       const session = { status: "authenticated" as const, user: { sub: "example-operator" }, expiresAt: 100, csrfToken: "example", authority: { ...authority, capabilities } }
       __setBrowserSessionStateForTests(session)
-      for (const presentation of ["table", "cards"] as const) {
+      for (const presentation of ["table", "cards", "list"] as const) {
         const view = await renderClient(<ShellRoute pathname="/gateways"><GatewayTable {...props} presentation={presentation}/></ShellRoute>)
         try {
           assert.match(view.container.textContent ?? "", /Example server/i)
           const links = [...view.container.querySelectorAll("a")].map(a => a.getAttribute("href")).filter(href => href?.includes("example-server"))
           if (mayOpenPage(session, href)) {
             assert.ok(links.some(link => link === href.replace('/?', '?')), 'allowed detail link remains')
-            assert.ok(links.some(link => link?.includes("tab=logs")), "allowed logs link remains")
+            assert.equal(links.filter(link => link?.includes("tab=logs")).length, presentation === "table" ? 1 : 0, "only the desktop table mounts its logs shortcut")
           } else assert.deepEqual(links, [])
         } finally { await view.unmount() }
       }

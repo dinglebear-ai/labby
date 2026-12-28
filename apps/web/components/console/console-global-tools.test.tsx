@@ -602,7 +602,7 @@ test('Phoenix ignores a completed old turn after starting a new thread', async (
 })
 
 for (const transition of ['close', 'identity', 'unmount'] as const) {
-  test(`Phoenix preserves request ownership across ${transition} transitions`, async () => {
+  test(`Phoenix preserves request ownership across ${transition} transitions`, async (t) => {
     __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
     const originalFetch = globalThis.fetch
     const actions: string[] = []
@@ -625,6 +625,8 @@ for (const transition of ['close', 'identity', 'unmount'] as const) {
     const { PhoenixAvailability } = await import('./console-global-tools.tsx')
     const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
     const view = await renderClient(<PhoenixAvailability />)
+    const intervals = t.mock.method(window, 'setInterval')
+    const cleared = t.mock.method(window, 'clearInterval')
     let unmounted = false
     try {
       await act(async () => openPhoenix())
@@ -639,6 +641,9 @@ for (const transition of ['close', 'identity', 'unmount'] as const) {
       if (transition === 'close') {
         await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close Phoenix panel"]')!.click())
         assert.ok(document.querySelector('[aria-label="Phoenix session"]') === null)
+        const polls = intervals.mock.calls.filter(call => call.arguments[1] === 400)
+        assert.ok(polls.length > 0)
+        assert.ok(polls.every(poll => cleared.mock.calls.some(call => call.arguments[0] === poll.result)))
       } else if (transition === 'identity') {
         __setBrowserSessionStateForTests({ status: 'unauthenticated' })
         await view.rerender(<PhoenixAvailability />)

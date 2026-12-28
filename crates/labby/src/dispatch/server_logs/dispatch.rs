@@ -33,16 +33,15 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                     sdk_kind: "internal_error".to_string(),
                     message: format!("server log query semaphore closed: {err}"),
                 })?;
-            let result = tokio::task::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                query(params)
+                query(params).and_then(to_json)
             })
             .await
             .map_err(|err| ToolError::Sdk {
                 sdk_kind: "internal_error".to_string(),
                 message: format!("server log query worker failed: {err}"),
-            })??;
-            to_json(result)
+            })?
         }
         unknown => Err(ToolError::UnknownAction {
             message: format!("unknown action `server_logs.{unknown}`"),

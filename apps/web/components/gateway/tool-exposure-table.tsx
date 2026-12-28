@@ -142,9 +142,8 @@ export function ToolExposureTable({
       return
     }
 
-    onRowSelectionChange(
-      selectedRowToolNames.filter((name) => !visibleToolNames.includes(name)),
-    )
+    const visible = new Set(visibleToolNames)
+    onRowSelectionChange(selectedRowToolNames.filter((name) => !visible.has(name)))
   }
 
   // A row changes the existing exposure draft only. Save remains the single

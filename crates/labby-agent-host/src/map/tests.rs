@@ -71,6 +71,15 @@ impl SessionStore for Store {
     async fn only_reads(&self, _: &str) -> Result<bool> {
         Ok(false)
     }
+    async fn add_sessions(
+        &self,
+        _: Vec<(SessionRecord, SessionExtras)>,
+    ) -> Result<std::collections::HashSet<SessionId>> {
+        unreachable!("nothing imports chats here")
+    }
+    async fn former_owner(&self, provider: ProviderKind, id: &str) -> Result<Option<OwnerId>> {
+        unreachable!("nothing asks for {provider:?} {id} here")
+    }
     async fn find_by_provider_session(
         &self,
         provider: ProviderKind,
@@ -187,6 +196,14 @@ impl Adapter {
 }
 
 impl ProviderRuntime for Adapter {
+    async fn stored_chats(
+        &self,
+        _: ProviderKind,
+        _: &AccountLaunch,
+        _: crate::provider::StoredChatQuery<'_>,
+    ) -> Result<crate::provider::StoredChats> {
+        unreachable!("nothing imports chats here")
+    }
     async fn start(&self, request: StartSession) -> Result<StartedSession> {
         self.record("start", json!({"resume": request.resume}));
         if self.holding_start.load(std::sync::atomic::Ordering::SeqCst) {

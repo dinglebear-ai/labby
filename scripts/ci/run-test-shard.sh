@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run one shard of the workspace or gateway-only test suite.
 #
-# `archive` (CI's all-features suite) executes a prebuilt nextest archive from
-# NEXTEST_ARCHIVE and compiles nothing, so every shard can hash-partition the
-# whole test set. It extracts into the checkout so compile-time paths such as
+# `archive` (CI's precompiled suites) executes a prebuilt nextest archive from
+# NEXTEST_ARCHIVE and compiles nothing, so every shard can partition the
+# tests in its archive. It extracts into the checkout so compile-time paths such as
 # CARGO_BIN_EXE_* and CARGO_MANIFEST_DIR stay valid.
 #
 # The compiling suites (`all-features`, `gateway-only`) select a small Cargo
@@ -19,12 +19,17 @@ set -euo pipefail
 shard="${1:-}"
 suite="${2:-all-features}"
 labby_integration_shards=5
+# Spread long reconnect, shutdown, sign-out and expiry cases across runners.
+if [ "$suite" = archive ]; then
+  labby_integration_shards=9
+fi
 unit_shards=4
 
 harness_dedup='not test(live_labby::) | binary(=live_process_harness)'
 
 usage() {
   echo "usage: $0 <unit-1..${unit_shards}|labby-int-1..${labby_integration_shards}|crates|migrations> [all-features|gateway-only|archive]" >&2
+  echo "       $0 <crates-unit-1..${unit_shards}|route-tools> archive" >&2
   echo "       $0 doctests" >&2
   exit 64
 }
@@ -57,21 +62,24 @@ if [ "$suite" = archive ]; then
       --extract-to . --extract-overwrite --profile ci "$@"
   }
   case "$shard" in
-    unit-*)
-      index="$(shard_index "${shard#unit-}" "$unit_shards")"
-      run_archive -E 'kind(lib) | kind(proc-macro) | kind(bin)' \
-        --partition "hash:${index}/${unit_shards}"
+    unit-*|crates-unit-*)
+      unit="${shard#crates-}"
+      index="$(shard_index "${unit#unit-}" "$unit_shards")"
+      run_archive --partition "hash:${index}/${unit_shards}"
       ;;
     labby-int-*)
       index="$(shard_index "${shard#labby-int-}" "$labby_integration_shards")"
-      run_archive -E "package(labby) & kind(test) & (${harness_dedup})" \
-        --partition "hash:${index}/${labby_integration_shards}"
+      run_archive -E "package(labby) & (kind(bin) | kind(test)) & (${harness_dedup})" \
+        --partition "slice:${index}/${labby_integration_shards}"
       ;;
     crates)
-      run_archive -E 'not package(labby) & kind(test)'
+      run_archive -E 'not package(labby) & (kind(bin) | kind(test))'
       ;;
     migrations)
       run_archive -E 'package(labby) & kind(lib) & test(access::migrations::)'
+      ;;
+    route-tools)
+      run_archive -E 'package(labby) & kind(lib) & test(mcp::handlers_tools::tests)'
       ;;
     *)
       usage

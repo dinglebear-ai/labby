@@ -104,7 +104,7 @@ export function logDetailFields(entry: ServerLogEntry) {
  * logs tab: filters, 5 s follow polling, session fencing and source facets.
  */
 export function useLogStream({ embedded = false, upstream }: { embedded?: boolean; upstream?: string }) {
-  const [entries, setEntries] = useState<ServerLogEntry[]>([])
+  const [sample, setSample] = useState<ServerLogEntry[]>([])
   const [query, setQuery] = useState('')
   const [levels, setLevels] = useState<LogLevel[]>([])
   const [source, setSource] = useState('ALL')
@@ -124,12 +124,13 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
 
   useEffect(() => {
     requestRef.current?.controller.abort()
-    setEntries([])
+    setSample([])
     setKnownSources([])
     setSourceFacetComplete(null)
     setSource('ALL')
   }, [sessionKey])
 
+  const serverQuery = upstream || query.trim() || undefined
   const load = useCallback(async () => {
     requestRef.current?.controller.abort()
     const controller = new AbortController()
@@ -140,14 +141,12 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
         limit: 250,
         levels: levels.length ? levels : undefined,
         service: source === 'ALL' ? undefined : source,
-        query: upstream || query.trim() || undefined,
+        query: serverQuery,
         stop_after_limit: embedded,
       }, { signal: controller.signal })
       if (controller.signal.aborted || requestSessionKey !== getBrowserSessionContextIdentity()) return
       setError(null)
-      const scopedEntries = upstream ? result.entries.filter((entry) => entry.fields.upstream === upstream) : result.entries
-      const needle = query.trim().toLowerCase()
-      setEntries(upstream && needle ? scopedEntries.filter((entry) => JSON.stringify(entry).toLowerCase().includes(needle)) : scopedEntries)
+      setSample(upstream ? result.entries.filter((entry) => entry.fields.upstream === upstream) : result.entries)
       if (Array.isArray(result.available_sources)) {
         setKnownSources((current) => result.available_sources_complete
           ? [...result.available_sources!].sort()
@@ -175,9 +174,9 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
         setLoading(false)
       }
     }
-  }, [embedded, levels, query, sessionKey, source, upstream])
+  }, [embedded, levels, serverQuery, sessionKey, source, upstream])
 
-  useEffect(() => { setLoading(true); setEntries([]); setError(null); void load(); return () => requestRef.current?.controller.abort() }, [load])
+  useEffect(() => { setLoading(true); setSample([]); setError(null); void load(); return () => requestRef.current?.controller.abort() }, [load])
   useEffect(() => {
     if (!following) return
     const timer = window.setInterval(() => {
@@ -189,6 +188,10 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
     return () => window.clearInterval(timer)
   }, [following, load])
 
+  const entries = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return upstream && needle ? sample.filter((entry) => JSON.stringify(entry).toLowerCase().includes(needle)) : sample
+  }, [query, sample, upstream])
   const sourceOptions = knownSources
   const observedSources = useMemo(() => new Set(entries.map(logSource)).size, [entries])
   const failures = entries.filter((entry) => entry.level === 'ERROR').length

@@ -103,6 +103,7 @@ impl Main {
             links: peers::Links::new(None, "ana", None),
             devices: Ok(fixture.devices.clone()),
             caller: Default::default(),
+            host: None,
         };
         Self {
             fixture,
@@ -297,6 +298,7 @@ async fn a_device_somebody_else_adds_under_another_name_stops_borrowing() {
         links: peers::Links::new(None, "bob", None),
         caller: agent_host::usage::UsageCaller::default(),
         devices: Ok(main.fixture.devices.clone()),
+        host: None,
     };
     let params = json!({"name": "box", "ssh": "dev.lan"});
     agent_host::dispatch(&bob, "agent_host.devices.add", params)
