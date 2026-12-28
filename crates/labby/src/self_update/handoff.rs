@@ -26,7 +26,8 @@ pub(crate) enum Phase {
     RolledBack,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum RecoveryPolicy {
     /// No replacement was attempted; examine the old generation before
     /// cancelling its prepare/stop fence. Do not restore absent backup state.
@@ -58,10 +59,18 @@ impl Phase {
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum Outcome {
-    Deferred { reason: &'static str },
+    Deferred {
+        reason: &'static str,
+    },
     Committed,
-    RolledBack { reason: &'static str },
-    RecoveryRequired { phase: Phase, reason: &'static str },
+    RolledBack {
+        reason: &'static str,
+    },
+    RecoveryRequired {
+        phase: Phase,
+        recovery_policy: RecoveryPolicy,
+        reason: &'static str,
+    },
 }
 
 /// The backend owns the exact generation, supervisor, durable journal and
@@ -90,7 +99,11 @@ pub(crate) trait Backend {
 }
 
 fn recovery(phase: Phase, reason: &'static str) -> Outcome {
-    Outcome::RecoveryRequired { phase, reason }
+    Outcome::RecoveryRequired {
+        phase,
+        recovery_policy: phase.recovery_policy(),
+        reason,
+    }
 }
 
 async fn rollback<B: Backend>(backend: &mut B, phase: Phase, reason: &'static str) -> Outcome {

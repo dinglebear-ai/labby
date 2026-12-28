@@ -1286,7 +1286,7 @@ static UPDATE_DRAIN_GATE: std::sync::OnceLock<Arc<crate::update_drain::DrainGate
 /// Install before any host starts. The host registers only its actual owned
 /// work sources; incomplete process containment remains unknown.
 pub(crate) fn set_update_drain_gate(gate: Arc<crate::update_drain::DrainGate>) {
-    let _ = UPDATE_DRAIN_GATE.set(gate);
+    drop(UPDATE_DRAIN_GATE.set(gate));
 }
 
 fn update_admission(
