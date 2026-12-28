@@ -1412,6 +1412,11 @@ fn idle_session_inventory(root: &Path) -> bool {
         "sessions.sqlite3-shm",
         "sessions.sqlite3-journal",
         "devices.json",
+        "usage.sqlite3",
+        "usage.sqlite3-wal",
+        "usage.sqlite3-shm",
+        "usage.sqlite3-journal",
+        "usage-waiting.json",
     ]
     .iter()
     .all(|name| {
@@ -1445,6 +1450,102 @@ async fn account_idle_census(accounts: &Accounts) -> bool {
         }
     }
     true
+}
+
+/// Candidate-only census before application admission opens. The caller
+/// obtained the exact still-held recovery proof from the quarantined gate;
+/// never initialize/migrate the accounts or start an external worker here.
+#[cfg(unix)]
+pub(crate) fn qualify_candidate_idle(
+    paths: &crate::installation::InstallationPaths,
+    proof: &crate::durable_state::CandidateRecoveryProof,
+) -> bool {
+    let database = paths.root().join("agent-host/accounts.sqlite3");
+    let empty = proof.owners_live()
+        && proof.storage_verified()
+        && proof.covers_existing_file(&database)
+        && idle_session_inventory(paths.root())
+        && HOST.get().is_none()
+        && USAGE.get().is_none()
+        && ACCOUNTS.get().is_none()
+        && immutable_account_inventory_empty(&database);
+    if !empty {
+        withdraw_host_idle();
+        withdraw_relay_idle();
+        return false;
+    }
+    let Some(owners) = UPDATE_DRAIN_GATE.get() else {
+        return false;
+    };
+    let sources = [
+        &owners.agent_host,
+        &owners.terminals,
+        &owners.automations,
+        &owners.relay,
+    ];
+    if !sources
+        .iter()
+        .all(|owner| owner.as_ref().is_some_and(|o| o.baseline_known()))
+    {
+        return false;
+    }
+    sources
+        .into_iter()
+        .all(|owner| owner.as_ref().is_some_and(|o| o.mark_accounted()))
+}
+
+/// Immutable mode never creates a journal or shared-memory file. Refuse any
+/// existing sidecar instead of ignoring its contents, any alias, or a large
+/// account file whose bounded metadata census is not qualified here.
+#[cfg(unix)]
+fn immutable_account_inventory_empty(database: &Path) -> bool {
+    use rusqlite::{Connection, OpenFlags};
+    let Some(parent) = database.parent() else {
+        return false;
+    };
+    let no_sidecars = || {
+        [
+            "accounts.sqlite3-wal",
+            "accounts.sqlite3-shm",
+            "accounts.sqlite3-journal",
+        ]
+        .iter()
+        .all(|name| {
+            matches!(std::fs::symlink_metadata(parent.join(name)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        })
+    };
+    let qualified_file = || {
+        std::fs::symlink_metadata(database)
+            .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= 32 * 1024 * 1024)
+            && std::fs::canonicalize(database).is_ok_and(|canonical| canonical == database)
+    };
+    if !no_sidecars() || !qualified_file() {
+        return false;
+    }
+    let Ok(mut uri) = url::Url::from_file_path(database) else {
+        return false;
+    };
+    uri.set_query(Some("immutable=1&mode=ro"));
+    let Ok(db) = Connection::open_with_flags(
+        uri.as_str(),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_URI,
+    ) else {
+        return false;
+    };
+    if db
+        .busy_timeout(std::time::Duration::from_millis(50))
+        .is_err()
+        || db.pragma_update(None, "trusted_schema", false).is_err()
+    {
+        return false;
+    }
+    let empty = matches!(Accounts::relay_inventory_empty_in(&db), Ok(true));
+    drop(db);
+    empty && no_sidecars() && qualified_file()
 }
 
 fn account_relay_idle() {
