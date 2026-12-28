@@ -86,7 +86,7 @@ async fn observer_checks_uncleared_baseline_before_new_attempts() {
 }
 
 #[tokio::test]
-async fn closed_admission_refuses_unowned_store_work_but_allows_owned_settlement() {
+async fn closed_admission_withdraws_before_unowned_store_work_but_allows_owned_settlement() {
     let store = NoticeStore::memory().unwrap();
     let source = Arc::new(Source::default());
     store.bind_event_receipts(source.clone()).await.unwrap();
@@ -99,12 +99,16 @@ async fn closed_admission_refuses_unowned_store_work_but_allows_owned_settlement
         .unwrap();
     assert_eq!(source.attempts.load(Ordering::SeqCst), attempts);
     assert!(!source.unknown.load(Ordering::SeqCst));
-    let result = store
-        .run::<()>(move |_| {
-            panic!("closed admission must not execute new work");
+    let check = source.clone();
+    store
+        .run(move |_| {
+            assert!(check.unknown.load(Ordering::SeqCst));
+            Ok(())
         })
-        .await;
-    assert_eq!(result, Err(NoticeError::Busy));
+        .await
+        .unwrap();
+    assert!(source.unknown.load(Ordering::SeqCst));
+    // A clean durable census cannot erase process-local withdrawn proof.
     let snapshot = store.event_receipt_snapshot().await.unwrap();
     assert_eq!(
         snapshot,
@@ -113,7 +117,7 @@ async fn closed_admission_refuses_unowned_store_work_but_allows_owned_settlement
             open: false
         }
     );
-    assert!(!source.unknown.load(Ordering::SeqCst));
+    assert!(source.unknown.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
@@ -183,11 +187,6 @@ async fn candidate_receipt_baseline_binds_all_clones_without_entering_closed_gat
     assert!(!source.unknown.load(Ordering::SeqCst));
     assert_eq!(clone.event_receipt_snapshot().await.unwrap(), baseline);
     assert_eq!(source.attempts.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        clone.run::<()>(|_| panic!("unadmitted clone work")).await,
-        Err(NoticeError::Busy)
-    );
-    assert_eq!(source.attempts.load(Ordering::SeqCst), 1);
     let replacement = Arc::new(Source::default());
     assert_eq!(
         clone.bind_event_receipts(replacement.clone()).await,
@@ -195,12 +194,16 @@ async fn candidate_receipt_baseline_binds_all_clones_without_entering_closed_gat
     );
     assert!(source.unknown.load(Ordering::SeqCst));
     assert!(replacement.unknown.load(Ordering::SeqCst));
-    assert_eq!(
-        clone
-            .run::<()>(|_| panic!("replacement must not reopen owner"))
-            .await,
-        Err(NoticeError::Busy)
-    );
+    let original = source.clone();
+    clone
+        .run(move |_| {
+            assert!(original.unknown.load(Ordering::SeqCst));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(source.attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(replacement.attempts.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

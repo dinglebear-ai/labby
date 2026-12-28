@@ -59,8 +59,9 @@ pub(super) fn read(db: &Connection) -> Result<ReceiptEvidence, NoticeError> {
 }
 
 /// Own SQLite work through the actual closure exit, including a caller
-/// deadline. Refuse an operation with no new admission before any store
-/// work starts; an already-admitted attempt retains its settlement lease.
+/// deadline. If an already-admitted ingress request reaches the store
+/// after closure, withdraw proof before continuing its ordinary operation.
+/// An explicit retained attempt lease needs no new admission.
 pub(super) struct ReceiptWork {
     source: Option<Arc<dyn RuntimeDrainSource>>,
     _lease: Option<Arc<dyn RuntimeDrainLease>>,
@@ -71,17 +72,20 @@ impl ReceiptWork {
     pub(super) fn begin(
         source: Option<Arc<dyn RuntimeDrainSource>>,
         mut lease: Option<Arc<dyn RuntimeDrainLease>>,
-    ) -> Result<Self, NoticeError> {
+    ) -> Self {
         if lease.is_none()
             && let Some(source) = &source
         {
-            lease = Some(source.enter().ok_or(NoticeError::Busy)?);
+            lease = source.enter();
+            if lease.is_none() {
+                source.mark_unknown();
+            }
         }
-        Ok(Self {
+        Self {
             source,
             _lease: lease,
             observed: false,
-        })
+        }
     }
 
     pub(super) fn observe(&mut self, db: &Connection, work_ok: bool) {

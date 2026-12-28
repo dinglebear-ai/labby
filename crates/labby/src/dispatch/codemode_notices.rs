@@ -606,7 +606,7 @@ impl NoticeStore {
         let db = self.connection.clone().ok_or(NoticeError::Unavailable)?;
         // Enter before submitting actual work; the worker keeps the lease
         // through completion, including a caller deadline.
-        let mut proof = ReceiptWork::begin(self.receipt_observer.source(), lease)?;
+        let mut proof = ReceiptWork::begin(self.receipt_observer.source(), lease);
         let bridge = self.bridge_lease.clone();
         #[cfg(windows)]
         let guard = self.windows_guard.clone();
