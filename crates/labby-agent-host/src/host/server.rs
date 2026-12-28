@@ -67,6 +67,7 @@ pub type Connector = Arc<dyn Fn(OwnerId, Option<Arc<str>>) -> Connection + Send 
 pub struct Dispatcher {
     core: Arc<Mutex<Core>>,
     terminal_work: Arc<OnceLock<super::UpdateAdmission>>,
+    pub(super) terminal_exit_uncertainty: super::exit_evidence::ExitUncertainty,
     automation_work: Arc<OnceLock<super::UpdateAdmission>>,
 }
 
@@ -534,6 +535,7 @@ where
                 dispatcher: Dispatcher {
                     core,
                     terminal_work: Arc::new(OnceLock::new()),
+                    terminal_exit_uncertainty: Default::default(),
                     automation_work: Arc::new(OnceLock::new()),
                 },
                 limits,

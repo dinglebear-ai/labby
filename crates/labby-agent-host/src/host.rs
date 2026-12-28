@@ -22,6 +22,7 @@ mod authenticate;
 pub(crate) mod automations;
 mod backlog;
 mod dispatchable;
+pub(crate) mod exit_evidence;
 mod owners;
 mod replay;
 #[cfg(unix)]

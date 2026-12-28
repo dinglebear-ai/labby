@@ -44,9 +44,62 @@ async fn a_program_that_keeps_starting_itself_again_is_stopped() {
     let count = || std::fs::read(&beats).unwrap().len();
     // The first shell can exit before its detached successor has run.
     super::super::conformance_tests::eventually(|| count() > 1).await;
-    stop(&run, Duration::from_millis(100)).await;
+    let _scope = stop(&run, Duration::from_millis(100), UpdateLease::new(())).await;
     let seen = count();
     assert!(seen > 1);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(count(), seen, "it goes on");
+}
+
+#[tokio::test]
+async fn a_timed_out_cleanup_keeps_its_lease_until_the_actual_worker_returns() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Count(Arc<AtomicUsize>);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let active = Arc::new(AtomicUsize::new(1));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let outcome = observe_cleanup(
+        UpdateLease::new(Count(active.clone())),
+        Duration::from_millis(10),
+        move || {
+            held.recv().unwrap();
+            ScopeObservation::NoMembersObserved
+        },
+    )
+    .await;
+    assert_eq!(outcome, ScopeObservation::Unknown);
+    assert_eq!(active.load(Ordering::SeqCst), 1);
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while active.load(Ordering::SeqCst) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cleanup_worker_failure_is_not_no_members_observed() {
+    assert_eq!(
+        observe_cleanup(UpdateLease::new(()), Duration::from_secs(1), || panic!(
+            "synthetic worker failed"
+        ),)
+        .await,
+        ScopeObservation::Unknown
+    );
+    assert_eq!(
+        observe_cleanup(UpdateLease::new(()), Duration::from_secs(1), || {
+            ScopeObservation::NoMembersObserved
+        },)
+        .await,
+        ScopeObservation::NoMembersObserved
+    );
 }

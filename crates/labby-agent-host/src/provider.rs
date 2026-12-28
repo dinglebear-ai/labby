@@ -481,6 +481,7 @@ pub struct AcpProviderRuntime {
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
     update_admission: Option<crate::host::UpdateAdmission>,
+    exit_uncertainty: crate::host::exit_evidence::ExitUncertainty,
 }
 
 impl std::fmt::Debug for AcpProviderRuntime {
@@ -514,6 +515,7 @@ impl AcpProviderRuntime {
             spawned: Mutex::default(),
             stopped: AtomicBool::new(false),
             update_admission: None,
+            exit_uncertainty: Default::default(),
         }
     }
 
@@ -869,7 +871,8 @@ impl AcpProviderRuntime {
             grace,
             events,
             Arc::clone(&self.client_tools),
-            update_lease,
+            update_lease.clone(),
+            self.exit_uncertainty.clone(),
         ) {
             Ok(process) => process,
             Err(error) => {
@@ -881,9 +884,11 @@ impl AcpProviderRuntime {
         };
         if let Some(home) = home {
             let exited = process.exited();
+            let lease = process.update_lease();
             let mut stopping = lock(&self.stopping);
             stopping.retain(|one| !one.is_finished());
             stopping.push(tokio::spawn(async move {
+                let _lease = lease;
                 exited.await;
                 home.end().await;
             }));
