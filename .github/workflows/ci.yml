@@ -1493,12 +1493,13 @@ jobs:
             echo "::warning::Could not add extra swap; continuing with the runner default"
           fi
           free -h
+      - *select-minio
       - name: Install Rust and kache
         uses: ./.github/actions/setup-rust-kache
         with:
-          cache-key: labby-test-build
+          cache-targets: ${{ steps.minio.outputs.bucket == '' }}
+          cache-key: ${{ steps.minio.outputs.bucket != '' && 'labby-archive-registry' || 'labby-test-build' }}
           save-cache: ${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}
-      - *select-minio
       - *cache-compilations
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
@@ -1693,7 +1694,8 @@ jobs:
         uses: ./.github/actions/setup-rust-kache
         with:
           cache-key: labby-test-build
-          save-cache: "false"
+          # Populate compiled dependencies for consumers without MinIO.
+          save-cache: ${{ github.event_name == 'push' }}
       - name: Run workspace doctests
         run: scripts/ci/run-test-shard.sh doctests
 

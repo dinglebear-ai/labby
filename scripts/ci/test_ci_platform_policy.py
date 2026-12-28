@@ -100,10 +100,15 @@ class CiPlatformPolicyTests(unittest.TestCase):
             for name in ("test-build", "clippy", "doctests", "rustdoc",
                          "mcp-regressions", "mcp-conformance")
         }
-        for reader in ("doctests", "mcp-regressions", "mcp-conformance"):
+        self.assertEqual(rust_cache["with"]["cache-targets"], "${{ inputs.cache-targets }}")
+        self.assertEqual(setup["doctests"]["save-cache"], "${{ github.event_name == 'push' }}")
+        for reader in ("mcp-regressions", "mcp-conformance"):
             self.assertEqual(setup[reader], {"cache-key": "labby-test-build", "save-cache": "false"})
         self.assertEqual(setup["test-build"]["save-cache"], "${{ matrix.suite == 'labby' && matrix.archive == 'integration' }}")
-        self.assertEqual(setup["test-build"]["cache-key"], "labby-test-build")
+        self.assertEqual(setup["doctests"]["cache-key"], "labby-test-build")
+        self.assertEqual(setup["test-build"]["cache-targets"], "${{ steps.minio.outputs.bucket == '' }}")
+        self.assertEqual(setup["test-build"]["cache-key"],
+                         "${{ steps.minio.outputs.bucket != '' && 'labby-archive-registry' || 'labby-test-build' }}")
         keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
         self.assertEqual(len(keys), 3)
 

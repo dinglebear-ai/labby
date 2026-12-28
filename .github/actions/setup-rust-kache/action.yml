@@ -23,6 +23,9 @@ inputs:
   save-cache:
     description: Only the job that builds the full dependency set should save a shared key.
     default: "true"
+  cache-targets:
+    description: Include compiled dependencies in the GitHub Cargo cache.
+    default: "true"
   cache-key:
     description: >-
       rust-cache shared-key for the GitHub Actions cache fallback. Heavy jobs
@@ -167,6 +170,7 @@ runs:
       uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
       with:
         shared-key: ${{ inputs.cache-key }}
+        cache-targets: ${{ inputs.cache-targets }}
         # Caches are built on main; pull requests only restore them, so the
         # 10 GB repository cache is not filled with per-PR copies.
         save-if: ${{ github.ref == 'refs/heads/main' && inputs.save-cache == 'true' }}

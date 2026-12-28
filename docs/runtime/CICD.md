@@ -545,9 +545,10 @@ GitHub Actions cache mode. Do not configure `KACHE_S3_ACCESS_KEY` or
 edit branch-controlled workflow files and therefore cannot safely coexist with
 repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. Only `main` writes Swatinem/rust-cache entries. The workspace
-integration build populates `labby-test-build`, which both library builds,
-gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
-read-only. Clippy and Rustdoc use separate keys.
+integration build populates `labby-archive-registry` for MinIO readers. These
+builders restore only Cargo sources and let Kache handle compiler outputs.
+On main pushes doctests populate `labby-test-build` for MCP, lifecycle
+conformance and archive builders without MinIO. Clippy and Rustdoc use separate keys.
 
 After Cargo restore, the five Linux test archive builders and the native
 macOS updater and recovery jobs on same-repository PRs use Kache 2.6.1 with
