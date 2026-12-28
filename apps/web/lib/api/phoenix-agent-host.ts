@@ -69,7 +69,7 @@ function socketUrl(): string {
   return url.toString()
 }
 
-async function openBrowserClient(): Promise<AgentHostClient> {
+export async function openBrowserClient(): Promise<AgentHostClient> {
   const transport = await WebSocketTransport.connect(socketUrl())
   const client = new AhpClient(transport)
   client.connect()

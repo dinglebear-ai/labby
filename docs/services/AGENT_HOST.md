@@ -1737,6 +1737,12 @@ An automation starts a session with a set message, on a schedule, when a
 client asks or when a [webhook](#webhooks) arrives. Its owner's clients create, change, remove and run it on the
 `ahp-automations://` channel, and follow or cancel each run on the run's own.
 
+In **Settings → Agent accounts**, choose **Manage automations** and then
+**New automation**. Choose the agent and its account or pool. The working
+folder is on this gateway. Add a schedule or a webhook, or leave both out
+for a manual task. New automations start paused. **Run now** starts a run
+even while triggers are paused.
+
 - **Schedules** are the five cron fields that AHP names, in a named time zone.
   A time the clocks skip has no run, and one they repeat has two. When both day
   fields are limited, either one matching is enough.
@@ -1802,8 +1808,11 @@ describes its `config`, in which fields of the event are named by JSON pointer:
 | `readOnly` | on unless it is `false`: see below |
 | `calls` | tools Labby calls when an event came and when its answer is ready: see below |
 
-To connect a sender, create the automation, call `agent_host.webhooks.open`, and
-give the sender the address and key it returns. The key is sealed at rest and
+In **Add webhook**, choose the signature format and enter the other options
+as JSON. For example, `{"only":{"/sender/login":["octocat"]}}` accepts events
+from that GitHub sender. Save the automation, then choose **Generate signing
+key** (`agent_host.webhooks.open`). Give the sender the webhook URL and key,
+then enable the automation. The key is sealed at rest and
 shown only then. Opening the webhook again makes a new key, which cuts off a
 sender that has the old one, and keeps the address. Removing the trigger ends
 both. A sender that fixes the key itself cannot be used.

@@ -29,6 +29,7 @@ import { shareWithMachines, type AgentMachine } from '@/lib/api/agent-relay-clie
 import { isAbortError } from '@/lib/api/service-action-client'
 import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentAutomationsCard } from './agent-automations-card'
 import { AgentMachinesCard } from './agent-machines-card'
 import { AgentPoolsCard } from './agent-pools-card'
 import { AgentSignInSteps } from './agent-sign-in'
@@ -334,6 +335,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       {accounts && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} reloadAccounts={load} /> : null}
 
       {accounts && !device ? <AgentMachinesCard onMachines={setMachines} onChanged={() => void load()} /> : null}
+      {accounts && !device ? <AgentAutomationsCard accounts={accounts} /> : null}
 
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>
