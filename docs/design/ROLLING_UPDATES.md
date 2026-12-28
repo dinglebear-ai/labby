@@ -137,6 +137,19 @@ outside the preparation boundary. Local catalog, OAuth and durable store
 initialization/migrations still require recovery coverage, old upstream
 work remains unaccounted, and this is not proof of remote readiness.
 
+AgentHost account and host initialization now retain their actual task
+handles across cancelled callers and require owner admission before local
+database, key and cleanup work. Shutdown closes startup admission and joins
+the owned initialization before examining host state. The ordinary resume
+still runs eagerly; the candidate holds resume until admission, without
+detaching active migration from its owner. Recovery accounting remains
+unknown, including detached provider/usage work and prior durable claims.
+
+A retired upstream pool closes admission to its owned subscription work,
+cancels subscription generations and joins those local workers before
+connection cleanup. This does not certify a remote peer's outcome or all
+previously detached pool generations and upstream tasks.
+
 The initial storage health probe still needs explicit candidate-time
 qualification; deferring its watch does not prove storage readiness.
 Early candidate quarantine remains unchanged.

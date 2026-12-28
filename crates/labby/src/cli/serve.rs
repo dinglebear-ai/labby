@@ -1877,12 +1877,19 @@ async fn run_http(
             agent_host_auth.clone(),
             bearer_token_configured,
         );
-        crate::dispatch::agent_host::resume_installation_host(
-            &config.agent_host,
-            agent_host_auth.as_ref(),
-            gate,
-        )
-        .await;
+        let preferences = config.agent_host.clone();
+        // AgentHost owns its admitted initialization task through shutdown,
+        // even when this listener stops awaiting the resume operation.
+        startup_effects
+            .run_or_hold(async move {
+                crate::dispatch::agent_host::resume_installation_host(
+                    &preferences,
+                    agent_host_auth.as_ref(),
+                    gate,
+                )
+                .await;
+            })
+            .await;
     }
     let hosted_listener = async move {
         match transport {
