@@ -9,6 +9,8 @@ export interface AgentLoan {
 
 /** One of the caller's machines that joined this Labby. */
 export interface AgentMachine {
+  /** The connected machine accepts Codex device approval from this gateway. */
+  codex_sign_in?: boolean
   id: string
   name: string
   connected: boolean

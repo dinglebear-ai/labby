@@ -42,6 +42,8 @@ use link::{Link, Network};
 pub const PATH: &str = "/agent-relay";
 /// The header that says which opening a tunnel is for.
 pub const TICKET_HEADER: &str = "x-labby-relay-ticket";
+/// Advertised only on a connection that accepts remote device approval.
+pub const CODEX_SIGN_IN_HEADER: &str = "x-labby-relay-codex-sign-in";
 /// The error kind that tells a machine its relay key is worth nothing now.
 /// Only this ends a link: a proxy between the two can answer 401 as well.
 pub const KEY_REFUSED: &str = "relay_key_refused";
@@ -717,9 +719,10 @@ impl Relay {
         let machines = machines
             .into_iter()
             .map(|machine| {
-                let connected = self.hub.is_connected(&machine.id);
+                let approval = self.hub.codex_sign_in(&machine.id);
                 let mut view = to_json(machine)?;
-                view["connected"] = connected.into();
+                view["connected"] = approval.is_some().into();
+                view["codex_sign_in"] = approval.unwrap_or(false).into();
                 Ok(view)
             })
             .collect::<Result<Vec<_>, ToolError>>()?;

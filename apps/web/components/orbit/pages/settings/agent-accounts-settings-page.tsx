@@ -266,7 +266,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
               description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
                 <AgentUsageLines name={named(account)} usage={usage[account.id]} />
-                {account.shared && account.provider === 'codex' && !account.borrowed && !account.machine_login ? machines.map((machine) => (
+                {account.shared && account.provider === 'codex' && !account.borrowed && !account.machine_login ? machines.filter(machine => !machine.connected || machine.codex_sign_in).map((machine) => (
                   <OrbitButton
                     key={machine.id}
                     aria-label={`Check and sign in to ${named(account)} on ${machine.name}`}

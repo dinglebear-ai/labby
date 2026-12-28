@@ -148,6 +148,11 @@ impl Network {
         if let Some(ticket) = ticket {
             let ticket = http::HeaderValue::from_str(ticket).map_err(|_| unusable(()))?;
             request.headers_mut().insert(TICKET_HEADER, ticket);
+        } else if path == "/connect" && !joined.accounts_only {
+            request.headers_mut().insert(
+                super::CODEX_SIGN_IN_HEADER,
+                http::HeaderValue::from_static("1"),
+            );
         }
         let mut config = tungstenite::protocol::WebSocketConfig::default();
         config.max_message_size = Some(MAX_MESSAGE_BYTES);

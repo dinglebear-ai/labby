@@ -174,7 +174,7 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
 
   return (
     <SettingsCard title="Your other machines">
-      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Joined machines can use shared accounts and pools. Claude needs one sign-in here. For Codex, approve the same ChatGPT account once per machine from the shared account above.</p>
+      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Joined machines can use shared accounts and pools. Claude needs one sign-in here. For Codex, approve the same ChatGPT account once per machine. Machines that allow incoming chats can start approval here. On other machines, sign in locally.</p>
       {loadError ? <p role="alert" className="hs-result"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{loadError}</p> : null}
       {joined ? (
         <SettingsRow

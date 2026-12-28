@@ -1136,10 +1136,29 @@ async fn joined_codex_approves_only_the_shared_account_on_the_target_machine() {
         true
     );
     let restricted = Labby::start(&folder, "restricted");
+    let invite = main
+        .ask(
+            "relay.invite",
+            json!({"machine":"restricted","accounts_only":false}),
+        )
+        .await;
     restricted
-        .join_as(&main, &server, "restricted", json!(true))
+        .ask(
+            "relay.join",
+            json!({"url":server.url(),"code":invite["code"],"accounts_only":true}),
+        )
         .await;
     restricted.connected().await;
+    let status = main.ask("relay.status", json!({})).await;
+    let machines = status["machines"].as_array().unwrap();
+    assert!(
+        machines
+            .iter()
+            .any(|m| m["name"] == "laptop" && m["codex_sign_in"] == true)
+    );
+    assert!(machines.iter().any(|m| m["name"] == "restricted"
+        && m["accounts_only"] == false
+        && m["codex_sign_in"] == false));
     let error = hub
         .codex(&main.owner, "restricted", start, &params)
         .await

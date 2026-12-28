@@ -647,8 +647,8 @@ test("an unread pool list with no accounts shows the error until the list is kno
 })
 
 test('the gateway checks a shared Codex login on a joined machine and keeps approval on that machine', async () => {
-  const laptop = { name: 'laptop', id: 'm1', connected: true, loans: [], joined_at: later, seen_at: later }
-  machines = [laptop, { ...laptop, id: 'm2', name: 'away', connected: false }]
+  const laptop = { name: 'laptop', id: 'm1', connected: true, accounts_only: true, codex_sign_in: true, loans: [], joined_at: later, seen_at: later }
+  machines = [laptop, { ...laptop, id: 'm2', name: 'away', connected: false }, { ...laptop, id: 'm3', name: 'restricted', accounts_only: false, codex_sign_in: false }]
   let ready = false
   let approved = false
   const page = await open((call) => {
@@ -662,6 +662,7 @@ test('the gateway checks a shared Codex login on a joined machine and keeps appr
   const remote = () => page.calls.filter((call) => call.url.endsWith('/v1/agent-host/peers/laptop'))
   try {
     assert.equal(page.button('Check and sign in to Codex work on away')?.disabled, true)
+    assert.equal(page.button('Check and sign in to Codex work on restricted'), undefined)
     assert.equal(page.button('Check and sign in to Claude personal on laptop'), undefined)
     await page.click(signIn)
     assert.match(page.container.textContent ?? '', /Sign in to Codex work on laptop/)

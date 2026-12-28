@@ -32,6 +32,7 @@ const UNREAD: usize = 64;
 
 /// A machine's open connection.
 struct Online {
+    codex_sign_in: bool,
     number: u64,
     tell: mpsc::Sender<ToMachine>,
 }
@@ -117,13 +118,22 @@ impl Hub {
 
     /// `machine` connected. It has one connection: an older one, which it lost
     /// without this Labby noticing, ends. `leash` is its [`Self::leash`].
-    pub fn arrived(&self, machine: &Machine, leash: CancellationToken) -> Presence {
+    pub fn arrived(
+        &self,
+        machine: &Machine,
+        leash: CancellationToken,
+        codex_sign_in: bool,
+    ) -> Presence {
         let (tell, told) = mpsc::channel(UNREAD);
         let number = self.numbers.fetch_add(1, Ordering::Relaxed);
-        let before = self
-            .state()
-            .online
-            .insert(machine.id.clone(), Online { number, tell });
+        let before = self.state().online.insert(
+            machine.id.clone(),
+            Online {
+                number,
+                tell,
+                codex_sign_in,
+            },
+        );
         tracing::info!(
             service = SERVICE,
             event = "relay.connected",
@@ -166,6 +176,14 @@ impl Hub {
 
     pub fn is_connected(&self, machine: &str) -> bool {
         self.state().online.contains_key(machine)
+    }
+
+    /// None when offline. The invitation controls access in the other direction.
+    pub(super) fn codex_sign_in(&self, machine: &str) -> Option<bool> {
+        self.state()
+            .online
+            .get(machine)
+            .map(|online| online.codex_sign_in)
     }
 
     /// Tell every connected machine. One that does not read what it is told

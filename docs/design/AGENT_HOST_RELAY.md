@@ -94,7 +94,9 @@ a limit there moves only them.
 
 For a shared Codex account the main UI can check readiness, start a device
 approval, wait for approval or cancel it. The machine must allow incoming
-chats. Each operation uses a one-use tunnel for that machine and account.
+chats and advertises `codex_sign_in` when it connects. The invitation's
+`accounts_only` setting controls access in the opposite direction.
+Each operation uses a one-use tunnel for that machine and account.
 The machine checks that it still borrows the account from this main Labby.
 The browser gets the approval instructions and status. Codex keeps the
 resulting login in the machine's own account directory.
