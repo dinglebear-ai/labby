@@ -147,8 +147,10 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
     def test_pr_arm64_smoke_uses_exact_head_and_cannot_publish(self):
         workflow = yaml.load((ROOT / '.github/workflows/arm64-package-smoke.yml').read_text(), Loader=yaml.BaseLoader)
         # Pull requests smoke ARM64 only for packaging, toolchain, and
-        # native-build inputs; main is smoked nightly, not on every merge.
-        self.assertEqual(['pull_request', 'schedule', 'workflow_dispatch'], list(workflow['on']))
+        # native-build inputs. Matching main pushes warm the cache.
+        self.assertEqual(['pull_request', 'push', 'schedule', 'workflow_dispatch'], list(workflow['on']))
+        self.assertEqual({'branches': ['main'], 'paths': workflow['on']['pull_request']['paths']},
+                         workflow['on']['push'])
         self.assertTrue(workflow['on']['schedule'][0]['cron'])
         paths = set(workflow['on']['pull_request']['paths'])
         for build_input in ('rust-toolchain.toml', '.cargo/**', 'crates/*/build.rs', '.github/actions/build-gateway-admin/**', '.github/actions/setup-rust-kache/**', '.github/workflows/release.yml'):
@@ -164,7 +166,17 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertEqual('${{ github.event.pull_request.head.repo.full_name || github.repository }}', checkout['with']['repository'])
         self.assertEqual('${{ github.event.pull_request.head.sha || github.sha }}', checkout['with']['ref'])
         self.assertEqual('false', checkout['with']['persist-credentials'])
+        checks = workflow['jobs']['frontend-checks']
+        self.assertEqual(job['runs-on'], checks['runs-on'])
+        self.assertEqual(checkout, checks['steps'][0])
+        for task, phase in ((checks, 'checks'), (job, 'export')):
+            self.assertNotIn('needs', task)
+            web = next(step for step in task['steps'] if step.get('uses') == './.github/actions/build-gateway-admin')
+            self.assertEqual(phase, web['with']['phase'])
+            if phase == 'export':
+                self.assertEqual('false', web['with']['enable-cache'])
         run_steps = '\n'.join(step.get('run', '') for step in steps)
+        self.assertIn('cargo build --package labby --bin labby --all-features --locked --release', run_steps)
         self.assertIn('test "$(uname -m)" = aarch64', run_steps)
         self.assertIn('sha256sum --check --strict', run_steps)
         self.assertIn('tar -C candidate -xzf', run_steps)

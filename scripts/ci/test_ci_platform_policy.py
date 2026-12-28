@@ -171,6 +171,20 @@ class CiPlatformPolicyTests(unittest.TestCase):
         self.assertEqual(inputs["github-cache"], "true")
         self.assertIn("labby-gateway", inputs["cache-key-prefix"])
         self.assertIn("labby-libraries", inputs["cache-key-prefix"])
+        arm = yaml.safe_load((WORKFLOW_DIR / "arm64-package-smoke.yml").read_text())["jobs"]["package-smoke"]
+        self.assertFalse(arm["environment"]["deployment"])
+        self.assertEqual(arm["environment"]["name"],
+                         "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'labby-kache-main' || 'labby-kache-read' }}")
+        arm_remote = next(s for s in arm["steps"] if s.get("id") == "minio")
+        arm_cache = next(s for s in arm["steps"] if s.get("uses") == kache["uses"])
+        self.assertEqual(arm["env"]["KACHE_S3_BUCKET"], remote["env"]["KACHE_S3_BUCKET"])
+        self.assertEqual(arm["env"]["KACHE_S3_PREFIX"], remote["env"]["KACHE_S3_PREFIX"])
+        self.assertIn("anonymous = true", arm_remote["run"])
+        self.assertIn("check-cache-boundary.py", arm_remote["run"])
+        for key in ("version", "s3-access-key-id", "s3-secret-access-key"):
+            self.assertEqual(arm_cache["with"][key], inputs[key])
+        self.assertEqual(arm_cache["with"]["manifest-key"], "arm64-package-release")
+        self.assertEqual(arm_cache["with"]["cache-executables"], "true")
         for event, head, ref, minio in (
             ("pull_request", "acme/labby", "refs/pull/1/merge", True),
             ("pull_request", "fork/labby", "refs/pull/2/merge", False),
@@ -180,6 +194,9 @@ class CiPlatformPolicyTests(unittest.TestCase):
         ):
             context = {"github.event_name": event, "github.repository": "acme/labby",
                        "github.event.pull_request.head.repo.full_name": head, "github.ref": ref}
+            self.assertEqual(evaluate_condition(arm_remote["if"], context), minio)
+            self.assertEqual(evaluate_condition(arm_cache["if"], context), minio)
+            self.assertEqual(evaluate_condition(arm_cache["with"]["save-cache"], context), event == "push" and minio)
             for key in ("s3-access-key-id", "s3-secret-access-key"):
                 self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_", inputs[key])
             for lane in mcp["strategy"]["matrix"]["lane"]:
