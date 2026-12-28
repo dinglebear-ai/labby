@@ -70,13 +70,13 @@ async fn exact_actual_sdk_terminal_and_operation_witness_are_both_required() {
     );
     observation.observe(
         &task.task_id,
-        manager.get_task(&task.task_id).unwrap().task.status(),
+        manager.get_task(&task.task_id).unwrap().task.status,
     );
     assert_eq!(source.active.load(Ordering::SeqCst), 1);
     finish.send(()).unwrap();
     let terminal = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let status = manager.get_task(&task.task_id).unwrap().task.status();
+            let status = manager.get_task(&task.task_id).unwrap().task.status;
             if status == TaskStatus::Completed {
                 break status;
             }

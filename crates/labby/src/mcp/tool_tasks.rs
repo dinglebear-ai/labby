@@ -474,7 +474,7 @@ impl LabMcpServer {
             self.route_runtime
                 .tool_tasks
                 .receipts
-                .observe(id, detailed.task.status());
+                .observe(id, detailed.task.status);
         }
         Ok(GetTaskResult::new(detailed))
     }
