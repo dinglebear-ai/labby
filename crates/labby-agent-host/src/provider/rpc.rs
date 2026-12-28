@@ -45,7 +45,11 @@ pub(super) fn classify(line: &str) -> Incoming {
         (None, Some(id)) => {
             let outcome = match (message.remove("result"), message.remove("error")) {
                 (_, Some(error)) => Err(error),
-                (result, None) => Ok(result.unwrap_or(Value::Null)),
+                (Some(result), None) => Ok(result),
+                (None, None) => Err(error_object(
+                    -32603,
+                    "adapter reply lacks a result or error",
+                )),
             };
             match id.as_u64() {
                 Some(id) => Incoming::Response { id, outcome },
