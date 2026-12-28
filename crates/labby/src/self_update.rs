@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(crate) mod handoff;
 pub(crate) mod rolling;
 pub(crate) mod staging;
 
