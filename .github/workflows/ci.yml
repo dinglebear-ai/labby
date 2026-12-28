@@ -1464,6 +1464,11 @@ jobs:
         with:
           name: gateway-admin-out
           path: apps/web/out
+      - name: Require the assets covered by embedded library tests
+        if: matrix.archive != 'integration'
+        run: |
+          test -s apps/web/out/index.html
+          test -s apps/web/out/install.sh
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: "22"
@@ -1506,10 +1511,6 @@ jobs:
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.archive }}" != integration ]]; then
-            test -s apps/web/out/index.html
-            test -s apps/web/out/install.sh
-          fi
           cargo nextest archive --locked --timings \
             ${{ (matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace' }} \
             ${{ matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features' }} \

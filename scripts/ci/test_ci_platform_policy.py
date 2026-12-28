@@ -70,15 +70,19 @@ class CiPlatformPolicyTests(unittest.TestCase):
         for command in ("pnpm run test:install-script", "pnpm run test:unit", "pnpm exec tsc --noEmit"):
             self.assertEqual(commands[command], "inputs.phase != 'export'")
         self.assertEqual(commands["pnpm build"], "inputs.phase != 'checks'")
+        for build, consumer in (("test-build", "test"), ("libraries-test-build", "libraries-test"),
+                                ("gateway-test-build", "gateway-slice-tests")):
+            self.assertEqual(jobs[build]["steps"], jobs["test-build"]["steps"])
+            needs = ["changes", "frontend-assets", "libraries-test-build"]
+            if build == "libraries-test-build":
+                self.assertCountEqual(jobs[build]["needs"], ["changes", "frontend-assets"])
+            else:
+                self.assertEqual(jobs[build]["needs"], "changes")
+                needs.append(build)
+            self.assertCountEqual(jobs[consumer]["needs"], needs)
         libraries = jobs["libraries-test-build"]
-        self.assertCountEqual(libraries["needs"], ["changes", "frontend-assets"])
-        self.assertCountEqual(jobs["libraries-test"]["needs"], ["changes", "frontend-assets", "libraries-test-build"])
         self.assertEqual(libraries["strategy"]["matrix"]["suite"],
                          """${{ fromJSON(needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true' && '["labby","gateway"]' || '["labby"]') }}""")
-        for build, consumer in (("test-build", "test"), ("gateway-test-build", "gateway-slice-tests")):
-            self.assertEqual(jobs[build]["needs"], "changes")
-            self.assertEqual(jobs[build]["steps"], libraries["steps"])
-            self.assertCountEqual(jobs[consumer]["needs"], ["changes", "frontend-assets", build, "libraries-test-build"])
         download = next(s for s in libraries["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
         self.assertEqual(download["if"], "matrix.archive != 'integration'")
         self.assertEqual(download["with"], {"name": "gateway-admin-out", "path": "apps/web/out"})
