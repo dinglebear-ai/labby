@@ -79,3 +79,70 @@ fn unprivileged_status_does_not_warn_for_absent_journal_and_private_installer() 
         Some("rolling_update_recovery_required")
     );
 }
+
+#[test]
+fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
+    fn observation() -> Observation {
+        Observation {
+            version: 1,
+            id: "fixture".into(),
+            phase: "quarantined".into(),
+            active_work: "zero".into(),
+            http_requests: Some(0),
+            upgraded_connections: Some(0),
+            pid: 42,
+            binary_sha256: Some("a".repeat(64)),
+            application_ready: Some(true),
+            reason: None,
+            handoff_ready: Some(false),
+            candidate_sha256: Some("a".repeat(64)),
+        }
+    }
+    let digest = "a".repeat(64);
+    assert!(quarantined_readiness_proof(&observation(), 42, &digest));
+    assert!(!quarantined_readiness_proof(&observation(), 43, &digest));
+    assert!(!quarantined_readiness_proof(
+        &observation(),
+        42,
+        &"b".repeat(64)
+    ));
+    let mut report = observation();
+    report.phase = "open".into();
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+    report = observation();
+    report.application_ready = None;
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+    report = observation();
+    report.active_work = "unknown".into();
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+    report = observation();
+    report.upgraded_connections = Some(1);
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+}
+
+#[test]
+fn state_helpers_carry_only_the_external_recovery_key_path() {
+    let root = Path::new("/fixture/install");
+    let key = Path::new("/fixture/private.key");
+    let command = service_user_command(root, key);
+    let command = command.as_std();
+    assert_eq!(command.get_program(), RUNUSER);
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        ["-u", "labby", "--", SYSTEM_BINARY]
+    );
+    let envs: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("LABBY_HOME"))
+            .copied()
+            .flatten(),
+        Some(root.as_os_str())
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new(crate::durable_state::RECOVERY_KEY_ENV))
+            .copied()
+            .flatten(),
+        Some(key.as_os_str())
+    );
+    assert_eq!(envs.len(), 7);
+}

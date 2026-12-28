@@ -185,6 +185,19 @@ activation, old/new release compatibility or complete supervisor qualification.
 The first release containing a fully qualified capability cannot roll from a
 previous release that lacks that capability.
 
+Before any committed stop, the canonical controller checks the configured
+external `LABBY_RECOVERY_KEY_PATH` under the exact service-user environment.
+The key availability check opens and checks metadata, not key contents; the
+offline state command revalidates and authenticates the actual bundle. State
+commands do not load dotenv themselves, so the controller passes the resolved
+key path explicitly without forwarding the operator's other environment.
+Quarantined readiness uses exact private application readiness, zero work,
+image and listener ownership, not public HTTP through the closed gate.
+After exact marker retirement and release acknowledgment, the controller
+checks public readiness on that same generation. An unverified post-release
+result is recovery-required and never authorizes restoration over possible
+new writes.
+
 ### Remaining dependencies for the existing full-feature gateway
 
 The initial and replacement upstream pools now share the exact installation

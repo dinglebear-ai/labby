@@ -68,6 +68,7 @@ struct SystemdBackend<'a> {
     address: LocalAddress,
     old_pid: u32,
     previous_sha256: String,
+    recovery_key_path: PathBuf,
     uid: nix::unistd::Uid,
     gid: nix::unistd::Gid,
     id: String,
@@ -243,6 +244,26 @@ impl<'a> SystemdBackend<'a> {
                 && metadata.mode() & 0o077 == 0,
             "installation owner or privacy unverified"
         );
+        // State CLI intentionally does not load dotenv. Carry only the
+        // resolved external key path into the exact same service-user
+        // environment used by offline export/verify/restore. Check before
+        // admission changes or the old daemon stops.
+        let recovery_key_path = std::env::var_os(crate::durable_state::RECOVERY_KEY_ENV)
+            .map(PathBuf::from)
+            .context("recovery authentication key path unavailable")?;
+        let status = tokio::time::timeout(
+            Duration::from_secs(5),
+            service_user_command(&root, &recovery_key_path)
+                .args(["internal", "recovery-key-check"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await??;
+        ensure!(
+            status.success(),
+            "service-user recovery key preflight failed"
+        );
         let previous_sha256 = stage
             .previous_sha256
             .clone()
@@ -264,6 +285,7 @@ impl<'a> SystemdBackend<'a> {
             address,
             old_pid,
             previous_sha256,
+            recovery_key_path,
             uid: user.uid,
             gid: user.gid,
             id: uuid::Uuid::new_v4().to_string(),
@@ -367,18 +389,10 @@ impl<'a> SystemdBackend<'a> {
                 && state == "active"
                 && image_digest(pid).await.ok().as_deref() == Some(expected)
                 && let Ok(report) = self.observation("status", None, None).await
-                && report.pid == pid
-                && report.binary_sha256.as_deref() == Some(expected)
-                && report.candidate_sha256.as_deref() == Some(expected)
-                && report.phase == "quarantined"
-                && report.application_ready == Some(true)
-                && report.active_work == "zero"
-                && report.http_requests == Some(0)
-                && report.upgraded_connections == Some(0)
+                && quarantined_readiness_proof(&report, pid, expected)
                 && readiness_owner_matches(Some(pid), self.address.port)
                     .await
                     .unwrap_or(false)
-                && verify_ready(&self.address, pid).await.is_ok()
             {
                 return Ok(pid);
             }
@@ -414,30 +428,36 @@ impl<'a> SystemdBackend<'a> {
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             "quarantine marker retirement unconfirmed"
         );
-        Ok(())
+        // Ingress is admitted now. Public readiness must be verified after
+        // release, not through the closed HTTP gate. Failure here is a
+        // post-release uncertainty; handoff must never restore over writes.
+        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+        loop {
+            let (state, actual_pid) = systemctl_service_identity().await?;
+            ensure!(
+                state.as_deref() == Some("active")
+                    && actual_pid == Some(pid)
+                    && image_digest(pid).await? == expected
+                    && readiness_owner_matches(Some(pid), self.address.port).await?,
+                "released generation changed before public readiness"
+            );
+            if verify_ready(&self.address, pid).await.is_ok() {
+                return Ok(());
+            }
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "released public readiness unconfirmed"
+            );
+            tokio::time::sleep(READY_POLL_INTERVAL).await;
+        }
     }
 
     async fn state_command(&self, operation: &str) -> Result<StateProof> {
         self.stopped().await?;
         let backup = self.backup.as_ref().context("backup path missing")?;
-        let mut command = Command::new(RUNUSER);
+        let mut command = service_user_command(&self.root, &self.recovery_key_path);
         command
-            .env_clear()
-            .env("HOME", BACKUP_HOME)
-            .env("LABBY_HOME", &self.root)
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-            .env("XDG_CACHE_HOME", "/home/labby/.cache")
-            .env("XDG_CONFIG_HOME", "/home/labby/.config")
-            .env("XDG_DATA_HOME", "/home/labby/.local/share")
-            .args([
-                "-u",
-                "labby",
-                "--",
-                SYSTEM_BINARY,
-                "--json",
-                "state",
-                operation,
-            ])
+            .args(["--json", "state", operation])
             .arg(if operation == "export" {
                 "--output"
             } else {
@@ -457,6 +477,36 @@ impl<'a> SystemdBackend<'a> {
         );
         state_proof(operation, &output.stdout)
     }
+}
+
+/// Exactly the same narrowly scoped environment for key preflight and
+/// authenticated offline state operations. No recovery key bytes enter argv.
+fn service_user_command(root: &Path, recovery_key_path: &Path) -> Command {
+    let mut command = Command::new(RUNUSER);
+    command
+        .env_clear()
+        .env("HOME", BACKUP_HOME)
+        .env("LABBY_HOME", root)
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("XDG_CACHE_HOME", "/home/labby/.cache")
+        .env("XDG_CONFIG_HOME", "/home/labby/.config")
+        .env("XDG_DATA_HOME", "/home/labby/.local/share")
+        .env(crate::durable_state::RECOVERY_KEY_ENV, recovery_key_path)
+        .args(["-u", "labby", "--", SYSTEM_BINARY])
+        .kill_on_drop(true)
+        .stdin(Stdio::null());
+    command
+}
+
+fn quarantined_readiness_proof(report: &Observation, pid: u32, expected: &str) -> bool {
+    report.pid == pid
+        && report.binary_sha256.as_deref() == Some(expected)
+        && report.candidate_sha256.as_deref() == Some(expected)
+        && report.phase == "quarantined"
+        && report.application_ready == Some(true)
+        && report.active_work == "zero"
+        && report.http_requests == Some(0)
+        && report.upgraded_connections == Some(0)
 }
 
 impl Backend for SystemdBackend<'_> {

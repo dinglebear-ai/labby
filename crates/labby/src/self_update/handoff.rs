@@ -93,7 +93,8 @@ pub(crate) trait Backend {
     async fn start_candidate(&mut self) -> Result<()>;
     /// Confirm actual application readiness and the exact quarantined process.
     async fn ready_candidate(&mut self) -> Result<()>;
-    /// Open candidate admission once. A lost response is not a failed release.
+    /// Open candidate admission once, then verify public readiness. A lost
+    /// response or post-release readiness failure is not permission to restore.
     async fn release_candidate(&mut self) -> Result<()>;
     /// Stop the quarantined candidate, restore verified old state/image, and
     /// prove the old process is application-ready with admission still closed.

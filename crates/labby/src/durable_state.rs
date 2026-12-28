@@ -16,7 +16,7 @@ use crate::dispatch::helpers::path_input_error;
 use crate::installation::{InstallationLifecycleLock, InstallationPaths};
 
 const MANIFEST_VERSION: u32 = 1;
-const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
+pub(crate) const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 /// Agent sessions' working folders, relative to the installation root. They
 /// hold whatever an agent builds, links included, and are not durable state.
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
@@ -400,31 +400,60 @@ fn require_bundle(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Read the key before the installation is locked, so an unusable setting is
-/// refused while nothing has been changed.
-fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
-    let path = std::env::var_os(RECOVERY_KEY_ENV)
+fn configured_recovery_key_path() -> Result<PathBuf> {
+    std::env::var_os(RECOVERY_KEY_ENV)
         .map(PathBuf::from)
         .ok_or_else(|| {
             invalid(
                 "LABBY_RECOVERY_KEY_PATH must name the separately stored recovery authentication key",
             )
-        })?;
+        })
+}
+
+/// Metadata and an actual same-user open, without reading key contents. This
+/// is an availability preflight; export revalidates before authenticating.
+#[cfg(feature = "gateway")]
+pub(crate) fn preflight_recovery_key() -> Result<()> {
+    ensure_supported_platform()?;
+    let paths = InstallationPaths::resolve()?;
+    let path = configured_recovery_key_path()?;
+    validate_recovery_key_location(&path, &paths, None)
+        .map_err(|error| path_input_error(RECOVERY_KEY_ENV, &path, error))
+}
+
+/// Read the key before the installation is locked, so an unusable setting is
+/// refused while nothing has been changed.
+fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
+    let path = configured_recovery_key_path()?;
     read_recovery_key(&path, paths, bundle)
         .map_err(|error| path_input_error(RECOVERY_KEY_ENV, &path, error))
 }
 
-fn read_recovery_key(path: &Path, paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
+fn validate_recovery_key_location(
+    path: &Path,
+    paths: &InstallationPaths,
+    bundle: Option<&Path>,
+) -> Result<()> {
     ensure!(
         path.is_absolute(),
         "recovery authentication key path must be absolute"
     );
     ensure!(
-        !path.starts_with(paths.root()) && !path.starts_with(bundle),
+        !path.starts_with(paths.root()) && bundle.is_none_or(|bundle| !path.starts_with(bundle)),
         "recovery authentication key must be stored outside Labby state and the backup bundle"
     );
     validate_regular_source(path)?;
     validate_recovery_key_metadata(path)?;
+    let opened = fs::File::open(path).context("open recovery authentication key")?;
+    ensure!(
+        opened.metadata()?.len() >= 32,
+        "recovery authentication key must contain at least 32 bytes"
+    );
+    Ok(())
+}
+
+fn read_recovery_key(path: &Path, paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
+    validate_recovery_key_location(path, paths, Some(bundle))?;
     let key = fs::read(path).context("read recovery authentication key")?;
     ensure!(
         key.len() >= 32,
