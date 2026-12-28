@@ -67,6 +67,7 @@ async fn explicit_stage_is_separate_from_live_binary_and_receipt() {
         Some(digest(&root.join("labby")).unwrap().as_str())
     );
     assert_eq!(result.sha256, digest(&result.candidate).unwrap());
+    assert!(revalidate(root, &result).await.is_ok());
     // The exact same stage may be reused without another installer invocation.
     let unexpected =
         async |_stage: &Path, _tag: &str, _lock: fs::File, _channel: UpdateChannel| -> Result<()> {
@@ -86,6 +87,7 @@ async fn explicit_stage_is_separate_from_live_binary_and_receipt() {
     assert_eq!(again.sha256, result.sha256);
     // A changed candidate cannot reuse a previous release receipt.
     fs::write(&result.candidate, b"different staged binary").unwrap();
+    assert!(revalidate(root, &result).await.is_err());
     assert!(
         stage_with_catalog(
             root,

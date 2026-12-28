@@ -31,6 +31,12 @@ pub struct UpdateArgs {
     /// Stage and request reversible local update preparation. Unsupported or unverified work defers activation.
     #[arg(long, conflicts_with_all = ["automatic", "auto_update", "dry_run", "stage"])]
     pub rolling: bool,
+    /// Explicitly permit a verified single-master handoff when all required proofs are available.
+    #[arg(long, requires = "rolling")]
+    pub activate: bool,
+    /// Internal read-only release capability probe, isolated by the update controller.
+    #[arg(long, hide = true, conflicts_with_all = ["automatic", "auto_update", "stage", "rolling", "activate", "dry_run", "install_dir"])]
+    pub rolling_capabilities: bool,
     /// Look up the release and print what would be installed, without installing.
     #[arg(long)]
     pub dry_run: bool,
@@ -66,6 +72,13 @@ async fn run_with_lookup(
             "labby host update is not supported on Windows; close Labby and rerun the verified PowerShell installer described at https://github.com/dinglebear-ai/labby#quick-start to update labby.exe"
         );
     }
+    if args.rolling_capabilities {
+        print(
+            &serde_json::to_value(crate::self_update::rolling::local_capability())?,
+            format,
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(action) = &args.auto_update {
         let outcome = crate::self_update::schedule(action, args.dry_run, args.channel)?;
         print(&outcome, format)?;
@@ -84,8 +97,13 @@ async fn run_with_lookup(
     let binary = install_dir.join("labby");
 
     if args.rolling {
-        let preparation =
-            crate::self_update::rolling::prepare(&install_dir, &args.version, args.channel).await?;
+        let preparation = crate::self_update::rolling::prepare(
+            &install_dir,
+            &args.version,
+            args.channel,
+            args.activate,
+        )
+        .await?;
         if format.is_json() {
             print(&serde_json::to_value(&preparation)?, format)?;
         } else {

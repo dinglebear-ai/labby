@@ -35,7 +35,10 @@ fn digest(path: &Path) -> Result<String> {
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         bail!("Update candidate or installed binary is not a regular file");
     }
-    let mut reader = fs::File::open(path)?;
+    digest_reader(fs::File::open(path)?)
+}
+
+pub(crate) fn digest_reader(mut reader: impl std::io::Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0; 64 * 1024];
     loop {
@@ -48,7 +51,7 @@ fn digest(path: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-async fn digest_async(path: PathBuf) -> Result<String> {
+pub(crate) async fn digest_async(path: PathBuf) -> Result<String> {
     tokio::task::spawn_blocking(move || digest(&path)).await?
 }
 
@@ -143,6 +146,10 @@ async fn stage_with_catalog(
     validate_requested_release(requested, requested_channel(directory, named)?)?;
     let releases = catalog.await?;
     let _transaction = acquire_installer_transaction(directory)?;
+    match fs::symlink_metadata(directory.join(".labby-install/rolling-update-pending")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => bail!("An unfinished rolling update requires operator recovery before another stage"),
+    }
     let channel = requested_channel(directory, named)?;
     validate_requested_release(requested, channel)?;
     // Never mutate or recover the live installation just to prepare a release.
@@ -264,6 +271,43 @@ async fn install_candidate(
     let script = script_dir.path().join("install.sh");
     fs::write(&script, INSTALL_SCRIPT)?;
     install_release(&script, tag, directory, lock, channel).await
+}
+
+/// Recheck a staged candidate under the caller's live installation transaction
+/// lock before replacing any executable. Never trust an arbitrary candidate path.
+pub(crate) async fn revalidate(directory: &Path, stage: &StagedRelease) -> Result<()> {
+    let retained = directory.join(STAGED_DIRECTORY);
+    if stage.candidate != retained.join("labby") {
+        bail!("Unexpected staging path");
+    }
+    let metadata = fs::symlink_metadata(&retained)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        bail!("Staged update path is not a private directory");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.uid() != nix::unistd::Uid::effective().as_raw() || metadata.mode() & 0o077 != 0
+        {
+            bail!("Staged update directory is not private");
+        }
+    }
+    let generation: Generation =
+        serde_json::from_slice(&read_small_private_file(&retained.join(GENERATION_FILE))?)?;
+    let candidate_sha256 = verified_receipt_async(retained, stage.version.clone()).await?;
+    let previous_sha256 = digest_async(directory.join("labby")).await?;
+    if generation.tag != stage.version
+        || generation.channel != stage.channel.as_str()
+        || generation.candidate_sha256 != stage.sha256
+        || candidate_sha256 != stage.sha256
+        || generation.previous_sha256.as_deref() != Some(previous_sha256.as_str())
+        || stage.previous_sha256.as_deref() != Some(previous_sha256.as_str())
+    {
+        bail!(
+            "Staged update no longer matches the exact prior installation and verified candidate"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) async fn requested(
