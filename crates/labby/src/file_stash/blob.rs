@@ -1,5 +1,6 @@
 use super::store::{FileStashStore, FileStashStoreError, PendingRecovery, UploadReservation};
 use crate::config::FileStashPreferences;
+use labby_runtime::RuntimeDrainLease;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
@@ -28,6 +29,7 @@ pub(crate) struct BlobStore {
     principal_uploads: Arc<Mutex<HashMap<String, Weak<Semaphore>>>>,
     principal_downloads: Arc<Mutex<HashMap<String, Weak<Semaphore>>>>,
     active_uploads: Arc<Mutex<HashSet<String>>>,
+    drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
     #[cfg(test)]
     orphan_snapshot_pause: Arc<Mutex<Option<OrphanSnapshotPause>>>,
 }
@@ -115,11 +117,18 @@ impl BlobStore {
             principal_uploads: Arc::new(Mutex::new(HashMap::new())),
             principal_downloads: Arc::new(Mutex::new(HashMap::new())),
             active_uploads: Arc::new(Mutex::new(HashSet::new())),
+            drain_lease: None,
             #[cfg(test)]
             orphan_snapshot_pause: Arc::new(Mutex::new(None)),
             store,
             limits: Arc::new(limits),
         }
+    }
+
+    pub(super) fn with_drain_lease(mut self, lease: Option<Arc<dyn RuntimeDrainLease>>) -> Self {
+        self.store = self.store.with_drain_lease(lease.clone());
+        self.drain_lease = lease;
+        self
     }
 
     pub(crate) async fn reserve(
@@ -449,6 +458,7 @@ impl BlobStore {
             page_size,
             cancel.clone(),
             Arc::clone(&self.active_uploads),
+            self.drain_lease.clone(),
         )
         .await;
         if damaged.missing > 0 {
@@ -475,7 +485,9 @@ impl BlobStore {
             }
             after = page.last().map(|item| item.0.clone()).unwrap_or_default();
             let blobs = Arc::clone(&self.blobs);
+            let lease = self.drain_lease.clone();
             let found = tokio::task::spawn_blocking(move || {
+                let _lease = lease;
                 let mut found = Damaged::default();
                 for (name, expected) in page {
                     let size = validate_blob_key(&name).and_then(|()| regular_size(&blobs, &name));
@@ -537,7 +549,9 @@ impl BlobStore {
         let upload_id = pending.upload_id.clone();
         let state = pending.state.clone();
         let reserved_bytes = pending.reserved_bytes;
+        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             remove_regular_if_exists(&tmp, &temp_name)?;
             match state.as_str() {
                 "pending" => remove_regular_if_exists(&blobs, &upload_id),
@@ -578,7 +592,9 @@ impl BlobStore {
         let blobs = Arc::clone(&self.blobs);
         let upload_id = pending.upload_id.clone();
         let temp_name = format!("{}.part", pending.upload_id);
+        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             remove_regular_if_exists(&tmp, &temp_name)?;
             remove_regular_if_exists(&blobs, &upload_id)
         })
@@ -679,8 +695,13 @@ impl BlobStore {
         batch_size: usize,
         cancel: CancellationToken,
     ) -> Result<()> {
-        let mut batches =
-            stream_directory_names(Arc::clone(&self.blobs), true, batch_size, cancel.clone());
+        let mut batches = stream_directory_names(
+            Arc::clone(&self.blobs),
+            true,
+            batch_size,
+            cancel.clone(),
+            self.drain_lease.clone(),
+        );
         let mut skipped = Skipped::default();
         loop {
             let batch = tokio::select! {
@@ -724,7 +745,9 @@ impl BlobStore {
             .filter(|name| !referenced.contains(name) && !active.contains(name))
             .collect::<Vec<_>>();
         let directory = Arc::clone(&self.blobs);
+        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             let mut skipped = Skipped::default();
             for name in orphans {
                 if remove_regular_if_exists(&directory, &name).is_err() {
@@ -744,9 +767,11 @@ fn stream_directory_names(
     blob_names: bool,
     batch_size: usize,
     cancel: CancellationToken,
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> tokio::sync::mpsc::Receiver<Result<Vec<String>>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::task::spawn_blocking(move || {
+        let _lease = lease;
         let produce = || -> Result<()> {
             // The typed error surface stays `Unavailable`; the OS error kind is
             // retained in the debug log so an EIO/ENOTDIR is diagnosable.
@@ -811,6 +836,7 @@ fn stream_directory_names(
     _: bool,
     _: usize,
     _: CancellationToken,
+    _: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> tokio::sync::mpsc::Receiver<Result<Vec<String>>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     let _unused = sender.try_send(Err(FileStashStoreError::Unavailable));
@@ -1102,14 +1128,20 @@ async fn remove_unreferenced_tmp(
     batch_size: usize,
     cancel: CancellationToken,
     active_uploads: Arc<Mutex<HashSet<String>>>,
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> Result<()> {
     let directory = Arc::new(
         directory
             .try_clone()
             .map_err(|_| FileStashStoreError::Unavailable)?,
     );
-    let mut batches =
-        stream_directory_names(Arc::clone(&directory), false, batch_size, cancel.clone());
+    let mut batches = stream_directory_names(
+        Arc::clone(&directory),
+        false,
+        batch_size,
+        cancel.clone(),
+        lease.clone(),
+    );
     let mut skipped = Skipped::default();
     loop {
         let batch = tokio::select! {
@@ -1124,7 +1156,9 @@ async fn remove_unreferenced_tmp(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let batch_lease = lease.clone();
         let left = tokio::task::spawn_blocking(move || {
+            let _lease = batch_lease;
             let mut left = Skipped::default();
             for name in names {
                 if batch_cancel.is_cancelled() {
@@ -1202,6 +1236,7 @@ async fn remove_unreferenced_tmp(
     _: usize,
     _: CancellationToken,
     _: Arc<Mutex<HashSet<String>>>,
+    _: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> Result<()> {
     Err(FileStashStoreError::Unavailable)
 }
@@ -1277,8 +1312,13 @@ mod tests {
             std::fs::write(temp.path().join(format!("item{index}")), b"x").unwrap();
         }
         let directory = Arc::new(File::open(temp.path()).unwrap());
-        let mut batches =
-            stream_directory_names(Arc::clone(&directory), false, 2, CancellationToken::new());
+        let mut batches = stream_directory_names(
+            Arc::clone(&directory),
+            false,
+            2,
+            CancellationToken::new(),
+            None,
+        );
         let mut total = 0;
         while let Some(batch) = batches.recv().await {
             let batch = batch.unwrap();
@@ -1289,7 +1329,7 @@ mod tests {
 
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let mut cancelled = stream_directory_names(directory, false, 2, cancel);
+        let mut cancelled = stream_directory_names(directory, false, 2, cancel, None);
         assert!(cancelled.recv().await.is_none());
     }
 
@@ -1758,6 +1798,7 @@ mod tests {
             10,
             CancellationToken::new(),
             Arc::clone(&blobs.active_uploads),
+            None,
         )
         .await
         .unwrap();

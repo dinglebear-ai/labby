@@ -3,6 +3,7 @@ use super::{
     store::{FileStashStore, FileStashStoreError},
 };
 use crate::config::FileStashPreferences;
+use labby_runtime::RuntimeDrainSource;
 #[cfg(unix)]
 use std::io::{Read, Seek, Write};
 use std::{
@@ -101,11 +102,20 @@ impl FileStashRuntime {
         root: PathBuf,
         preferences: FileStashPreferences,
     ) -> Self {
+        Self::initialize_with_preferences_deferred_and_drain(root, preferences, None).await
+    }
+
+    pub(crate) async fn initialize_with_preferences_deferred_and_drain(
+        root: PathBuf,
+        preferences: FileStashPreferences,
+        drain: Option<Arc<dyn RuntimeDrainSource>>,
+    ) -> Self {
         let page_limit = usize::from(preferences.page_size);
         let max_query_bytes = preferences.max_query_bytes;
         #[cfg(not(target_os = "linux"))]
         {
             drop(preferences);
+            drop(drain);
             tracing::warn!("File Stash is unavailable: this target is not Linux-qualified");
             Self {
                 root: Arc::new(root),
@@ -139,8 +149,11 @@ impl FileStashRuntime {
                         Arc::clone(&admission),
                         Arc::clone(&start),
                         cancel.clone(),
-                        std::time::Duration::from_secs(preferences.janitor_interval_seconds),
-                        std::time::Duration::from_secs(preferences.janitor_backoff_max_seconds),
+                        (
+                            std::time::Duration::from_secs(preferences.janitor_interval_seconds),
+                            std::time::Duration::from_secs(preferences.janitor_backoff_max_seconds),
+                        ),
+                        drain,
                     );
                     (state, Some(Arc::new(handle)), Some(blob_store), Some(task))
                 }
@@ -260,7 +273,23 @@ impl FileStashRuntime {
         }
         if let Some(store) = store {
             match tokio::time::timeout(SHUTDOWN_STEP_TIMEOUT, store.checkpoint()).await {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => match tokio::time::timeout(
+                    SHUTDOWN_STEP_TIMEOUT,
+                    store.has_pending_durable_work(),
+                )
+                .await
+                {
+                    Ok(Ok(false)) => {}
+                    Ok(Ok(true)) => {
+                        tracing::warn!("file stash durable recovery or upload work remains pending")
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(?error, "file stash durable settlement unknown")
+                    }
+                    Err(_) => {
+                        tracing::warn!("file stash durable settlement query exceeded its deadline")
+                    }
+                },
                 Ok(Err(error)) => tracing::warn!(?error, "file stash shutdown checkpoint failed"),
                 Err(_) => tracing::warn!("file stash shutdown checkpoint exceeded its deadline"),
             }
@@ -294,9 +323,10 @@ fn spawn_recovery_and_janitor(
     admission: Arc<Semaphore>,
     start: Arc<Notify>,
     cancel: tokio_util::sync::CancellationToken,
-    interval: std::time::Duration,
-    max_backoff: std::time::Duration,
+    timing: (std::time::Duration, std::time::Duration),
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
 ) -> tokio::task::JoinHandle<()> {
+    let (interval, max_backoff) = timing;
     tokio::spawn(async move {
         let recovery = tokio::select! {
             () = cancel.cancelled() => return,
@@ -330,8 +360,18 @@ fn spawn_recovery_and_janitor(
             () = cancel.cancelled() => return,
             () = start.notified() => {}
         }
-        if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
-            tracing::warn!(?error, "file stash background integrity scrub failed");
+        // The initial hygiene pass remains pending while admission is
+        // closed. Its lease is shared with every admitted blocking worker.
+        {
+            let lease = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                lease = crate::update_drain::watch_admission::wait_for_admission(drain.as_ref()) => lease,
+            };
+            let admitted = blobs.clone().with_drain_lease(lease);
+            if let Err(error) = admitted.scrub_integrity(cancel.clone()).await {
+                tracing::warn!(?error, "file stash background integrity scrub failed");
+            }
         }
         let mut delay = interval;
         loop {
@@ -339,14 +379,22 @@ fn spawn_recovery_and_janitor(
                 () = cancel.cancelled() => break,
                 () = tokio::time::sleep(delay) => {
                     let Ok(_permit) = Arc::clone(&admission).try_acquire_owned() else { continue };
-                    match blobs.cleanup_expired().await {
+                    let lease = match &drain {
+                        Some(source) => {
+                            let Some(lease) = source.enter() else { continue };
+                            Some(lease)
+                        }
+                        None => None,
+                    };
+                    let admitted = blobs.clone().with_drain_lease(lease);
+                    match admitted.cleanup_expired().await {
                         Ok(_) => delay = interval,
                         Err(error) => {
                             tracing::warn!(?error, "file stash janitor pass failed");
                             delay = next_janitor_delay(delay, interval, max_backoff);
                         }
                     }
-                    if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
+                    if let Err(error) = admitted.scrub_integrity(cancel.clone()).await {
                         tracing::warn!(?error, "file stash background hygiene pass failed");
                     }
                 }

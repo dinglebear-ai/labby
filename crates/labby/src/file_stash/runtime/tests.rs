@@ -861,3 +861,119 @@ async fn dropping_a_held_runtime_cancels_the_worker_without_admitting_hygiene() 
     assert!(orphan.exists());
     assert!(root.join("blobs").join(&id).exists());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stash_durable_observation_distinguishes_pending_recovery_and_upload() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = FileStashRuntime::initialize_with_preferences_deferred(
+        root(&temp, "stash"),
+        FileStashPreferences::default(),
+    )
+    .await;
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    let store = runtime.store().await.unwrap();
+    assert!(!store.has_pending_durable_work().await.unwrap());
+    store.begin_recovery().await.unwrap();
+    assert!(store.has_pending_durable_work().await.unwrap());
+    store.complete_recovery().await.unwrap();
+    let blobs = runtime.blob_store().await.unwrap();
+    let owner = super::super::PrincipalId::for_test("owner");
+    let (reservation, admission) = blobs
+        .reserve(&owner, "a.txt".into(), "a.txt".into(), 4)
+        .await
+        .unwrap();
+    assert!(store.has_pending_durable_work().await.unwrap());
+    drop(admission);
+    store.cancel_upload(reservation.upload_id).await.unwrap();
+    assert!(!store.has_pending_durable_work().await.unwrap());
+    runtime.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stash_hygiene_database_lease_outlives_cancelled_waiter() {
+    struct Lease;
+    impl labby_runtime::RuntimeDrainLease for Lease {}
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = FileStashRuntime::initialize_with_preferences_deferred(
+        root(&temp, "stash"),
+        FileStashPreferences::default(),
+    )
+    .await;
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    let store = runtime.store().await.unwrap();
+    let lease = Arc::new(Lease);
+    let weak = Arc::downgrade(&lease);
+    let admitted = store.with_drain_lease(Some(lease));
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let waiter = tokio::spawn(async move {
+        admitted
+            .with_connection(move |_| {
+                entered.send(()).unwrap();
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Ok(())
+            })
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    assert!(weak.upgrade().is_some());
+    release.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while weak.upgrade().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stash_checkpoint_reports_busy_result_until_reader_releases() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = FileStashRuntime::initialize_with_preferences_deferred(
+        root(&temp, "stash"),
+        FileStashPreferences::default(),
+    )
+    .await;
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    let store = runtime.store().await.unwrap();
+    store.checkpoint().await.unwrap();
+    store
+        .with_connection(|c| {
+            c.busy_timeout(std::time::Duration::ZERO)
+                .map_err(FileStashStoreError::sqlite)
+        })
+        .await
+        .unwrap();
+    {
+        let reader = rusqlite::Connection::open(store.path()).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        reader
+            .query_row(
+                "SELECT phase FROM stash_recovery WHERE singleton=1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap();
+        store.begin_recovery().await.unwrap();
+        assert!(matches!(
+            store.checkpoint().await,
+            Err(FileStashStoreError::Busy)
+        ));
+        reader.execute_batch("ROLLBACK").unwrap();
+    }
+    store.complete_recovery().await.unwrap();
+    store.checkpoint().await.unwrap();
+    runtime.shutdown().await;
+}
