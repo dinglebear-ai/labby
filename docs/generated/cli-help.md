@@ -8093,11 +8093,14 @@ Options:
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
 
-      --dry-run
-          Look up the release and print what would be installed, without installing
+      --activate
+          Explicitly permit a verified single-master handoff when all required proofs are available
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+      --dry-run
+          Look up the release and print what would be installed, without installing
 
   -h, --help
           Print help
