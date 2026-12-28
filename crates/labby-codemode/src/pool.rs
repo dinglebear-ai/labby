@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Mutex, Notify, Semaphore};
 
 use crate::error::ToolError;
+use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 
 use super::pool::config::PoolConfig;
 use super::pool::runner_handle::PooledRunner;
@@ -187,6 +188,7 @@ pub struct RunnerPool {
     overflow_permits: Arc<Semaphore>,
     /// Turns among callers once every runner is taken.
     admission: Arc<AdmissionQueue>,
+    rolling_source: Option<Arc<dyn RuntimeDrainSource>>,
 }
 
 impl RunnerPool {
@@ -236,6 +238,7 @@ impl RunnerPool {
         let overflow = config.max_overflow.max(1);
         Self {
             admission: AdmissionQueue::new(config.capacity()),
+            rolling_source: None,
             config,
             spawn,
             microsandbox,
@@ -249,6 +252,24 @@ impl RunnerPool {
             drained: Arc::new(Notify::new()),
             overflow_permits: Arc::new(Semaphore::new(overflow)),
         }
+    }
+
+    /// Attach the daemon's rolling admission before publishing this pool.
+    /// No assertion of complete settlement is made by installing a tracker.
+    pub fn set_rolling_source(&mut self, source: Arc<dyn RuntimeDrainSource>) {
+        self.rolling_source = Some(source);
+    }
+
+    fn enter_rolling(&self) -> Result<Option<Arc<dyn RuntimeDrainLease>>, ToolError> {
+        self.rolling_source
+            .as_ref()
+            .map(|source| {
+                source.enter().ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "not_available".into(),
+                    message: "Code Mode admission is closed for a rolling update".into(),
+                })
+            })
+            .transpose()
     }
 
     #[cfg(test)]
@@ -268,13 +289,14 @@ impl RunnerPool {
         subject: Option<&str>,
         deadline: tokio::time::Instant,
     ) -> Result<RunnerLease, ToolError> {
+        let rolling = self.enter_rolling()?;
         if HOLDS_RUNNER.try_with(|()| ()).is_ok() {
-            return self.checkout(deadline).await;
+            return self.checkout_admitted(deadline, rolling).await;
         }
         let admission = tokio::time::timeout_at(deadline, self.admission.admit(subject))
             .await
             .map_err(|_| admission_timeout())?;
-        let mut lease = self.checkout(deadline).await?;
+        let mut lease = self.checkout_admitted(deadline, rolling).await?;
         lease.admission = Some(admission);
         Ok(lease)
     }
@@ -286,9 +308,19 @@ impl RunnerPool {
     /// saturation spawns a bounded ephemeral runner. The lease MUST be finalized
     /// via [`RunnerLease::release`] / [`RunnerLease::evict`] (or dropped, which
     /// evicts) so the slot index returns to the free-list.
+    #[cfg(test)]
     pub(crate) async fn checkout(
         &self,
         deadline: tokio::time::Instant,
+    ) -> Result<RunnerLease, ToolError> {
+        let rolling = self.enter_rolling()?;
+        self.checkout_admitted(deadline, rolling).await
+    }
+
+    async fn checkout_admitted(
+        &self,
+        deadline: tokio::time::Instant,
+        rolling: Option<Arc<dyn RuntimeDrainLease>>,
     ) -> Result<RunnerLease, ToolError> {
         // Pooled fast path: atomically claim a free slot index.
         if !self.config.is_disabled() {
@@ -323,6 +355,7 @@ impl RunnerPool {
                     None,
                     self.config,
                 );
+                lease.rolling = rolling;
                 lease.runner = Some(self.take_or_spawn_slot(index, deadline).await?);
                 return Ok(lease);
             }
@@ -336,7 +369,7 @@ impl RunnerPool {
             pool_size = self.config.size,
             "pool saturated; spawning ephemeral Code Mode runner"
         );
-        self.checkout_fresh(deadline).await
+        self.checkout_fresh_admitted(deadline, rolling).await
     }
 
     /// Replace a stale runner under its original lease. Using the same slot
@@ -359,9 +392,19 @@ impl RunnerPool {
     }
 
     /// Admit a fresh overflow or standalone runner.
+    #[cfg(test)]
     pub(crate) async fn checkout_fresh(
         &self,
         deadline: tokio::time::Instant,
+    ) -> Result<RunnerLease, ToolError> {
+        let rolling = self.enter_rolling()?;
+        self.checkout_fresh_admitted(deadline, rolling).await
+    }
+
+    async fn checkout_fresh_admitted(
+        &self,
+        deadline: tokio::time::Instant,
+        rolling: Option<Arc<dyn RuntimeDrainLease>>,
     ) -> Result<RunnerLease, ToolError> {
         let permit =
             tokio::time::timeout_at(deadline, Arc::clone(&self.overflow_permits).acquire_owned())
@@ -382,6 +425,7 @@ impl RunnerPool {
             Arc::clone(&self.active_leases),
             Arc::clone(&self.drained),
         );
+        lease.rolling = rolling;
         lease.runner =
             Some(spawn_before_deadline(&self.spawn, self.microsandbox.as_ref(), deadline).await?);
         Ok(lease)
@@ -496,5 +540,7 @@ fn ensure_running(state: &PoolState) -> Result<(), ToolError> {
     }
 }
 
+#[cfg(test)]
+mod rolling_tests;
 #[cfg(test)]
 mod tests;

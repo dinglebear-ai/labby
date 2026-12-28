@@ -140,6 +140,22 @@ pub struct GatewayOauthConfig {
 }
 
 impl GatewayManager {
+    /// Attach process-owned rolling admission before publishing the manager.
+    /// Installing these trackers does not prove preexisting work has settled.
+    pub fn with_rolling_drain_sources(
+        mut self,
+        code_mode: Arc<dyn labby_runtime::RuntimeDrainSource>,
+        upstream: Arc<dyn labby_runtime::RuntimeDrainSource>,
+    ) -> Self {
+        if let Some(pool) = Arc::get_mut(&mut self.code_mode_runner_pool) {
+            pool.set_rolling_source(code_mode);
+        } else {
+            code_mode.mark_unknown();
+        }
+        self.rolling_upstream_source = Some(upstream);
+        self
+    }
+
     /// Assemble a `GatewayManager` from a `GatewayManagerConfig` (A-H3).
     ///
     /// Collapses the duplicated builder chains in `cli/gateway.rs`,
@@ -297,6 +313,7 @@ impl GatewayManager {
             code_mode_refresh_flights: Arc::new(Mutex::new(std::collections::HashMap::new())),
             code_mode_upstream_checks: Arc::default(),
             code_mode_cache_sync_after: Arc::new(Mutex::new(None)),
+            rolling_upstream_source: None,
             code_mode_warm_up_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             code_mode_warm_up_task_spawns: Arc::new(AtomicU64::new(0)),
@@ -846,7 +863,8 @@ impl GatewayManager {
         .with_relay_timeout(relay_timeout)
         .with_auto_reconnect(auto_reconnect)
         .with_usage_store(self.usage_store.clone())
-        .with_header_recovery_metrics_store(self.header_recovery_metrics_store.clone());
+        .with_header_recovery_metrics_store(self.header_recovery_metrics_store.clone())
+        .with_rolling_source(self.rolling_upstream_source.clone());
         let pool = match &self.task_route_store {
             Some(store) => pool.with_task_route_store(Arc::clone(store)),
             None => pool,
