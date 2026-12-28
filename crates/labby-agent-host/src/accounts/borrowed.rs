@@ -116,7 +116,7 @@ pub enum Purpose {
 /// The way to the Labbys that accounts are borrowed from.
 pub trait Lender: Send + Sync {
     /// The login of a borrowed account that comes with one, for an agent that
-    /// starts now: Claude's token, or [`super::chatgpt`]'s for its hour.
+    /// starts now: Claude's token, or `super::chatgpt`'s for its hour.
     fn borrow<'a>(
         &'a self,
         owner: &'a OwnerId,

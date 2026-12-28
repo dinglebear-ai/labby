@@ -10,7 +10,7 @@
 //! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
 //!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
 //!   One made with "Continue with ChatGPT" is held and renewed by Labby
-//!   instead ([`chatgpt`]), so its owner signs in once for all machines.
+//!   instead (`chatgpt`), so its owner signs in once for all machines.
 //! - **The machine's own login** (`machine`): what `claude` or `codex` use
 //!   here without Labby, for the owners the configuration names.
 //!
