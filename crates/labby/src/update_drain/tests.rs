@@ -556,6 +556,7 @@ fn candidate_never_opens_when_marker_retirement_is_unconfirmed() {
     // Missing marker cannot establish a definitive retirement.
     assert_eq!(release().phase, Phase::Quarantined);
     assert!(gate.enter().is_none());
+    assert!(!gate.startup_admitted());
 
     // A different staged generation is not this transaction's marker.
     let bytes = serde_json::to_vec(&serde_json::json!({
