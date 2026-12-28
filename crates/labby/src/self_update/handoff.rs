@@ -68,6 +68,9 @@ pub(crate) enum Outcome {
     },
     RecoveryRequired {
         phase: Phase,
+        /// Advisory for this last confirmed phase, never permission to restore.
+        /// Recovery must reread the actual journal and verify current generation
+        /// and admission; a failed write may have advanced the durable phase.
         recovery_policy: RecoveryPolicy,
         reason: &'static str,
     },

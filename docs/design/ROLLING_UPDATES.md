@@ -49,7 +49,7 @@ release-intent boundaries. A lost release acknowledgement must not cause a
 snapshot restore over possible new writes. Pending transactions block ordinary
 installer activation; interrupted or ambiguous transactions require operator
 maintenance. The controller never restores the snapshot after either release
-intent. The journal/guard and retained backup are not auto-deleted.
+intent. The reported last confirmed phase and recovery policy are advisory; the operator must inspect the actual journal and current admission, because a failed persistence response may conceal a later durable phase. The journal/guard and retained backup are not auto-deleted.
 
 The shared gate now has explicit owner registrations for Code Mode,
 upstream runtime, agent sessions, automations and terminals. These track
