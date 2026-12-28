@@ -244,3 +244,53 @@ async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
     assert!(exchange.upstream_grant.is_some());
     assert!(exchange.access_token.is_empty());
 }
+
+#[tokio::test]
+async fn mcp_staff_rejects_metadata_with_a_different_issuer_before_registration() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+    let server = MockServer::start().await;
+    let origin = server.uri();
+    let staff = McpStaffConfig {
+        mcp: LinearMcpLogin {
+            upstream: "staff-fixture".into(),
+            url: Url::parse(&format!("{origin}/mcp")).unwrap(),
+        },
+        issuer_url: Url::parse(&origin).unwrap(),
+    };
+    crate::provider_http::install_rustls_default_once();
+    let mut login = McpLogin::new(
+        staff.mcp.clone(),
+        Url::parse("https://labby.example.test/auth/mcp-staff/callback").unwrap(),
+        tests::test_key(),
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
+    );
+    login.mcp_staff = Some(staff);
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "issuer":format!("{origin}/another-issuer"),
+            "authorization_endpoint":format!("{origin}/authorize"),
+            "token_endpoint":format!("{origin}/token"),
+            "registration_endpoint":format!("{origin}/register"),
+            "code_challenge_methods_supported":["S256"]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/register"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(0)
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        login.registration().await,
+        Err(AuthError::Config(_))
+    ));
+}
