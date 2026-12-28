@@ -426,3 +426,17 @@ esac
     pool.shutdown().await;
     drop(dir);
 }
+
+#[tokio::test]
+async fn helper_deadline_includes_inherited_output_pipes() {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "sleep 1 & exit 0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let result = run_helper(command, Duration::from_millis(200)).await;
+    assert_eq!(
+        result.err().expect("still awaiting EOF").kind,
+        "cleanup_timeout"
+    );
+}

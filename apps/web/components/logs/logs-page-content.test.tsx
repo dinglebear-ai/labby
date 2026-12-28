@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import React, { act } from 'react'
 import { __setBrowserSessionStateForTests } from '../../lib/auth/session-store.ts'
-import { installTestDom, renderClient } from '../../lib/testing/dom-test-utils.tsx'
+import { installTestDom } from '../../lib/testing/dom-install.ts'
 import { LogsPageContent, mergeKnownLogSources } from './logs-page-content.tsx'
 
 const logEntry = (service: string) => ({
@@ -43,6 +43,7 @@ test('log stream retains pause and filter controls with accessible literal row d
       fields: { message: '<script>not executable</script>', elapsed_ms: 250 },
     }], filters: { levels: request.params.levels ?? [] }, available_sources: ['gateway', 'upstream.pool'], available_sources_complete: true, matched: 1, scanned_lines: 3, malformed_lines: 0, scanned_bytes: 100, max_scan_bytes: 1024 * 1024, truncated: false }), { status: 200 })
   }
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<LogsPageContent />)
   try {
     const sourcePicker = view.container.querySelector('[role="combobox"][aria-label="Log source"]')
@@ -84,11 +85,13 @@ test('log stream retains pause and filter controls with accessible literal row d
 })
 
 test('embedded logs scope exact upstream fields inside the bounded query sample', async () => {
-  installTestDom()
+  const window = installTestDom()
+  let requests = 0
   const previousFetch = globalThis.fetch
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'admin' }, expiresAt: 100, csrfToken: 'csrf', isAdmin: true })
   let params: Record<string, unknown> = {}
   globalThis.fetch = async (_input, init) => {
+    requests++
     params = JSON.parse(String(init?.body)).params
     const base = { timestamp: '2026-09-09T12:00:00Z', level: 'INFO', service: 'upstream.pool', target: null, action: null, kind: null, file: 'labby.jsonl' }
     return new Response(JSON.stringify({ kind: 'server_logs', entries: [
@@ -97,6 +100,7 @@ test('embedded logs scope exact upstream fields inside the bounded query sample'
       { ...base, message: 'Unrelated text mentions git', fields: {} },
     ], available_sources: ['upstream.pool'], available_sources_complete: true, matched: 3, scanned_lines: 3, malformed_lines: 0, scanned_bytes: 100, max_scan_bytes: 1000, truncated: false }), { status: 200 })
   }
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<LogsPageContent embedded upstream="git" />)
   try {
     assert.ok(view.container.querySelector('h1') === null)
@@ -108,6 +112,16 @@ test('embedded logs scope exact upstream fields inside the bounded query sample'
     assert.match(view.container.textContent ?? '', /Exact upstream row/)
     assert.doesNotMatch(view.container.textContent ?? '', /Substring upstream row|Unrelated text mentions git/)
     assert.match(view.container.textContent ?? '', /git · bounded sample/)
+    const input = view.container.querySelector('input[aria-label="Filter log lines"]')
+    assert.ok(input)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(input, 'missing')
+      input.dispatchEvent(new window.InputEvent('input', { bubbles: true }) as unknown as Event)
+    })
+    assert.doesNotMatch(view.container.textContent ?? '', /Exact upstream row/)
+    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Clear filter"]')!.click())
+    assert.match(view.container.textContent ?? '', /Exact upstream row/)
+    assert.equal(requests, 1)
   } finally {
     await view.unmount()
     globalThis.fetch = previousFetch
@@ -129,6 +143,7 @@ async function openPolled(t: TestContext) {
     init?.signal?.addEventListener('abort', () => { request.aborted = true; reject(new DOMException('aborted', 'AbortError')) })
     requests.push(request)
   })
+  const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<LogsPageContent />)
   t.after(async () => { await view.unmount(); globalThis.fetch = previousFetch })
   return {

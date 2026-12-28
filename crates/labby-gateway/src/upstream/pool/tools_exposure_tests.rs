@@ -740,3 +740,27 @@ async fn a_hidden_tool_is_refused_as_unknown_tool_not_as_a_retryable_error() {
         );
     }
 }
+
+#[tokio::test]
+async fn sorted_tool_lookup_checks_both_names_and_generation() {
+    let pool = super::UpstreamPool::new();
+    let empty = pool.published_tool_catalog().await.unwrap().generation();
+    {
+        let mut catalog = pool.catalog_write().await;
+        for name in ["zulu", "alpha", "middle"] {
+            let upstream = Arc::from(name);
+            let tools = test_upstream_tools(&upstream, &DISCOVERED_TOOLS);
+            catalog.insert(name.into(), healthy_in_process_entry(upstream, tools));
+        }
+    }
+    let current = pool.published_tool_catalog().await.unwrap().generation();
+    let state = pool.catalog.read().await;
+    for name in ["alpha", "middle", "zulu"] {
+        for tool in DISCOVERED_TOOLS {
+            assert!(state.contains_tool_route(current, name, tool));
+            assert!(!state.contains_tool_route(empty, name, tool));
+        }
+        assert!(!state.contains_tool_route(current, name, "absent"));
+    }
+    assert!(!state.contains_tool_route(current, "absent", "search_repos"));
+}

@@ -783,11 +783,10 @@ export function GatewayTable({
   }
   return (
     <>
-      <section
+      {presentation !== 'table' && <section
         aria-label="Server inventory cards"
         className={cn(
           'space-y-2',
-          presentation === 'table' && 'hidden',
           presentation === 'cards' && 'min-[1101px]:grid min-[1101px]:grid-cols-2 min-[1101px]:gap-3 min-[1101px]:space-y-0 min-[1450px]:grid-cols-3',
         )}
       >
@@ -929,15 +928,15 @@ export function GatewayTable({
             </article>
           )
         })}
-      </section>
+      </section>}
 
       {/* Desktop — the Gateway Console mock's grid table. Every value below was
           measured off the mock's computed styles; see
           docs/gateway-console-mock-alignment.md. */}
-      <section
+      {presentation === 'table' && <section
         aria-label="Server inventory"
         data-hovercard="1"
-        className={cn(GW_CARD, presentation !== 'table' && 'hidden')}
+        className={GW_CARD}
         style={GW_SCRIM_ALIASES}
       >
         <div
@@ -1086,7 +1085,7 @@ export function GatewayTable({
             {layoutWarning ? ' · Column layout could not be read or saved on this device.' : ''}
           </span>
         </div>
-      </section>
+      </section>}
       <ActionConfirmationDialog
         open={disableConfirmationGatewayId !== null}
         title="Disable server?"

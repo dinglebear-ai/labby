@@ -178,7 +178,7 @@ pub(crate) fn format_dispatch_result(
                 output_tokens,
                 "dispatch ok"
             );
-            let envelope = build_success(service, action, &v);
+            let envelope = build_success(service, action, v);
             let mut result =
                 CallToolResult::success(vec![ContentBlock::text(envelope.to_string())]);
             result.structured_content = Some(envelope);

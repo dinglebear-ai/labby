@@ -1,5 +1,6 @@
 'use client'
 
+import { memo, useMemo } from 'react'
 import { Clipboard, Pencil, RefreshCw } from 'lucide-react'
 import type { PhoenixEvent, PhoenixMessage } from '@/lib/api/phoenix-client'
 import { PhoenixEventTimeline, formatPhoenixDuration, isPhoenixAgentDelta, isPhoenixToolCallEvent, phoenixAgentDelta, phoenixEventTime, phoenixToolCalls } from './phoenix-event-timeline'
@@ -107,8 +108,8 @@ function PhoenixToolCalls({ events }: { events: PhoenixEvent[] }) {
   </section>
 }
 
-export function PhoenixConversation({ messages, events, copiedIndex, onRetry, onCopy, onEdit }: { messages: PhoenixMessage[]; events: PhoenixEvent[]; copiedIndex?: number; onRetry: (index: number) => void; onCopy: (text: string, index: number) => void; onEdit: (index: number, text: string) => void }) {
-  const chunks = buildChunks(messages, events)
+export const PhoenixConversation = memo(function PhoenixConversation({ messages, events, copiedIndex, onRetry, onCopy, onEdit }: { messages: PhoenixMessage[]; events: PhoenixEvent[]; copiedIndex?: number; onRetry: (index: number) => void; onCopy: (text: string, index: number) => void; onEdit: (index: number, text: string) => void }) {
+  const chunks = useMemo(() => buildChunks(messages, events), [messages, events])
   return <>
     {chunks.map((chunk) => {
       if (chunk.kind === 'events') return <div key={chunk.id} className="phoenix-msg-bot">
@@ -127,4 +128,4 @@ export function PhoenixConversation({ messages, events, copiedIndex, onRetry, on
       return <div data-phoenix-message="assistant" key={chunk.id} className="phoenix-msg-bot group"><p>{message.text}</p><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy}/></div>
     })}
   </>
-}
+})

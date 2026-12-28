@@ -17,6 +17,7 @@ let channel;
 let observations = new Map();
 /** @type {Map<number, number>} */
 const scanGenerations = new Map();
+let nextScanGeneration = 0;
 const SCAN_CONCURRENCY = 8;
 /** @type {Map<number, string>} */
 const pendingClosures = new Map();
@@ -493,7 +494,7 @@ async function scanAllOnce() {
  */
 function scanTab(tab, allowActiveTab = false) {
   if (!channel?.browserId || !tab?.id || !tab.url) return Promise.resolve();
-  const generation = (scanGenerations.get(tab.id) ?? 0) + 1;
+  const generation = ++nextScanGeneration;
   scanGenerations.set(tab.id, generation);
   return tabScanScheduler.run(tab.id, () => scanTabOnce(tab, allowActiveTab, generation));
 }
@@ -544,7 +545,7 @@ async function scanTabOnce(tab, allowActiveTab, generation) {
  * @param {number | undefined} tabId
  */
 async function closeObservation(tabId) {
-  if (tabId !== undefined) scanGenerations.set(tabId, (scanGenerations.get(tabId) ?? 0) + 1);
+  if (tabId !== undefined) scanGenerations.delete(tabId);
   const observation = observations.get(tabId);
   if (!observation?.document_id) return;
   pendingClosures.set(/** @type {number} */ (tabId), observation.document_id);
