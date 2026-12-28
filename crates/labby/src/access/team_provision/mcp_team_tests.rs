@@ -309,7 +309,11 @@ async fn automatic_revocation_preserves_independent_direct_project_and_platform_
         snapshot.projects,
         vec![(bootstrap::PROJECT_ID.into(), ProjectRole::Viewer)]
     );
-    assert!(snapshot.teams.is_empty());
+    assert_eq!(
+        snapshot.teams,
+        vec![],
+        "automatic Team membership must be absent while independent grants remain"
+    );
 }
 
 #[tokio::test]
