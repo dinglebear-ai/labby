@@ -153,8 +153,22 @@ retain the rolling source lease through completion; an interrupted retirement
 withdraws source proof. This does not certify a remote peer's outcome,
 prior escaped work or all upstream tasks.
 
-The initial storage health probe still needs explicit candidate-time
-qualification; deferring its watch does not prove storage readiness.
+The ordinary storage watcher now has an installation-owned launcher,
+cancellation and bounded join observation. Actual OS probe threads retain
+their leases through timeout or waiter cancellation, and disconnected
+observations remain degraded. A strict separate candidate-time storage
+observation refuses unknown or missing volumes, read-only/full state,
+timeout and late results; it is not invoked while candidate startup remains
+held. This is not a write-readiness or whole-background proof.
+
+Config and local skill watcher bursts defer pending changes while admission
+is closed and retain their lease through actual local host/blocking work.
+Relay owns local startup retry, account watcher, link workers and detached
+tunnel tasks; link publication shares the close admission mutex. Its bounded
+join does not force or certify a remote loan outcome. The configured initial
+pool and every replacement share upstream admission, with leases held
+through direct cold discovery and detached resource warmup. The remaining
+remote and detached work is still unaccounted.
 Early candidate quarantine remains unchanged.
 
 The Linux disposable real-process fixture
