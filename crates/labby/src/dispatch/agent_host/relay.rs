@@ -34,9 +34,11 @@ use crate::dispatch::helpers::{optional_bool, optional_str, require_str, to_json
 mod breaker;
 pub mod hub;
 mod link;
+mod local_tasks;
 
 use hub::Hub;
 use link::{Link, Network};
+use local_tasks::LocalTasks;
 
 /// Where the relay answers, under a Labby's own address.
 pub const PATH: &str = "/agent-relay";
@@ -53,6 +55,8 @@ pub const KEY_MISSING: &str = "relay_key_missing";
 pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
 /// Messages that wait in one direction of a tunnel before the sender does.
 const TUNNEL_BUFFER: usize = 64;
+/// Bound ordinary shutdown waiting without claiming a timed-out worker stopped.
+const LOCAL_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the main Labby tells a machine that is connected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +202,8 @@ pub struct Relay {
     /// The main Labby's side.
     pub hub: Hub,
     links: Mutex<HashMap<OwnerId, Arc<Link>>>,
+    /// Owns local link futures, including links replaced by a later join.
+    local_tasks: Arc<LocalTasks>,
     /// Joining and leaving, one at a time: what is stored and the link that
     /// runs have to be of the same join.
     moving: tokio::sync::Mutex<()>,
@@ -212,6 +218,7 @@ impl std::fmt::Debug for Relay {
 }
 
 static RELAY: OnceLock<Arc<Relay>> = OnceLock::new();
+static RELAY_STARTUP: OnceLock<LocalTasks> = OnceLock::new();
 
 /// The installation's relay, once [`start`] ran.
 pub fn installation_relay() -> Option<Arc<Relay>> {
@@ -228,7 +235,8 @@ pub fn start(
     installation: String,
     public_url: Option<String>,
 ) {
-    tokio::spawn(async move {
+    let startup = RELAY_STARTUP.get_or_init(LocalTasks::default);
+    startup.spawn(async move {
         let name = own_name(preferences.name.as_deref());
         for tries in 1.. {
             let of_usage = preferences.clone();
@@ -329,6 +337,19 @@ fn own_name(configured: Option<&str>) -> String {
 /// Give back what was borrowed and close the relay, if it was started. Serve
 /// calls this on shutdown.
 pub async fn shut_down() {
+    // Cancel and join the startup retry before consulting RELAY. If it
+    // does not settle by the deadline, report the local outcome as unknown.
+    if !RELAY_STARTUP
+        .get_or_init(LocalTasks::default)
+        .close_and_wait(LOCAL_JOIN_TIMEOUT)
+        .await
+    {
+        tracing::warn!(
+            service = SERVICE,
+            event = "relay.stop",
+            "relay startup worker settlement is unconfirmed"
+        );
+    }
     if let Some(relay) = RELAY.get() {
         relay.shut_down().await;
     }
@@ -351,13 +372,14 @@ impl Relay {
             open_usage: setup.open_usage,
             network: Network::new()?,
             links: Mutex::default(),
+            local_tasks: Arc::new(LocalTasks::default()),
             moving: tokio::sync::Mutex::default(),
         });
         relay
             .accounts
             .set_lender(Arc::new(Links(Arc::downgrade(&relay))));
         let (hub, mut changes) = (Arc::downgrade(&relay), relay.accounts.changes());
-        tokio::spawn(async move {
+        relay.local_tasks.spawn(async move {
             while changes.changed().await.is_ok() {
                 // One action often makes several changes.
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -392,9 +414,22 @@ impl Relay {
 
     /// Give back every loan and close every connection, before Labby stops.
     pub async fn shut_down(&self) {
+        // Stop new local relay work and await the connection loops/tunnels
+        // before the final best-effort loan return. A local join is not
+        // authoritative evidence that the remote has settled those loans.
+        self.local_tasks.close();
         let links: Vec<_> = self.links().drain().map(|(_, link)| link).collect();
-        for link in links {
+        for link in &links {
             link.close();
+        }
+        if !self.local_tasks.close_and_wait(LOCAL_JOIN_TIMEOUT).await {
+            tracing::warn!(
+                service = SERVICE,
+                event = "relay.stop",
+                "local relay worker settlement is unconfirmed"
+            );
+        }
+        for link in links {
             link.give_back().await;
         }
         self.hub.close();
@@ -416,6 +451,7 @@ impl Relay {
             self.network.clone(),
             Arc::clone(&self.open_host),
             Arc::clone(&self.open_usage),
+            Arc::clone(&self.local_tasks),
         );
         if let Some(before) = self.links().insert(owner, Arc::clone(&link)) {
             before.close();
