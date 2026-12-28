@@ -1,7 +1,6 @@
 use super::*;
 use crate::config::{GoogleConfig, InboundProviderKind, McpStaffConfig};
 use crate::oauth_provider::InboundProviderRuntime;
-use crate::upstream::types::OauthError;
 use std::sync::Arc;
 use url::Url;
 
@@ -78,7 +77,7 @@ async fn mcp_staff_refresh_refuses_unavailable_proof_without_destroying_identity
     let (state, subject) = verified_fixture().await;
     assert!(
         state.set_upstream_oauth_managers(Arc::new(|_, _| Box::pin(async {
-            Err(OauthError::Internal("fixture unavailable".into()))
+            Err(AuthError::Server("fixture unavailable".into()))
         })))
     );
     assert!(matches!(

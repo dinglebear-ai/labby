@@ -4,7 +4,7 @@ use serde_json::json;
 
 fn config() -> McpStaffConfig {
     McpStaffConfig {
-        mcp: crate::config_providers::LinearMcpLogin {
+        mcp: LinearMcpLogin {
             upstream: "staff-worker".into(),
             url: Url::parse("https://worker.example.test/mcp").unwrap(),
         },
@@ -155,7 +155,7 @@ async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
     let origin = server.uri();
     // Loopback test fixture only. Production constructor requires HTTPS.
     let staff = McpStaffConfig {
-        mcp: crate::config_providers::LinearMcpLogin {
+        mcp: LinearMcpLogin {
             upstream: "staff-test".into(),
             url: Url::parse(&format!("{origin}/mcp")).unwrap(),
         },
@@ -166,7 +166,7 @@ async fn staff_worker_profile_is_requested_with_the_exchanged_grant() {
     let mut login = McpLogin::new(
         staff.mcp.clone(),
         redirect,
-        super::tests::test_key(),
+        tests::test_key(),
         reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
