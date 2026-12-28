@@ -48,7 +48,19 @@ fn spawn_expired_record_cleanup(
     interval: Duration,
     batch_limit: u32,
 ) -> CleanupTask {
+    spawn_expired_record_cleanup_mode(store, interval, batch_limit, false)
+}
+
+fn spawn_expired_record_cleanup_mode(
+    store: SqliteStore,
+    interval: Duration,
+    batch_limit: u32,
+    initial_cleanup: bool,
+) -> CleanupTask {
     let task = tokio::spawn(async move {
+        if initial_cleanup && let Err(error) = store.cleanup_expired_bounded(batch_limit).await {
+            warn!(kind = error.kind(), "deferred auth record cleanup failed");
+        }
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -335,7 +347,7 @@ pub struct AuthState {
     pub signing_keys: Arc<SigningKeys>,
     pub inbound_provider: Arc<InboundProviderRuntime>,
     pub inbound_provider_generation: i64,
-    _cleanup_task: Arc<CleanupTask>,
+    cleanup_task: Arc<std::sync::Mutex<Option<CleanupTask>>>,
     resource_registry: ResourceRegistry,
     authorize_limiter: PerIpRateLimiter,
     callback_limiter: PerIpRateLimiter,
@@ -445,6 +457,24 @@ impl AuthState {
         config: AuthConfig,
         resource_registry: ResourceRegistry,
     ) -> Result<Self, AuthError> {
+        Self::new_with_resource_registry_mode(config, resource_registry, false).await
+    }
+
+    /// Initialize from the candidate caller's verified local recovery
+    /// inventory without provider adoption, activation or revocation.
+    /// The caller must keep all application ingress quarantined until release.
+    pub async fn new_candidate_with_resource_registry(
+        config: AuthConfig,
+        resource_registry: ResourceRegistry,
+    ) -> Result<Self, AuthError> {
+        Self::new_with_resource_registry_mode(config, resource_registry, true).await
+    }
+
+    async fn new_with_resource_registry_mode(
+        config: AuthConfig,
+        resource_registry: ResourceRegistry,
+        candidate: bool,
+    ) -> Result<Self, AuthError> {
         if !matches!(config.mode, AuthMode::OAuth) {
             return Err(AuthError::Config(format!(
                 "AuthState requires {prefix}_AUTH_MODE=oauth",
@@ -453,6 +483,11 @@ impl AuthState {
         }
         config.validate_oauth_public_url()?;
         let selected_provider = config.selected_inbound_provider()?;
+        if candidate && matches!(&selected_provider, InboundProvider::Authelia(_)) {
+            return Err(AuthError::Config(
+                "candidate cannot perform remote provider discovery".into(),
+            ));
+        }
         if config.token_encryption_key.is_none() {
             return Err(AuthError::Config(format!(
                 "{prefix}_TOKEN_ENCRYPTION_KEY is required when {prefix}_AUTH_MODE=oauth; \
@@ -590,44 +625,66 @@ impl AuthState {
         // the durable auth store. A failed Authelia preflight must leave the
         // database compatible with the currently deployed binary. `oidc` has no
         // preflight: it is first asked at the first sign-in.
-        let store = SqliteStore::open_with_key(
-            config.sqlite_path.clone(),
-            config.token_encryption_key.clone(),
-        )
-        .await?;
-        let signing_keys = SigningKeys::load_or_create(&config.key_path)?;
-        let config_fingerprint = config.inbound_provider_fingerprint()?;
-        let previous_provider = store.inbound_provider_state().await?;
-        let activation = store
-            .activate_inbound_provider_checked(
-                inbound_provider.kind().as_str(),
-                inbound_provider.issuer(),
-                &config_fingerprint,
-                Some(inbound_provider.client_id()),
-                crate::util::now_unix(),
+        let (store, signing_keys, inbound_provider_generation) = if candidate {
+            let signing_keys = SigningKeys::load_existing(&config.key_path)?;
+            let store = SqliteStore::open_candidate_existing(
+                config.sqlite_path.clone(),
+                config.token_encryption_key.clone(),
             )
             .await?;
-        let activation_mode = if activation.generation != previous_provider.generation {
-            "switched"
-        } else if previous_provider.config_fingerprint != config_fingerprint {
-            "adopted"
+            let persisted = store.inbound_provider_state().await?;
+            let fingerprint = config.inbound_provider_fingerprint()?;
+            if persisted.provider != inbound_provider.kind().as_str()
+                || persisted.issuer != inbound_provider.issuer()
+                || persisted.config_fingerprint != fingerprint
+                || persisted.generation <= 0
+            {
+                return Err(AuthError::Config(
+                    "candidate requires an unchanged persisted inbound provider".into(),
+                ));
+            }
+            (store, signing_keys, persisted.generation)
         } else {
-            "unchanged"
+            let store = SqliteStore::open_with_key(
+                config.sqlite_path.clone(),
+                config.token_encryption_key.clone(),
+            )
+            .await?;
+            let signing_keys = SigningKeys::load_or_create(&config.key_path)?;
+            let config_fingerprint = config.inbound_provider_fingerprint()?;
+            let previous_provider = store.inbound_provider_state().await?;
+            let activation = store
+                .activate_inbound_provider_checked(
+                    inbound_provider.kind().as_str(),
+                    inbound_provider.issuer(),
+                    &config_fingerprint,
+                    Some(inbound_provider.client_id()),
+                    crate::util::now_unix(),
+                )
+                .await?;
+            let activation_mode = if activation.generation != previous_provider.generation {
+                "switched"
+            } else if previous_provider.config_fingerprint != config_fingerprint {
+                "adopted"
+            } else {
+                "unchanged"
+            };
+            info!(
+                crate_name = "labby-auth",
+                phase = "auth.provider.activate",
+                inbound_provider = ?inbound_provider.kind(),
+                provider_generation = activation.generation,
+                activation_mode,
+                revoked_authorization_requests = activation.revoked_authorization_requests,
+                revoked_authorization_codes = activation.revoked_authorization_codes,
+                revoked_refresh_tokens = activation.revoked_refresh_tokens,
+                revoked_browser_sessions = activation.revoked_browser_sessions,
+                revoked_browser_login_states = activation.revoked_browser_login_states,
+                revoked_native_authorization_results = activation.revoked_native_authorization_results,
+                "inbound provider activation completed"
+            );
+            (store, signing_keys, activation.generation)
         };
-        info!(
-            crate_name = "labby-auth",
-            phase = "auth.provider.activate",
-            inbound_provider = ?inbound_provider.kind(),
-            provider_generation = activation.generation,
-            activation_mode,
-            revoked_authorization_requests = activation.revoked_authorization_requests,
-            revoked_authorization_codes = activation.revoked_authorization_codes,
-            revoked_refresh_tokens = activation.revoked_refresh_tokens,
-            revoked_browser_sessions = activation.revoked_browser_sessions,
-            revoked_browser_login_states = activation.revoked_browser_login_states,
-            revoked_native_authorization_results = activation.revoked_native_authorization_results,
-            "inbound provider activation completed"
-        );
         let sqlite_path_id = crate::util::fingerprint(&config.sqlite_path.to_string_lossy());
         let key_path_id = crate::util::fingerprint(&config.key_path.to_string_lossy());
         info!(
@@ -646,18 +703,20 @@ impl AuthState {
         let native_poll_limiter = PerIpRateLimiter::new(config.authorize_requests_per_minute);
         let register_limiter = PerIpRateLimiter::new(config.register_requests_per_minute);
         let token_limiter = PerIpRateLimiter::new(config.token_requests_per_minute);
-        let cleanup_task = Arc::new(spawn_expired_record_cleanup(
-            store.clone(),
-            EXPIRED_RECORD_CLEANUP_INTERVAL,
-            EXPIRED_RECORD_CLEANUP_BATCH,
-        ));
+        let cleanup_task = Arc::new(std::sync::Mutex::new((!candidate).then(|| {
+            spawn_expired_record_cleanup(
+                store.clone(),
+                EXPIRED_RECORD_CLEANUP_INTERVAL,
+                EXPIRED_RECORD_CLEANUP_BATCH,
+            )
+        })));
         Ok(Self {
             config: Arc::new(config),
             store,
             signing_keys: Arc::new(signing_keys),
             inbound_provider: Arc::new(inbound_provider),
-            inbound_provider_generation: activation.generation,
-            _cleanup_task: cleanup_task,
+            inbound_provider_generation,
+            cleanup_task,
             access_token_check: Arc::default(),
             #[cfg(feature = "http-axum")]
             sign_in_gate: Arc::default(),
@@ -692,6 +751,23 @@ impl AuthState {
             #[cfg(feature = "http-axum")]
             remote_fetch_permits: Arc::new(Semaphore::new(REMOTE_FETCH_MAX_CONCURRENT)),
         })
+    }
+
+    /// Start deferred ordinary cleanup once the candidate has been released.
+    /// Existing eager states already own the task; calling this is a no-op.
+    pub fn start_deferred_cleanup(&self) {
+        let mut task = self
+            .cleanup_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if task.is_none() {
+            *task = Some(spawn_expired_record_cleanup_mode(
+                self.store.clone(),
+                EXPIRED_RECORD_CLEANUP_INTERVAL,
+                EXPIRED_RECORD_CLEANUP_BATCH,
+                true,
+            ));
+        }
     }
 
     /// Replace the extra OAuth resource audiences accepted by `/authorize` and `/token`.
@@ -945,18 +1021,18 @@ impl AuthState {
         let native_poll_limiter = PerIpRateLimiter::new(config.authorize_requests_per_minute);
         let register_limiter = PerIpRateLimiter::new(config.register_requests_per_minute);
         let token_limiter = PerIpRateLimiter::new(config.token_requests_per_minute);
-        let cleanup_task = Arc::new(spawn_expired_record_cleanup(
+        let cleanup_task = Arc::new(std::sync::Mutex::new(Some(spawn_expired_record_cleanup(
             store.clone(),
             EXPIRED_RECORD_CLEANUP_INTERVAL,
             EXPIRED_RECORD_CLEANUP_BATCH,
-        ));
+        ))));
         Self {
             config: Arc::new(config),
             store,
             signing_keys: Arc::new(signing_keys),
             inbound_provider: Arc::new(inbound_provider),
             inbound_provider_generation,
-            _cleanup_task: cleanup_task,
+            cleanup_task,
             access_token_check: Arc::default(),
             #[cfg(feature = "http-axum")]
             sign_in_gate: Arc::default(),
@@ -1369,3 +1445,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "state_candidate_tests.rs"]
+mod candidate_tests;
