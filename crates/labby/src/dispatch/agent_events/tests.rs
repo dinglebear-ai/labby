@@ -806,6 +806,16 @@ impl WebhookSender for HeldSender {
     }
 }
 
+// Retry only store outcomes. Any other event error still fails the test.
+fn store_only(
+    result: Result<serde_json::Value, EventError>,
+) -> Result<Result<serde_json::Value, EventError>, NoticeError> {
+    match result {
+        Err(EventError::Store(error)) => Err(error),
+        other => Ok(other),
+    }
+}
+
 #[tokio::test]
 async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
     let directory = crate::dispatch::codemode_notices::test_root();
@@ -821,11 +831,6 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
     let url = "https://example.com/callback";
     // Repeat-safe store calls retry on contention, per the store's contract.
     use super::super::codemode_notices::retry_contended as retry;
-    // Retry only store outcomes; any other event error still fails the test.
-    let store_only = |result: Result<serde_json::Value, EventError>| match result {
-        Err(EventError::Store(error)) => Err(error),
-        other => Ok(other),
-    };
     retry(|| async {
         store_only(
             events
@@ -913,10 +918,6 @@ async fn receiver_can_ack_before_http_response() {
     // A repeated subscribe reuses the cached verification, so the receiver
     // still sees one challenge.
     use super::super::codemode_notices::retry_contended as retry;
-    let store_only = |result: Result<serde_json::Value, EventError>| match result {
-        Err(EventError::Store(error)) => Err(error),
-        other => Ok(other),
-    };
     retry(|| async {
         store_only(
             events
@@ -1169,18 +1170,26 @@ async fn slow_offer_commit_still_releases_the_body() {
         sender.clone(),
     ));
     let recipient = owner("slow-offer").recipient;
-    let params = serde_json::from_value(subscribe_request("https://example.com/events")).unwrap();
-    let enrolled = events
-        .subscribe(
-            recipient.clone(),
-            Arc::new(EventAuthority::StaticBearer),
-            params,
-            None,
+    // Only setup is repeat-safe. The deliberately slow offer still runs once.
+    use super::super::codemode_notices::retry_contended as retry;
+    let enrolled = retry(|| async {
+        store_only(
+            events
+                .subscribe(
+                    recipient.clone(),
+                    Arc::new(EventAuthority::StaticBearer),
+                    serde_json::from_value(subscribe_request("https://example.com/events"))
+                        .unwrap(),
+                    None,
+                )
+                .await,
         )
-        .await
-        .unwrap();
-    let notice = store
-        .publish(
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let notice = retry(|| {
+        store.publish(
             NoticeProducer {
                 actor: "fixture".into(),
                 admin: true,
@@ -1197,8 +1206,9 @@ async fn slow_offer_commit_still_releases_the_body() {
                 ttl_seconds: 60,
             },
         )
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     let cancel = CancellationToken::new();
     let guard = cancel.clone().drop_guard();
     let worker = tokio::spawn(events.run(cancel));
