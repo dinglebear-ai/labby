@@ -103,6 +103,7 @@ impl AcpMapper {
     /// Show what tools did after their turn was stopped, once the agent has
     /// settled and no turn runs in the chat: loading turns again drops one.
     pub(super) fn show_late(&self, dispatcher: &Dispatcher, session: &SessionId) {
+        if dispatcher.unsent_turn("").is_none() { return; }
         // A refused one puts back the turns that a client cut.
         if dispatcher.is_rewinding(&dispatcher.session_uri(session)) {
             return;
