@@ -106,7 +106,14 @@ impl UpstreamPool {
             return Err(ExactResourceReadError::QueueUnavailable);
         }
         let outcome = classify_timeout_result(
-            tokio::time::timeout(remaining, observed.peer.read_resource(params)).await,
+            tokio::time::timeout(
+                remaining,
+                super::capability_call::observe_exact_rpc(
+                    self,
+                    observed.peer.read_resource(params),
+                ),
+            )
+            .await,
         );
         Ok(PreparedExactResourceRead {
             observed,

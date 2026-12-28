@@ -124,6 +124,35 @@ fn complete_local_response(result: &dyn Any) -> bool {
         || result.is::<SkillsListPage<Value>>()
 }
 
+/// Wrap a caller-owned exact RPC without changing its deadline, result or
+/// publication checks. This async wrapper arms only when first polled; its
+/// caller already retains the appropriate pool admission through the await.
+pub(super) async fn observe_local_rpc<R, E>(
+    pool: &UpstreamPool,
+    future: impl Future<Output = Result<R, E>>,
+    locally_answered: impl FnOnce(&Result<R, E>) -> bool,
+) -> Result<R, E> {
+    let mut receipt = RpcReceipt::new(pool);
+    receipt.polled = true;
+    let result = future.await;
+    receipt.locally_answered = locally_answered(&result);
+    result
+}
+
+/// Complete wire-native response (or a valid MCP error) settles this RPC
+/// locally; continuation and transport ambiguity remain unknown.
+pub(super) async fn observe_exact_rpc<R: 'static>(
+    pool: &UpstreamPool,
+    future: impl Future<Output = Result<R, rmcp::ServiceError>>,
+) -> Result<R, rmcp::ServiceError> {
+    observe_local_rpc(pool, future, |result| match result {
+        Ok(response) => complete_local_response(response),
+        Err(rmcp::ServiceError::McpError(_)) => true,
+        Err(_) => false,
+    })
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn poll_rpc_after_admission<R, Fut>(
     pool: &UpstreamPool,
