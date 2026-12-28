@@ -25,11 +25,13 @@ use labby_runtime::redact::redact_secret_like_segments;
 static NEXT_POOL_PUBLICATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 mod owned_process;
+mod retirement;
 mod status_snapshot;
 use owned_process::{
     OwnedProcess, persisted_runtime_process_still_matches, reap_owned_processes,
     record_process_identity,
 };
+pub(crate) use retirement::RetirementAdmission;
 pub(super) use status_snapshot::RuntimeProcessSnapshotCache;
 
 fn next_pool_publication_generation() -> u64 {
@@ -89,6 +91,7 @@ pub struct GatewayRuntimeHandle {
     published_pool: Arc<ArcSwap<PublishedPoolState>>,
     pool_publication: Arc<tokio::sync::RwLock<()>>,
     pool_changes: tokio::sync::watch::Sender<Option<Arc<UpstreamPool>>>,
+    retired_pools: tokio_util::task::TaskTracker,
 }
 
 impl Default for GatewayRuntimeHandle {
@@ -101,6 +104,7 @@ impl Default for GatewayRuntimeHandle {
             })),
             pool_publication: Arc::new(tokio::sync::RwLock::new(())),
             pool_changes,
+            retired_pools: tokio_util::task::TaskTracker::new(),
         }
     }
 }
@@ -141,6 +145,46 @@ impl GatewayRuntimeHandle {
         // compatibility watch notification in one total order. Without this
         // lease concurrent swaps could publish generations out of order.
         let _publication = self.pool_publication.write().await;
+        self.publish(pool);
+    }
+
+    /// Publish and transfer the actual retiring pool to an owned local task
+    /// in the same publication critical section. The retirement admission is
+    /// acquired before any replacement preparation and lasts through drain exit.
+    pub(crate) async fn swap_and_retire(
+        &self,
+        pool: Option<Arc<UpstreamPool>>,
+        admission: RetirementAdmission,
+    ) {
+        let _publication = self.pool_publication.write().await;
+        let old = self
+            .current_pool_sync()
+            .filter(|old| pool.as_ref().is_none_or(|new| !Arc::ptr_eq(old, new)));
+        self.publish(pool);
+        if let Some(old) = old {
+            drop(admission.spawn(&self.retired_pools, async move {
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "gateway.reload",
+                    event = "old_pool.drain.start",
+                    phase = "pool.drain.start",
+                    "gateway old upstream pool drain start"
+                );
+                old.drain_for_swap("gateway.reload.after_swap").await;
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "gateway.reload",
+                    event = "old_pool.drain.finish",
+                    phase = "pool.drain.finish",
+                    "gateway old upstream pool drain finish"
+                );
+            }));
+        }
+    }
+
+    fn publish(&self, pool: Option<Arc<UpstreamPool>>) {
         self.published_pool.store(Arc::new(PublishedPoolState {
             generation: PoolPublicationGeneration(next_pool_publication_generation()),
             pool: pool.clone(),
