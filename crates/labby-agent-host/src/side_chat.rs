@@ -7,7 +7,10 @@
 use ahp_types::state::{ActiveTurn, ChatState, Message, ResponsePart, Turn};
 use serde_json::Value;
 
-const OPEN: &str = "<labby-source-chat>";
+const OPEN: &str = concat!(
+    "<labby-source-chat>\n",
+    "This conversation was opened beside another one, to ask something without adding to it. What was said there so far, for reference only:\n\n",
+);
 const CLOSE: &str = "</labby-source-chat>";
 
 /// Most of the source chat that goes along, in characters: the newest.
@@ -16,7 +19,7 @@ const MAX_CHARS: usize = 100_000;
 /// What was said in `chat` up to and with the turn `turn_id`, which may still
 /// run. `None` when the chat has no such turn.
 pub(crate) fn context(chat: &ChatState, turn_id: &str, selection: Option<&str>) -> Option<String> {
-    let mut turns = Vec::new();
+    let mut history = String::new();
     let mut found = false;
     for Turn {
         id,
@@ -25,11 +28,12 @@ pub(crate) fn context(chat: &ChatState, turn_id: &str, selection: Option<&str>) 
         ..
     } in &chat.turns
     {
-        turns.push(said(message, response_parts));
+        history.push_str(&said(message, response_parts));
         if id == turn_id {
             found = true;
             break;
         }
+        history.push_str("\n\n");
     }
     if !found {
         let ActiveTurn {
@@ -40,42 +44,26 @@ pub(crate) fn context(chat: &ChatState, turn_id: &str, selection: Option<&str>) 
             .active_turn
             .as_ref()
             .filter(|turn| turn.id == turn_id)?;
-        turns.push(format!(
-            "{}\n[This answer was still being written.]",
-            said(message, response_parts)
-        ));
+        history.push_str(&said(message, response_parts));
+        history.push_str("\n[This answer was still being written.]");
     }
-    let mut left = MAX_CHARS;
-    let mut kept = Vec::new();
-    let mut cut = false;
-    for turn in turns.iter().rev() {
-        let length = turn.chars().count();
-        if length > left {
-            cut = true;
-            // The newest turn is never left out whole.
-            if kept.is_empty() {
-                kept.push(turn.chars().skip(length - left).collect());
-            }
-            break;
-        }
-        left -= length;
-        kept.push(turn.clone());
-    }
-    kept.reverse();
-    let mut text = String::from(
-        "This conversation was opened beside another one, to ask something without adding to it. What was said there so far, for reference only:\n\n",
-    );
-    if cut {
+    let start = history
+        .char_indices()
+        .rev()
+        .nth(MAX_CHARS - 1)
+        .map_or(0, |(at, _)| at);
+    let mut text = String::from(OPEN);
+    if start > 0 {
         text.push_str("[The earlier part is left out for its length.]\n\n");
     }
-    text.push_str(&kept.join("\n\n"));
+    text.push_str(&history[start..]);
     if let Some(selection) = selection {
         text.push_str("\n\nThe person selected this part of it to ask about:\n\n");
         text.push_str(selection);
     }
     // Only the last tag may end it.
     let text = text.replace(CLOSE, "</ labby-source-chat>");
-    Some(format!("{OPEN}\n{text}\n{CLOSE}"))
+    Some(format!("{text}\n{CLOSE}"))
 }
 
 /// A replayed user message without the context the host had put ahead of it.
@@ -83,7 +71,7 @@ pub(crate) fn without_context(message: &str) -> &str {
     message
         .strip_prefix(OPEN)
         .and_then(|rest| rest.split_once(CLOSE))
-        .map_or(message, |(_, own)| own.trim_start())
+        .map_or(message, |(_, own)| own.strip_prefix("\n\n").unwrap_or(own))
 }
 
 fn said(message: &Message, parts: &[ResponsePart]) -> String {

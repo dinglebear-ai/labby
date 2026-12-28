@@ -615,12 +615,12 @@ impl Core {
             .position(owner, resource)
             .ok_or_else(|| not_found(resource))?;
         let shown = self.automations.held[at].shown;
+        let more = self.automation_entry(at).runs_next_cursor.is_some();
         let after = match cursor {
             None => shown,
-            Some(cursor) => cursor
-                .parse()
-                .ok()
-                .filter(|after| (RUN_PAGE..=shown).contains(after))
+            Some(cursor) => (RUN_PAGE..=shown)
+                .step_by(RUN_PAGE)
+                .find(|after| (*after < shown || more) && after.to_string() == cursor)
                 .ok_or_else(|| {
                     rpc_error(
                         rpc_codes::INVALID_PARAMS,
@@ -628,7 +628,6 @@ impl Core {
                     )
                 })?,
         };
-        let more = self.automation_entry(at).runs_next_cursor.is_some();
         // Another client may have fetched this page already.
         if more && after == shown {
             self.automations.held[at].shown += RUN_PAGE;

@@ -2041,9 +2041,10 @@ for line in sys.stdin:
 /// given up on and then answered with the session id `late`.
 async fn sent_after_an_abandoned_start(late: &str) -> String {
     const LATE_ANSWER: &str = r#"
-import json, os, sys, time
+import json, os, sys
 seen = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen"), "a")
 n = 0
+pending = None
 for line in sys.stdin:
     m = json.loads(line); method = m.get("method")
     print(method, m.get("params", {}).get("sessionId", ""), file=seen, flush=True)
@@ -2052,8 +2053,13 @@ for line in sys.stdin:
     if method == "initialize": result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}
     elif method == "session/new":
         n += 1
-        if n == 2: time.sleep(0.5)
-        result = {"sessionId": "main" if n == 1 else "LATE"}
+        if n == 2:
+            pending = m["id"]
+            continue
+        result = {"sessionId": "main"}
+    elif method == "session/prompt" and pending is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": pending, "result": {"sessionId": "LATE"}}), flush=True)
+        pending = None
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
 "#;
     let dir = tempfile::tempdir().unwrap();
@@ -2068,11 +2074,7 @@ for line in sys.stdin:
     // Given up on once the agent has it, however slow the host is.
     tokio::select! {
         second = runtime.start(start_for("bob-1", "bob", helper)) => panic!("{second:?}"),
-        () = async {
-            while seen().matches("session/new").count() < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        } => {}
+        () = eventually(|| seen().matches("session/new").count() >= 2) => {}
     }
     // Two answers after the abandoned one, so a close is written before them.
     for _ in 0..2 {

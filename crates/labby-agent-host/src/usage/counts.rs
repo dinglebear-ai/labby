@@ -131,15 +131,11 @@ impl Counts {
             Some(total) if total == sent + cached + written + thought => (false, true),
             Some(_) => return Err("its counts do not add up to its total"),
         };
-        let input = if cache_in_input {
-            match input {
-                Some(input) => Some(
-                    input
-                        .checked_sub(cached)
-                        .ok_or("it has more cached input than input")?,
-                ),
-                None => None,
-            }
+        let input = if cache_in_input && cached > 0 {
+            Some(
+                sent.checked_sub(cached)
+                    .ok_or("it has more cached input than input")?,
+            )
         } else {
             input
         };

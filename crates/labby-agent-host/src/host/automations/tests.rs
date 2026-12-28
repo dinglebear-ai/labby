@@ -89,6 +89,20 @@ fn triggers_take_turns_by_how_long_they_wait() {
         taken.push(record.take_due(now, false).unwrap().trigger_id);
     }
     assert!(taken.contains(&"daily".to_owned()), "{taken:?}");
+
+    // Both schedules have a fresh occurrence each time the previous run finishes.
+    let mut record = create(with(json!({
+        "triggers": [trigger("often", "* * * * *"), trigger("even", "*/2 * * * *")],
+    })))
+    .unwrap();
+    let mut taken = Vec::new();
+    for minute in ["10:00", "10:02", "10:04"] {
+        let now = at(&format!("2026-10-02T{minute}:30Z"));
+        let run = record.take_due(now, false).unwrap();
+        assert_eq!(run.scheduled_for, Some(format!("2026-10-02T{minute}:00Z")));
+        taken.push(run.trigger_id);
+    }
+    assert_eq!(taken, ["often", "even", "often"]);
 }
 
 #[test]

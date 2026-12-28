@@ -483,9 +483,11 @@ pub(crate) async fn talking(host: &Host, report: &Report) -> Check {
         .await;
     turns(host, report, &peer, &session).await;
     chats(host, report, &peer, &session).await;
-    settings(host, report, &peer, &session).await;
     folders(host, report, &peer, &session).await;
     flags(report, &peer, &session).await;
+    // Folder changes reopen the agent. Keep settings replies out of the
+    // before-and-after snapshots that check rejected folder changes.
+    settings(host, report, &peer, &session).await;
     watcher.conforms().await?;
     peer.conforms().await
 }
