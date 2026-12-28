@@ -3556,7 +3556,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(response.status(), reqwest::StatusCode::OK);
-                assert!(response.bytes().await.unwrap().as_ref() == index);
+                assert_eq!(response.bytes().await.unwrap().as_ref(), index.as_slice());
             }
         }
         let cleanup = guard.finish().await;
