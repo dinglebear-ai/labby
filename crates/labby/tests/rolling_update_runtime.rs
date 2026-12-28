@@ -216,6 +216,12 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
 
     // The fixture owner explicitly stops its own disposable process for
     // offline backup. This is not a committed rolling stop.
+    // Keep the exact harness-owned bearer across process generations without
+    // printing or exporting its value.
+    let mut candidate =
+        tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
+    old.authorize_unscoped_cli(&mut candidate);
+    candidate.env_remove("LABBY_SERVER_URL");
     let cleanup = old.finish().await;
     assert!(cleanup.is_clean(), "owned old cleanup: {cleanup:?}");
     let bundle = root.join("backup");
@@ -239,13 +245,10 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     );
     let before = requests.load(Ordering::SeqCst);
 
-    let mut candidate =
-        tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
     candidate
         .env("LABBY_HOME", &home)
         .env("TMPDIR", root.join("tmp"))
         .env("LABBY_AUTH_MODE", "bearer")
-        .env("LABBY_MCP_HTTP_TOKEN", "synthetic-rolling-fixture")
         .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -264,7 +267,10 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
                 .is_ok()
             {
                 let report = control(&home, json!({"action":"status","id":TRANSACTION})).await;
-                if report["recovery_precondition"] == true {
+                if report["recovery_precondition"] == true
+                    && report["storage_precondition"] == true
+                    && report["application_ready"] == true
+                {
                     break report;
                 }
             }
@@ -276,7 +282,8 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     assert_eq!(status["pid"], candidate_pid);
     assert_eq!(status["binary_sha256"], digest);
     assert_eq!(status["phase"], "quarantined");
-    assert_eq!(status["application_ready"], false);
+    assert_eq!(status["application_ready"], true);
+    assert_eq!(status["active_work"], "unknown");
     assert_eq!(status["recovery_precondition"], true);
     let release = control(
         &home,
@@ -284,15 +291,20 @@ async fn configured_gateway_preserves_state_and_refuses_unqualified_handoff() {
     )
     .await;
     assert_eq!(release["phase"], "quarantined");
-    assert_eq!(release["application_ready"], false);
+    assert_eq!(release["application_ready"], true);
+    assert_eq!(release["active_work"], "unknown");
     assert!(marker.exists());
     assert_eq!(requests.load(Ordering::SeqCst), before);
     assert_eq!(fs::read(home.join("config.toml")).unwrap(), config_before);
-    assert!(
-        tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_err(),
-        "candidate must not expose HTTP"
+    let response = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/ready"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "candidate listener must refuse even readiness requests before release"
     );
 
     // This process is still fenced and has admitted no requests. Stop only

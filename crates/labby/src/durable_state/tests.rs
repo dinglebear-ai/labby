@@ -1680,7 +1680,16 @@ async fn candidate_recovery_requires_exact_authenticated_live_inventory_under_li
         .await
         .unwrap();
     assert_eq!(report.recovery_precondition, Some(true));
+    assert_eq!(report.storage_precondition, Some(false));
     assert_eq!(report.application_ready, Some(false));
+    let mut storage = proof.start_storage(None).unwrap();
+    assert!(storage.observe().await);
+    let report = crate::self_update::rolling::control(paths.root(), &status)
+        .await
+        .unwrap();
+    assert_eq!(report.storage_precondition, Some(true));
+    assert_eq!(report.application_ready, Some(false));
+    drop(storage);
     #[cfg(feature = "gateway")]
     assert!(crate::installation::bridge_lock::BridgeLease::acquire(&paths).is_err());
     drop(proof);
@@ -1697,6 +1706,7 @@ async fn candidate_recovery_requires_exact_authenticated_live_inventory_under_li
         .await
         .unwrap();
     assert_eq!(report.recovery_precondition, Some(false));
+    assert_eq!(report.storage_precondition, Some(false));
     assert_eq!(report.application_ready, Some(false));
     let mut wrong = reference.clone();
     wrong.manifest_sha256 = "0".repeat(64);
