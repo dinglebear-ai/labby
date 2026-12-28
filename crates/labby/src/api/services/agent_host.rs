@@ -651,6 +651,8 @@ async fn peer_upgrade(
                 existing_id: upstream,
             }));
         }
+        // The remote peer may continue work after our local socket ends.
+        accounts::withdraw_host_idle();
         let device = devices
             .open_socket(&owner, &upstream)
             .await
@@ -692,6 +694,7 @@ async fn peer_upgrade(
     }
     let links = links.map_err(ApiError::new)?;
     let (request, link) = links.request(&upstream).await.map_err(ApiError::new)?;
+    accounts::withdraw_host_idle();
     let peer = peers::open_peer(&upstream, request)
         .await
         .map_err(ApiError::new)?;
@@ -744,6 +747,8 @@ async fn device_action(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let answer = async {
+        // Authenticated owner-bound remote action, with no remote exit receipt.
+        accounts::withdraw_host_idle();
         accounts::devices::installation_devices()
             .await?
             .call(&owner, &name, &request.action, &request.params)

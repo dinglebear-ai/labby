@@ -1156,3 +1156,25 @@ fn a_codex_fork_brings_its_originals_along() {
     std::fs::remove_file(file(&a, &first)).unwrap();
     assert!(codex::copy_session(&a, &b, &third).is_err());
 }
+
+#[tokio::test]
+async fn relay_inventory_is_installation_wide_and_unknown_on_schema_error() {
+    let (_dir, accounts) = fixture();
+    assert!(accounts.relay_inventory_empty().await.unwrap());
+    accounts
+        .blocking(|db| {
+            db.execute("INSERT INTO shared(id) VALUES ('fixture')", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(!accounts.relay_inventory_empty().await.unwrap());
+    accounts
+        .blocking(|db| {
+            db.execute("DROP TABLE shared", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(accounts.relay_inventory_empty().await.is_err());
+}

@@ -223,6 +223,11 @@ impl Hub {
         self.tell_all(&ToMachine::Changed);
     }
 
+    pub(super) fn idle(&self) -> bool {
+        let state = self.state();
+        state.online.is_empty() && state.openings.is_empty() && state.leashes.is_empty()
+    }
+
     pub(super) fn close(&self) {
         self.closed.cancel();
     }

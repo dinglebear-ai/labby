@@ -348,6 +348,25 @@ impl Accounts {
         }
     }
 
+    /// Whole-installation relay inventory; no account contents or credentials.
+    /// This is only a local census, not a receipt that prior remote work ended.
+    pub async fn relay_inventory_empty(&self) -> Result<bool> {
+        self.blocking(|db| {
+            Ok(db.query_row(
+                "SELECT NOT (EXISTS(SELECT 1 FROM shared)
+                    OR EXISTS(SELECT 1 FROM invites)
+                    OR EXISTS(SELECT 1 FROM machines)
+                    OR EXISTS(SELECT 1 FROM loans)
+                    OR EXISTS(SELECT 1 FROM joined)
+                    OR EXISTS(SELECT 1 FROM borrowed_accounts)
+                    OR EXISTS(SELECT 1 FROM borrowed_pools))",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// The owner's accounts, optionally for one provider, defaults first.
     pub async fn list(
         &self,

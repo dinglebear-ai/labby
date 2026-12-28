@@ -270,7 +270,13 @@ pub fn start(
                         Arc::clone(RELAY.get_or_init(|| relay))
                     }
                 };
-                relay.connect_joined().await
+                let joined = relay.connect_joined().await?;
+                if joined == 0 && super::account_idle_census(&relay.accounts).await {
+                    super::account_relay_idle();
+                } else {
+                    super::withdraw_relay_use();
+                }
+                Ok::<_, ToolError>(joined)
             };
             let error = match started.await {
                 Ok(joined) => {
@@ -286,6 +292,8 @@ pub fn start(
                 }
                 Err(error) => error,
             };
+            super::withdraw_host_idle();
+            super::withdraw_relay_idle();
             let wait = breaker::wait_after(tries, None);
             tracing::error!(
                 service = SERVICE,
@@ -339,11 +347,12 @@ fn own_name(configured: Option<&str>) -> String {
 pub async fn shut_down() {
     // Cancel and join the startup retry before consulting RELAY. If it
     // does not settle by the deadline, report the local outcome as unknown.
-    if !RELAY_STARTUP
+    let startup_settled = RELAY_STARTUP
         .get_or_init(LocalTasks::default)
         .close_and_wait(LOCAL_JOIN_TIMEOUT)
-        .await
-    {
+        .await;
+    if !startup_settled {
+        super::withdraw_relay_idle();
         tracing::warn!(
             service = SERVICE,
             event = "relay.stop",
@@ -351,7 +360,14 @@ pub async fn shut_down() {
         );
     }
     if let Some(relay) = RELAY.get() {
-        relay.shut_down().await;
+        let idle = relay.shutdown_observed().await;
+        if startup_settled && idle {
+            super::settle_idle_relay();
+        } else {
+            super::withdraw_relay_idle();
+        }
+    } else {
+        super::withdraw_relay_idle();
     }
 }
 
@@ -414,15 +430,21 @@ impl Relay {
 
     /// Give back every loan and close every connection, before Labby stops.
     pub async fn shut_down(&self) {
+        self.shutdown_observed().await;
+    }
+
+    async fn shutdown_observed(&self) -> bool {
         // Stop new local relay work and await the connection loops/tunnels
         // before the final best-effort loan return. A local join is not
         // authoritative evidence that the remote has settled those loans.
         self.local_tasks.close();
         let links: Vec<_> = self.links().drain().map(|(_, link)| link).collect();
+        let idle = links.is_empty() && self.hub.idle();
         for link in &links {
             link.close();
         }
-        if !self.local_tasks.close_and_wait(LOCAL_JOIN_TIMEOUT).await {
+        let workers_settled = self.local_tasks.close_and_wait(LOCAL_JOIN_TIMEOUT).await;
+        if !workers_settled {
             tracing::warn!(
                 service = SERVICE,
                 event = "relay.stop",
@@ -433,6 +455,7 @@ impl Relay {
             link.give_back().await;
         }
         self.hub.close();
+        idle && workers_settled && self.hub.idle()
     }
 
     fn links(&self) -> MutexGuard<'_, HashMap<OwnerId, Arc<Link>>> {
@@ -449,6 +472,7 @@ impl Relay {
         let admission = self.local_tasks.admit().ok_or_else(|| {
             tool_error(AgentHostError::Unavailable("the relay is closing".into()))
         })?;
+        super::withdraw_relay_use();
         let owner = joined.owner.clone();
         let link = Link::start(
             joined,
@@ -546,6 +570,9 @@ impl Relay {
                 return Err(tool_error(error));
             }
         };
+        // The durable acceptance is authoritative. The enclosing admitted
+        // request still owns its ingress lease until the response completes.
+        super::withdraw_relay_use();
         // Its old key may be why it joins again, so what that opened ends now.
         if let Some(before) = &accepted.replaced {
             self.hub.send_away(before);

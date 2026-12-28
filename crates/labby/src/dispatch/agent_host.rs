@@ -38,6 +38,8 @@ use crate::dispatch::helpers::{
 pub mod activity;
 pub mod automations;
 pub mod devices;
+#[cfg(test)]
+mod idle_tests;
 pub mod mcp_tokens;
 pub mod peers;
 pub mod pulse;
@@ -857,6 +859,14 @@ pub async fn dispatch(
     action: &str,
     params: Value,
 ) -> Result<Value, ToolError> {
+    // A verified, bound action may start account/provider/relay effects that
+    // have no complete terminal receipt. Withdraw idle proof before dispatch.
+    if action.starts_with("agent_host.")
+        && !matches!(action, "agent_host.accounts.list" | "agent_host.pools.list")
+    {
+        withdraw_account_idle();
+        withdraw_relay_idle();
+    }
     let accounts = &context.accounts;
     let owner = &context.owner;
     match action {
@@ -1200,7 +1210,7 @@ async fn installation_accounts_under_startup(
     admitted: Option<labby_agent_host::host::UpdateLease>,
 ) -> Result<Arc<Accounts>, ToolError> {
     let owners = preferences.machine_login_owners.clone();
-    ACCOUNT_STARTUP
+    let opened = ACCOUNT_STARTUP
         .ensure(
             || ACCOUNTS.get().is_some(),
             || {
@@ -1226,7 +1236,12 @@ async fn installation_accounts_under_startup(
                 })
             },
         )
-        .await?;
+        .await;
+    if opened.is_err() {
+        withdraw_host_idle();
+        withdraw_relay_idle();
+    }
+    opened?;
     ACCOUNTS
         .get()
         .cloned()
@@ -1260,6 +1275,7 @@ static USAGE: OnceCell<Usage> = OnceCell::const_new();
 
 /// The record of token use, started once. It goes on when its file fails.
 async fn installation_usage(preferences: &AgentHostPreferences) -> Result<Usage, ToolError> {
+    withdraw_account_idle();
     USAGE
         .get_or_try_init(|| async {
             let accounts = installation_accounts(preferences).await?;
@@ -1310,22 +1326,24 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
 static HOST_STARTUP: startup::StartupOwner = startup::StartupOwner::new();
 
+type DrainOwner = Arc<dyn labby_runtime::RuntimeDrainSource>;
+
 struct HostUpdateAdmissions {
-    agent_host: labby_agent_host::host::UpdateAdmission,
-    terminals: labby_agent_host::host::UpdateAdmission,
-    automations: labby_agent_host::host::UpdateAdmission,
+    agent_host: Option<DrainOwner>,
+    terminals: Option<DrainOwner>,
+    automations: Option<DrainOwner>,
+    relay: Option<DrainOwner>,
 }
 static UPDATE_DRAIN_GATE: std::sync::OnceLock<HostUpdateAdmissions> = std::sync::OnceLock::new();
 
-/// Install before any host or account opening starts. The owner does not
-/// assert that prior process work or detached persistence has settled.
 pub(crate) fn set_update_drain_gate(gate: Arc<crate::update_drain::DrainGate>) {
     let _ = UPDATE_DRAIN_GATE.get_or_init(|| {
         use crate::update_drain::DrainSource;
         HostUpdateAdmissions {
-            agent_host: update_admission(&gate, DrainSource::AgentHost),
-            terminals: update_admission(&gate, DrainSource::Terminals),
-            automations: update_admission(&gate, DrainSource::Automations),
+            agent_host: gate.runtime_source(DrainSource::AgentHost),
+            terminals: gate.runtime_source(DrainSource::Terminals),
+            automations: gate.runtime_source(DrainSource::Automations),
+            relay: gate.runtime_source(DrainSource::Relay),
         }
     });
 }
@@ -1334,27 +1352,124 @@ fn enter_installation_startup() -> Result<Option<labby_agent_host::host::UpdateL
     UPDATE_DRAIN_GATE
         .get()
         .map(|admissions| {
-            (admissions.agent_host)().ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "service_unavailable".into(),
-                message: "agent host update admission is closed".into(),
-            })
+            admissions
+                .agent_host
+                .as_ref()
+                .and_then(|owner| owner.enter())
+                .map(labby_agent_host::host::UpdateLease::new)
+                .ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "service_unavailable".into(),
+                    message: "agent host update admission is closed".into(),
+                })
         })
         .transpose()
 }
 
-fn update_admission(
-    gate: &Arc<crate::update_drain::DrainGate>,
-    source: crate::update_drain::DrainSource,
-) -> labby_agent_host::host::UpdateAdmission {
-    let registration = gate.register_source(source);
-    // No "accounted" transition until existing terminal descendants, prior
-    // externally-running jobs and still-unsettled work can be reconciled.
+fn update_admission(owner: Option<DrainOwner>) -> labby_agent_host::host::UpdateAdmission {
     Arc::new(move || {
-        registration
+        owner
             .as_ref()?
             .enter()
             .map(labby_agent_host::host::UpdateLease::new)
     })
+}
+
+fn withdraw(owner: &Option<DrainOwner>) {
+    if let Some(owner) = owner {
+        owner.mark_unknown();
+    }
+}
+
+fn withdraw_account_idle() {
+    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
+        withdraw(&owners.agent_host);
+    }
+}
+
+pub(crate) fn withdraw_host_idle() {
+    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
+        withdraw(&owners.agent_host);
+        withdraw(&owners.terminals);
+        withdraw(&owners.automations);
+    }
+}
+
+pub(crate) fn withdraw_relay_idle() {
+    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
+        withdraw(&owners.relay);
+    }
+}
+
+pub(crate) fn withdraw_relay_use() {
+    withdraw_account_idle();
+    withdraw_relay_idle();
+}
+
+fn idle_session_inventory(root: &Path) -> bool {
+    [
+        "sessions.sqlite3",
+        "sessions.sqlite3-wal",
+        "sessions.sqlite3-shm",
+        "sessions.sqlite3-journal",
+        "devices.json",
+    ]
+    .iter()
+    .all(|name| {
+        matches!(
+            std::fs::symlink_metadata(root.join("agent-host").join(name)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    })
+}
+
+/// Only the successful relay startup (which owns account initialization) can
+/// publish the unused-host census. Sticky unknown defeats any racing later use.
+async fn account_idle_census(accounts: &Accounts) -> bool {
+    let empty = matches!(accounts.relay_inventory_empty().await, Ok(true));
+    let local = crate::installation::InstallationPaths::resolve()
+        .is_ok_and(|paths| idle_session_inventory(paths.root()));
+    if !empty || !local || HOST.get().is_some() || USAGE.get().is_some() {
+        withdraw_host_idle();
+        withdraw_relay_idle();
+        return false;
+    }
+    let Some(owners) = UPDATE_DRAIN_GATE.get() else {
+        return false;
+    };
+    for owner in [&owners.agent_host, &owners.terminals, &owners.automations]
+        .into_iter()
+        .flatten()
+    {
+        if owner.baseline_known() {
+            owner.mark_accounted();
+        }
+    }
+    true
+}
+
+fn account_relay_idle() {
+    if let Some(owner) = UPDATE_DRAIN_GATE.get().and_then(|o| o.relay.as_ref())
+        && owner.baseline_known()
+    {
+        owner.mark_accounted();
+    }
+}
+
+fn settle_idle_relay() {
+    if let Some(owner) = UPDATE_DRAIN_GATE.get().and_then(|o| o.relay.as_ref()) {
+        owner.mark_shutdown_settled();
+    }
+}
+
+fn settle_idle_host() {
+    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
+        for owner in [&owners.agent_host, &owners.terminals, &owners.automations]
+            .into_iter()
+            .flatten()
+        {
+            owner.mark_shutdown_settled();
+        }
+    }
 }
 
 /// The installation's agent host, started on first use under
@@ -1372,6 +1487,9 @@ pub async fn installation_host(
             || HOST.get().is_some(),
             || {
                 let admitted = enter_installation_startup()?;
+                // Once the host is initialized, provider/terminal/scheduler
+                // work can occur without complete durable exit evidence.
+                withdraw_host_idle();
                 Ok(async move {
                     initialize_installation_host(&preferences, oauth.as_ref(), gate, admitted).await
                 })
@@ -1429,7 +1547,7 @@ async fn initialize_installation_host(
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
         let mut runtime = AcpProviderRuntime::new(config, events.clone());
         if let Some(admissions) = UPDATE_DRAIN_GATE.get() {
-            runtime = runtime.with_update_admission(admissions.agent_host.clone());
+            runtime = runtime.with_update_admission(update_admission(admissions.agent_host.clone()));
         }
         let runtime = Arc::new(runtime.with_accounts(Accounts::clone(&accounts)));
         let usage = installation_usage(preferences).await;
@@ -1442,7 +1560,7 @@ async fn initialize_installation_host(
             AcpMapper::new(events),
         );
         if let Some(admissions) = UPDATE_DRAIN_GATE.get() {
-            host.set_update_admission(admissions.terminals.clone(), admissions.automations.clone());
+            host.set_update_admission(update_admission(admissions.terminals.clone()), update_admission(admissions.automations.clone()));
         }
         for (provider, agent) in &preferences.agents {
             if let Some(sign_in) = &agent.sign_in {
@@ -1590,19 +1708,31 @@ pub async fn resume_installation_host(
 pub async fn shutdown_installation_host() {
     // Host initialization may need the account store, so join it before closing
     // account admission. No cancellation of active migrations or replay.
-    if let Err(error) = HOST_STARTUP.close_and_join().await {
+    let host_join = HOST_STARTUP.close_and_join().await;
+    if let Err(error) = &host_join {
         tracing::warn!(
             service = SERVICE,
             kind = error.kind(),
             "agent host startup did not settle cleanly"
         );
     }
-    if let Err(error) = ACCOUNT_STARTUP.close_and_join().await {
+    let account_join = ACCOUNT_STARTUP.close_and_join().await;
+    if let Err(error) = &account_join {
         tracing::warn!(
             service = SERVICE,
             kind = error.kind(),
             "agent host account startup did not settle cleanly"
         );
+    }
+    if host_join.is_ok()
+        && account_join.is_ok()
+        && HOST.get().is_none()
+        && USAGE.get().is_none()
+        && ACCOUNTS.get().is_some()
+    {
+        settle_idle_host();
+    } else {
+        withdraw_host_idle();
     }
     if let Some((host, _, runtime, scheduler, _)) = HOST.get() {
         let dispatcher = host.dispatcher();
