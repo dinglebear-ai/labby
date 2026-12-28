@@ -27,6 +27,7 @@ pub(super) const MESSAGE_RETENTION_MS: i64 = 86_400_000;
 mod bridge_tests;
 mod receipt_observer;
 mod schema;
+pub(crate) use receipt_observer::ReceiptEvidence;
 use receipt_observer::{ReceiptObserver, ReceiptWork};
 const APPLICATION_ID: i64 = 0x4c4e_5446;
 const DB_BUDGET: Duration = Duration::from_millis(250);
@@ -523,28 +524,57 @@ impl NoticeStore {
         self.run_admitted(admitted, work, None, None).await
     }
 
-    /// Attach the worker source under the same permit as clone-store work,
-    /// then inspect durable pre-existing receipt evidence. This is not global
-    /// proof: independent processes can open the same installation inbox.
-    pub(super) async fn observe_event_receipts(
+    /// Bind the installation's shared clone-store owner before public
+    /// admission. The baseline is a read under the actual store permit,
+    /// not an ordinary operation that requires a new application lease.
+    pub(crate) async fn bind_event_receipts(
         &self,
         source: Arc<dyn labby_runtime::RuntimeDrainSource>,
-    ) -> Result<(), NoticeError> {
+    ) -> Result<ReceiptEvidence, NoticeError> {
+        let result = self.read_event_receipts(Some(source.clone())).await;
+        if !matches!(
+            result,
+            Ok(ReceiptEvidence {
+                unknown: false,
+                open: false
+            })
+        ) {
+            source.mark_unknown();
+        }
+        result
+    }
+
+    /// Read the actual durable receipt census while admission is fenced.
+    /// This does not write, admit application work, or account the source.
+    /// The caller owns installation exclusion and generation provenance.
+    pub(crate) async fn event_receipt_snapshot(&self) -> Result<ReceiptEvidence, NoticeError> {
+        self.read_event_receipts(None).await
+    }
+
+    async fn read_event_receipts(
+        &self,
+        bind: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) -> Result<ReceiptEvidence, NoticeError> {
         let permit = self.admission().await?;
-        self.receipt_observer.bind(source.clone());
-        self.run_admitted(
-            permit,
-            move |db| {
-                let evidence = receipt_observer::read(db)?;
-                if evidence.unknown || evidence.open {
-                    source.mark_unknown();
-                }
-                Ok(())
-            },
-            None,
-            None,
-        )
+        let db = self.connection.clone().ok_or(NoticeError::Unavailable)?;
+        let observer = self.receipt_observer.clone();
+        let bridge = self.bridge_lease.clone();
+        #[cfg(windows)]
+        let guard = self.windows_guard.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            #[cfg(windows)]
+            let resources = (db, guard, bridge);
+            #[cfg(not(windows))]
+            let resources = (db, bridge);
+            let connection = resources.0.lock().map_err(|_| NoticeError::Unavailable)?;
+            if let Some(source) = bind {
+                observer.bind(source)?;
+            }
+            receipt_observer::read(&connection)
+        })
         .await
+        .map_err(|_| NoticeError::Unavailable)?
     }
 
     /// The caller already owns an admitted event attempt. A closed gate
@@ -574,7 +604,9 @@ impl NoticeStore {
         lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
     ) -> Result<T, NoticeError> {
         let db = self.connection.clone().ok_or(NoticeError::Unavailable)?;
-        let observer = self.receipt_observer.clone();
+        // Enter before submitting actual work; the worker keeps the lease
+        // through completion, including a caller deadline.
+        let mut proof = ReceiptWork::begin(self.receipt_observer.source(), lease)?;
         let bridge = self.bridge_lease.clone();
         #[cfg(windows)]
         let guard = self.windows_guard.clone();
@@ -582,7 +614,6 @@ impl NoticeStore {
         // retains its permit so a timeout cannot grow an unbounded work queue.
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let mut proof = ReceiptWork::begin(observer.source(), lease);
             #[cfg(windows)]
             // Tuple fields drop in order, including on early errors/unwinding:
             // the actual database connection precedes its bridge owner.

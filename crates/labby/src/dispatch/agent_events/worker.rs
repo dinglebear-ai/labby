@@ -354,16 +354,8 @@ impl AgentEvents {
         cancel: CancellationToken,
         drain: Option<Arc<dyn RuntimeDrainSource>>,
     ) {
-        if let Some(source) = &drain
-            && let Err(error) = self.store.observe_event_receipts(source.clone()).await
-        {
-            source.mark_unknown();
-            tracing::warn!(
-                subsystem = "agent_events",
-                kind = error.kind(),
-                "durable receipt evidence unavailable; rolling proof withheld"
-            );
-        }
+        // Installation startup binds the shared NoticeStore before public
+        // admission. The delivery worker must never rebind while quarantined.
         let mut pending = JoinSet::new();
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -373,7 +365,11 @@ impl AgentEvents {
                 _ = cancel.cancelled() => break,
                 _ = interval.tick() => {}
                 _ = self.store.published() => {}
-                _ = pending.join_next(), if !pending.is_empty() => {}
+                joined = pending.join_next(), if !pending.is_empty() => {
+                    if matches!(joined, Some(Err(_))) && let Some(source) = &drain {
+                        source.mark_unknown();
+                    }
+                }
             }
             while pending.len() < MAX_IN_FLIGHT && !cancel.is_cancelled() {
                 let Some(keys) = self.authority_keys() else {
@@ -420,7 +416,21 @@ impl AgentEvents {
         }
         // All requests see the same cancellation and release their leases;
         // a contended DB can defer recovery until the existing lease expires.
-        while pending.join_next().await.is_some() {}
+        while let Some(joined) = pending.join_next().await {
+            if joined.is_err()
+                && let Some(source) = &drain
+            {
+                source.mark_unknown();
+            }
+        }
+        // Local joins alone cannot prove durable settlement. A failed or
+        // nonclean census withdraws proof; the installation owner, not this
+        // worker, can certify a clean shutdown under exclusive admission.
+        if let Some(source) = &drain
+            && !matches!(self.store.event_receipt_snapshot().await, Ok(evidence) if !evidence.unknown && !evidence.open)
+        {
+            source.mark_unknown();
+        }
     }
 
     /// Retain the lease inside the actual SQLite closure. Even if a

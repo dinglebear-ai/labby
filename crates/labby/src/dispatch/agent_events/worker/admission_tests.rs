@@ -132,22 +132,13 @@ async fn delivery_claim_waits_for_admission_and_join_settles_the_claim() {
 
     let source = Arc::new(Admission::default());
     let drain: Arc<dyn RuntimeDrainSource> = source.clone();
+    assert!(!store.bind_event_receipts(drain.clone()).await.unwrap().open);
     let cancel = CancellationToken::new();
     let worker = tokio::spawn(events.clone().run_with_drain(cancel.clone(), Some(drain)));
     tokio::time::timeout(Duration::from_secs(3), source.attempted.notified())
         .await
         .unwrap();
-    let has_claim = store
-        .run_event_settled(|db| {
-            Ok(db.query_row(
-                "SELECT claim_token IS NOT NULL FROM agent_event_deliveries",
-                [],
-                |row| row.get::<_, bool>(0),
-            )?)
-        })
-        .await
-        .unwrap();
-    assert!(!has_claim);
+    assert!(!store.event_receipt_snapshot().await.unwrap().open);
     assert_eq!(source.active.load(Ordering::SeqCst), 0);
 
     source.open.store(true, Ordering::SeqCst);
@@ -176,6 +167,11 @@ async fn delivery_claim_waits_for_admission_and_join_settles_the_claim() {
         .unwrap()
         .unwrap();
     assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    let settled = store.event_receipt_snapshot().await.unwrap();
+    assert!(!settled.open);
+    // Reopen only for the ordinary claim-table read; the closed census above
+    // uses the dedicated read-only permit path.
+    source.open.store(true, Ordering::SeqCst);
     let still_claimed = store
         .run_event_settled(|db| {
             Ok(db.query_row(

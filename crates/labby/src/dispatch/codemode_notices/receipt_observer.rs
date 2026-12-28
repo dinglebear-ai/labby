@@ -13,7 +13,7 @@ use super::NoticeError;
 pub(super) struct ReceiptObserver(Arc<Mutex<Option<Arc<dyn RuntimeDrainSource>>>>);
 
 impl ReceiptObserver {
-    pub(super) fn bind(&self, source: Arc<dyn RuntimeDrainSource>) {
+    pub(super) fn bind(&self, source: Arc<dyn RuntimeDrainSource>) -> Result<(), NoticeError> {
         let mut current = self
             .0
             .lock()
@@ -23,8 +23,10 @@ impl ReceiptObserver {
         {
             previous.mark_unknown();
             source.mark_unknown();
+            return Err(NoticeError::Unavailable);
         }
         *current = Some(source);
+        Ok(())
     }
 
     pub(super) fn source(&self) -> Option<Arc<dyn RuntimeDrainSource>> {
@@ -35,19 +37,20 @@ impl ReceiptObserver {
     }
 }
 
-pub(super) struct Evidence {
-    pub(super) unknown: bool,
-    pub(super) open: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ReceiptEvidence {
+    pub(crate) unknown: bool,
+    pub(crate) open: bool,
 }
 
-pub(super) fn read(db: &Connection) -> Result<Evidence, NoticeError> {
+pub(super) fn read(db: &Connection) -> Result<ReceiptEvidence, NoticeError> {
     Ok(db.query_row(
         "SELECT legacy_unknown OR escaped_unknown,
                 EXISTS(SELECT 1 FROM agent_event_attempt_receipts)
          FROM agent_event_delivery_proof WHERE id=1",
         [],
         |row| {
-            Ok(Evidence {
+            Ok(ReceiptEvidence {
                 unknown: row.get(0)?,
                 open: row.get(1)?,
             })
@@ -56,8 +59,8 @@ pub(super) fn read(db: &Connection) -> Result<Evidence, NoticeError> {
 }
 
 /// Own SQLite work through the actual closure exit, including a caller
-/// deadline. If there is no new admission, withdraw proof before allowing
-/// existing ordinary store behavior to continue.
+/// deadline. Refuse an operation with no new admission before any store
+/// work starts; an already-admitted attempt retains its settlement lease.
 pub(super) struct ReceiptWork {
     source: Option<Arc<dyn RuntimeDrainSource>>,
     _lease: Option<Arc<dyn RuntimeDrainLease>>,
@@ -68,20 +71,17 @@ impl ReceiptWork {
     pub(super) fn begin(
         source: Option<Arc<dyn RuntimeDrainSource>>,
         mut lease: Option<Arc<dyn RuntimeDrainLease>>,
-    ) -> Self {
+    ) -> Result<Self, NoticeError> {
         if lease.is_none()
             && let Some(source) = &source
         {
-            lease = source.enter();
-            if lease.is_none() {
-                source.mark_unknown();
-            }
+            lease = Some(source.enter().ok_or(NoticeError::Busy)?);
         }
-        Self {
+        Ok(Self {
             source,
             _lease: lease,
             observed: false,
-        }
+        })
     }
 
     pub(super) fn observe(&mut self, db: &Connection, work_ok: bool) {
