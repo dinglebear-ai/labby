@@ -256,8 +256,8 @@ impl DrainGate {
         } else if busy {
             Phase::Draining
         } else {
-            // A completed drain never expires/reopens behind the controller:
-            // cancel explicitly or stop while the same gate remains held.
+            // Drained is a reversible, bounded observation. Admission may
+            // reopen on cancel or lease expiry; no committed handoff exists.
             inner.drained = true;
             Phase::Drained
         };
