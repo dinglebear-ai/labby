@@ -153,6 +153,22 @@ async fn degraded_subsystems(state: &AppState) -> Vec<String> {
 /// stays 200 so rolling deploy gates keep a serving process; gates that must
 /// refuse degraded deploys check `status == "ready"`.
 pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
+    let (status, body) = readiness(&state).await;
+    (status, Json(body))
+}
+
+/// Only the standalone readiness predicate is local. Integrated readiness may
+/// contact the Core provider and is not a rolling-update capability.
+#[cfg(unix)]
+pub(crate) async fn standalone_application_ready(state: &AppState) -> bool {
+    if state.trusted_host_verifier.is_some() {
+        return false;
+    }
+    let (status, body) = readiness(state).await;
+    status == StatusCode::OK && body.status == "ready"
+}
+
+async fn readiness(state: &AppState) -> (StatusCode, HealthResponse) {
     let mut pending: Vec<String> = Vec::new();
 
     // Predicate 1: registry must have at least one service registered.
@@ -207,10 +223,10 @@ pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
     }
 
     if pending.is_empty() {
-        let degraded = degraded_subsystems(&state).await;
+        let degraded = degraded_subsystems(state).await;
         (
             StatusCode::OK,
-            Json(HealthResponse {
+            HealthResponse {
                 status: if degraded.is_empty() {
                     "ready"
                 } else {
@@ -224,12 +240,12 @@ pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
                 degraded: (!degraded.is_empty()).then_some(degraded),
                 capability_profile: None,
                 provider_protocol: None,
-            }),
+            },
         )
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(HealthResponse {
+            HealthResponse {
                 status: "not_ready".to_string(),
                 mode: None,
                 pid: None,
@@ -238,7 +254,7 @@ pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
                 degraded: None,
                 capability_profile: None,
                 provider_protocol: None,
-            }),
+            },
         )
     }
 }

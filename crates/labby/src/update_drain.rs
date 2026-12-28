@@ -42,6 +42,10 @@ struct Inner {
     transaction: Option<Transaction>,
     drained: bool,
     application_ready: bool,
+    #[cfg(unix)]
+    readiness_state: Option<(u64, std::sync::Weak<crate::api::state::AppState>)>,
+    #[cfg(unix)]
+    readiness_generation: u64,
     released: bool,
     sources: HashMap<DrainSource, SourceState>,
 }
@@ -243,9 +247,72 @@ impl DrainGate {
             .map(|owner| -> Arc<dyn labby_runtime::RuntimeDrainSource> { Arc::new(owner) })
     }
 
-    /// Called only once application initialization is proved complete by the
-    /// startup owner, not merely when the private socket starts listening.
-    pub(crate) fn mark_application_ready(&self) -> bool {
+    /// The bound standalone TCP listener owns this snapshot's lifetime. Use
+    /// a weak reference so the gate cannot keep a stopped listener's application
+    /// state (and its registered runtime owners) alive.
+    #[cfg(unix)]
+    pub(crate) fn attach_readiness_state(
+        self: &Arc<Self>,
+        state: &Arc<crate::api::state::AppState>,
+    ) -> Option<ReadinessRegistration> {
+        let mut inner = self.inner.lock().ok()?;
+        inner.application_ready = false;
+        inner.readiness_generation = inner.readiness_generation.checked_add(1)?;
+        let generation = inner.readiness_generation;
+        inner.readiness_state = Some((generation, Arc::downgrade(state)));
+        Some(ReadinessRegistration {
+            gate: Arc::clone(self),
+            generation,
+        })
+    }
+
+    /// Withdraw before ordinary shutdown begins dismantling runtime owners.
+    #[cfg(unix)]
+    pub(crate) fn clear_application_readiness(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.application_ready = false;
+            inner.readiness_state = None;
+        }
+    }
+
+    /// Re-evaluate the same local application predicate as /ready for each
+    /// authorized control observation, rather than treating a bound socket as
+    /// healthy forever. No public route bypass or integrated provider call.
+    #[cfg(unix)]
+    async fn refresh_application_readiness(&self) {
+        let source = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            inner.application_ready = false;
+            inner.readiness_state.clone()
+        };
+        let Some((generation, source)) = source else {
+            return;
+        };
+        let Some(state) = source.upgrade() else {
+            return;
+        };
+        let ready = tokio::time::timeout(
+            Duration::from_millis(250),
+            crate::api::health::standalone_application_ready(&state),
+        )
+        .await
+        .unwrap_or(false);
+        if let Ok(mut inner) = self.inner.lock()
+            && inner
+                .readiness_state
+                .as_ref()
+                .is_some_and(|(current, _)| *current == generation)
+        {
+            // Shutdown/source replacement could have invalidated the probe
+            // while it awaited a local subsystem lock. Never revive that proof.
+            inner.application_ready = ready;
+        }
+    }
+
+    #[cfg(test)]
+    fn mark_application_ready(&self) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
             return false;
         };
@@ -327,7 +394,7 @@ impl DrainGate {
         Self::expire(&mut inner);
         let proven = self.work_proven(&inner);
         let busy = Self::busy(&inner);
-        result.application_ready = inner.application_ready && proven;
+        result.application_ready = inner.application_ready;
         if let Some(marker) = &self.quarantine
             && !inner.released
         {
@@ -339,6 +406,7 @@ impl DrainGate {
             result.candidate_sha256 = Some(marker.expected_sha256.clone());
             result.reason = Some("candidate_application_readiness_unproven");
             if result.application_ready
+                && proven
                 && !busy
                 && result.binary_sha256.as_ref() == Some(&marker.expected_sha256)
             {
@@ -470,6 +538,7 @@ impl DrainGate {
             .as_ref()
             .map(|t| t.candidate_sha256.clone());
         result.handoff_ready = inner.transaction.is_some()
+            && proven
             && result.application_ready
             && !busy
             && result.binary_sha256.is_some();
@@ -486,6 +555,29 @@ impl DrainGate {
             Phase::Drained
         };
         result
+    }
+}
+
+/// Listener lifetime fence: even an error or cancellation withdraws the
+/// readiness attachment before an in-flight local probe may report it.
+#[cfg(unix)]
+pub(crate) struct ReadinessRegistration {
+    gate: Arc<DrainGate>,
+    generation: u64,
+}
+
+#[cfg(unix)]
+impl Drop for ReadinessRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.gate.inner.lock()
+            && inner
+                .readiness_state
+                .as_ref()
+                .is_some_and(|(current, _)| *current == self.generation)
+        {
+            inner.application_ready = false;
+            inner.readiness_state = None;
+        }
     }
 }
 
@@ -784,6 +876,7 @@ pub(crate) mod local {
             bail!("rolling-update control request too large");
         }
         let command: Command = serde_json::from_slice(&raw)?;
+        gate.refresh_application_readiness().await;
         let observation = gate.observe(command, binary);
         let mut response = serde_json::to_vec(&observation)?;
         response.push(b'\n');

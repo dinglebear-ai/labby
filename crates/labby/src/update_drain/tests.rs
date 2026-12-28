@@ -568,3 +568,77 @@ fn candidate_never_opens_when_marker_retirement_is_unconfirmed() {
     assert!(gate.enter().is_none());
     assert!(owners[0].enter().is_none());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn private_readiness_tracks_actual_health_and_listener_lifetime_without_work_proof() {
+    use crate::api::state::AppState;
+    use crate::self_update::rolling::{ControlRequest, control};
+
+    let root = tempfile::tempdir().unwrap();
+    let health = Arc::new(crate::runtime_health::SubsystemHealth::default());
+    let mut registry = crate::registry::ToolRegistry::new();
+    for service in AppState::new().registry.services() {
+        if service.name != "stash" {
+            registry.register(service.clone());
+        }
+    }
+    let access = Arc::new(
+        crate::access::AccessRuntime::initialize(
+            root.path().canonicalize().unwrap().join("access.db"),
+        )
+        .await,
+    );
+    let state = Arc::new(
+        AppState::from_registry(registry)
+            .with_subsystem_health(Arc::clone(&health))
+            .with_access_runtime(access),
+    );
+    let gate = DrainGate::unsupported();
+    let _control = local::Control::start(root.path(), Arc::clone(&gate))
+        .await
+        .unwrap();
+    let request = ControlRequest {
+        action: "status",
+        id: "candidate",
+        candidate_sha256: None,
+        timeout_ms: None,
+    };
+    let before = control(root.path(), &request).await.unwrap();
+    assert_eq!(before.application_ready, Some(false));
+    let registration = gate.attach_readiness_state(&state).unwrap();
+    let ready = control(root.path(), &request).await.unwrap();
+    assert_eq!(ready.application_ready, Some(true));
+    assert_eq!(ready.active_work, "unknown");
+    assert_eq!(ready.handoff_ready, Some(false));
+    assert_eq!(ready.phase, "unsupported");
+    assert!(gate.enter().is_some());
+
+    health.record_degraded(
+        crate::runtime_health::ARTIFACTS_UNAVAILABLE,
+        "synthetic fixture".into(),
+    );
+    let degraded = control(root.path(), &request).await.unwrap();
+    assert_eq!(degraded.application_ready, Some(false));
+    // A stale listener guard must not detach a replacement registration
+    // even when the same state is attached again.
+    let replacement = gate.attach_readiness_state(&state).unwrap();
+    drop(registration);
+    assert!(gate.inner.lock().unwrap().readiness_state.is_some());
+    drop(replacement);
+    let stopped = control(root.path(), &request).await.unwrap();
+    assert_eq!(stopped.application_ready, Some(false));
+    assert!(gate.inner.lock().unwrap().readiness_state.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn integrated_readiness_is_not_a_local_rolling_probe() {
+    use crate::api::state::AppState;
+    let gate = DrainGate::unsupported();
+    let verifier = Arc::new(labby_auth::trusted_host::TrustedHostVerifier::new(1, []));
+    let state = Arc::new(AppState::new().with_trusted_host_verifier(verifier));
+    let _registration = gate.attach_readiness_state(&state).unwrap();
+    gate.refresh_application_readiness().await;
+    assert!(!status(&gate, "candidate").application_ready);
+}

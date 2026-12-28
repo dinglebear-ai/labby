@@ -54,6 +54,17 @@ the operator must inspect the actual journal and current admission, because a
 failed persistence response may conceal a later durable phase. The journal,
 guard and retained backup are not auto-deleted.
 
+The normal standalone TCP listener now attaches a listener-scoped reference to
+the actual initialized application state. Each authorized private control
+observation evaluates the same readiness predicates as `/ready`, with a
+bounded timeout and no public route bypass. An HTTP 200 degraded result is
+not ready; missing, replaced or withdrawn listener state is not ready. The
+integrated Core provider and Unix-socket topologies are not qualified by this
+probe. Application readiness is reported separately from work-settlement
+proof, which remains mandatory before a commit, stop or admission release.
+The current pre-initialization candidate quarantine never attaches this
+probe.
+
 The shared gate now has explicit owner registrations for Code Mode,
 upstream runtime, agent sessions, automations and terminals. Local resource
 lease pruning, usage pruning and step-journal pruning also retain background
@@ -64,6 +75,34 @@ remaining background workers also require authoritative source coverage; the nor
 candidate startup still holds before durable initialization rather than
 claiming ready-in-quarantine. The controller capability remains disabled
 until these boundaries and the backup coverage have real qualification.
+
+## Next qualification boundary
+
+The first intended activation topology is a root-managed standalone Linux
+systemd service with the canonical unit, fixed installation root and
+executable, no custom drop-ins or service watchdog, and only the explicitly
+supported durable bundle. Restricting upstreams or disabling optional services
+is not by itself proof: even minimal startup opens Access state, initializes
+File Stash/notification stores as selected, schedules storage probes and may
+start gateway discovery before the listener binds.
+
+A supported candidate needs an initialization boundary separating durable
+local setup from effects that can escape the process: provider recovery,
+webhook/event and automation claims, relay, external upstream discovery and
+detached storage/skill/config tasks. Each owner must defer its active workers
+until admission opens, or demonstrate that candidate-time initialization is
+local, bounded and included in the verified recovery contract. Persisted
+pending work must reconcile without re-dispatch during quarantine. The
+readiness probe above cannot substitute for those proofs.
+
+The current offline export verifies the canonical installation and configured
+external stores covered by its manifest; it intentionally excludes some
+operator-managed data, caches and workspaces. Before first activation, a
+synthetic supervised fixture must demonstrate exact prior image/manifest
+verification, candidate migration while fenced, pre-admission restoration
+under exclusive ownership, readiness of the restored generation and refusal
+after ambiguous release. Uncovered or unverified durable destinations remain
+unsupported, not best-effort rollback.
 
 ## Required handoff evidence
 

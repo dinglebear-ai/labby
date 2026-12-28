@@ -1728,6 +1728,10 @@ async fn run_http(
             state.config.public_urls().app,
         );
     }
+    // Keep the same initialized application state alive only for the TCP
+    // listener's private readiness observations.
+    #[cfg(unix)]
+    let rolling_readiness_state = Arc::new(state.clone());
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
@@ -1795,7 +1799,14 @@ async fn run_http(
                 let listener = tcp_listener.ok_or_else(|| {
                     anyhow::anyhow!("HTTP transport resolved without a bound listener")
                 })?;
-                serve_tcp_listener(listener, router, listener_status).await
+                serve_tcp_listener(
+                    listener,
+                    router,
+                    listener_status,
+                    #[cfg(unix)]
+                    rolling_readiness_state,
+                )
+                .await
             }
             Transport::UnixSocket => {
                 let unix_config = unix_listener_config.ok_or_else(|| {
@@ -2190,12 +2201,14 @@ async fn hosted_shutdown(
     transport: &'static str,
     auto_update: bool,
     stage_updates: bool,
+    update_gate: &crate::update_drain::DrainGate,
 ) -> Result<()> {
     let result = tokio::select! {
         result = wait_for_shutdown_signal(transport) => result,
         result = wait_for_reload_signals(transport) => result,
         () = crate::self_update::server_update_loop(stage_updates), if auto_update => Ok(()),
     };
+    update_gate.clear_application_readiness();
     // Before the drain: systemd signals the agents together with Labby, and
     // clients still hear why their replies end.
     #[cfg(feature = "gateway")]
@@ -2386,6 +2399,7 @@ async fn serve_tcp_listener(
     listener: tokio::net::TcpListener,
     router: axum::Router,
     status: HostedListenerStatus,
+    #[cfg(unix)] readiness_state: Arc<AppState>,
 ) -> Result<()> {
     let HostedListenerStatus {
         web_assets_enabled,
@@ -2436,9 +2450,9 @@ async fn serve_tcp_listener(
         "labby serve ready"
     );
 
-    // The router and listener are initialized. This alone does not certify
-    // detached/background work; the gate requires every owning source proof.
-    status.update_gate.mark_application_ready();
+    // Install a listener-owned local predicate, not a permanent ready bit.
+    #[cfg(unix)]
+    let _readiness = status.update_gate.attach_readiness_state(&readiness_state);
 
     // Without this each small answer that follows another waits for the
     // client's delayed acknowledgement: 40 ms for every key in a terminal.
@@ -2465,7 +2479,12 @@ async fn serve_tcp_listener(
         run_until_shutdown(
             server,
             stop,
-            hosted_shutdown("http", status.auto_update, status.stage_updates),
+            hosted_shutdown(
+                "http",
+                status.auto_update,
+                status.stage_updates,
+                &status.update_gate,
+            ),
             &status.stopping,
             SHUTDOWN_CALL_GRACE,
         )
@@ -2560,7 +2579,8 @@ async fn serve_unix_listener(
         "labby serve ready"
     );
 
-    status.update_gate.mark_application_ready();
+    // Unix-socket and integrated topologies are outside the controller's
+    // supported standalone TCP readiness contract.
 
     use std::future::IntoFuture;
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -2578,7 +2598,12 @@ async fn serve_unix_listener(
     run_until_shutdown(
         server,
         stop,
-        hosted_shutdown("unix_socket", status.auto_update, status.stage_updates),
+        hosted_shutdown(
+            "unix_socket",
+            status.auto_update,
+            status.stage_updates,
+            &status.update_gate,
+        ),
         &status.stopping,
         SHUTDOWN_CALL_GRACE,
     )
