@@ -150,6 +150,10 @@ proof for every detached runtime, nor a validated ready-candidate quarantine and
 durable state rollback contract. **This is update preparation, not an active-active
 or zero-downtime rolling restart.** No running topology is automatically
 activated by this preparation command until those proofs are implemented.
+The explicit `--rolling --activate` option is capability-gated and currently
+returns a deferred result without attempting stop or activation. A pending
+rolling transaction blocks ordinary installer changes until the operator
+resolves it; do not bypass the guard or restore after uncertain admission.
 See [the single-master handoff requirements](../design/ROLLING_UPDATES.md).
 
 Keep using explicit planned maintenance for activation: finish existing work,

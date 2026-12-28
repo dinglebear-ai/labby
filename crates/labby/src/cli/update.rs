@@ -108,7 +108,7 @@ async fn run_with_lookup(
             print(&serde_json::to_value(&preparation)?, format)?;
         } else {
             write_line(format!(
-                "Verified candidate {} staged at {}. {}",
+                "Verified candidate {} retained at {}. {}",
                 preparation.stage.version,
                 preparation.stage.candidate.display(),
                 preparation.reason

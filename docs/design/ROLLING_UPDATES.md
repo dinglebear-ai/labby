@@ -33,6 +33,33 @@ promise a zero-downtime upgrade.
 There is no currently supported automated live activation topology. A stage
 and a healthy old server are not evidence of a ready replacement.
 
+The explicit `labby host update --rolling --activate` path has a capability
+interlock: both the old and staged build must certify the complete work fence,
+application-ready quarantine, and offline recovery. None is currently
+advertised, so this operation stages and defers without stopping anything.
+The implemented controller targets the canonical root-managed Linux systemd
+service first, without custom overrides or an active service watchdog. It
+binds the running image to the service PID, maintains one master, commits a
+separate stop fence, verifies the supported offline bundle before candidate
+startup, and requires actual HTTP readiness plus exact candidate ownership
+before recording release intent. This is not a zero-downtime guarantee.
+
+The durable journal records separate old-stop, backup, candidate-ready and
+release-intent boundaries. A lost release acknowledgement must not cause a
+snapshot restore over possible new writes. Pending transactions block ordinary
+installer activation; interrupted or ambiguous transactions require operator
+maintenance. The controller never restores the snapshot after either release
+intent. The journal/guard and retained backup are not auto-deleted.
+
+The shared gate now has explicit owner registrations for Code Mode,
+upstream runtime, agent sessions, automations and terminals. These track
+owned execution but do not yet certify settlement across recovered or escaped
+processes, queue handoffs or all startup workers. Relay and remaining
+background workers also require authoritative source coverage; the normal
+candidate startup still holds before durable initialization rather than
+claiming ready-in-quarantine. The controller capability remains disabled
+until these boundaries and the backup coverage have real qualification.
+
 ## Required handoff evidence
 
 The following are implementation gates, not optional best-effort checks.
