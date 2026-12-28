@@ -456,7 +456,8 @@ jobs:
         run: /usr/bin/time -l cargo test -p labby --all-features --lib --locked self_update::tests
       - name: Run macOS recovery lifecycle tests
         if: matrix.suite == 'recovery'
-        run: cargo test -p labby --all-features --locked --test gateway_auto_reconnect
+        # Match nextest's isolation for live daemons and their cleanup guardians.
+        run: cargo test -p labby --all-features --locked --test gateway_auto_reconnect -- --test-threads=1
 
   frontend-assets:
     name: Frontend assets
