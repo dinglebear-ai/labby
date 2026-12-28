@@ -308,6 +308,7 @@ async fn handle_action(
     }
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let actor = auth.actor_key.clone();
     let public_url = state.auth_config.as_ref();
     let public_url = public_url.and_then(|config| config.public_url.clone());
     handle_action_with_meta(
@@ -323,6 +324,7 @@ async fn handle_action(
                 None
             };
             let context = AgentHostDispatchContext {
+                actor,
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 made_by,

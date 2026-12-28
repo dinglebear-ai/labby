@@ -110,6 +110,7 @@
 
 .phoenix-head-actions { display: flex; align-items: center; flex: none; }
 .phoenix-head-actions .orbit-icon-btn { width: 32px; height: 32px; }
+.phoenix-head-actions .orbit-icon-btn[data-unfinished] { color: var(--aurora-warn); }
 .phoenix-head-actions .orbit-icon-btn[aria-expanded='true'] { color: var(--aurora-accent-strong); background: var(--aurora-hover-bg); }
 
 /* Threads and settings popovers under the header. */

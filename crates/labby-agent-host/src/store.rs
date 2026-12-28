@@ -167,11 +167,17 @@ impl SqliteSessionStore {
 
 impl SessionStore for SqliteSessionStore {
     async fn put_session(&self, record: &SessionRecord) -> Result<()> {
-        let record = record.clone();
+        self.put_sessions(std::slice::from_ref(record)).await
+    }
+
+    async fn put_sessions(&self, records: &[SessionRecord]) -> Result<()> {
+        let records = records.to_vec();
         self.run(move |db| {
-            let tx = db.unchecked_transaction()?;
-            put_row(&tx, &record)?;
-            tx.commit()?;
+            let all = db.unchecked_transaction()?;
+            for record in &records {
+                put_row(&all, record)?;
+            }
+            all.commit()?;
             Ok(())
         })
         .await

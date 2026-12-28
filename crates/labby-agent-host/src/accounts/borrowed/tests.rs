@@ -321,7 +321,7 @@ async fn looking_for_copies_of_a_codex_session_asks_the_lender_for_nothing() {
     sign_in(&dir, &one, "jake");
     let session = "0199b6f0-0000-7000-8000-000000000001";
     let copies = accounts
-        .copies(&owner("jake"), CODEX, &one, session)
+        .copies(&owner("jake"), CODEX, &one, session, &[])
         .await
         .unwrap();
     assert!(copies.is_empty());

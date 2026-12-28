@@ -96,6 +96,7 @@ impl Main {
             .until("ana", |list| list[0]["state"] == "ready")
             .await;
         let context = AgentHostDispatchContext {
+            actor: None,
             owner: OwnerId::new("ana"),
             accounts,
             made_by: None,
@@ -291,6 +292,7 @@ async fn a_device_somebody_else_adds_under_another_name_stops_borrowing() {
     main.share().await.unwrap();
     assert_eq!(main.machines().await.len(), 1);
     let bob = AgentHostDispatchContext {
+        actor: None,
         owner: OwnerId::new("bob"),
         accounts: Arc::clone(&main.context.accounts),
         made_by: None,

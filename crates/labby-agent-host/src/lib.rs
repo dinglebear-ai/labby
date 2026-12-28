@@ -32,9 +32,9 @@ mod types;
 
 pub use error::{AgentHostError, Result};
 pub use types::{
-    AccountId, AccountLaunch, AccountResolver, ForkPoint, KeptReply, LimitReached, McpEndpoint,
-    OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue,
-    SessionExtras, SessionId, SessionRecord, SessionStore, SignInSpec, StartSession,
+    AccountId, AccountLaunch, AccountResolver, AgentHistory, ForkPoint, KeptReply, LimitReached,
+    McpEndpoint, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime,
+    SecretValue, SessionExtras, SessionId, SessionRecord, SessionStore, SignInSpec, StartSession,
     StartedSession, StoredSession, Turnstile, WaitingInput,
 };
 

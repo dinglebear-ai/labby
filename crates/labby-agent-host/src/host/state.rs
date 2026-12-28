@@ -4650,6 +4650,67 @@ impl Core {
             })
     }
 
+    /// Refuse a session that `conn` cannot see, or that has not started yet.
+    pub(super) fn has_started(&self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
+        self.visible_inc(conn, uri)
+            .filter(|_| kind_of(uri) == Some(Kind::Session))
+            .ok_or_else(|| not_found(uri))?;
+        if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "session is not ready",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The entries that run the chats of the session at `uri`, its own first,
+    /// or why they cannot leave this host together now.
+    pub(super) fn chats_to_move(&self, uri: &str) -> Result<Vec<String>, String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.parent.is_some() {
+            return Err("it is a chat of another session, and moves with that".to_owned());
+        }
+        let mut chats = self.children(uri);
+        chats.sort_unstable();
+        chats.insert(0, uri.to_owned());
+        for uri in &chats {
+            if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
+                return Err("one of its chats is still starting".to_owned());
+            }
+            self.at_rest(uri)?;
+        }
+        Ok(chats)
+    }
+
+    /// Why an entry cannot leave this host now, if it cannot: its agent works
+    /// on something, or is about to.
+    pub(super) fn at_rest(&self, uri: &str) -> Result<(), String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.rewinding || entry.reading {
+            return Err("its agent is still busy with its history".to_owned());
+        }
+        if entry.deleting || entry.moving || entry.reopening > 0 {
+            return Err("it is being changed or deleted".to_owned());
+        }
+        for chat in &entry.state.chats {
+            let Some(chat) = self.chats.get(&chat.resource) else {
+                continue;
+            };
+            if chat.state.active_turn.is_some()
+                || chat.state.background_work.iter().flatten().next().is_some()
+            {
+                return Err("its agent is still working".to_owned());
+            }
+            if chat.state.steering_message.is_some()
+                || chat.state.queued_messages.iter().flatten().next().is_some()
+            {
+                return Err("a message is still waiting for its agent".to_owned());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn take_idle(&mut self) {
         let idle: Vec<String> = self
             .sessions

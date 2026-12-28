@@ -206,6 +206,8 @@ struct StartControl {
     fail_once: Mutex<std::collections::HashSet<String>>,
     /// Agent sessions that a process outside the host has open.
     held: Mutex<std::collections::HashSet<String>>,
+    /// Sessions whose agent does not answer a close.
+    stuck: Mutex<Vec<SessionId>>,
     /// The next start fails.
     fail_start: std::sync::atomic::AtomicBool,
     /// This provider's agents take no fork.
@@ -214,6 +216,8 @@ struct StartControl {
     stored: Mutex<Vec<crate::provider::StoredChat>>,
     /// No agent has run yet, so nobody knows what it offers.
     offers_unknown: std::sync::atomic::AtomicBool,
+    /// Where the agents keep their sessions.
+    history: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl ProviderRuntime for Provider {
@@ -329,7 +333,12 @@ impl ProviderRuntime for Provider {
             return Err(crate::AgentHostError::Provider(unknown.to_string()));
         }
         // A resumed agent session keeps its id, as the adapters do.
-        let new = format!("acp-{}", request.session_id);
+        let new = if self.1.history.lock().unwrap().is_some() {
+            // With files of its own, under an id as they have.
+            request.session_id.to_string()
+        } else {
+            format!("acp-{}", request.session_id)
+        };
         let own = request.fork.as_ref();
         let own = own.is_some_and(|fork| fork.provider_session_id == new);
         Ok(StartedSession {
@@ -364,6 +373,20 @@ impl ProviderRuntime for Provider {
     ) -> Result<()> {
         Ok(())
     }
+    fn history(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+    ) -> Option<crate::AgentHistory> {
+        let root = self.1.history.lock().unwrap().clone()?;
+        let home = account.env.get(crate::accounts::CODEX_HOME_ENV);
+        let root = home.map_or(root, |home| home.expose().into());
+        match provider {
+            ProviderKind::Claude => Some(crate::AgentHistory::Claude(root)),
+            ProviderKind::Codex => Some(crate::AgentHistory::Codex(root)),
+            ProviderKind::Custom(_) => None,
+        }
+    }
     async fn close(&self, session_id: &SessionId) -> Result<()> {
         self.0.lock().unwrap().push(format!("close {session_id}"));
         let gate = self.1.close_gate.lock().unwrap().clone();
@@ -375,7 +398,8 @@ impl ProviderRuntime for Provider {
             tokio::time::sleep(Duration::from_millis(300)).await;
             self.0.lock().unwrap().push(format!("closed {session_id}"));
         }
-        if session_id.as_str().starts_with("stuck") {
+        let stuck = self.1.stuck.lock().unwrap().contains(session_id);
+        if stuck || session_id.as_str().starts_with("stuck") {
             return Err(crate::AgentHostError::Provider("no answer".into()));
         }
         Ok(())
@@ -478,6 +502,18 @@ impl ProviderRuntime for Provider {
         }
         if self.1.fail_once.lock().unwrap().remove(id) {
             return Err(crate::AgentHostError::Provider("no such session".into()));
+        }
+        // As Codex does with the session's file.
+        if let Some(home) = self.1.history.lock().unwrap().clone() {
+            let folders = ["archived_sessions", "sessions/2026/12/24"].map(|at| home.join(at));
+            let (from, to) = if archived { (1, 0) } else { (0, 1) };
+            for file in std::fs::read_dir(&folders[from]).into_iter().flatten() {
+                let name = file.unwrap().file_name();
+                if name.to_string_lossy().contains(id) {
+                    std::fs::create_dir_all(&folders[to]).unwrap();
+                    std::fs::rename(folders[from].join(&name), folders[to].join(&name)).unwrap();
+                }
+            }
         }
         Ok(true)
     }
@@ -3393,6 +3429,7 @@ mod logging;
 mod long_chats;
 mod manage;
 mod move_chat;
+mod moving;
 mod official;
 mod paging;
 mod pools;

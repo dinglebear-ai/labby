@@ -135,6 +135,7 @@ impl Labby {
 
     async fn act(&self, action: &str, params: Value) -> Result<Value, ToolError> {
         let context = AgentHostDispatchContext {
+            actor: None,
             owner: self.owner.clone(),
             accounts: Arc::clone(&self.accounts),
             made_by: Some(MadeBy {

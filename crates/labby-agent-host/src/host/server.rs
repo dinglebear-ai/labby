@@ -398,13 +398,13 @@ const MAX_READERS: usize = 2;
 /// full its context is. Claude and Codex do so just after they answer the load.
 const CONTEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-struct Inner<S, P, A, M> {
-    dispatcher: Dispatcher,
+pub(super) struct Inner<S, P, A, M> {
+    pub(super) dispatcher: Dispatcher,
     limits: Limits,
-    store: S,
-    provider: P,
-    accounts: A,
-    mapper: M,
+    pub(super) store: S,
+    pub(super) provider: P,
+    pub(super) accounts: A,
+    pub(super) mapper: M,
     storm: StormBreaker,
     starting: AtomicUsize,
     /// Permits to run an agent only to read a session's history.
@@ -412,18 +412,20 @@ struct Inner<S, P, A, M> {
     /// Held while an import adds chats.
     importing: tokio::sync::Mutex<()>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
-    workspaces: OnceLock<PathBuf>,
+    pub(super) workspaces: OnceLock<PathBuf>,
     automations: OnceLock<automations::Automations>,
     private: OnceLock<PathBuf>,
     /// For each owner, held by a file request that looks at a file and then
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
     file_writes: Mutex<HashMap<OwnerId, Arc<Mutex<()>>>>,
+    /// Sessions on their way to or from another Labby.
+    pub(super) moves: super::moving::Moves,
 }
 
 impl<S, P, A, M> Inner<S, P, A, M> {
     /// The session's adapter stopped: its Labby MCP token stops working.
-    fn revoke_mcp(&self, session: &SessionId) {
+    pub(super) fn revoke_mcp(&self, session: &SessionId) {
         if let Some(tokens) = self.mcp_tokens.get() {
             tokens.revoke(session);
         }
@@ -533,6 +535,7 @@ where
                 private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
+                moves: super::moving::Moves::default(),
             }),
         }
     }
@@ -594,6 +597,9 @@ where
     /// under `root`, made on first use and kept for its restarts. Without it
     /// such a session is refused. Set once; a later call is ignored.
     pub fn set_session_workspaces(&self, root: PathBuf) {
+        if let Some(state) = root.parent() {
+            super::moving::after_restart(&self.inner.moves, state);
+        }
         drop(self.inner.workspaces.set(root));
     }
 
@@ -833,6 +839,7 @@ async fn run_connection<S, P, A, M>(
         }
     }
     let grace = inner.dispatcher.lock().remove_conn(conn);
+    super::moving::connection_ended(&inner, conn).await;
     if let Some((key, generation)) = grace {
         let core = Arc::clone(&inner.dispatcher.core);
         let delay = inner.limits.active_client_grace;
@@ -1064,6 +1071,9 @@ where
                     .await
                     .map(|()| Value::Null);
             }
+            if super::moving::serves(method) {
+                return super::moving::command(inner, conn, method, raw).await;
+            }
             if let Some(outcome) = automations::command(inner, conn, method, raw).await {
                 return outcome;
             }
@@ -1090,9 +1100,10 @@ where
                     .map(|()| Value::Null);
             }
             if method == "createSession" {
-                id_is_free(inner, raw).await?;
                 resume_is_free(inner, conn, raw).await?;
                 let read_only = resume_only_reads(inner, raw).await?;
+                // Last: the others can wait a while.
+                id_is_free(inner, raw).await?;
                 return create_session(inner, conn, raw, read_only).map(|()| Value::Null);
             }
             ready_command(inner, conn, method, raw)
@@ -1798,10 +1809,18 @@ where
         let Some(record) = held.map_err(unread)? else {
             let former = store.former_owner(provider, id).await.map_err(unread)?;
             let own = inner.dispatcher.lock().owner_of(conn);
-            return match former {
-                Some(former) if own.as_ref() != Some(&former) => Err(resume_refused(id, "", false)),
-                _ => Ok(()),
+            if former.is_some_and(|former| own.as_ref() != Some(&former)) {
+                return Err(resume_refused(id, "", false));
+            }
+            let Some(coming) = super::moving::comes_with(inner, provider, id).await else {
+                return Ok(());
             };
+            let uri = dispatchable::session_uri(coming.id.as_str());
+            return Err(resume_refused(
+                id,
+                &uri,
+                own.as_ref() == Some(&coming.owner),
+            ));
         };
         let uri = dispatchable::session_uri(record.id.as_str());
         if !inner.dispatcher.lock().is_disposing(&uri) || tokio::time::Instant::now() >= deadline {
@@ -1877,9 +1896,10 @@ where
     let Some(id) = raw["channel"].as_str().and_then(session_id_of) else {
         return Ok(());
     };
-    match inner.store.get_session(&SessionId::new(id)).await {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(rpc_error(
+    let id_of = SessionId::new(id);
+    match inner.store.get_session(&id_of).await {
+        Ok(None) if !super::moving::is_taken(inner, &id_of).await => Ok(()),
+        Ok(_) => Err(rpc_error(
             ahp_codes::SESSION_ALREADY_EXISTS,
             format!("session already exists: {}", dispatchable::session_uri(id)),
         )),
@@ -2004,7 +2024,7 @@ where
 /// Add the owner's stored sessions that this process does not hold yet. The
 /// error is for a client, and the owner's index counts as unread until this
 /// works.
-async fn restore<S, P, A, M>(
+pub(super) async fn restore<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     owner: Option<OwnerId>,
 ) -> Result<(), RpcError>
@@ -2044,6 +2064,7 @@ where
                 ));
             }
         };
+        let records = super::moving::without_gone(inner, records).await;
         let new: Vec<SessionRecord> = {
             let core = inner.dispatcher.lock();
             let uri = |record: &SessionRecord| dispatchable::session_uri(record.id.as_str());
@@ -2259,6 +2280,7 @@ async fn run_job<S, P, A, M>(
             if attached {
                 inner.dispatcher.lock().stopped();
             }
+            inner.moves.disposed(uri);
             // The session's own folder goes with it. A new session with
             // this id also discards any folder left behind (see
             // `session_workspace`), so a failure here inherits nothing.
@@ -2314,6 +2336,9 @@ async fn run_job<S, P, A, M>(
                     inner.dispatcher.lock().write_draft(&uri);
                 }
             });
+        }
+        Job::Hold { held, released } => {
+            super::moving::hold(inner, uri, session, held, released).await;
         }
         Job::EndHold => inner.dispatcher.lock().end_hold(uri),
         Job::Detach => {
@@ -2524,8 +2549,11 @@ where
 
 /// Stop the adapter of a session that no longer counts as attached, and free
 /// its slot.
-async fn stop_adapter<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, uri: &str, session: &SessionId)
-where
+pub(super) async fn stop_adapter<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    uri: &str,
+    session: &SessionId,
+) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
@@ -2542,6 +2570,7 @@ where
     } else {
         inner.provider.close(session).await.map(|()| false)
     };
+    inner.moves.closed(uri, &closed);
     if let Err(error) = &closed {
         tracing::debug!(
             surface = "agent_host",
@@ -2776,7 +2805,7 @@ where
 }
 
 /// The options a client gave a session's agent.
-fn agent_options<S, P, A, M>(
+pub(super) fn agent_options<S, P, A, M>(
     inner: &Inner<S, P, A, M>,
     uri: &str,
 ) -> serde_json::Map<String, Value> {
@@ -2982,7 +3011,7 @@ where
         let copies = match current.or(record.account.as_ref()) {
             Some(current) => inner
                 .accounts
-                .copies(&record.owner, record.provider, current, &agent_session)
+                .copies(&record.owner, record.provider, current, &agent_session, &[])
                 .await
                 .map_err(|error| match error {
                     crate::AgentHostError::Conflict(why) => rpc_error(ahp_codes::CONFLICT, why),
@@ -3655,7 +3684,10 @@ async fn close_agent<S, P, A, M>(
 where
     P: ProviderRuntime,
 {
-    let closed = match inner.provider.close(session).await {
+    let closed = inner.provider.close(session).await;
+    let uri = dispatchable::session_uri(session.as_str());
+    inner.moves.closed(&uri, &closed);
+    let closed = match closed {
         // It exited first.
         Err(crate::AgentHostError::NotFound(_)) => Ok(()),
         closed => closed,
@@ -3971,7 +4003,10 @@ where
     M: Mapper<P>,
 {
     inner.revoke_mcp(id);
-    if let Err(close) = inner.provider.close(id).await
+    let closed = inner.provider.close(id).await;
+    let uri = dispatchable::session_uri(id.as_str());
+    inner.moves.closed(&uri, &closed);
+    if let Err(close) = closed
         && !matches!(close, crate::AgentHostError::NotFound(_))
     {
         tracing::warn!(
@@ -4655,7 +4690,7 @@ pub(super) fn workspace_of(root: &Path, id: &SessionId) -> Option<PathBuf> {
 /// Move a session's folder aside, then delete it. The move is what keeps a
 /// later session with the same id from inheriting its files; a deletion that
 /// fails only leaves a hidden `.discarded-*` folder behind.
-async fn discard_workspace(folder: &Path) {
+pub(super) async fn discard_workspace(folder: &Path) {
     let Some(root) = folder.parent() else {
         return;
     };
@@ -4694,15 +4729,9 @@ async fn session_workspace(root: &Path, id: &SessionId, fresh: bool) -> Result<P
         }
     }
     let made = folder.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&made)
-    })
-    .await
-    .map_err(|_| "could not make the session's folder".to_owned())?
-    .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
+    tokio::task::spawn_blocking(move || super::moving::private_folder(&made))
+        .await
+        .map_err(|_| "could not make the session's folder".to_owned())?
+        .map_err(|error| format!("could not make the session's folder: {}", error.kind()))?;
     Ok(folder)
 }

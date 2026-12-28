@@ -277,6 +277,16 @@ pub struct McpEndpoint {
     pub bearer: SecretValue,
 }
 
+/// Where an agent keeps the history of its sessions, for the agents whose files
+/// Labby knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentHistory {
+    /// Claude Code's config folder.
+    Claude(PathBuf),
+    /// A `CODEX_HOME`.
+    Codex(PathBuf),
+}
+
 /// Everything the provider runtime needs to start or resume one session.
 #[derive(Debug, Clone)]
 pub struct StartSession {
@@ -652,6 +662,12 @@ pub trait ProviderRuntime: Send + Sync {
         std::future::ready(false)
     }
 
+    /// Where this agent keeps its sessions under `account`. `None` when that
+    /// is not known, and its sessions then cannot move to another machine.
+    fn history(&self, _provider: ProviderKind, _account: &AccountLaunch) -> Option<AgentHistory> {
+        None
+    }
+
     /// The provider refused the login that the session's adapter runs on. One
     /// that reads its login only once takes no more starts, so that the next one
     /// reads the login of then. Its open sessions stay in it until they close.
@@ -843,6 +859,10 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
         (**self).is_held_elsewhere(session_id)
     }
 
+    fn history(&self, provider: ProviderKind, account: &AccountLaunch) -> Option<AgentHistory> {
+        (**self).history(provider, account)
+    }
+
     fn retire_login(&self, session_id: &SessionId) {
         (**self).retire_login(session_id);
     }
@@ -915,6 +935,20 @@ impl<T: ProviderRuntime + ?Sized> ProviderRuntime for std::sync::Arc<T> {
 pub trait SessionStore: Send + Sync {
     /// Insert or replace a session record.
     fn put_session(&self, record: &SessionRecord) -> impl Future<Output = Result<()>> + Send;
+
+    /// Insert or replace the records of one session's chats. A store that can
+    /// stop between two must keep all or none.
+    fn put_sessions(&self, records: &[SessionRecord]) -> impl Future<Output = Result<()>> + Send
+    where
+        Self: Sized,
+    {
+        async move {
+            for record in records {
+                self.put_session(record).await?;
+            }
+            Ok(())
+        }
+    }
 
     /// Read one session.
     fn get_session(
@@ -1064,13 +1098,15 @@ pub trait AccountResolver: Send + Sync {
 
     /// The owner's other accounts that hold a copy of `session`, the agent's
     /// own id, that nothing there needs any more. An error when a fork needs
-    /// the one with `account`, where it is now.
+    /// the one with `account`, where it is now. Forks that are `going` with it
+    /// do not count.
     fn copies(
         &self,
         _owner: &OwnerId,
         _provider: ProviderKind,
         _account: &AccountId,
         _session: &str,
+        _going: &[String],
     ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
         async { Ok(Vec::new()) }
     }
@@ -1133,8 +1169,9 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         provider: ProviderKind,
         account: &AccountId,
         session: &str,
+        going: &[String],
     ) -> impl Future<Output = Result<Vec<AccountLaunch>>> + Send {
-        (**self).copies(owner, provider, account, session)
+        (**self).copies(owner, provider, account, session, going)
     }
 
     fn copy_session(
