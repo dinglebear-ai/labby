@@ -158,7 +158,7 @@ mod client {
         ) -> crate::linear_mcp::Recheck {
             match (self.mcp.as_deref(), state.upstream_oauth_managers()) {
                 (Some(mcp), Some(managers)) => {
-                    mcp.recheck_user(managers, self.workspace_id, subject, overdue)
+                    mcp.recheck_user(managers, Some(self.workspace_id), subject, overdue)
                         .await
                 }
                 _ => crate::linear_mcp::Recheck::NoGrant,
@@ -177,7 +177,9 @@ mod client {
             }
             #[cfg(feature = "upstream-oauth-rmcp")]
             if let Some(mcp) = &self.mcp {
-                return mcp.exchange_code(code, verifier, self.workspace_id).await;
+                return mcp
+                    .exchange_code(code, verifier, Some(self.workspace_id))
+                    .await;
             }
             let response = self
                 .http

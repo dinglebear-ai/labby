@@ -73,6 +73,7 @@ pub enum InboundProvider {
     Google(GoogleConfig),
     Authelia(AutheliaConfig),
     Linear(crate::config::LinearConfig),
+    McpTeam(crate::config::McpTeamConfig),
     Oidc(OidcConfig),
 }
 
@@ -89,6 +90,8 @@ pub enum InboundProviderRuntime {
     Authelia(Box<AutheliaProvider>),
     #[cfg(feature = "http-axum")]
     Linear(Box<crate::linear::LinearProvider>),
+    #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+    McpTeam(Box<crate::linear_mcp::McpLogin>),
     #[cfg(feature = "http-axum")]
     Oidc(Box<crate::oidc_login::OidcProvider>),
 }
@@ -102,6 +105,8 @@ impl InboundProviderRuntime {
             Self::Authelia(_) => InboundProviderKind::Authelia,
             #[cfg(feature = "http-axum")]
             Self::Linear(_) => InboundProviderKind::Linear,
+            #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+            Self::McpTeam(_) => InboundProviderKind::McpTeam,
             #[cfg(feature = "http-axum")]
             Self::Oidc(_) => InboundProviderKind::Oidc,
         }
@@ -113,6 +118,10 @@ impl InboundProviderRuntime {
     pub fn google(&self) -> &GoogleProvider {
         match self {
             Self::Google(provider) => provider,
+            #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+            Self::McpTeam(_) => {
+                panic!("Google provider requested while another provider is active")
+            }
             #[cfg(feature = "http-axum")]
             Self::Authelia(_) | Self::Linear(_) | Self::Oidc(_) => {
                 panic!("Google provider requested while another provider is active")
@@ -124,6 +133,8 @@ impl InboundProviderRuntime {
     pub const fn google_provider(&self) -> Option<&GoogleProvider> {
         match self {
             Self::Google(provider) => Some(provider),
+            #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+            Self::McpTeam(_) => None,
             #[cfg(feature = "http-axum")]
             Self::Authelia(_) | Self::Linear(_) | Self::Oidc(_) => None,
         }
@@ -137,6 +148,8 @@ impl InboundProviderRuntime {
             Self::Authelia(provider) => &provider.client_id,
             #[cfg(feature = "http-axum")]
             Self::Linear(provider) => &provider.client_id,
+            #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+            Self::McpTeam(provider) => provider.configured_client(),
             #[cfg(feature = "http-axum")]
             Self::Oidc(provider) => provider.client_id(),
         }
@@ -150,6 +163,8 @@ impl InboundProviderRuntime {
             Self::Authelia(provider) => provider.issuer(),
             #[cfg(feature = "http-axum")]
             Self::Linear(_) => crate::linear::LINEAR_ISSUER,
+            #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+            Self::McpTeam(provider) => provider.identity_issuer(),
             #[cfg(feature = "http-axum")]
             Self::Oidc(provider) => provider.issuer(),
         }
@@ -166,7 +181,20 @@ impl InboundProviderRuntime {
         {
             return mcp.issuer().unwrap_or_default();
         }
+        #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+        if let Self::McpTeam(provider) = self {
+            return provider.issuer().unwrap_or_default();
+        }
         self.issuer()
+    }
+
+    #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+    pub(crate) fn mcp_login(&self) -> Option<&crate::linear_mcp::McpLogin> {
+        match self {
+            Self::Linear(provider) => provider.mcp.as_deref(),
+            Self::McpTeam(provider) => Some(provider),
+            _ => None,
+        }
     }
 
     #[cfg(feature = "http-axum")]
@@ -175,6 +203,8 @@ impl InboundProviderRuntime {
             Self::Google(provider) => provider.authorize_url(request),
             Self::Authelia(provider) => provider.authorize_url(request),
             Self::Linear(provider) => provider.authorize_url(request).await,
+            #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+            Self::McpTeam(provider) => provider.authorize_url(request).await,
             Self::Oidc(provider) => provider.authorize_url(request).await,
         }
     }
@@ -205,6 +235,8 @@ impl InboundProviderRuntime {
                     })
             }
             Self::Linear(provider) => provider.exchange_code(code, verifier).await,
+            #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
+            Self::McpTeam(provider) => provider.exchange_code(code, verifier, None).await,
             Self::Authelia(provider) => {
                 provider
                     .exchange_code(code, verifier, &crate::util::oauth_provider_nonce(state))
@@ -226,6 +258,7 @@ impl InboundProvider {
             Self::Google(_) => InboundProviderKind::Google,
             Self::Authelia(_) => InboundProviderKind::Authelia,
             Self::Linear(_) => InboundProviderKind::Linear,
+            Self::McpTeam(_) => InboundProviderKind::McpTeam,
             Self::Oidc(_) => InboundProviderKind::Oidc,
         }
     }

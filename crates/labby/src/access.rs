@@ -145,7 +145,8 @@ pub(crate) use error::AccessStoreError;
 #[cfg(feature = "gateway")]
 pub(crate) use gateway_authority::{
     GatewayActionAuthorization, authorize_gateway_action, filter_team_gateway_projection,
-    gateway_runtime_subject, gateway_transport_requires_admin, prepare_gateway_action_params,
+    gateway_denial_message, gateway_runtime_subject, gateway_transport_requires_admin,
+    prepare_gateway_action_params,
 };
 #[cfg(feature = "gateway")]
 #[allow(unused_imports)]

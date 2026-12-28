@@ -139,6 +139,39 @@ pub struct UpstreamOauthManager {
     scope_challenges: Arc<scope_upgrade::ScopeUpgradeChallenges>,
 }
 
+fn verify_team_metadata(
+    expected: &url::Url,
+    metadata: &AuthorizationMetadata,
+) -> Result<(), OauthError> {
+    let issuer_matches = metadata
+        .issuer
+        .as_deref()
+        .and_then(|issuer| url::Url::parse(issuer).ok())
+        .as_ref()
+        == Some(expected);
+    let valid_endpoint = |value: &str| {
+        url::Url::parse(value).is_ok_and(|url| {
+            url.origin() == expected.origin()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+        })
+    };
+    if !issuer_matches
+        || !valid_endpoint(&metadata.authorization_endpoint)
+        || !valid_endpoint(&metadata.token_endpoint)
+        || metadata
+            .registration_endpoint
+            .as_deref()
+            .is_some_and(|endpoint| !valid_endpoint(endpoint))
+    {
+        return Err(OauthError::IssuerMismatch(
+            "verified team MCP metadata does not match the exact trusted issuer and origin".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl UpstreamOauthManager {
     /// Create a new manager for `upstream`.
     ///
@@ -530,6 +563,7 @@ impl UpstreamOauthManager {
             .configured_authorization_manager(
                 subject,
                 DynamicClientRegistrationUse::CompleteAuthorization,
+            None,
             )
             .await
             .map_err(|e| {
@@ -681,7 +715,7 @@ impl UpstreamOauthManager {
         subject: &str,
     ) -> Result<AuthClient<reqwest::Client>, OauthError> {
         let manager = self
-            .prepare_stored_authorization_manager(subject, AuthClientTransport::Default)
+            .prepare_stored_authorization_manager(subject, AuthClientTransport::Default, None)
             .await?;
         Ok(AuthClient::new(reqwest::Client::new(), manager))
     }
@@ -701,9 +735,21 @@ impl UpstreamOauthManager {
         C: StreamableHttpClient,
     {
         let manager = self
-            .prepare_stored_authorization_manager(subject, AuthClientTransport::Supplied)
+            .prepare_stored_authorization_manager(subject, AuthClientTransport::Supplied, None)
             .await?;
         Ok(AuthClient::new(http_client, manager))
+    }
+
+    fn require_team_credential_config(&self) -> Result<(), OauthError> {
+        if self.is_unattended()
+            || self.oauth_config()?.credential.is_google_provider()
+            || self.oauth_config()?.registration != UpstreamOauthRegistration::Dynamic
+        {
+            return Err(OauthError::NeedsReauth(
+                "Verified team MCP sign-in requires dynamic registration and a dedicated user OAuth credential".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Prepare the canonical stored-credential authorization manager shared by
@@ -712,7 +758,11 @@ impl UpstreamOauthManager {
         &self,
         subject: &str,
         transport: AuthClientTransport,
+        expected_issuer: Option<&url::Url>,
     ) -> Result<AuthorizationManager, OauthError> {
+        if expected_issuer.is_some() {
+            self.require_team_credential_config()?;
+        }
         if self.is_unattended() {
             return self.unattended_authorization_manager(subject).await;
         }
@@ -723,6 +773,7 @@ impl UpstreamOauthManager {
             .configured_authorization_manager(
                 subject,
                 DynamicClientRegistrationUse::StoredCredentials,
+                expected_issuer,
             )
             .await
             .inspect_err(|e| {
@@ -852,9 +903,15 @@ impl UpstreamOauthManager {
         }
 
         if refresh_due {
-            manager.initialize_from_store().await.map_err(|error| {
+            let reloaded = manager.initialize_from_store().await.map_err(|error| {
                 OauthError::Internal(format!("reload refreshed credential from store: {error}"))
             })?;
+            if expected_issuer.is_some() && !reloaded {
+                return Err(OauthError::NeedsReauth(
+                    "verified team identity credential no longer belongs to the trusted issuer"
+                        .into(),
+                ));
+            }
             self.reconfigure_client_after_store_init(&mut manager, subject)
                 .await?;
         }
@@ -884,7 +941,25 @@ impl UpstreamOauthManager {
     /// never log, persist, or expose it across a sandbox boundary.
     pub async fn access_token_for_subject(&self, subject: &str) -> Result<String, OauthError> {
         let manager = self
-            .prepare_stored_authorization_manager(subject, AuthClientTransport::Default)
+            .prepare_stored_authorization_manager(subject, AuthClientTransport::Default, None)
+            .await?;
+        manager.get_access_token().await.map_err(map_auth_error)
+    }
+
+    /// Resolve one user credential only at the team identity provider's exact
+    /// operator-configured issuer, including proactive refresh and store reload.
+    #[cfg(feature = "http-axum")]
+    pub(crate) async fn team_access_token_at_issuer(
+        &self,
+        subject: &str,
+        issuer: &url::Url,
+    ) -> Result<String, OauthError> {
+        let manager = self
+            .prepare_stored_authorization_manager(
+                subject,
+                AuthClientTransport::Default,
+                Some(issuer),
+            )
             .await?;
         manager.get_access_token().await.map_err(map_auth_error)
     }
@@ -895,7 +970,7 @@ impl UpstreamOauthManager {
     /// short refresh buffer. Status checks need an explicit refresh so UI state
     /// cannot report a stale credential row as connected.
     pub async fn refresh_auth_client_if_due(&self, subject: &str) -> Result<bool, OauthError> {
-        self.refresh_auth_client(subject, None).await
+        self.refresh_auth_client(subject, None, None).await
     }
 
     /// Refresh stored credentials whose access token the upstream answered with
@@ -908,7 +983,20 @@ impl UpstreamOauthManager {
         subject: &str,
         rejected: &str,
     ) -> Result<bool, OauthError> {
-        self.refresh_auth_client(subject, Some(rejected.to_string()))
+        self.refresh_auth_client(subject, Some(rejected.to_string()), None)
+            .await
+    }
+
+    /// Renew a rejected verified-team access token using the same bounded
+    /// refresh coordinator, retaining the exact trusted issuer on the manager.
+    #[cfg(feature = "http-axum")]
+    pub(crate) async fn refresh_rejected_team_auth_client(
+        &self,
+        subject: &str,
+        rejected: &str,
+        issuer: &url::Url,
+    ) -> Result<bool, OauthError> {
+        self.refresh_auth_client(subject, Some(rejected.to_string()), Some(issuer.clone()))
             .await
     }
 
@@ -916,7 +1004,11 @@ impl UpstreamOauthManager {
         &self,
         subject: &str,
         rejected: Option<String>,
+        expected_issuer: Option<url::Url>,
     ) -> Result<bool, OauthError> {
+        if expected_issuer.is_some() {
+            self.require_team_credential_config()?;
+        }
         // Unattended grants retain only their elected provider worker. Let a
         // cancelled status request drop its waiter instead of detaching it.
         if self.is_unattended() {
@@ -932,7 +1024,7 @@ impl UpstreamOauthManager {
         let subject = subject.to_string();
         tokio::spawn(async move {
             manager
-                .refresh_auth_client_owned(&subject, rejected.as_deref())
+                .refresh_auth_client_owned(&subject, rejected.as_deref(), expected_issuer.as_ref())
                 .await
         })
         .await
@@ -945,6 +1037,7 @@ impl UpstreamOauthManager {
         &self,
         subject: &str,
         rejected: Option<&str>,
+        expected_issuer: Option<&url::Url>,
     ) -> Result<bool, OauthError> {
         let started = std::time::Instant::now();
         self.preflight_shared_google_credential().await?;
@@ -992,6 +1085,7 @@ impl UpstreamOauthManager {
             .configured_authorization_manager(
                 subject,
                 DynamicClientRegistrationUse::StoredCredentials,
+                expected_issuer,
             )
             .await
             .inspect_err(|e| {
@@ -1177,13 +1271,27 @@ impl UpstreamOauthManager {
         &self,
         subject: &str,
         dynamic_registration_use: DynamicClientRegistrationUse,
+        expected_issuer: Option<&url::Url>,
     ) -> Result<(AuthorizationManager, Option<GoogleProviderCredentialStore>), OauthError> {
         let upstream_url = self.upstream_url()?;
         let scopes_owned = self.effective_scopes()?;
         let scopes: Vec<&str> = scopes_owned.iter().map(String::as_str).collect();
 
         let mut manager = authorization_manager_for_upstream(upstream_url.as_str()).await?;
-        self.pin_google_provider_issuer(&mut manager)?;
+        if let Some(expected) = expected_issuer {
+            if !url::Url::parse(upstream_url.as_str())
+                .is_ok_and(|url| url.origin() == expected.origin())
+            {
+                return Err(OauthError::IssuerMismatch(
+                    "verified team MCP upstream and issuer differ".into(),
+                ));
+            }
+            manager
+                .set_expected_issuer(expected.as_str())
+                .map_err(map_auth_error)?;
+        } else {
+            self.pin_google_provider_issuer(&mut manager)?;
+        }
 
         let google_store =
             self.install_credential_store(&mut manager, subject, scopes_owned.clone())?;
@@ -1191,6 +1299,9 @@ impl UpstreamOauthManager {
         manager.set_state_store(state_store);
 
         let metadata = self.get_or_discover_metadata(&mut manager, false).await?;
+        if let Some(expected) = expected_issuer {
+            verify_team_metadata(expected, &metadata)?;
+        }
         Self::verify_s256(&metadata.code_challenge_methods_supported)?;
         manager.set_metadata(metadata);
 
@@ -2683,3 +2794,7 @@ mod url_tests {
         assert_eq!(error.kind(), "oauth_unsupported_method");
     }
 }
+
+#[cfg(all(test, feature = "http-axum"))]
+#[path = "manager/mcp_team_issuer_tests.rs"]
+mod mcp_team_issuer_tests;

@@ -22,6 +22,101 @@ pub struct LinearMcpLogin {
     pub url: Url,
 }
 
+/// Explicitly trusted team identity admission through an MCP worker.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpTeamConfig {
+    pub mcp: LinearMcpLogin,
+    pub issuer_url: Url,
+}
+
+impl std::fmt::Debug for McpTeamConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpTeamConfig")
+            .field("upstream", &self.mcp.upstream)
+            .field("worker_origin", &origin_label(&self.mcp.url))
+            .field("issuer_origin", &origin_label(&self.issuer_url))
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpTeamConfig {
+    pub(crate) fn validate(&self) -> Result<(), AuthError> {
+        let safe = |url: &Url| {
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        };
+        if !safe(&self.issuer_url)
+            || !safe(&self.mcp.url)
+            || (self.issuer_url.path() != "/" && self.issuer_url.path().ends_with('/'))
+            || self.issuer_url.origin() != self.mcp.url.origin()
+            || self.mcp.upstream.trim().is_empty()
+            || [crate::linear::LINEAR_ISSUER, crate::google::GOOGLE_ISSUER]
+                .contains(&self.issuer_url.as_str().trim_end_matches('/'))
+        {
+            return Err(AuthError::Config(
+                "Verified team MCP sign-in requires an explicit HTTPS worker issuer (no trailing slash on issuer paths) and matching upstream origin".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn identity_issuer(&self) -> &str {
+        if self.issuer_url.path() == "/" {
+            self.issuer_url
+                .as_str()
+                .strip_suffix('/')
+                .unwrap_or(self.issuer_url.as_str())
+        } else {
+            self.issuer_url.as_str()
+        }
+    }
+
+    pub(crate) fn subject(&self, id: &str) -> Option<String> {
+        if id.is_empty()
+            || id.len() > 256
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        Some(format!("mcp-team:{}:{id}", self.mcp.url))
+    }
+
+    pub(crate) fn valid_subject(&self, subject: &str) -> bool {
+        subject
+            .rsplit_once(':')
+            .is_some_and(|(_, id)| self.subject(id).as_deref() == Some(subject))
+    }
+}
+
+/// A team identity credential is linked to an exact resource namespace. The current
+/// offline identity-move protocol moves between distinct issuers; it cannot
+/// safely remap a changed namespace within an issuer.
+pub fn validate_mcp_team_namespace_transition(
+    old_provider: &str,
+    old_issuer: &str,
+    old_fingerprint: &str,
+    provider: &str,
+    issuer: &str,
+    fingerprint: &str,
+) -> Result<(), AuthError> {
+    if old_fingerprint != "uninitialized"
+        && old_issuer == issuer
+        && (old_provider == "mcp_team" || provider == "mcp_team")
+        && (old_provider != provider || old_fingerprint != fingerprint)
+    {
+        return Err(AuthError::Config("changing the verified team MCP identity namespace at the same issuer is unsupported; preserve the configured namespace or migrate to a distinct approved issuer".into()));
+    }
+    Ok(())
+}
+
+pub const MCP_TEAM_CALLBACK_PATH: &str = "/auth/mcp-team/callback";
+
 pub const GOOGLE_CALLBACK_PATH: &str = "/auth/google/callback";
 pub const AUTHELIA_CALLBACK_PATH: &str = "/auth/oidc/callback";
 /// Some logins keep only the origin of the return address and send the browser
@@ -34,12 +129,20 @@ pub enum InboundProviderKind {
     Google,
     Authelia,
     Linear,
+    #[serde(rename = "mcp_team")]
+    McpTeam,
     /// Any OpenID Connect issuer, as a public client (PKCE, no secret).
     Oidc,
 }
 
 impl InboundProviderKind {
-    pub const ALL: [Self; 4] = [Self::Google, Self::Authelia, Self::Linear, Self::Oidc];
+    pub const ALL: [Self; 5] = [
+        Self::Google,
+        Self::Authelia,
+        Self::Linear,
+        Self::Oidc,
+        Self::McpTeam,
+    ];
 
     /// The value `{PREFIX}_AUTH_PROVIDER` selects this provider with.
     #[must_use]
@@ -48,6 +151,7 @@ impl InboundProviderKind {
             Self::Google => "google",
             Self::Authelia => "authelia",
             Self::Linear => "linear",
+            Self::McpTeam => "mcp_team",
             Self::Oidc => "oidc",
         }
     }
@@ -60,13 +164,13 @@ impl InboundProviderKind {
             .find(|kind| kind.as_str().eq_ignore_ascii_case(value))
     }
 
-    /// Whether anybody can have an account at this login, so that signing in
-    /// there proves nothing by itself. The others are the organization's own or
-    /// tied to one.
+    /// Whether the provider assertion alone is insufficient for product access.
+    /// OIDC can be open to anyone; verified team MCP also requires the durable
+    /// access gate because upstream team status is not Labby membership.
     #[must_use]
     pub const fn open_to_anyone(self) -> bool {
         match self {
-            Self::Oidc => true,
+            Self::Oidc | Self::McpTeam => true,
             Self::Google | Self::Authelia | Self::Linear => false,
         }
     }
@@ -79,6 +183,7 @@ impl InboundProviderKind {
             Self::Google => GOOGLE_CALLBACK_PATH,
             Self::Authelia => AUTHELIA_CALLBACK_PATH,
             Self::Linear => LINEAR_CALLBACK_PATH,
+            Self::McpTeam => MCP_TEAM_CALLBACK_PATH,
             Self::Oidc => OIDC_CALLBACK_PATH,
         }
     }
@@ -87,7 +192,10 @@ impl InboundProviderKind {
     /// from it, instead of from a provider credential.
     #[cfg(feature = "http-axum")]
     pub(crate) const fn keeps_verified_identity(self) -> bool {
-        matches!(self, Self::Authelia | Self::Linear | Self::Oidc)
+        matches!(
+            self,
+            Self::Authelia | Self::Linear | Self::Oidc | Self::McpTeam
+        )
     }
 
     /// Whether the domain of the verified email address stands for the
@@ -103,7 +211,7 @@ impl InboundProviderKind {
     pub(crate) const fn admits_durable_administrators(self) -> bool {
         match self {
             Self::Google | Self::Authelia => true,
-            Self::Linear | Self::Oidc => false,
+            Self::Linear | Self::Oidc | Self::McpTeam => false,
         }
     }
 }

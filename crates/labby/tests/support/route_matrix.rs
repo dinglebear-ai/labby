@@ -137,7 +137,8 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // GET /v1/stash/folders listing, and
 // local setup handoff minting plus one-shot redemption and the opt-in
 // local messaging bridge proof plus the provider-selected Linear OAuth callback
-// and the GET /login callback of the OIDC provider,
+// and the GET /login callback of the OIDC provider, plus the opt-in verified
+// team MCP OAuth callback GET /auth/mcp-team/callback,
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby or a device (GET /v1/agent-host/peers/{name}), its
@@ -146,9 +147,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // machines: POST join takes a one-time code, and POST call and GET connect,
 // tunnel and hosts/{name} take only the machine's own key,
 // and the public POST /webhooks/{address} for signed events.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 126;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 127;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "ed9ce79497052a8821f9e1caa86cc4090eed7813c464c1b7465b3188792c148d";
+    "059963594850479fd9f73b34141eec53bf4f5f2d51fa05d78e329f7c02980f4f";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
@@ -338,7 +339,10 @@ fn request_body(route: &RouteDescriptor) -> Option<&'static str> {
 }
 
 fn sample_path(template: &str) -> Result<String, String> {
-    if template == "/auth/linear/callback" {
+    if matches!(
+        template,
+        "/auth/linear/callback" | "/auth/mcp-team/callback"
+    ) {
         // An unissued state reaches protocol validation without a provider exchange.
         return Ok(format!(
             "{template}?state=unissued-route-matrix&code=fixture-code"
@@ -412,18 +416,20 @@ mod tests {
     }
 
     #[test]
-    fn linear_callback_has_a_provider_selected_protocol_recipe() {
+    fn provider_selected_callbacks_have_protocol_recipes() {
         let cases = route_cases().expect("route cases");
-        let callback = cases
-            .iter()
-            .find(|case| case.key() == "GET /auth/linear/callback")
-            .expect("Linear OAuth callback");
-        assert_eq!(callback.class, RequestClass::OAuthProtocol);
-        assert!(callback.permits_runtime_absence());
-        assert!(callback.path.contains("state=unissued-route-matrix"));
-        invariant_for(callback.class)
-            .validate_descriptor(&callback.descriptor)
-            .expect("Linear callback security axes");
+        for key in ["GET /auth/linear/callback", "GET /auth/mcp-team/callback"] {
+            let callback = cases
+                .iter()
+                .find(|case| case.key() == key)
+                .expect("provider-selected OAuth callback");
+            assert_eq!(callback.class, RequestClass::OAuthProtocol);
+            assert!(callback.permits_runtime_absence());
+            assert!(callback.path.contains("state=unissued-route-matrix"));
+            invariant_for(callback.class)
+                .validate_descriptor(&callback.descriptor)
+                .expect("callback security axes");
+        }
     }
 
     #[test]
