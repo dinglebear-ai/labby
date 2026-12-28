@@ -104,22 +104,46 @@ class CiPlatformPolicyTests(unittest.TestCase):
         keys = {"labby-test-build", setup["clippy"]["cache-key"], setup["rustdoc"]["cache-key"]}
         self.assertEqual(len(keys), 3)
 
-    def test_kache_only_saves_variant_compilations_on_main(self) -> None:
-        steps = yaml.safe_load(self.workflow)["jobs"]["test-build"]["steps"]
+    def test_kache_uses_anonymous_minio_for_same_repo_prs_only(self) -> None:
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        steps = jobs["test-build"]["steps"]
+        remote = next(s for s in steps if s.get("id") == "minio")
         kache = next(s for s in steps if s.get("uses", "").startswith("kunobi-ninja/kache-action@"))
-        self.assertEqual(kache["with"]["github-cache"], "true")
-        self.assertFalse(any(k.startswith("s3-") for k in kache["with"]))
-        self.assertIn("labby-gateway", kache["with"]["cache-key-prefix"])
-        self.assertIn("labby-libraries", kache["with"]["cache-key-prefix"])
-        for suite, archive in (("labby", "labby"), ("labby", "integration"), ("labby", "libraries"),
-                               ("gateway", "labby"), ("gateway", "integration")):
-            for ref in ("refs/heads/main", "refs/pull/1/merge"):
-                context = {"matrix.suite": suite, "matrix.archive": archive, "github.ref": ref}
+        inputs = kache["with"]
+        for job in ("test-build", "gateway-test-build", "libraries-test-build"):
+            environment = jobs[job]["environment"]
+            self.assertFalse(environment["deployment"])
+            self.assertEqual(environment["name"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'labby-kache-main' || 'labby-kache-read' }}")
+        self.assertLess(steps.index(remote), steps.index(kache))
+        self.assertIn("anonymous = true", remote["run"])
+        self.assertIn("KACHE_CONFIG=", remote["run"])
+        self.assertIn("check-cache-boundary.py", remote["run"])
+        self.assertEqual(inputs["s3-bucket"], "${{ steps.minio.outputs.bucket }}")
+        self.assertEqual(inputs["s3-endpoint"], "${{ steps.minio.outputs.endpoint }}")
+        self.assertEqual(inputs["github-cache"], "true")
+        self.assertIn("labby-gateway", inputs["cache-key-prefix"])
+        self.assertIn("labby-libraries", inputs["cache-key-prefix"])
+        for event, head, ref, minio in (
+            ("pull_request", "acme/labby", "refs/pull/1/merge", True),
+            ("pull_request", "fork/labby", "refs/pull/2/merge", False),
+            ("push", "", "refs/heads/main", True),
+            ("schedule", "", "refs/heads/main", False),
+            ("workflow_dispatch", "", "refs/heads/topic", False),
+        ):
+            context = {"github.event_name": event, "github.repository": "acme/labby",
+                       "github.event.pull_request.head.repo.full_name": head, "github.ref": ref}
+            self.assertEqual(evaluate_condition(remote["if"], context), minio)
+            context["steps.minio.outputs.bucket"] = "labby-ci-kache" if minio else ""
+            for key in ("s3-access-key-id", "s3-secret-access-key"):
+                self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_", inputs[key])
+            for suite, archive in (("labby", "labby"), ("labby", "integration"), ("labby", "libraries"),
+                                   ("gateway", "labby"), ("gateway", "integration")):
+                context.update({"matrix.suite": suite, "matrix.archive": archive})
                 enabled = evaluate_condition(kache["if"], context)
-                self.assertEqual(enabled, suite == "gateway" or archive == "libraries")
-                saves = enabled and evaluate_condition(kache["with"]["save-cache"], context)
-                self.assertEqual(saves, ref == "refs/heads/main" and (suite, archive) in
-                                 {("gateway", "integration"), ("labby", "libraries")})
+                self.assertEqual(enabled, minio or suite == "gateway" or archive == "libraries")
+                saves = enabled and evaluate_condition(inputs["save-cache"], context)
+                self.assertEqual(saves, event == "push" or (event == "schedule" and (suite, archive) in
+                                 {("gateway", "integration"), ("labby", "libraries")}))
 
     def test_cleanup_only_deletes_closed_pr_merge_ref_caches(self) -> None:
         workflow = yaml.load((WORKFLOW_DIR / "cleanup-pr-cache.yml").read_text(), Loader=yaml.BaseLoader)

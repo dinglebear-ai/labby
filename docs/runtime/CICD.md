@@ -546,10 +546,21 @@ integration build populates `labby-test-build`, which both library builds,
 gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
 read-only. Clippy and Rustdoc use separate keys.
 
-The gateway-only and extracted library builds use Kache 2.6.1 for compiler
-invocations left after restoring that shared Cargo cache. They use separate
-GitHub cache prefixes. On `main` the gateway integration builder and extracted
-library builder save their respective caches. PRs only restore them.
+After Cargo restore, all five Linux test archive builders on same-repository
+PRs use Kache 2.6.1 with [anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
+and uploads disabled. Each suite and archive has its own prefetch manifest.
+The dedicated MinIO bucket allows public GetObject under
+`labby-ci-kache/rust/main/` only. Anyone with an object path can download it.
+Keep secrets and private build inputs out of this cache. Objects expire after
+30 days. The fleet bucket stays separate.
+
+Only protected pushes to `main` populate MinIO. GitHub must restrict the
+`labby-kache-main` environment to the branch `main`. Its `LABBY_CACHE_WRITER_ID`
+and `LABBY_CACHE_WRITER_SECRET` grant reads, writes and prefix-scoped listing
+only for that path. Set `KACHE_S3_PREFIX_ENFORCED=true` in that environment
+after applying the policy. Keep `labby-kache-read` free of secrets.
+Fork PRs use only GitHub caches. Scheduled and manual runs on `main` refresh
+their gateway and extracted library caches.
 Closing a PR removes caches scoped to its merge ref. The cleanup workflow
 runs from the trusted base without checking out or executing PR code.
 
