@@ -570,10 +570,13 @@ async fn run_server(
         crate::update_drain::startup_effects::StartupEffects::new(Arc::clone(&update_gate));
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::set_update_drain_gate(Arc::clone(&update_gate));
-    // Only the three locally owned prune loops below are instrumented. Other
-    // startup and detached background workers remain unaccounted.
-    let background_drain =
-        update_gate.runtime_source(crate::update_drain::DrainSource::BackgroundWorkers);
+    // Local workers share one installation owner. This is still not a census
+    // of every detached/background task, so the source stays unaccounted.
+    let background_drain = Some(
+        update_gate
+            .runtime_source(crate::update_drain::DrainSource::BackgroundWorkers)
+            .context("background update admission owner unavailable")?,
+    );
     remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
@@ -592,13 +595,12 @@ async fn run_server(
     if registry.service("stash").is_some() {
         state_directories.extend(crate::config::file_stash_root_path(config).ok());
     }
-    let storage_health = Arc::clone(&capability_health);
-    startup_effects.start_or_hold(move || {
-        tokio::spawn(crate::storage_health::watch(
-            state_directories,
-            storage_health,
-        ));
-    });
+    let storage_watch = crate::storage_health::StorageWatchOwner::new();
+    startup_effects.start_or_hold(storage_watch.launcher(
+        state_directories,
+        Arc::clone(&capability_health),
+        background_drain.clone(),
+    ));
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
             capability_health.record_degraded(problem.code, problem.message.clone());
@@ -845,7 +847,7 @@ async fn run_server(
         );
         #[cfg(feature = "gateway")]
         {
-            return run_stdio(
+            let result = run_stdio(
                 Arc::new(registry),
                 Arc::clone(&gateway_manager),
                 Arc::clone(&access_runtime),
@@ -862,10 +864,12 @@ async fn run_server(
                 },
             )
             .await;
+            finish_storage_watch(&storage_watch).await;
+            return result;
         }
         #[cfg(not(feature = "gateway"))]
         {
-            return run_stdio(
+            let result = run_stdio(
                 Arc::new(registry),
                 Arc::clone(&access_runtime),
                 Arc::clone(&file_stash_runtime),
@@ -877,6 +881,8 @@ async fn run_server(
                 args.no_bundled_skills,
             )
             .await;
+            finish_storage_watch(&storage_watch).await;
+            return result;
         }
     }
 
@@ -1361,11 +1367,21 @@ async fn run_server(
         startup_effects,
     )
     .await;
+    finish_storage_watch(&storage_watch).await;
     file_stash_runtime.shutdown().await;
     // Last, so that nothing still stopping can reconnect an upstream.
     #[cfg(feature = "gateway")]
     upstream_shutdown.shutdown_upstream_pool().await;
     result
+}
+
+async fn finish_storage_watch(owner: &crate::storage_health::StorageWatchOwner) {
+    if !owner.shutdown(Duration::from_secs(5)).await {
+        tracing::warn!(
+            subsystem = "storage",
+            "storage watcher settlement not confirmed"
+        );
+    }
 }
 
 fn resolve_web_assets_dir(web: &crate::config::WebPreferences) -> Option<PathBuf> {
