@@ -1,0 +1,149 @@
+use super::*;
+
+fn catalog(tag: &str) -> Vec<Release> {
+    let asset = host_release_asset().expect("test platform");
+    serde_json::from_value(json!([{
+        "tag_name": tag,
+        "draft": false,
+        "prerelease": false,
+        "assets": [{"name": asset}, {"name": format!("{asset}.sha256")}]
+    }]))
+    .unwrap()
+}
+
+async fn synthetic_install(
+    stage: &Path,
+    tag: &str,
+    _lock: fs::File,
+    _channel: UpdateChannel,
+) -> Result<()> {
+    fs::write(stage.join("labby"), b"synthetic candidate only")?;
+    fs::create_dir(stage.join(".labby-install"))?;
+    fs::write(
+        stage.join(".labby-install/receipt"),
+        format!(
+            "format=1\nsource=release\nresolved_version={tag}\nsha256={}\n",
+            digest(&stage.join("labby"))?
+        ),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_stage_is_separate_from_live_binary_and_receipt() {
+    let installation = tempfile::tempdir().unwrap();
+    let root = installation.path();
+    fs::write(root.join("labby"), b"running binary").unwrap();
+    fs::create_dir(root.join(".labby-install")).unwrap();
+    fs::write(root.join(".labby-install/receipt"), b"live receipt").unwrap();
+    let result = stage_with_catalog(
+        root,
+        "v9.9.9",
+        None,
+        false,
+        async { Ok(catalog("v9.9.9")) },
+        synthetic_install,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!result.installed);
+    assert!(result.deferred);
+    assert_eq!(fs::read(root.join("labby")).unwrap(), b"running binary");
+    assert_eq!(
+        fs::read(root.join(".labby-install/receipt")).unwrap(),
+        b"live receipt"
+    );
+    assert_eq!(result.candidate, root.join(STAGED_DIRECTORY).join("labby"));
+    assert_eq!(
+        fs::read(&result.candidate).unwrap(),
+        b"synthetic candidate only"
+    );
+    assert_eq!(
+        result.previous_sha256.as_deref(),
+        Some(digest(&root.join("labby")).unwrap().as_str())
+    );
+    assert_eq!(result.sha256, digest(&result.candidate).unwrap());
+    // The exact same stage may be reused without another installer invocation.
+    let unexpected =
+        async |_stage: &Path, _tag: &str, _lock: fs::File, _channel: UpdateChannel| -> Result<()> {
+            panic!("existing verified stage should be reused")
+        };
+    let again = stage_with_catalog(
+        root,
+        "v9.9.9",
+        None,
+        false,
+        async { Ok(catalog("v9.9.9")) },
+        unexpected,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(again.sha256, result.sha256);
+    // Changed live generation is never silently overwritten or staged for.
+    fs::write(root.join("labby"), b"different live binary").unwrap();
+    assert!(
+        stage_with_catalog(
+            root,
+            "v9.9.9",
+            None,
+            false,
+            async { Ok(catalog("v9.9.9")) },
+            synthetic_install
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn unknown_or_mismatched_receipt_cannot_publish_candidate() {
+    let installation = tempfile::tempdir().unwrap();
+    let root = installation.path();
+    let mismatch = async |stage: &Path, _tag: &str, lock: fs::File, channel| {
+        synthetic_install(stage, "v1.0.0", lock, channel).await
+    };
+    let result = stage_with_catalog(
+        root,
+        "v9.9.9",
+        None,
+        false,
+        async { Ok(catalog("v9.9.9")) },
+        mismatch,
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(!root.join(STAGED_DIRECTORY).exists());
+    assert!(!root.join("labby").exists());
+    assert!(
+        !fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(STAGED_PREFIX))
+    );
+}
+
+#[tokio::test]
+async fn interrupted_live_transaction_is_not_changed_by_staging() {
+    let installation = tempfile::tempdir().unwrap();
+    let root = installation.path();
+    let journal = root.join(".labby-install/activation-journal");
+    fs::create_dir_all(&journal).unwrap();
+    fs::write(journal.join("state"), b"prepared").unwrap();
+    let result = stage_with_catalog(
+        root,
+        "v9.9.9",
+        None,
+        false,
+        async { Ok(catalog("v9.9.9")) },
+        synthetic_install,
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(fs::read(journal.join("state")).unwrap(), b"prepared");
+    assert!(!root.join(STAGED_DIRECTORY).exists());
+}

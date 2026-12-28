@@ -120,6 +120,47 @@ An unauthenticated `/mcp` request should challenge the caller and point it at La
 
 In ChatGPT web, create a custom MCP app in the workspace's developer/app settings, use `https://labby.example.com/mcp` as the MCP endpoint, select OAuth, scan tools, and complete the Google authorization flow. Availability and exact ChatGPT UI labels are workspace/plan dependent and may change; Labby's durable requirement is OAuth plus the public HTTPS `/mcp` endpoint.
 
+## Running update preparation
+
+Use the local operator CLI to verify an official release without changing the
+binary a running gateway or its supervisor uses:
+
+```bash
+labby host update --stage --version vMAJOR.MINOR.PATCH
+labby host update --rolling --version vMAJOR.MINOR.PATCH
+```
+
+Choose the existing release channel with `--channel stable` or `--channel dev`.
+The operator may specify the actual executable directory with `--install-dir`.
+The standard verified installer downloads the exact release, checks its
+provenance and checksum, and runs its version probe in a private staging
+directory. It skips first-run setup. The current executable, receipt and channel
+remain unchanged. Exactly one candidate is retained at
+`<install-dir>/.labby-rolling-stage`; its recorded digest is bound to the prior
+installed binary. The same candidate can be inspected again without another
+download. A different release or prior installation is refused until the
+operator explicitly removes the retained staging directory.
+
+`--rolling` also requests reversible preparation over the private local
+installation's authenticated operator control socket. A busy, unknown, or
+unsupported observation defers activation; the CLI releases any reversible
+prepare lease. It never stops the server or replays work to another process.
+The existing full gateway does not yet have complete admission and quiescence
+proof for every detached runtime, nor a validated ready-candidate quarantine and
+durable state rollback contract. **This is update preparation, not an active-active
+or zero-downtime rolling restart.** No running topology is automatically
+activated by this preparation command until those proofs are implemented.
+
+Keep using explicit planned maintenance for activation: finish existing work,
+stop the supervisor, and use the supported offline durable-state export and
+verify commands before installing or restarting a verified release. The
+installation lifecycle lock permits only one master at a time. Retain the
+verified old binary and backup until the candidate is proven healthy; a binary
+rollback alone does not undo database migrations. Do not restore a backup after
+a candidate has accepted new work without reviewing the new writes. Existing
+clients may need to reconnect. No backup, restart or restore is performed by
+preparation alone.
+
 ## macOS server and automatic updates
 
 On Apple Silicon, the persistent server can own its update schedule. This uses
@@ -150,15 +191,13 @@ set `LABBY_SERVICE_PORT`. `LABBY_SERVICE_HOST` accepts an IPv6 address such as
 over loopback.
 
 The server checks 60 seconds after startup and then every 24 hours. An unsuccessful
-check leaves the server running until the next check. Installation has a 15-minute
-deadline. Stopping the server cancels an in-flight installer before another update
-can start. The next automatic check recovers any interrupted activation offline
-before reading the installed version or contacting the release service. A dry run
-reports required recovery without changing the installation.
-A verified newer stable release replaces the executable atomically. The server stops accepting connections,
-allows existing requests up to 30 seconds to finish, and exits. launchd restarts
-the updated executable. Long-lived connections must reconnect after the restart.
-The update applies to the local executable only.
+check leaves the server running until the next check. Candidate staging has a
+15-minute deadline; stopping the server cancels an in-flight installer before
+another update can start. A newer verified release is staged separately instead
+of replacing the live executable and stopping the gateway. An interrupted live
+activation is reported for operator recovery rather than settled by staging.
+The separate offline updater may still atomically install a release while it
+holds the installation lifecycle lock. A dry run changes no installed version.
 
 Server and updater messages use `~/.labby/serve.log` and `~/.labby/serve.error.log`
 (or the configured `LABBY_STATE_DIR`). The existing verified installer retains
@@ -182,8 +221,8 @@ LABBY_SERVICE_AUTO_UPDATE=0 bash scripts/install-macos-service.sh install
 ```
 
 Automatic updates are opt-in. Without `LABBY_SERVICE_AUTO_UPDATE=1`, installation
-does not enable them. Run `serve --auto-update` only under a supervisor configured
-to restart the process after a successful exit. It is unsupported for stdio MCP.
+does not enable them. `serve --auto-update` is a hosted server option and is
+unsupported for stdio MCP.
 
 For CLI-only installations, `labby host update auto enable` installs a separate
 daily LaunchAgent instead. Use `labby host update auto disable` to remove it.

@@ -6,6 +6,9 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(crate) mod rolling;
+pub(crate) mod staging;
+
 const LABEL: &str = "net.labby.auto-update";
 const ASSET: &str = "lab-aarch64-apple-darwin.tar.gz";
 const REPO: &str = "dinglebear-ai/labby";
@@ -606,7 +609,20 @@ pub(crate) async fn automatic(
     channel: Option<UpdateChannel>,
 ) -> Result<Value> {
     require_macos()?;
-    automatic_with_catalog(binary, dry_run, channel, fetch_releases()).await
+    if dry_run {
+        return automatic_with_catalog(binary, true, channel, fetch_releases()).await;
+    }
+    // A separately scheduled updater must not change the executable a running
+    // gateway's supervisor would launch. Keep the same offline lifecycle
+    // exclusion across activation when there is no running daemon.
+    let paths = crate::installation::InstallationPaths::resolve()?;
+    match crate::installation::InstallationLifecycleLock::acquire_offline(&paths) {
+        Ok(_offline) => automatic_with_catalog(binary, false, channel, fetch_releases()).await,
+        Err(crate::installation::InstallationError::Locked { .. }) => {
+            staging::automatic_probe_with_channel(binary, channel).await
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn fetch_releases() -> Result<Vec<Release>> {
@@ -749,7 +765,8 @@ async fn automatic_with_catalog(
     )
 }
 
-/// Wait until the server has installed an update and needs a supervised restart.
+/// Stage newer candidates while the gateway runs. Never install or restart
+/// until a live handoff can establish complete runtime and durable-state proof.
 #[cfg(unix)]
 pub(crate) async fn server_update_loop() {
     let binary = match std::env::current_exe() {
@@ -761,7 +778,7 @@ pub(crate) async fn server_update_loop() {
         }
     };
     wait_for_installed_update(
-        || automatic(&binary, false, None),
+        || staging::automatic_probe(&binary),
         Duration::from_mins(1),
         Duration::from_hours(24),
     )
@@ -783,6 +800,9 @@ pub(crate) async fn wait_for_installed_update<F, Fut>(
             Ok(outcome) if outcome.get("installed").and_then(Value::as_bool) == Some(true) => {
                 tracing::info!(version = ?outcome.get("version"), "verified update installed; restarting Labby server");
                 return;
+            }
+            Ok(outcome) if outcome.get("deferred").and_then(Value::as_bool) == Some(true) => {
+                tracing::info!(version = ?outcome.get("version"), reason = ?outcome.get("reason"), "verified update deferred; running server unchanged");
             }
             Ok(_) => tracing::info!("automatic update check: no newer release"),
             Err(error) => {

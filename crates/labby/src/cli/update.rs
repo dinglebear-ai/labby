@@ -25,6 +25,12 @@ pub struct UpdateArgs {
     /// Install directory for the host binary.
     #[arg(long)]
     pub install_dir: Option<PathBuf>,
+    /// Stage a verified release separately, without replacing or restarting the running gateway.
+    #[arg(long, conflicts_with_all = ["automatic", "auto_update", "dry_run", "rolling"])]
+    pub stage: bool,
+    /// Stage and request reversible local update preparation. Unsupported or unverified work defers activation.
+    #[arg(long, conflicts_with_all = ["automatic", "auto_update", "dry_run", "stage"])]
+    pub rolling: bool,
     /// Look up the release and print what would be installed, without installing.
     #[arg(long)]
     pub dry_run: bool,
@@ -76,6 +82,38 @@ async fn run_with_lookup(
     let channel = crate::self_update::requested_channel(&install_dir, args.channel)?;
     crate::self_update::validate_requested_release(&args.version, channel)?;
     let binary = install_dir.join("labby");
+
+    if args.rolling {
+        let preparation =
+            crate::self_update::rolling::prepare(&install_dir, &args.version, args.channel).await?;
+        if format.is_json() {
+            print(&serde_json::to_value(&preparation)?, format)?;
+        } else {
+            write_line(format!(
+                "Verified candidate {} staged at {}. {}",
+                preparation.stage.version,
+                preparation.stage.candidate.display(),
+                preparation.reason
+            ))?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.stage {
+        let staged =
+            crate::self_update::staging::requested(&install_dir, &args.version, args.channel)
+                .await?;
+        if format.is_json() {
+            print(&serde_json::to_value(&staged)?, format)?;
+        } else {
+            write_line(format!(
+                "Verified candidate {} staged at {}; running binary unchanged. {}",
+                staged.version,
+                staged.candidate.display(),
+                staged.reason
+            ))?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if args.dry_run {
         let release = lookup(&args.version, channel).await?;
