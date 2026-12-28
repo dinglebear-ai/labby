@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) mod startup_effects;
+#[cfg(any(feature = "gateway", feature = "skills"))]
+pub(crate) mod watch_admission;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

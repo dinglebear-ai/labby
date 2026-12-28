@@ -24,8 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::update_drain::watch_admission::wait_for_admission;
 use labby_gateway::gateway::manager::GatewayManager;
 use labby_runtime::gateway_config::GatewayConfig;
+use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use tokio::sync::mpsc;
 
@@ -78,7 +80,11 @@ fn watch_enabled() -> bool {
 }
 
 /// Start watching `config_path` and the `.env` beside it for the life of the process.
-pub(crate) fn spawn(manager: Arc<GatewayManager>, config_path: PathBuf) {
+pub(crate) fn spawn(
+    manager: Arc<GatewayManager>,
+    config_path: PathBuf,
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
+) {
     if !watch_enabled() {
         tracing::info!(
             surface = "cli",
@@ -144,7 +150,7 @@ pub(crate) fn spawn(manager: Arc<GatewayManager>, config_path: PathBuf) {
     tokio::spawn(async move {
         // Keep the OS watcher alive for as long as the loop runs.
         let _watcher = watcher;
-        run(manager, config_path, env_path, rx, state).await;
+        run(manager, config_path, env_path, rx, state, drain).await;
     });
 }
 
@@ -191,10 +197,15 @@ async fn run(
     env_path: PathBuf,
     mut rx: mpsc::Receiver<()>,
     mut state: WatchState,
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
 ) {
     while rx.recv().await.is_some() {
         // Wait for the burst (truncate, write, rename, chmod...) to settle.
         while tokio::time::timeout(DEBOUNCE, rx.recv()).await == Ok(Some(())) {}
+        // Preserve the pending burst while admission is closed. Read the
+        // latest files only after the gate reopens; nothing is marked seen
+        // while a rolling update is preparing.
+        let lease = wait_for_admission(drain.as_ref()).await;
         let current = (
             std::fs::read(&config_path).ok(),
             std::fs::read(&env_path).ok(),
@@ -233,7 +244,7 @@ async fn run(
         let credentials_changed = state.pending_credentials.iter().cloned().collect();
         // Host settings follow the reload's final result, and come from the
         // exact text it applied, never from this earlier read.
-        if let Some(applied) = reload_gateway(&manager, credentials_changed).await {
+        if let Some(applied) = reload_gateway(&manager, credentials_changed, lease.clone()).await {
             state.pending_credentials.clear();
             apply_host_sections(&applied, &mut state);
         }
@@ -247,6 +258,9 @@ struct WatchHost {
     registry_before: Option<bool>,
     applied: Option<(crate::config::LabConfig, toml::Table)>,
     done: Option<tokio::sync::oneshot::Sender<Option<(crate::config::LabConfig, toml::Table)>>>,
+    // Reload reconciliation can outlive the watcher caller. Keep its local
+    // work admitted until the detached host owner is dropped.
+    _lease: Option<Arc<dyn RuntimeDrainLease>>,
 }
 
 impl labby_gateway::gateway::manager::FileChangeHost for WatchHost {
@@ -485,12 +499,14 @@ fn secret_env_upstreams_with(
 async fn reload_gateway(
     manager: &GatewayManager,
     credentials_changed: Vec<String>,
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> Option<(crate::config::LabConfig, toml::Table)> {
     let (done, finished) = tokio::sync::oneshot::channel();
     let host = WatchHost {
         registry_before: None,
         applied: None,
         done: Some(done),
+        _lease: lease,
     };
     match manager
         .reload_after_file_change(ORIGIN, RELOAD_WAIT, credentials_changed, Box::new(host))
