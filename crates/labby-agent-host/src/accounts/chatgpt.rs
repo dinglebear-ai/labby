@@ -127,7 +127,8 @@ impl From<&Login> for Access {
 #[derive(Deserialize)]
 struct Tokens {
     access_token: String,
-    refresh_token: String,
+    /// A renewal may leave it out, and the one that was used then stays good.
+    refresh_token: Option<String>,
     #[serde(default)]
     id_token: String,
     expires_in: i64,
@@ -260,6 +261,11 @@ impl ChatGpt {
                 "ChatGPT did not let Labby use this account's plan, which its workspace may not allow; pick another workspace, or sign in to Codex on each machine instead".into(),
             ));
         }
+        if tokens.refresh_token.is_none() {
+            return Err(Refused::ForGood(
+                "ChatGPT gave Labby a login that ends within the hour; start it again".into(),
+            ));
+        }
         let login = Login {
             id: uuid::Uuid::new_v4().simple().to_string(),
             client_id,
@@ -267,7 +273,7 @@ impl ChatGpt {
             email: claims["email"].as_str().map(str::to_owned),
             expires_at: tokens.expire_at(),
             access_token: tokens.access_token,
-            refresh_token: Some(tokens.refresh_token),
+            refresh_token: tokens.refresh_token,
         };
         serde_json::to_string(&login)
             .map(SecretValue::new)
@@ -303,9 +309,12 @@ impl ChatGpt {
             })?;
         let status = answer.status();
         if status.is_success() {
-            return answer.json().await.map_err(|_| {
-                Refused::ForGood("ChatGPT sent a login that Labby cannot read".into())
-            });
+            // As when the connection broke. A renewal token that was used up
+            // by it is refused the next time.
+            return answer
+                .json()
+                .await
+                .map_err(|_| Refused::Now("ChatGPT sent a login that Labby cannot read".into()));
         }
         let said: Value = answer.json().await.unwrap_or_default();
         let code = said["error"].as_str().or(said["error"]["code"].as_str());
@@ -317,12 +326,15 @@ impl ChatGpt {
             status.as_u16(),
             code.unwrap_or("no reason given")
         );
-        // A server that is down or busy says nothing of the login.
-        Err(if status.is_client_error() && status.as_u16() != 429 {
-            Refused::ForGood(why)
-        } else {
-            Refused::Now(why)
-        })
+        // A server that is down or busy says nothing of the login, and neither
+        // does a page from something in between, which names no error.
+        Err(
+            if status.is_client_error() && status.as_u16() != 429 && code.is_some() {
+                Refused::ForGood(why)
+            } else {
+                Refused::Now(why)
+            },
+        )
     }
 
     /// Tell OpenAI that a login is not used any more.
@@ -464,7 +476,7 @@ impl Accounts {
             Ok(tokens) => {
                 login.expires_at = tokens.expire_at();
                 login.access_token = tokens.access_token;
-                login.refresh_token = Some(tokens.refresh_token);
+                login.refresh_token = tokens.refresh_token.or(login.refresh_token);
             }
             Err(Refused::Now(why)) => {
                 tracing::warn!(surface = "agent_host", %account, label, why, "a ChatGPT login could not be renewed yet");

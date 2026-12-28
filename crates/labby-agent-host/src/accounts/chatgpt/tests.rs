@@ -183,6 +183,8 @@ async fn what_chatgpt_does_not_allow_adds_no_account() {
     assert!(declined.await.contains("declined"));
     let scope = ends(&|body| body["scope"] = json!("openid email"), &landed);
     assert!(scope.await.contains("plan"));
+    let short = ends(&|body| body["refresh_token"] = Value::Null, &landed);
+    assert!(short.await.contains("within the hour"));
     // For another app, or an answer to another sign-in.
     let foreign = ends(&|body| body["id_token"] = json!("e30.e30.e30"), &landed);
     assert!(foreign.await.contains("does not belong"));
@@ -208,6 +210,31 @@ async fn a_login_is_renewed_once_for_all_who_ask() {
     let sent = openai.received_requests().await.unwrap();
     let sent = String::from_utf8_lossy(&sent.last().unwrap().body).into_owned();
     assert!(sent.contains("refresh_token=made-up-renewal-1"), "{sent}");
+}
+
+#[tokio::test]
+async fn an_answer_that_names_no_error_does_not_end_a_login() {
+    let (_dir, accounts, openai) = setup().await;
+    let account = sign_in(&accounts, &openai, new("plan"), "user-1", 30)
+        .await
+        .unwrap();
+    // A page from something in between, and an answer that was cut off.
+    for (status, body) in [(403, json!("blocked")), (200, json!("{"))] {
+        answer(&openai, "refresh_token", status, body).await;
+        let none = accounts.chatgpt_access(&account.id).await;
+        assert!(matches!(none, Err(AgentHostError::Unavailable(_))));
+    }
+    // The one that was used stays good when no new one comes.
+    for number in [2, 3] {
+        let mut body = tokens(&openai, "https://x.example/", "user-1", number, 30);
+        body.as_object_mut().unwrap().remove("refresh_token");
+        answer(&openai, "refresh_token", 200, body).await;
+        let access = accounts.chatgpt_access(&account.id).await.unwrap();
+        assert_eq!(access.access_token, format!("made-up-access-{number}"));
+    }
+    let sent = openai.received_requests().await.unwrap();
+    let last = String::from_utf8_lossy(&sent.last().unwrap().body).into_owned();
+    assert!(last.contains("refresh_token=made-up-renewal-1"), "{last}");
 }
 
 #[tokio::test]
