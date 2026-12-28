@@ -60,17 +60,8 @@ fn admission_is_fenced_before_zero_and_upgrade_keeps_a_lease() {
     assert!(gate.enter().is_none());
     assert_eq!(cancel(&gate, "other").phase, Phase::Unsupported);
     assert!(gate.enter().is_none());
-    // A committed zero-proof observation cannot spontaneously reopen after its
-    // initial drain deadline; explicit cancel remains possible.
-    gate.inner
-        .lock()
-        .unwrap()
-        .transaction
-        .as_mut()
-        .unwrap()
-        .deadline = Instant::now();
-    assert_eq!(status(&gate, "candidate").phase, Phase::Drained);
-    assert!(gate.enter().is_none());
+    // The correct controller may explicitly cancel while its reversible
+    // lease remains active. Expiry after Drained is checked separately.
     assert_eq!(cancel(&gate, "candidate").phase, Phase::Open);
     assert!(gate.enter().is_some());
 }
