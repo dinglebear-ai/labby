@@ -151,9 +151,10 @@ pub(crate) async fn execute<B: Backend>(backend: &mut B) -> Outcome {
     }
     if backend.persist(Phase::Prepared).await.is_err() {
         drop(backend.cancel_prepare().await);
-        return Outcome::Deferred {
-            reason: "Could not persist prepare; no stop attempted",
-        };
+        return recovery(
+            Phase::Prepared,
+            "Could not persist prepare; retained recovery state may exist; no stop attempted",
+        );
     }
     if backend.persist(Phase::StopIntent).await.is_err() {
         drop(backend.cancel_prepare().await);

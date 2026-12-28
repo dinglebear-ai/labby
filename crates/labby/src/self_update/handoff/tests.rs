@@ -244,3 +244,16 @@ fn recovery_after_either_release_intent_never_authorizes_snapshot_restore() {
         );
     }
 }
+
+#[tokio::test]
+async fn uncertain_prepare_persistence_requires_recovery_without_stop() {
+    let mut backend = Fixture {
+        fail_phase: Some(Phase::Prepared),
+        ..Fixture::ready()
+    };
+    assert!(matches!(
+        execute(&mut backend).await,
+        Outcome::RecoveryRequired { phase: Phase::Prepared, .. }
+    ));
+    assert_eq!(backend.calls, ["prepare", "cancel"]);
+}
