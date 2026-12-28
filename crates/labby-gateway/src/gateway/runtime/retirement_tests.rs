@@ -76,3 +76,45 @@ async fn unpublished_replacement_releases_admission_without_claiming_retirement(
     assert_eq!(source.count.load(Ordering::SeqCst), 0);
     assert!(!source.unknown.load(Ordering::SeqCst));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn replacement_retains_actual_previous_publication_even_if_preparation_saw_none() {
+    use crate::{gateway::runtime::GatewayRuntimeHandle, upstream::pool::UpstreamPool};
+
+    let runtime = GatewayRuntimeHandle::default();
+    let source = Arc::new(Source::default());
+    assert!(runtime.current_pool_sync().is_none());
+    let admission = RetirementAdmission::new(Some(source.clone())).unwrap();
+    let old = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(old)).await;
+    let fresh = Arc::new(UpstreamPool::new());
+    runtime
+        .swap_and_retire(Some(fresh.clone()), admission)
+        .await;
+    assert!(Arc::ptr_eq(&runtime.current_pool_sync().unwrap(), &fresh));
+    assert_eq!(source.count.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.retired_pools.len(), 1);
+    runtime.retired_pools.close();
+    runtime.retired_pools.wait().await;
+    assert_eq!(source.count.load(Ordering::SeqCst), 0);
+    assert!(!source.unknown.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn republication_of_same_pool_releases_admission_without_retirement() {
+    use crate::{gateway::runtime::GatewayRuntimeHandle, upstream::pool::UpstreamPool};
+
+    let runtime = GatewayRuntimeHandle::default();
+    let source = Arc::new(Source::default());
+    let pool = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(pool.clone())).await;
+    runtime
+        .swap_and_retire(
+            Some(pool),
+            RetirementAdmission::new(Some(source.clone())).unwrap(),
+        )
+        .await;
+    assert_eq!(source.count.load(Ordering::SeqCst), 0);
+    assert!(runtime.retired_pools.is_empty());
+    assert!(!source.unknown.load(Ordering::SeqCst));
+}

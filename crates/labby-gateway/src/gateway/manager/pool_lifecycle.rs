@@ -744,9 +744,13 @@ impl GatewayManager {
         // Acquire before the fallible preparation/persistence steps. Transfer
         // this admission to the old generation rather than dropping it when
         // the reload caller returns.
-        let retirement_source = old_pool.as_ref().and(self.rolling_upstream_source.clone());
-        let retirement = crate::gateway::runtime::RetirementAdmission::new(retirement_source)
-            .map_err(ToolError::internal_message)?;
+        // Do not rely on the earlier pool snapshot: the actual previous
+        // generation is selected under the publication lock. Any replacement
+        // attempt acquires the configured lease, even if no old pool was
+        // observed during preparation.
+        let retirement =
+            crate::gateway::runtime::RetirementAdmission::new(self.rolling_upstream_source.clone())
+                .map_err(ToolError::internal_message)?;
         // Manual/full publication has the same permanent revocation boundary
         // as a transactional reconcile. Preserve unchanged definitions across
         // pool replacement; only changed/removed authority gets durable intent.
