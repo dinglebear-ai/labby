@@ -65,9 +65,11 @@ runs:
         if [ "$(id -u)" != "0" ]; then
           sudo_prefix="sudo"
         fi
+        # Give active downloads time to finish. Killing the refresh at 60s
+        # left runners requesting a removed libdbus-1-dev from stale indexes.
+        # Bound stalled connections separately so APT can try another mirror.
         # shellcheck disable=SC2086
-        # A stalled mirror held a PR runner here for over 22 minutes.
-        if ! $sudo_prefix timeout 60s apt-get -o Acquire::Languages=none update; then
+        if ! $sudo_prefix timeout 180s apt-get -o Acquire::http::Timeout=10 -o Acquire::Languages=none update; then
           echo "::warning::apt-get update failed or timed out. Trying the available package indexes."
         fi
         # shellcheck disable=SC2086
