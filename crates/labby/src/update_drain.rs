@@ -283,6 +283,24 @@ impl DrainGate {
         true
     }
 
+    /// The exact verified recovery owner is available only while this
+    /// candidate's known generation remains quarantined before admission.
+    #[cfg(all(unix, feature = "gateway"))]
+    pub(crate) fn candidate_idle_recovery(
+        &self,
+    ) -> Option<Arc<crate::durable_state::CandidateRecoveryProof>> {
+        let inner = self.inner.lock().ok()?;
+        if self.quarantine.is_none()
+            || inner.released
+            || self.startup_admitted()
+            || !Self::generation_known(&inner)
+        {
+            return None;
+        }
+        let proof = inner.recovery_precondition.as_ref()?.upgrade()?;
+        (proof.owners_live() && proof.storage_verified()).then_some(proof)
+    }
+
     /// Retire the exact marker before admission opens. A failed or uncertain
     /// retirement never opens this in-memory gate.
     fn retire_marker(&self, marker: &Quarantine) -> bool {

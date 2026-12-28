@@ -683,6 +683,13 @@ async fn run_server(
             "rolling generation qualification unavailable; ordinary admission remains conservative"
         );
     }
+    #[cfg(all(unix, feature = "gateway"))]
+    if candidate_fenced
+        && let Some(proof) = update_gate.candidate_idle_recovery()
+        && !crate::dispatch::agent_host::qualify_candidate_idle(&installation_paths, &proof)
+    {
+        tracing::warn!("rolling candidate idle agent census unqualified; handoff remains withheld");
+    }
     remove_abandoned_temporary_files(installation_paths.root());
     if !identity_missing && !candidate_fenced {
         crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
