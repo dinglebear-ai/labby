@@ -121,7 +121,7 @@ fn complete_local_response(result: &dyn Any) -> bool {
         || result.is::<Vec<ResourceTemplate>>()
         || result.is::<Vec<Prompt>>()
         || result.is::<SkillsGetResult>()
-        || result.is::<SkillsListPage<serde_json::Value>>()
+        || result.is::<SkillsListPage<Value>>()
 }
 
 #[allow(clippy::too_many_arguments)]
