@@ -263,9 +263,74 @@ impl Hub {
         Some(theirs)
     }
 
+    /// Forward just device approval for a shared Codex account. No credentials
+    /// or arbitrary action parameters are sent down the control connection.
+    pub async fn codex(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        action: &str,
+        params: &Value,
+    ) -> Result<Value, ToolError> {
+        use super::CodexOperation;
+        let id = super::super::account_id(params)?;
+        let sign_in = || super::require_str(params, "sign_in_id").map(str::to_owned);
+        let operation = match action {
+            "agent_host.accounts.check" => CodexOperation::Check,
+            "agent_host.accounts.sign_in" => CodexOperation::Start,
+            "agent_host.accounts.sign_in_finish" => CodexOperation::Finish(sign_in()?),
+            "agent_host.accounts.sign_in_cancel" => CodexOperation::Cancel(sign_in()?),
+            _ => {
+                return Err(super::invalid(
+                    "action",
+                    "only Codex sign-in and readiness checks can use the relay",
+                ));
+            }
+        };
+        let accounts = self
+            .accounts
+            .list(owner, Some(labby_agent_host::ProviderKind::Codex))
+            .await
+            .map_err(tool_error)?;
+        if !accounts.iter().any(|a| a.id == id && a.shared) {
+            return Err(super::invalid(
+                "account_id",
+                "choose a shared Codex account",
+            ));
+        }
+        let mut tunnel = self
+            .connect(owner, name, |ticket| ToMachine::Codex {
+                ticket,
+                account: id,
+                operation,
+            })
+            .await?
+            .ok_or_else(|| super::invalid("machine", "no such joined machine"))?;
+        let answer = tokio::time::timeout(Duration::from_secs(60), tunnel.outbound.recv()).await;
+        let reply = answer
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<super::CodexReply>(&text).ok())
+            .ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "agent_host_peer_unreachable".into(),
+                message: "the joined machine did not answer the Codex request".into(),
+            })?;
+        reply.map_err(|(sdk_kind, message)| ToolError::Sdk { sdk_kind, message })
+    }
+
     /// Open the agent host of the owner's joined machine `name`. `None` when
     /// there is no such machine.
     pub async fn open(&self, owner: &OwnerId, name: &str) -> Result<Option<Connection>, ToolError> {
+        self.connect(owner, name, |ticket| ToMachine::Open { ticket })
+            .await
+    }
+
+    async fn connect(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        request: impl FnOnce(String) -> ToMachine,
+    ) -> Result<Option<Connection>, ToolError> {
         let machines = self.accounts.machines(owner).await.map_err(tool_error)?;
         let Some(machine) = machines.into_iter().find(|machine| machine.name == name) else {
             return Ok(None);
@@ -291,9 +356,7 @@ impl Hub {
             let mut state = self.state();
             match state.online.get(&machine.id) {
                 Some(online) => {
-                    let open = ToMachine::Open {
-                        ticket: ticket.clone(),
-                    };
+                    let open = request(ticket.clone());
                     let told = online.tell.try_send(open).is_ok();
                     if told {
                         let opening = Opening {

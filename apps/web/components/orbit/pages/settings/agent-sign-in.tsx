@@ -6,7 +6,7 @@ import { CircleAlert, Copy, ExternalLink, Loader2 } from 'lucide-react'
 import { OrbitButton } from '@/components/orbit/orbit-page'
 import { SETTINGS_CONTROL_STYLE, SettingsRow } from '@/components/settings/SettingsChrome'
 import { Input } from '@/components/ui/input'
-import { AgentAccountsApiError, finishAgentSignIn, isDroppedCall, type AgentAccount, type AgentSignIn } from '@/lib/api/agent-accounts-client'
+import { AgentAccountsApiError, finishAgentSignIn, isDroppedCall, type AgentAccount, type AgentSignIn, type SignInTarget } from '@/lib/api/agent-accounts-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { getErrorMessage } from '@/lib/utils'
 
@@ -25,7 +25,7 @@ interface AgentSignInStepsProps {
   signIn: AgentSignIn
   agentName: string
   /** The device it is on, if not this gateway. */
-  device?: string
+  device?: SignInTarget
   onDone: (account: AgentAccount) => void
   /** The sign-in is over without an account. */
   onFailed: (message: string) => void

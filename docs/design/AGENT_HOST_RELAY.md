@@ -1,7 +1,7 @@
 ---
 title: "Use One Labby's Accounts on Your Other Machines"
 created: "2026-12-25"
-updated: "2026-12-25"
+updated: "2026-12-28"
 ---
 
 # Use One Labby's Accounts on Your Other Machines
@@ -26,6 +26,12 @@ A device over SSH can use the relay for accounts, without a code to copy: see
 
 They can stand beside each other. An upstream or device with the same name as a
 joined machine wins in `/v1/agent-host/peers/{name}`.
+
+The optional `join --main-upstream NAME` also registers the main Labby as
+one MCP upstream. Tools and skills use a separate OAuth grant. The relay
+key cannot authorize an MCP call. The shared catalog carries the main
+provider default when that account is shared. A machine with a local
+default keeps it.
 
 ## Decisions
 
@@ -70,8 +76,8 @@ The key opens `/agent-relay` and nothing else:
 | --- | --- |
 | `POST /agent-relay/join` | trades a code for a key |
 | `POST /agent-relay/call` | `sync`, `borrow`, `limit`, `usage.copy` and `leave` |
-| `GET /agent-relay/connect` | the WebSocket a machine keeps open, on which it hears `changed` and `open` |
-| `GET /agent-relay/tunnel` | the WebSocket a machine dials back with after an `open` |
+| `GET /agent-relay/connect` | the WebSocket a machine keeps open, on which it hears `changed`, `open` and `codex` |
+| `GET /agent-relay/tunnel` | the WebSocket a machine dials back with after an `open` or `codex` |
 | `GET /agent-relay/hosts/{name}` | a machine opens the main Labby's agent host or another machine's |
 
 A joined machine borrows, and that is all. An agent host is a shell on its
@@ -85,6 +91,13 @@ This machine's own login (`machine_login`) is never lent: it cannot be shared,
 and a shared pool goes to the other machines without it. While it is the pool's
 active account here, the other machines have one of their own among the rest, and
 a limit there moves only them.
+
+For a shared Codex account the main UI can check readiness, start a device
+approval, wait for approval or cancel it. The machine must allow incoming
+chats. Each operation uses a one-use tunnel for that machine and account.
+The machine checks that it still borrows the account from this main Labby.
+The browser gets the approval instructions and status. Codex keeps the
+resulting login in the machine's own account directory.
 
 A key is good for as long as whoever made its code is an administrator here: with
 an address in `LABBY_AUTH_ADMIN_EMAIL`, or with `platform.manage`. Every call

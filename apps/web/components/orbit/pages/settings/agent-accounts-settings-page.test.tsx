@@ -22,8 +22,9 @@ const claude = { id: 'id-1', provider: 'claude', label: 'personal', is_default: 
 const codex = { id: 'id-2', provider: 'codex', label: 'work', is_default: false, created_at: '2026-12-02T09:00:00Z' }
 
 /** What the server has as pools. */
+let machines: unknown[] = []
 let pools: unknown[] = []
-test.beforeEach(() => { pools = [] })
+test.beforeEach(() => { pools = []; machines = [] })
 
 async function open(reply: Reply, usageReply: (call: Call) => Response | Promise<Response> = (call) => Response.json({ account_id: call.params.account_id, windows: [], message: 'not known yet' }), poolsFailOnce = false) {
   const calls: Call[] = []
@@ -32,7 +33,7 @@ async function open(reply: Reply, usageReply: (call: Call) => Response | Promise
     calls.push(call)
     if (call.action === 'agent_host.accounts.usage') return usageReply(call)
     // The machines have their own test file.
-    if (call.action === 'agent_host.relay.status') return Response.json({ name: 'main', machines: [], joined: null })
+    if (call.action === 'agent_host.relay.status') return Response.json({ name: 'main', machines, joined: null })
     if (call.action === 'agent_host.pools.list') {
       if (!poolsFailOnce) return Response.json(pools)
       poolsFailOnce = false
@@ -642,5 +643,40 @@ test("an unread pool list with no accounts shows the error until the list is kno
     await focus()
     assert.equal(page.button("Edit Claude pool empty pool"), undefined)
     assert.doesNotMatch(page.container.textContent ?? "", /A pool groups accounts/)
+  } finally { await page.unmount() }
+})
+
+test('the gateway checks a shared Codex login on a joined machine and keeps approval on that machine', async () => {
+  const laptop = { name: 'laptop', id: 'm1', connected: true, loans: [], joined_at: later, seen_at: later }
+  machines = [laptop, { ...laptop, id: 'm2', name: 'away', connected: false }]
+  let ready = false
+  let approved = false
+  const page = await open((call) => {
+    if (call.action === 'agent_host.accounts.list') return Response.json([{ ...codex, shared: true }, { ...claude, shared: true }])
+    if (call.action === 'agent_host.accounts.check') return Response.json({ account_id: codex.id, ready })
+    if (call.action === 'agent_host.accounts.sign_in') return Response.json({ expires_at: later, sign_in_id: 's-2', provider: 'codex', url: 'https://codex.example/device', user_code: 'ABCD-12345', needs_code: false })
+    if (call.action === 'agent_host.accounts.sign_in_finish') return Response.json(approved ? { status: 'done', account: codex } : { status: 'waiting' })
+    return Response.json({})
+  })
+  const signIn = 'Check and sign in to Codex work on laptop'
+  const remote = () => page.calls.filter((call) => call.url.endsWith('/v1/agent-host/peers/laptop'))
+  try {
+    assert.equal(page.button('Check and sign in to Codex work on away')?.disabled, true)
+    assert.equal(page.button('Check and sign in to Claude personal on laptop'), undefined)
+    await page.click(signIn)
+    assert.match(page.container.textContent ?? '', /Sign in to Codex work on laptop/)
+    await page.click('Cancel')
+    assert.deepEqual(remote().map((call) => call.action), ['agent_host.accounts.check', 'agent_host.accounts.sign_in', 'agent_host.accounts.sign_in_finish', 'agent_host.accounts.sign_in_cancel'])
+    approved = true
+    await page.click(signIn)
+    assert.match(page.container.textContent ?? '', /Signed in to Codex work on laptop/)
+    ready = true
+    await page.click(signIn)
+    assert.match(page.container.textContent ?? '', /laptop is already signed in/)
+    assert.equal(remote().length, 8)
+    for (const call of remote()) {
+      const step = /sign_in_(finish|cancel)$/.test(call.action)
+      assert.deepEqual(call.params, { relay: true, account_id: codex.id, ...(step && { sign_in_id: 's-2' }) })
+    }
   } finally { await page.unmount() }
 })

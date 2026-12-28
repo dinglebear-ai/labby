@@ -744,6 +744,17 @@ async fn device_action(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let answer = async {
+        if crate::dispatch::helpers::optional_bool(&request.params, "relay")?.unwrap_or(false) {
+            let relay = accounts::relay::installation_relay().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "account relay is unavailable".into(),
+            })?;
+            let answer = relay
+                .hub
+                .codex(&owner, &name, &request.action, &request.params)
+                .await?;
+            return Ok((axum::http::StatusCode::OK, answer));
+        }
         accounts::devices::installation_devices()
             .await?
             .call(&owner, &name, &request.action, &request.params)

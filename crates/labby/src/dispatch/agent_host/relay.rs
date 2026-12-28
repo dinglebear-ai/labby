@@ -60,12 +60,37 @@ const TUNNEL_BUFFER: usize = 64;
 pub enum ToMachine {
     /// Something it shares changed: ask for it again.
     Changed,
+    /// Approve a borrowed Codex login on this machine over a one-use tunnel.
+    Codex {
+        /// One-use ticket like an agent host opening.
+        ticket: String,
+        /// Account shared by this main Labby.
+        account: AccountId,
+        /// The only operations accepted on this tunnel.
+        operation: CodexOperation,
+    },
     /// Somebody opens the machine's agent host: dial back with this ticket.
     Open {
         /// Good for one tunnel, within seconds.
         ticket: String,
     },
 }
+
+/// Codex device approval stays on the machine that owns the Codex home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexOperation {
+    /// Check readiness.
+    Check,
+    /// Start device authorization.
+    Start,
+    /// Wait for browser approval of this sign-in.
+    Finish(String),
+    /// Stop this sign-in.
+    Cancel(String),
+}
+
+type CodexReply = Result<Value, (String, String)>;
 
 /// What a connected machine tells the main Labby.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

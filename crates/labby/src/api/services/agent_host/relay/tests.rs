@@ -51,7 +51,9 @@ impl Labby {
         drop(rustls::crypto::ring::default_provider().install_default());
         let database = folder.path().join(format!("{name}.sqlite3"));
         let accounts = Accounts::open(&database, folder.path().join(name), Arc::new(Plain));
-        let accounts = Arc::new(accounts.unwrap());
+        let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../labby-agent-host/src/accounts/sign_in/fake_login.py");
+        let accounts = Arc::new(accounts.unwrap().with_codex_program(fake));
         // Says whose chats these are and then repeats what it hears, until it
         // is asked to drop the client.
         let open_host: OpenHost = Arc::new(move |owner| {
@@ -1057,4 +1059,90 @@ async fn a_full_join_after_an_accounts_only_one_sends_the_rest() {
         laptop.usage_sent().await;
         main.counts(turns, Dimension::Machine).await;
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn joined_codex_approves_only_the_shared_account_on_the_target_machine() {
+    let (folder, main, server, laptop, claude) = two().await;
+    laptop.connected().await;
+    let (account, _) = main.accounts.add_codex(&main.owner, "codex").await.unwrap();
+    let hub = &main.relay.hub;
+    let params = json!({"account_id":account.id});
+    let start = "agent_host.accounts.sign_in";
+    assert!(
+        hub.codex(&main.owner, "laptop", start, &params)
+            .await
+            .is_err()
+    );
+    main.ask("relay.share", json!({"id":account.id})).await;
+    laptop.has(2).await;
+    assert!(
+        hub.codex(&main.owner, "laptop", start, &json!({"account_id":claude}))
+            .await
+            .is_err()
+    );
+    assert!(
+        hub.codex(&main.owner, "laptop", "agent_host.accounts.remove", &params)
+            .await
+            .is_err()
+    );
+    let status = hub
+        .codex(&main.owner, "laptop", "agent_host.accounts.check", &params)
+        .await
+        .unwrap();
+    assert_eq!(status["ready"], false);
+    let started = hub
+        .codex(&main.owner, "laptop", start, &params)
+        .await
+        .unwrap();
+    assert_eq!(started["url"], "https://auth.example/codex/device");
+    let mut finish = json!({"account_id":account.id,"sign_in_id":started["sign_in_id"]});
+    let home = folder.path().join("laptop");
+    let pending = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().contains("/.sign-in-"))
+        .unwrap();
+    std::fs::write(pending.join("approve"), "").unwrap();
+    let done = hub
+        .codex(
+            &main.owner,
+            "laptop",
+            "agent_host.accounts.sign_in_finish",
+            &finish,
+        )
+        .await
+        .unwrap();
+    assert_eq!(done["status"], "done");
+    let login = std::path::Path::new(account.id.as_str()).join("auth.json");
+    assert!(home.join(&login).is_file());
+    assert!(!folder.path().join("main").join(&login).exists());
+    let started = hub
+        .codex(&main.owner, "laptop", start, &params)
+        .await
+        .unwrap();
+    let stop = "agent_host.accounts.sign_in_cancel";
+    assert!(
+        hub.codex(&main.owner, "laptop", stop, &finish)
+            .await
+            .is_err()
+    );
+    finish["sign_in_id"].clone_from(&started["sign_in_id"]);
+    assert_eq!(
+        hub.codex(&main.owner, "laptop", stop, &finish)
+            .await
+            .unwrap()["cancelled"],
+        true
+    );
+    let restricted = Labby::start(&folder, "restricted");
+    restricted
+        .join_as(&main, &server, "restricted", json!(true))
+        .await;
+    restricted.connected().await;
+    let error = hub
+        .codex(&main.owner, "restricted", start, &params)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), "agent_host_peer_refused");
 }

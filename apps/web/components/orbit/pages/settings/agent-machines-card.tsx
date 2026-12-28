@@ -43,7 +43,7 @@ interface FormDraft { form: 'invite' | 'join'; text: string }
 const DRAFT_KEY = 'settings:agent-machine'
 
 /** The caller's machines that use this Labby's accounts, and the Labby whose accounts this one uses. */
-export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): React.ReactElement {
+export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => void; onMachines?: (machines: AgentMachine[]) => void }): React.ReactElement {
   const [status, setStatus] = useState<AgentRelayStatus>()
   const [loadError, setLoadError] = useState<string>()
   const [restored] = useState(() => readKeptDraft<FormDraft>(DRAFT_KEY))
@@ -71,6 +71,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
       const read = await readAgentRelay(signal)
       if (signal?.aborted || turn !== latestLoad.current) return
       setStatus(read)
+      onMachines?.(read.machines)
       setLoadError(undefined)
       // It did its work once the machine is in. A code for a machine that is in already gives it a new key.
       setInvite((open) => open && (Date.parse(open.expires_at) < Date.now() || read.machines.some((machine) => machine.name === open.machine && machine.connected)) ? undefined : open)
@@ -78,7 +79,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(getErrorMessage(reason, 'Could not load your machines.'))
     }
-  }, [])
+  }, [onMachines])
 
   const waiting = invite !== undefined
   useEffect(() => {
@@ -173,7 +174,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
 
   return (
     <SettingsCard title="Your other machines">
-      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>A machine that joins this Labby can use the accounts and pools you share here, and nobody signs in to Claude there. Codex needs one sign-in on each machine.</p>
+      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Joined machines can use shared accounts and pools. Claude needs one sign-in here. For Codex, approve the same ChatGPT account once per machine from the shared account above.</p>
       {loadError ? <p role="alert" className="hs-result"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{loadError}</p> : null}
       {joined ? (
         <SettingsRow

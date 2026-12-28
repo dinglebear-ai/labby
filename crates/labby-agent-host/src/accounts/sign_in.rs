@@ -326,6 +326,16 @@ impl Accounts {
         Err(AgentHostError::Provider(failed))
     }
 
+    /// A relay can only finish or cancel a sign-in for the specified borrowed account.
+    #[must_use]
+    pub fn signing_in_to(&self, owner: &OwnerId, id: &AccountId, sign_in: &str) -> bool {
+        self.sign_ins.with(|running| {
+            running
+                .get(owner)
+                .is_some_and(|one| one.id == sign_in && one.account.as_ref() == Some(id))
+        })
+    }
+
     /// Hand over the code Claude's page showed, or ask whether the owner has
     /// approved yet. A code Claude turns down can be sent again. An end is
     /// answered the same way until the time runs out, so a lost answer can be

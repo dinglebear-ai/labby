@@ -443,6 +443,25 @@ labby auth account relay status
 
 What you share there is now in this machine's own list, so its chats can pick it.
 Sharing or unsharing later reaches every joined machine by itself.
+If the default account for a provider is shared, a machine using a borrowed
+default follows that choice at the next sync. A local default always wins.
+Switching defaults affects new sessions. A shared pool still follows the
+active account chosen on the main Labby.
+
+To use the main Labby's tools and skills, run
+`labby auth account relay join --main-upstream main` on the joining gateway
+instead of plain `join`. First set its own `LABBY_PUBLIC_URL` for browser
+callbacks and `LABBY_OAUTH_ENCRYPTION_KEY` for local storage, then restart it.
+The join adds one trusted MCP upstream with scope `lab`. Restart the joining
+gateway and run `labby server auth login main` there to authorize it. Check
+`labby server auth status main` and `labby skill list --origin main`.
+The upstream has its own grant. Leaving the relay keeps it until you remove
+it with `labby server remove main`. Joining alone gives no MCP access to a
+chat. Agent sessions still use their own MCP permissions.
+
+When you add a new device over SSH, Labby seeds its first configuration with
+the main gateway's ACP v2 setting. Repeating setup preserves the device's
+settings. Paths, adapters, ports, machine logins and schedules stay local.
 
 The web UI does the same under Settings › Agent accounts: **Share** on an account or
 a pool, and **Your other machines** for the codes, what each machine uses, when it was
@@ -451,9 +470,15 @@ last seen, and removing one. For a [device](#devices) nobody copies a code: turn
 
 - **Claude** works at once. The main Labby sends the login when a chat starts, and
   the machine keeps it in memory only.
-- **Codex** needs one sign-in on each machine, with the same ChatGPT account:
-  `labby auth account login NAME` there. A Codex login works on the machine it was
-  made on and is not sent.
+- **Codex** needs one browser approval per machine with the same ChatGPT
+  account. On the main Labby, choose **Check and sign in on** beside the
+  shared account for each connected machine that joined with `--open-chats`.
+  Labby checks readiness first. If prompted, approve the displayed device
+  code. The machine keeps its own login. For an accounts-only machine, use
+  `labby auth account login NAME` on that machine.
+- **Happier** uses its own device pairing. Configure its adapter on each
+  machine where you want to run it. A client opening a chat elsewhere needs
+  no local adapter.
 - **Pools** are changed on the main Labby. In a Codex pool a machine uses the
   active account if it is signed in to it, and else one it is signed in to. A
   shared account cannot be put in a pool of the machine's own.

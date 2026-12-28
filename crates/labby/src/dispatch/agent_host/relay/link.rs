@@ -587,46 +587,86 @@ impl Link {
     }
 
     fn told(self: &Arc<Self>, text: &str, tell: &mpsc::Sender<FromMachine>) {
-        match serde_json::from_str(text) {
-            Ok(ToMachine::Changed) => self.sync_now.notify_one(),
-            Ok(ToMachine::Open { ticket }) => {
-                let (link, tell) = (Arc::clone(self), tell.clone());
-                let cancel = self.cancel.clone();
-                tokio::spawn(cancel.run_until_cancelled_owned(async move {
-                    if let Err(reason) = link.dial_back(&ticket).await {
-                        tracing::warn!(
-                            service = SERVICE,
-                            event = "relay.open",
-                            outcome = "refused",
-                            labby = %link.joined.labby_name,
-                            reason = %reason,
-                            "this machine's agent host was not opened through the relay"
-                        );
-                        tell.send(FromMachine::Refused { ticket, reason })
-                            .await
-                            .ok();
-                    }
-                }));
+        let (ticket, codex) = match serde_json::from_str(text) {
+            Ok(ToMachine::Changed) => {
+                self.sync_now.notify_one();
+                return;
             }
+            Ok(ToMachine::Open { ticket }) => (ticket, None),
+            Ok(ToMachine::Codex {
+                ticket,
+                account,
+                operation,
+            }) => (ticket, Some((account, operation))),
             // A newer Labby may say more than this one knows.
-            Err(_) => tracing::debug!(
-                service = SERVICE,
-                labby = %self.joined.labby_name,
-                "the relay said something this Labby does not know"
-            ),
-        }
+            Err(_) => {
+                tracing::debug!(
+                    service = SERVICE,
+                    labby = %self.joined.labby_name,
+                    "the relay said something this Labby does not know"
+                );
+                return;
+            }
+        };
+        let (link, tell) = (Arc::clone(self), tell.clone());
+        let cancel = self.cancel.clone();
+        tokio::spawn(cancel.run_until_cancelled_owned(async move {
+            if let Err(reason) = link.dial_back(&ticket, codex).await {
+                tracing::warn!(
+                    service = SERVICE,
+                    event = "relay.open",
+                    outcome = "refused",
+                    labby = %link.joined.labby_name,
+                    reason = %reason,
+                    "this machine's agent host was not opened through the relay"
+                );
+                tell.send(FromMachine::Refused { ticket, reason })
+                    .await
+                    .ok();
+            }
+        }));
     }
 
     /// Open this machine's agent host for whoever holds `ticket`, and carry
     /// the tunnel until it ends.
-    async fn dial_back(&self, ticket: &str) -> Result<(), String> {
+    async fn dial_back(
+        &self,
+        ticket: &str,
+        codex: Option<(AccountId, super::CodexOperation)>,
+    ) -> Result<(), String> {
         if self.joined.accounts_only {
             return Err("it joined to borrow accounts only, so nobody opens its chats. To allow it, join again there with `labby auth account relay join --open-chats`".into());
         }
+        if let Some((account, operation)) = codex {
+            let mut socket = self.tunnel(ticket).await?;
+            let result: super::CodexReply = self
+                .codex(account, operation)
+                .await
+                .map_err(|e| (e.kind().to_owned(), e.to_string()));
+            let text =
+                serde_json::to_string(&result).map_err(|_| "could not encode sign-in status")?;
+            socket
+                .send(tungstenite::Message::Text(text.into()))
+                .await
+                .map_err(|_| "the sign-in connection closed")?;
+            return Ok(());
+        }
         let host = (self.open_host)(self.joined.owner.clone());
         let host = host.await.map_err(|error| error.to_string())?;
-        let socket = self
-            .network
+        let socket = self.tunnel(ticket).await?;
+        tracing::info!(
+            service = SERVICE,
+            event = "relay.open",
+            outcome = "opened",
+            labby = %self.joined.labby_name,
+            "this machine's agent host was opened through the relay"
+        );
+        carry(socket, host).await;
+        Ok(())
+    }
+
+    async fn tunnel(&self, ticket: &str) -> Result<Socket, String> {
+        self.network
             .dial(&self.joined, "/tunnel", Some(ticket), CONNECT_TIMEOUT)
             .await
             .map_err(|failure| match failure {
@@ -637,16 +677,62 @@ impl Link {
                     format!("it could not connect back: {reason}")
                 }
                 Failure::KeyRefused => "its relay key was refused".into(),
-            })?;
-        tracing::info!(
-            service = SERVICE,
-            event = "relay.open",
-            outcome = "opened",
-            labby = %self.joined.labby_name,
-            "this machine's agent host was opened through the relay"
-        );
-        carry(socket, host).await;
-        Ok(())
+            })
+    }
+
+    async fn codex(
+        &self,
+        id: AccountId,
+        operation: super::CodexOperation,
+    ) -> Result<Value, ToolError> {
+        use super::{CodexOperation, to_json};
+        use labby_agent_host::{ProviderKind, accounts::SignInFor};
+        let owner = &self.joined.owner;
+        let accounts = self
+            .accounts
+            .list(owner, Some(ProviderKind::Codex))
+            .await
+            .map_err(tool_error)?;
+        if !accounts.iter().any(|a| {
+            a.id == id
+                && a.borrowed
+                    .as_ref()
+                    .is_some_and(|b| !b.withdrawn && b.labby == self.joined.labby)
+        }) {
+            return Err(invalid(
+                "account_id",
+                "this machine has no such borrowed Codex account",
+            ));
+        }
+        match operation {
+            CodexOperation::Check => {
+                to_json(self.accounts.check(owner, &id).await.map_err(tool_error)?)
+            }
+            CodexOperation::Start => to_json(
+                self.accounts
+                    .sign_in(owner, SignInFor::Existing(id))
+                    .await
+                    .map_err(tool_error)?,
+            ),
+            CodexOperation::Finish(ref sign_in) | CodexOperation::Cancel(ref sign_in)
+                if !self.accounts.signing_in_to(owner, &id, sign_in) =>
+            {
+                Err(invalid(
+                    "sign_in_id",
+                    "this sign-in is over or belongs to another account",
+                ))
+            }
+            CodexOperation::Finish(sign_in) => to_json(
+                self.accounts
+                    .finish_sign_in(owner, &sign_in, None)
+                    .await
+                    .map_err(tool_error)?,
+            ),
+            CodexOperation::Cancel(sign_in) => {
+                self.accounts.cancel_sign_in(owner, &sign_in);
+                Ok(json!({"cancelled":true}))
+            }
+        }
     }
 
     /// Whether `machine` can be opened through the Labby this one joined.
