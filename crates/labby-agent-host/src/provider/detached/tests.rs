@@ -41,8 +41,10 @@ async fn a_program_that_keeps_starting_itself_again_is_stopped() {
         .spawn()
         .unwrap();
     first.wait().await.unwrap();
-    stop(&run, Duration::from_millis(100)).await;
     let count = || std::fs::read(&beats).unwrap().len();
+    // The first shell can exit before its detached successor has run.
+    super::super::conformance_tests::eventually(|| count() > 1).await;
+    stop(&run, Duration::from_millis(100)).await;
     let seen = count();
     assert!(seen > 1);
     tokio::time::sleep(Duration::from_millis(500)).await;

@@ -1428,7 +1428,8 @@ pub(crate) async fn recovering(host: &Host, report: &Report) -> Check {
                 let before = starts(agent, method);
                 peer.act(chat, json!({"type": "chat/truncated"})).await?;
                 peer.say(chat, "after").await?;
-                peer.ended(chat, "after").await?;
+                let end = peer.ended(chat, "after").await?;
+                ensure(end["type"] == "chat/turnComplete", format!("{end}"))?;
                 let started = starts(agent, method);
                 ensure(
                     started == before + 1,
