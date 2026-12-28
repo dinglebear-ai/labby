@@ -1273,6 +1273,12 @@ fn trusted_restore_destinations(
             );
             entry.source.clone()
         };
+        ensure!(
+            !destination
+                .strip_prefix(paths.root())
+                .is_ok_and(rolling_control_path),
+            "restore destination targets rolling-update admission control"
+        );
         if destination.starts_with(paths.root()) {
             reject_symlinks_below(paths.root(), &destination)?;
         }

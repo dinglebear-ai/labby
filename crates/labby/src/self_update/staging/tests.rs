@@ -18,11 +18,14 @@ async fn synthetic_install(
     _channel: UpdateChannel,
 ) -> Result<()> {
     fs::write(stage.join("labby"), b"synthetic candidate only")?;
-    fs::create_dir(stage.join(".labby-install"))?;
+    let archive = "a".repeat(64);
+    let artifact = stage.join(".labby-install/artifacts").join(&archive);
+    fs::create_dir_all(&artifact)?;
+    fs::copy(stage.join("labby"), artifact.join("labby"))?;
     fs::write(
         stage.join(".labby-install/receipt"),
         format!(
-            "format=1\nsource=release\nresolved_version={tag}\nsha256={}\n",
+            "format=1\nsource=release\nrequested_version={tag}\nresolved_version={tag}\nsha256={}\nartifact_sha256={archive}\n",
             digest(&stage.join("labby"))?
         ),
     )?;
@@ -81,6 +84,41 @@ async fn explicit_stage_is_separate_from_live_binary_and_receipt() {
     .unwrap()
     .unwrap();
     assert_eq!(again.sha256, result.sha256);
+    // A changed candidate cannot reuse a previous release receipt.
+    fs::write(&result.candidate, b"different staged binary").unwrap();
+    assert!(
+        stage_with_catalog(
+            root,
+            "v9.9.9",
+            None,
+            false,
+            async { Ok(catalog("v9.9.9")) },
+            synthetic_install
+        )
+        .await
+        .is_err()
+    );
+    fs::write(&result.candidate, b"synthetic candidate only").unwrap();
+    // The separate cached artifact must agree with the active staged copy.
+    let cached = root
+        .join(STAGED_DIRECTORY)
+        .join(".labby-install/artifacts")
+        .join("a".repeat(64))
+        .join("labby");
+    fs::write(&cached, b"changed artifact").unwrap();
+    assert!(
+        stage_with_catalog(
+            root,
+            "v9.9.9",
+            None,
+            false,
+            async { Ok(catalog("v9.9.9")) },
+            synthetic_install
+        )
+        .await
+        .is_err()
+    );
+    fs::write(&cached, b"synthetic candidate only").unwrap();
     // Changed live generation is never silently overwritten or staged for.
     fs::write(root.join("labby"), b"different live binary").unwrap();
     assert!(

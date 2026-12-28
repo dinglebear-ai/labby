@@ -1598,6 +1598,11 @@ fn rolling_control_paths_are_not_durable_data_or_restore_destinations() {
     );
     assert_eq!(fs::read(&marker).unwrap(), b"test quarantine fence");
     // Even a manifest entry for a reserved control path must not authorize restore.
-    manifest.entries[0].source = marker;
+    manifest.entries[0].source = marker.clone();
     assert!(trusted_restore_destinations(&paths, &manifest, &[]).is_err());
+    // Foreign-root bundles may name configured external files. An allowed
+    // external name still must not resolve to a reserved control destination.
+    manifest.installation_root = temp.path().join("foreign");
+    manifest.entries.truncate(1);
+    assert!(trusted_restore_destinations(&paths, &manifest, &[marker]).is_err());
 }

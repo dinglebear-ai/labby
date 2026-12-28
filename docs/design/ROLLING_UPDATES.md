@@ -1,0 +1,87 @@
+# Running update preparation and single-master handoff
+
+This describes the current supported preparation path and the work required
+before Labby can activate a candidate while protecting ongoing work. It does not
+promise a zero-downtime upgrade.
+
+## Current contract
+
+- `labby host update --stage` uses the canonical release installer in a separate,
+  private staging directory. The verified receipt, candidate digest, release
+  channel and existing binary digest identify one candidate. A subsequent
+  staging request may reuse that exact candidate; it does not silently replace a
+  different retained stage or modify the live install receipt.
+- `labby host update --rolling` additionally contacts the selected installation's
+  local Unix control socket. Only the installation owner or root may request
+  preparation. The controller checks the exact running binary generation before
+  requesting admission changes, uses a bounded transaction ID and deadline,
+  and cancels its own lease if it cannot complete a safe handoff.
+- The server tracks HTTP request bodies and upgraded connections across their
+  lifetimes. Those counts are **observations**, not proof that every detached
+  runtime has stopped. A normal full gateway reports unsupported rather than
+  closing admission on the strength of those counts alone.
+- A quarantine marker is a separate, private local control fence. A candidate
+  with a valid marker is held before opening or migrating durable state.
+  It cannot report application readiness or release itself. An invalid marker or
+  mismatched binary is refused. Offline durable-state recovery neither exports
+  nor restores the admission marker or the private control socket.
+- The default manual update and native automatic update behavior is unchanged.
+  `serve --auto-update --stage-updates` explicitly opts into staging-only
+  preparation. It does not replace the running executable or trigger supervisor
+  restart.
+
+There is no currently supported automated live activation topology. A stage
+and a healthy old server are not evidence of a ready replacement.
+
+## Required handoff evidence
+
+The following are implementation gates, not optional best-effort checks.
+
+1. **Reversible admission.** One update transaction must fence new requests,
+   agent turns, terminal starts, webhooks, automation dispatch, background and
+   detached Code Mode, file writes and reconnect paths across all owning
+   runtimes. Existing admitted work must be allowed to finish. Unknown
+   ownership or state, a busy deadline, or an interrupted observation reopens
+   admission and defers. Do not infer zero from a missing process or a
+   truncated session list.
+2. **Single-master compatibility.** The installation lifecycle lock remains
+   the authority before durable state opens. The running binary and candidate
+   must agree on a verified update protocol and durable-state compatibility,
+   including rollback across any schema migration. Different `LABBY_HOME`
+   roots may use the same executable pathname: an installation-local lock
+   alone cannot prove it is safe to replace that shared binary.
+3. **Durable recovery.** Once old work is fenced and settled, obtain the
+   supported offline, authenticated durable-state bundle and verify it under
+   the same installation and browser ownership boundaries. Persist the old
+   binary receipt and transaction journal before activating. The bundle's
+   documented coverage exclusions must be respected; insufficient coverage
+   defers the update.
+4. **Candidate readiness in quarantine.** Initialize the candidate without
+   admitting normal requests or starting unfenced background work. Verify its
+   actual application readiness, exact running image and supervisor ownership;
+   an old endpoint response, a binary version probe, or the pre-initialization
+   quarantine socket is not sufficient. The listener may preserve queued
+   accepts where the existing supervisor supports it, but existing TCP and
+   WebSocket connections are not promised to survive process exit.
+5. **Commit or rollback.** The coordinator needs a durable commit boundary
+   before releasing candidate admission. If startup fails before new work is
+   admitted, stop the quarantined candidate and restore the verified old
+   binary and compatible state under exclusive ownership. If admission might
+   already have reopened, never automatically restore a snapshot over
+   possible new writes. Recovery must distinguish this uncertainty and require
+   explicit operator action. Existing sessions reconnect using their durable,
+   stable identities; never replay an in-flight mutation to another master.
+
+## Tests
+
+Deterministic sidecar fixtures exercise separate release staging and receipt
+integrity, exact local control generation, bounded preparation and cancellation,
+request/upgrade lease lifetime using a loopback listener, unsupported full-host
+evidence, quarantine before startup, and exclusion of control paths from
+offline recovery. The native installer tests use mocked launchd tools. These
+tests do not contact a live provider, restart a real service, or demonstrate
+zero-downtime migration.
+
+Until all handoff gates are implemented and independently tested in a supported
+topology, activation remains explicit planned maintenance. Do not treat a
+successful preparation result as an installed update.

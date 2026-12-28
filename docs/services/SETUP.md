@@ -150,6 +150,7 @@ proof for every detached runtime, nor a validated ready-candidate quarantine and
 durable state rollback contract. **This is update preparation, not an active-active
 or zero-downtime rolling restart.** No running topology is automatically
 activated by this preparation command until those proofs are implemented.
+See [the single-master handoff requirements](../design/ROLLING_UPDATES.md).
 
 Keep using explicit planned maintenance for activation: finish existing work,
 stop the supervisor, and use the supported offline durable-state export and

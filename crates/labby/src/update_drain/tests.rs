@@ -95,6 +95,23 @@ fn timed_out_busy_drain_reopens_without_terminating_work() {
 }
 
 #[test]
+fn timed_out_drained_lease_also_reopens_without_controller_cancel() {
+    let gate = request_only_fixture();
+    assert_eq!(prepare(&gate, "candidate").phase, Phase::Drained);
+    assert!(gate.enter().is_none());
+    gate.inner
+        .lock()
+        .unwrap()
+        .transaction
+        .as_mut()
+        .unwrap()
+        .deadline = Instant::now();
+    assert!(gate.enter().is_some());
+    assert_eq!(status(&gate, "candidate").phase, Phase::Open);
+    assert!(!gate.inner.lock().unwrap().drained);
+}
+
+#[test]
 fn concurrent_admission_and_prepare_share_the_same_lock_domain() {
     use std::sync::Barrier;
     let gate = request_only_fixture();

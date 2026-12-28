@@ -122,13 +122,15 @@ impl DrainGate {
     }
 
     fn expire(inner: &mut Inner) {
-        if !inner.drained
-            && inner
-                .transaction
-                .as_ref()
-                .is_some_and(|t| Instant::now() >= t.deadline)
+        if inner
+            .transaction
+            .as_ref()
+            .is_some_and(|t| Instant::now() >= t.deadline)
         {
+            // Drained is a reversible observation, not a committed handoff.
+            // A lost controller must not keep admissions closed forever.
             inner.transaction = None;
+            inner.drained = false;
         }
     }
 

@@ -140,3 +140,53 @@ async fn different_running_generation_never_requests_admission_change() {
     assert!(reason.contains("generation"));
     server.await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn busy_prepare_deadline_still_cancels_without_activation() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = root.path().join("rolling-update.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let stage = StagedRelease {
+        channel: UpdateChannel::Stable,
+        version: "v9.9.9".into(),
+        candidate: root.path().join("candidate"),
+        sha256: "a".repeat(64),
+        previous_sha256: Some("b".repeat(64)),
+        installed: false,
+        deferred: true,
+        reason: "fixture",
+    };
+    let server = tokio::spawn(async move {
+        for (action, phase) in [
+            ("status", "open"),
+            ("prepare", "draining"),
+            ("cancel", "open"),
+        ] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["action"], action);
+            assert_eq!(request["id"], "request");
+            let mut answer = serde_json::to_vec(&json!({
+                "version": 1, "id": "request", "phase": phase, "active_work": "busy",
+                "http_requests": 1, "upgraded_connections": 0, "pid": 123,
+                "binary_sha256": "b".repeat(64)
+            }))
+            .unwrap();
+            answer.push(b'\n');
+            reader.get_mut().write_all(&answer).await.unwrap();
+        }
+    });
+    let (observation, reason) =
+        prepare_control(root.path(), &stage, "request", Duration::from_millis(100)).await;
+    assert!(observation.is_none());
+    assert!(reason.contains("deadline"));
+    server.await.unwrap();
+}

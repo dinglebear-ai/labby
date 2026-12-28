@@ -48,6 +48,10 @@ fn digest(path: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+async fn digest_async(path: PathBuf) -> Result<String> {
+    tokio::task::spawn_blocking(move || digest(&path)).await?
+}
+
 fn read_small_private_file(path: &Path) -> Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 4096 {
@@ -77,14 +81,31 @@ fn verified_receipt(stage: &Path, tag: &str) -> Result<String> {
         matches.next().is_none().then_some(value)
     };
     let sha256 = digest(&candidate)?;
+    let archive =
+        field("artifact_sha256").context("Staged release receipt has no artifact identity")?;
     if field("format") != Some("1")
         || field("source") != Some("release")
+        || field("requested_version") != Some(tag)
         || field("resolved_version") != Some(tag)
         || field("sha256") != Some(sha256.as_str())
+        || archive.len() != 64
+        || !archive
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || digest(
+            &stage
+                .join(".labby-install/artifacts")
+                .join(archive)
+                .join("labby"),
+        )? != sha256
     {
         bail!("Staged candidate does not match its verified release receipt");
     }
     Ok(sha256)
+}
+
+async fn verified_receipt_async(stage: PathBuf, tag: String) -> Result<String> {
+    tokio::task::spawn_blocking(move || verified_receipt(&stage, &tag)).await?
 }
 
 async fn installed_version_bounded(path: &Path) -> Option<String> {
@@ -133,7 +154,7 @@ async fn stage_with_catalog(
     }
     let binary = directory.join("labby");
     let previous_sha256 = if binary.try_exists()? {
-        Some(digest(&binary)?)
+        Some(digest_async(binary.clone()).await?)
     } else {
         None
     };
@@ -176,7 +197,7 @@ async fn stage_with_catalog(
             }
             let generation: Generation =
                 serde_json::from_slice(&read_small_private_file(&retained.join(GENERATION_FILE))?)?;
-            let sha256 = verified_receipt(&retained, &tag)?;
+            let sha256 = verified_receipt_async(retained.clone(), tag.clone()).await?;
             if generation.tag != tag
                 || generation.channel != channel.as_str()
                 || generation.previous_sha256 != previous_sha256
@@ -198,7 +219,7 @@ async fn stage_with_catalog(
             }
             let stage = builder.tempdir_in(directory)?;
             install(stage.path(), &tag, update_lock.try_clone()?, channel).await?;
-            let sha256 = verified_receipt(stage.path(), &tag)?;
+            let sha256 = verified_receipt_async(stage.path().to_path_buf(), tag.clone()).await?;
             fs::write(
                 stage.path().join(GENERATION_FILE),
                 serde_json::to_vec(&Generation {
