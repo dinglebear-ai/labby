@@ -185,3 +185,43 @@ async fn interrupted_live_transaction_is_not_changed_by_staging() {
     assert_eq!(fs::read(journal.join("state")).unwrap(), b"prepared");
     assert!(!root.join(STAGED_DIRECTORY).exists());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn opt_in_auto_stages_only_newer_release_without_replacing_running_image() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let installation = tempfile::tempdir().unwrap();
+    let root = installation.path();
+    let current = b"#!/bin/sh\nprintf 'labby 1.0.0\\n'\n";
+    fs::write(root.join("labby"), current).unwrap();
+    fs::set_permissions(root.join("labby"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        stage_with_catalog(
+            root,
+            "latest",
+            None,
+            true,
+            async { Ok(catalog("v1.0.0")) },
+            synthetic_install
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(!root.join(STAGED_DIRECTORY).exists());
+    let staged = stage_with_catalog(
+        root,
+        "latest",
+        None,
+        true,
+        async { Ok(catalog("v2.0.0")) },
+        synthetic_install,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(staged.version, "v2.0.0");
+    assert!(staged.deferred && !staged.installed);
+    assert_eq!(fs::read(root.join("labby")).unwrap(), current);
+    assert!(staged.candidate.is_file());
+}
