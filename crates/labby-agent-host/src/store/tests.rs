@@ -205,6 +205,14 @@ async fn an_agent_session_let_go_of_stays_its_owners() {
         let rows = vec![(again, SessionExtras::default())];
         assert_eq!(store.add_sessions(rows).await.unwrap().len(), added);
     }
+
+    // A different provider can use the same agent session ID.
+    let mut moved = record("s4", "owner-a", 0);
+    moved.provider_session_id = Some("shared-id".into());
+    store.put_session(&moved).await.unwrap();
+    moved.provider = ProviderKind::Claude;
+    store.put_session(&moved).await.unwrap();
+    assert_eq!(former("shared-id").await.as_deref(), Some("owner-a"));
 }
 
 /// Seals by tagging the AAD, so a row opened under another session fails.
@@ -553,21 +561,24 @@ async fn one_damaged_row_does_not_hide_the_other_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sessions.sqlite3");
     let store = SqliteSessionStore::open_at(&path).unwrap();
-    for id in ["good", "bad"] {
+    for id in ["good", "bad", "invalid-time"] {
         store.put_session(&record(id, "jake", 0)).await.unwrap();
     }
-    Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE agent_sessions SET working_directories = '[' WHERE id = 'bad'",
-            [],
-        )
-        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE agent_sessions SET working_directories = '[' WHERE id = 'bad';
+         UPDATE agent_sessions SET updated_at = 'unknown' WHERE id = 'invalid-time';",
+    )
+    .unwrap();
     let owner = OwnerId::new("jake");
     let listed = store.list_sessions(&owner).await.unwrap();
     let ids: Vec<&str> = listed.iter().map(|record| record.id.as_str()).collect();
     assert_eq!(ids, ["good"]);
     log.line(&["WARN", "session=bad", "damaged"]);
+    log.line(&["WARN", "session=invalid-time", "damaged"]);
+    assert_eq!(store.list_everyones().await.unwrap(), listed);
+    db.execute("DROP TABLE agent_sessions", []).unwrap();
+    assert!(store.list_sessions(&owner).await.is_err());
 }
 
 /// serde_json's own text quotes the value, and these are secrets.
@@ -647,7 +658,13 @@ async fn adds_many_sessions_once() {
             (of("s2", "adapter-1"), SessionExtras::default()),
             (of("s3", "adapter-3"), archived.clone()),
             (of("s4", "adapter-3"), SessionExtras::default()),
-            (of("s5", "adapter-5"), SessionExtras::default()),
+            (
+                SessionRecord {
+                    read_only: true,
+                    ..of("s5", "adapter-5")
+                },
+                SessionExtras::default(),
+            ),
         ])
         .await
         .unwrap();
@@ -656,6 +673,8 @@ async fn adds_many_sessions_once() {
     let mut all = store.get_all_extras(wanted.to_vec()).await.into_iter();
     assert_eq!(all.next().unwrap().unwrap(), archived);
     assert_eq!(all.next().unwrap().unwrap(), SessionExtras::default());
+    store.delete_session(&SessionId::new("s5")).await.unwrap();
+    assert!(store.only_reads("adapter-5").await.unwrap());
 }
 
 /// Looking an agent's session up does not read the whole index, also in a file
@@ -679,4 +698,34 @@ fn an_agent_session_is_found_through_an_index() {
         )
         .unwrap();
     assert!(plan.contains("agent_sessions_agent"), "{plan}");
+}
+
+#[tokio::test]
+async fn failed_session_deletion_preserves_extras_and_owner_history() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let session = record("s1", "a", 0);
+    store.put_session(&session).await.unwrap();
+    store.put_extras(&session.id, &extras()).await.unwrap();
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON agent_sessions
+         BEGIN SELECT RAISE(ABORT, 'cannot delete'); END;",
+        )
+        .unwrap();
+
+    assert!(store.delete_session(&session.id).await.is_err());
+    assert_eq!(store.get_extras(&session.id).await.unwrap(), extras());
+    assert_eq!(
+        store
+            .former_owner(ProviderKind::Codex, "adapter-1")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
 }

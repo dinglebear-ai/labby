@@ -102,12 +102,18 @@ mod linux {
     /// scan. Waiting until the end can miss a short-lived process entirely.
     fn carriers(run: &str, mut visit: impl FnMut(Pid)) -> std::io::Result<usize> {
         let mut found = 0;
+        // Check recent PIDs first. On a busy host reading older processes'
+        // environments can take longer than a short-lived child runs.
+        let mut pids = Vec::new();
         for entry in std::fs::read_dir("/proc")? {
             let name = entry?.file_name();
             let pid = name.to_str().and_then(|name| name.parse().ok());
-            if let Some(pid) = pid.and_then(Pid::from_raw)
-                && carries(pid, run)?
-            {
+            if let Some(pid) = pid.and_then(Pid::from_raw) {
+                pids.push(pid);
+            }
+        }
+        for pid in pids.into_iter().rev() {
+            if carries(pid, run)? {
                 visit(pid);
                 found += 1;
             }

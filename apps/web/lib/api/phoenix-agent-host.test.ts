@@ -392,7 +392,7 @@ const oneByOne = (hosts: Array<Awaited<ReturnType<typeof scriptedHost>> | undefi
   return opener
 }
 
-test('a send whose connection drops ends on the next one, by what the host then has of it', async () => {
+test('a send whose connection drops ends on the next one, by what the host then has of it', async (t) => {
   const turn = (id: unknown) => ({ id, startedAt, duration: 1, state: 'complete', message: { text: 'hi', origin: { kind: 'user' } }, responseParts: [{ kind: 'markdown', id: 'm', content: 'Hello' }] })
   const outcome = async (has: boolean) => {
     const first = await scriptedHost()
@@ -401,7 +401,7 @@ test('a send whose connection drops ends on the next one, by what the host then 
     const opener = oneByOne([first, undefined, second])
     const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5, 5, 5])
     const sending = phoenix.send(first.session, 'hi').then((session) => session.messages.map((message) => message.text), (reason: Error) => reason.message)
-    await settle()
+    await t.waitFor(() => assert.equal(first.dispatched.length, 1))
     if (has) turns.push(turn(first.dispatched[0].turnId))
     first.close()
     const result = await sending
@@ -430,32 +430,33 @@ test('a dropped connection is tried again a set number of times, and not at all 
     const second = new PhoenixAgentHost(left.open, async () => ['claude'], [5, 5, 5])
     await second.read(other.session)
     await second[leave](other.session)
+    assert.equal(second.watched(other.session), undefined, leave)
     other.close()
     await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(left.opened, 1, leave)
   }
 })
 
-test('a send ends once every try to open its dropped connection failed', async () => {
+test('a send ends once every try to open its dropped connection failed', async (t) => {
   const host = await scriptedHost()
   const opener = oneByOne([host])
   const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5, 5])
   const sending = assert.rejects(phoenix.send(host.session, 'hi'), { message: AGENT_HOST_LOST })
-  await settle()
+  await t.waitFor(() => assert.equal(host.dispatched.length, 1))
   host.close()
   await sending
   assert.deepEqual([opener.opened, host.dispatched.length], [3, 1], 'the message is not sent again')
   await phoenix.shutdown()
 })
 
-test('a send whose chat was let go while the connection was down waits until the chat is read again', async () => {
+test('a send whose chat was let go while the connection was down waits until the chat is read again', async (t) => {
   const first = await scriptedHost()
   const turns: unknown[] = []
   const second = await scriptedHost(undefined, turns)
   const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [])
   let ended = false
   const sending = phoenix.send(first.session, 'hi').finally(() => { ended = true })
-  await settle()
+  await t.waitFor(() => assert.equal(first.dispatched.length, 1))
   first.close()
   await phoenix.release(first.session)
   await phoenix.status()
@@ -487,12 +488,12 @@ test('a connection that held for 20 seconds gets all tries again when it drops',
   assert.equal(await after(19_999), 2, 'one that drops sooner goes on with the same tries')
 })
 
-test('a send that waits for its connection ends when Phoenix lets the host go', async () => {
+test('a send that waits for its connection ends when Phoenix lets the host go', async (t) => {
   const host = await scriptedHost()
   const opener = oneByOne([host])
   const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [20, 20])
   const sending = assert.rejects(phoenix.send(host.session, 'hi'), /connection closed/)
-  await settle()
+  await t.waitFor(() => assert.equal(host.dispatched.length, 1))
   host.close()
   await new Promise((resolve) => setTimeout(resolve, 5))
   await phoenix.shutdown()
@@ -501,26 +502,26 @@ test('a send that waits for its connection ends when Phoenix lets the host go', 
   assert.equal(opener.opened, 1)
 })
 
-test('a send ends when Phoenix lets the host go while the chat is read again', async () => {
+test('a send ends when Phoenix lets the host go while the chat is read again', async (t) => {
   const first = await scriptedHost()
   const second = await scriptedHost()
   second.stall.add(second.chat)
   const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [5])
   const sending = phoenix.send(first.session, 'hi').then(() => 'sent', (reason: Error) => reason.message)
-  await settle()
+  await t.waitFor(() => assert.equal(first.dispatched.length, 1))
   first.close()
   await settle()
   await phoenix.shutdown()
   assert.equal(await Promise.race([sending, settle().then(() => 'still waiting')]), 'Phoenix closed its agent host connection')
 })
 
-test('a chat that is gone after a drop ends the send with the reason of the host', async () => {
+test('a chat that is gone after a drop ends the send with the reason of the host', async (t) => {
   const first = await scriptedHost()
   const second = await scriptedHost()
   second.refuse.add(second.session)
   const phoenix = new PhoenixAgentHost(oneByOne([first, second]).open, async () => ['claude'], [5])
   const sending = assert.rejects(phoenix.send(first.session, 'hi'), /no such session/)
-  await settle()
+  await t.waitFor(() => assert.equal(first.dispatched.length, 1))
   first.close()
   await sending
   await phoenix.shutdown()
@@ -577,6 +578,21 @@ test('an answer the agent host refuses says why and leaves the question open', a
   host.close()
 })
 
+test('removing a session while the agent starts ends the wait on the live socket', { timeout: 5000 }, async () => {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => '/work' } })
+  const host = await scriptedHost(() => ({ lifecycle: 'creating' }))
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  const stop = phoenix.onChange(() => {
+    const session = host.created[0]?.channel
+    if (typeof session === 'string' && phoenix.titleOf(session) !== undefined) {
+      stop()
+      host.notify('root/sessionRemoved', { channel: 'ahp-root://', session })
+    }
+  })
+  await assert.rejects(phoenix.start('claude'), { message: 'This chat was closed somewhere else' })
+  host.close()
+})
+
 test('a chat closed by another client ends the turn and the answer that wait on it', async () => {
   const host = await scriptedHost()
   const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
@@ -592,9 +608,31 @@ test('a chat closed by another client ends the turn and the answer that wait on 
   host.close()
 })
 
-test('a watched chat reads as the same object until it changes, and as nothing once the connection is down', async () => {
+test('a remotely removed session rejects chat and settings changes before dispatch', async () => {
   const host = await scriptedHost()
   const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  await phoenix.read(host.session)
+  host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: host.session })
+  await settle()
+  const outcomes = await Promise.allSettled([
+    phoenix.send(host.session, 'new'),
+    phoenix.steer(host.session, 'more'),
+    phoenix.interrupt(host.session),
+    phoenix.configure(host.session, 'mode', 'code'),
+    phoenix.answerInput(host.session, 'q', 'decline'),
+  ])
+  assert.deepEqual(host.dispatched, [])
+  for (const outcome of outcomes) {
+    assert.equal(outcome.status, 'rejected')
+    assert.equal(outcome.reason.message, 'This chat was closed somewhere else')
+  }
+  host.close()
+})
+
+test('a watched chat reads as the same object until it changes, and as nothing once the connection is down', async () => {
+  const host = await scriptedHost()
+  const opener = oneByOne([host])
+  const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5])
   assert.equal(phoenix.watched(host.session), undefined, 'not read yet')
   const read = await phoenix.read(host.session)
   assert.equal(phoenix.watched(host.session), read)
@@ -609,11 +647,13 @@ test('a watched chat reads as the same object until it changes, and as nothing o
   host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: host.session })
   await settle()
   const closed = phoenix.watched(host.session)
+  assert.equal(await phoenix.read(host.session, true), closed, 'a final read keeps the cancelled view')
   assert.deepEqual([closed?.running, closed?.inputs, closed?.messages.map((message) => message.text)], [false, [], ['hi']], 'a closed chat waits for nothing')
   assert.equal(host.subscribes.length, 2, 'no call to the host')
   host.close()
   await settle()
   assert.equal(phoenix.watched(host.session), undefined)
+  assert.equal(opener.opened, 1, 'no reconnect for a removed session')
 })
 
 test('what a subagent waits for changes the watched chat but not its messages, and a subagent at work changes nothing', async () => {
