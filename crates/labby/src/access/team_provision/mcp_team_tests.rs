@@ -287,7 +287,7 @@ async fn automatic_revocation_preserves_independent_direct_project_and_platform_
         .principal_id;
     store
         .grant_platform_administrator(
-            crate::access::team::PlatformAdministratorInput::new(owner, principal.clone()).unwrap(),
+            team::PlatformAdministratorInput::new(owner, principal.clone()).unwrap(),
         )
         .await
         .unwrap();
