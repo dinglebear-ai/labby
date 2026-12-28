@@ -19,7 +19,7 @@ const MAX_PER_RECIPIENT: i64 = 32;
 const MAX_INBOXES: i64 = 2_000;
 const MAX_BATCH: usize = 3;
 const INBOX_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 const MAX_CONVERSATION_INBOXES_PER_ACTOR: i64 = 32;
 const MESSAGE_INBOX_SCOPE: &str = "message_session";
 pub(super) const MESSAGE_RETENTION_MS: i64 = 86_400_000;
@@ -773,6 +773,19 @@ fn validate_publish_reference(
     Ok(())
 }
 pub(super) fn prune(db: &Connection, now: i64) -> Result<(), NoticeError> {
+    // Retire abandoned exact attempts before ordinary delivery GC or claim
+    // replacement. The receipt deletion trigger atomically preserves a
+    // sticky unknown if bytes may have been offered; never let retry/expiry
+    // or foreign-key cascade erase that evidence.
+    db.execute(
+        "DELETE FROM agent_event_attempt_receipts AS r WHERE NOT EXISTS (
+            SELECT 1 FROM agent_event_deliveries d
+            WHERE d.subscription_id=r.subscription_id AND d.notice_id=r.notice_id
+              AND d.generation=r.generation AND d.claim_token=r.claim_token
+              AND d.claim_until>?1
+        )",
+        [now],
+    )?;
     // Keep live claims counted until the bounded request ends, even if
     // unsubscribe or expiry has already made their data ineligible.
     db.execute(

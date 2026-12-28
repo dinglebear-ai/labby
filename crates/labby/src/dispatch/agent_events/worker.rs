@@ -161,6 +161,18 @@ fn claim_next(
                 now.saturating_add(LEASE_MS)
             ],
         )?;
+        // Record the exact local attempt before any dispatch is possible.
+        // This row has no cascade link to the mutable retry/notice rows.
+        tx.execute(
+            "INSERT INTO agent_event_attempt_receipts
+             (claim_token,subscription_id,notice_id,generation) VALUES(?1,?2,?3,?4)",
+            params![
+                claim.token,
+                claim.subscription,
+                claim.notice,
+                claim.generation
+            ],
+        )?;
     }
     tx.commit()?;
     Ok(claim)
@@ -211,11 +223,24 @@ fn mark_offered(
             claim.generation
         ],
     )? == 1;
-    if active.is_cancelled() {
+    // The exact receipt and existing notice acknowledgement witness
+    // commit together before the body wrapper can expose any bytes.
+    let recorded = offered
+        && tx.execute(
+            "UPDATE agent_event_attempt_receipts SET offered=1
+             WHERE claim_token=?1 AND subscription_id=?2 AND notice_id=?3 AND generation=?4",
+            params![
+                claim.token,
+                claim.subscription,
+                claim.notice,
+                claim.generation
+            ],
+        )? == 1;
+    if !recorded || active.is_cancelled() {
         return Ok(false);
     }
     tx.commit()?;
-    Ok(offered)
+    Ok(true)
 }
 
 #[derive(Clone, Copy)]
@@ -267,6 +292,33 @@ fn finish(db: &mut Connection, claim: &Claim, result: Finish, now: i64) -> Resul
             Finish::Release => {}
         }
     }
+    // A matching success is a receiver delivery acknowledgment only, not
+    // proof the receiver completed its application work. It may settle
+    // this exact offered attempt, never an older attempt or sticky unknown.
+    if matches!(result, Finish::Outcome(DeliveryOutcome::Received)) {
+        tx.execute(
+            "UPDATE agent_event_attempt_receipts SET offered=0
+             WHERE claim_token=?1 AND subscription_id=?2 AND notice_id=?3 AND generation=?4",
+            params![
+                claim.token,
+                claim.subscription,
+                claim.notice,
+                claim.generation
+            ],
+        )?;
+    }
+    // Unoffered attempts are safe to retire. An offered non-ack folds its
+    // unknown outcome atomically through the deletion trigger.
+    tx.execute(
+        "DELETE FROM agent_event_attempt_receipts
+         WHERE claim_token=?1 AND subscription_id=?2 AND notice_id=?3 AND generation=?4",
+        params![
+            claim.token,
+            claim.subscription,
+            claim.notice,
+            claim.generation
+        ],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -541,3 +593,6 @@ impl AgentEvents {
 mod admission_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod receipt_tests;

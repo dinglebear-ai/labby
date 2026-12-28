@@ -113,6 +113,28 @@ const BACKFILL_EVENT_LOG: &str = "
     UPDATE agent_inboxes SET last_seq=(SELECT coalesce(max(seq),0) FROM agent_notices WHERE inbox_id=agent_inboxes.id);
 ";
 
+// This local receipt ledger is independent of the retry rows. An offered
+// attempt has no terminal receiver acknowledgment until its exact attempt
+// returns success. Deleting an unresolved offered row (including on expiry)
+// atomically preserves an unknown outcome independent of normal GC.
+const ADD_DELIVERY_PROOF: &str = "
+    CREATE TABLE agent_event_delivery_proof (
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        legacy_unknown INTEGER NOT NULL CHECK(legacy_unknown IN (0,1)),
+        escaped_unknown INTEGER NOT NULL CHECK(escaped_unknown IN (0,1)));
+    CREATE TABLE agent_event_attempt_receipts (
+        claim_token TEXT PRIMARY KEY NOT NULL,
+        subscription_id TEXT NOT NULL,
+        notice_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        offered INTEGER NOT NULL DEFAULT 0 CHECK(offered IN (0,1)));
+    CREATE TRIGGER agent_event_attempt_unknown BEFORE DELETE ON agent_event_attempt_receipts
+      WHEN OLD.offered=1 BEGIN
+        INSERT INTO agent_event_delivery_proof(id,legacy_unknown,escaped_unknown) VALUES(1,1,1)
+        ON CONFLICT(id) DO UPDATE SET escaped_unknown=1;
+      END;
+";
+
 pub(super) fn migrate(db: &mut Connection) -> Result<(), NoticeError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -142,6 +164,9 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), NoticeError> {
         if version >= 5 {
             expected.execute_batch(ADD_EVENT_LOG)?;
         }
+        if version >= 6 {
+            expected.execute_batch(ADD_DELIVERY_PROOF)?;
+        }
         if actual != schema_snapshot(&expected)? {
             return Err(validation_failure("schema_mismatch", None));
         }
@@ -159,8 +184,25 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), NoticeError> {
     if version < 5 {
         tx.execute_batch(ADD_EVENT_LOG)?;
         tx.execute_batch(BACKFILL_EVENT_LOG)?;
+    }
+    if version < 6 {
+        tx.execute_batch(ADD_DELIVERY_PROOF)?;
+        // Webhooks were introduced in v2. Existing v2+ history may have
+        // already been pruned, even if the delivery table is now empty.
+        tx.execute(
+            "INSERT INTO agent_event_delivery_proof(id,legacy_unknown,escaped_unknown)
+             VALUES(1,?1,0)",
+            [version >= 2],
+        )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         check_integrity(&tx)?;
+    }
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_event_delivery_proof WHERE id=1)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(validation_failure("delivery_proof_missing", None));
     }
     tx.commit()?;
     Ok(())
@@ -429,3 +471,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "schema_receipt_tests.rs"]
+mod receipt_tests;
