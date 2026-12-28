@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(unix)]
+pub(crate) mod generation;
 pub(crate) mod startup_effects;
 pub(crate) mod watch_admission;
 
@@ -37,6 +39,7 @@ struct Transaction {
     candidate_sha256: String,
     deadline: Instant,
     committed: bool,
+    fence_recorded: bool,
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +57,10 @@ struct Inner {
     readiness_generation: u64,
     released: bool,
     sources: HashMap<DrainSource, SourceState>,
+    #[cfg(unix)]
+    generation: Option<generation::GenerationOwner>,
+    #[cfg(test)]
+    synthetic_generation: bool,
 }
 
 #[derive(Debug)]
@@ -94,6 +101,8 @@ const REQUIRED_SOURCES: &[DrainSource] = &[
 struct SourceState {
     registered: bool,
     accounted: bool,
+    unknown: bool,
+    shutdown_settled: bool,
     active: usize,
 }
 
@@ -131,6 +140,7 @@ struct Observation {
     http_requests: Option<usize>,
     upgraded_connections: Option<usize>,
     active_work: ActiveWork,
+    baseline_known: bool,
     application_ready: bool,
     #[cfg(unix)]
     recovery_precondition: bool,
@@ -399,13 +409,143 @@ impl DrainGate {
         true
     }
 
-    fn work_proven(&self, inner: &Inner) -> bool {
-        self.required_sources.iter().all(|source| {
+    #[cfg(unix)]
+    pub(crate) fn begin_generation(
+        &self,
+        lifecycle: &crate::installation::InstallationLifecycleLock,
+        installation: &str,
+        fresh: bool,
+        image: Option<String>,
+    ) -> anyhow::Result<()> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("rolling generation gate unavailable"))?;
+        anyhow::ensure!(
+            inner.generation.is_none() && inner.sources.values().all(|s| !s.accounted),
+            "rolling generation already initialized"
+        );
+        let candidate = self.quarantine.as_ref().and_then(|marker| {
+            let owner = inner.recovery_precondition.as_ref()?.upgrade()?;
+            (owner.owners_live()
+                && owner.storage_verified()
+                && owner
+                    .covers_existing_file(&lifecycle.paths().root().join(generation::RECORD_FILE)))
+            .then_some(generation::CandidateGeneration {
+                transaction: &marker.id,
+                image: &marker.expected_sha256,
+            })
+        });
+        inner.generation = Some(generation::GenerationOwner::begin(
+            lifecycle,
+            installation,
+            fresh && self.quarantine.is_none(),
+            image,
+            candidate,
+        )?);
+        Ok(())
+    }
+
+    fn generation_known(inner: &Inner) -> bool {
+        #[cfg(test)]
+        if inner.synthetic_generation {
+            return true;
+        }
+        #[cfg(unix)]
+        {
             inner
-                .sources
-                .get(source)
-                .is_some_and(|state| state.registered && state.accounted)
-        })
+                .generation
+                .as_ref()
+                .is_some_and(generation::GenerationOwner::baseline_known)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = inner;
+            false
+        }
+    }
+
+    fn record_fence(inner: &mut Inner, id: &str, next: &str, running: &str) -> bool {
+        #[cfg(test)]
+        if inner.synthetic_generation {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            inner
+                .generation
+                .as_mut()
+                .is_some_and(|owner| owner.fence(id, next, running).is_ok())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (inner, id, next, running);
+            false
+        }
+    }
+
+    fn reopen_generation(inner: &mut Inner) -> bool {
+        #[cfg(test)]
+        if inner.synthetic_generation {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            inner
+                .generation
+                .as_mut()
+                .is_some_and(|owner| owner.reopen().is_ok())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = inner;
+            false
+        }
+    }
+
+    /// Only the real successful shutdown path can call this. All individual
+    /// owners must have explicitly reported actual shutdown settlement.
+    #[cfg(unix)]
+    pub(crate) fn finish_generation(&self) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        let Some(transaction) = inner.transaction.as_ref() else {
+            return false;
+        };
+        if !transaction.committed
+            || !transaction.fence_recorded
+            || Self::busy(&inner)
+            || !self.required_sources.iter().all(|source| {
+                inner
+                    .sources
+                    .get(source)
+                    .is_some_and(|state| state.shutdown_settled && !state.unknown)
+            })
+        {
+            return false;
+        }
+        let id = transaction.id.clone();
+        let candidate = transaction.candidate_sha256.clone();
+        inner
+            .generation
+            .as_mut()
+            .is_some_and(|owner| owner.settle(&id, &candidate).is_ok())
+    }
+
+    #[cfg(test)]
+    fn allow_synthetic_generation_fixture(&self) {
+        self.inner.lock().unwrap().synthetic_generation = true;
+    }
+
+    fn work_proven(&self, inner: &Inner) -> bool {
+        Self::generation_known(inner)
+            && self.required_sources.iter().all(|source| {
+                inner
+                    .sources
+                    .get(source)
+                    .is_some_and(|state| state.registered && state.accounted && !state.unknown)
+            })
     }
 
     fn busy(inner: &Inner) -> bool {
@@ -454,6 +594,7 @@ impl DrainGate {
             http_requests: None,
             upgraded_connections: None,
             active_work: ActiveWork::Unknown,
+            baseline_known: false,
             application_ready: false,
             #[cfg(unix)]
             recovery_precondition: false,
@@ -475,6 +616,7 @@ impl DrainGate {
         result.http_requests = Some(inner.requests);
         result.upgraded_connections = Some(inner.upgraded);
         Self::expire(&mut inner);
+        result.baseline_known = Self::generation_known(&inner);
         let proven = self.work_proven(&inner);
         let busy = Self::busy(&inner);
         result.application_ready = inner.application_ready;
@@ -596,12 +738,19 @@ impl DrainGate {
                         candidate_sha256,
                         deadline: Instant::now() + Duration::from_millis(timeout_ms),
                         committed: false,
+                        fence_recorded: false,
                     });
                 }
             }
             Command::Cancel { .. } => {
                 if inner.transaction.as_ref().is_some_and(|t| t.id != id) {
                     result.reason = Some("transaction_mismatch");
+                    return result;
+                }
+                if inner.transaction.as_ref().is_some_and(|t| t.committed)
+                    && !Self::reopen_generation(&mut inner)
+                {
+                    result.reason = Some("generation_reopen_unverified");
                     return result;
                 }
                 inner.transaction = None;
@@ -628,12 +777,36 @@ impl DrainGate {
                     result.reason = Some("work_proof_unavailable");
                     return result;
                 }
+                // Keep the gate committed even if fsync fails ambiguously.
+                // No stop is acknowledged until the exact durable fence exists.
                 transaction.committed = true;
+                transaction.fence_recorded = false;
+                let recorded = Self::record_fence(
+                    &mut inner,
+                    &id,
+                    &candidate_sha256,
+                    result.binary_sha256.as_deref().unwrap_or_default(),
+                );
+                if !recorded {
+                    result.reason = Some("generation_commit_unverified");
+                    return result;
+                }
+                if let Some(transaction) = inner.transaction.as_mut() {
+                    transaction.fence_recorded = true;
+                }
             }
             Command::Release { .. } => {
                 result.reason = Some("not_quarantined");
                 return result;
             }
+        }
+        if inner
+            .transaction
+            .as_ref()
+            .is_some_and(|t| t.committed && !t.fence_recorded)
+        {
+            result.reason = Some("generation_commit_unverified");
+            return result;
         }
         result.active_work = if !proven {
             ActiveWork::Unknown
@@ -718,6 +891,8 @@ impl SourceRegistration {
             && let Some(state) = inner.sources.get_mut(&self.source)
         {
             state.accounted = false;
+            state.unknown = true;
+            state.shutdown_settled = false;
         }
     }
 
@@ -727,13 +902,37 @@ impl SourceRegistration {
         let Ok(mut inner) = self.gate.inner.lock() else {
             return false;
         };
+        if !DrainGate::generation_known(&inner) || inner.transaction.is_some() {
+            return false;
+        }
         let Some(state) = inner.sources.get_mut(&self.source) else {
             return false;
         };
-        if !state.registered {
+        if !state.registered || state.unknown {
             return false;
         }
         state.accounted = true;
+        true
+    }
+
+    fn mark_shutdown_settled(&self) -> bool {
+        let Ok(mut inner) = self.gate.inner.lock() else {
+            return false;
+        };
+        if !inner
+            .transaction
+            .as_ref()
+            .is_some_and(|t| t.committed && t.fence_recorded)
+        {
+            return false;
+        }
+        let Some(state) = inner.sources.get_mut(&self.source) else {
+            return false;
+        };
+        if !state.registered || !state.accounted || state.unknown || state.active != 0 {
+            return false;
+        }
+        state.shutdown_settled = true;
         true
     }
 }
@@ -744,6 +943,17 @@ impl labby_runtime::RuntimeDrainSource for SourceRegistration {
     fn enter(&self) -> Option<Arc<dyn labby_runtime::RuntimeDrainLease>> {
         SourceRegistration::enter(self)
             .map(|lease| -> Arc<dyn labby_runtime::RuntimeDrainLease> { Arc::new(lease) })
+    }
+
+    fn baseline_known(&self) -> bool {
+        self.gate
+            .inner
+            .lock()
+            .is_ok_and(|inner| DrainGate::generation_known(&inner))
+    }
+
+    fn mark_shutdown_settled(&self) -> bool {
+        SourceRegistration::mark_shutdown_settled(self)
     }
 
     fn mark_accounted(&self) -> bool {
@@ -760,6 +970,9 @@ impl Drop for SourceRegistration {
         if let Ok(mut inner) = self.gate.inner.lock()
             && let Some(state) = inner.sources.get_mut(&self.source)
         {
+            if state.active != 0 || (state.accounted && !state.shutdown_settled) {
+                state.unknown = true;
+            }
             state.registered = false;
             state.accounted = false;
         }
@@ -918,6 +1131,7 @@ pub(crate) mod local {
         task: tokio::task::JoinHandle<()>,
         path: PathBuf,
         identity: (u64, u64),
+        binary_sha256: Option<String>,
     }
 
     impl Control {
@@ -946,6 +1160,7 @@ pub(crate) mod local {
             let metadata = fs::symlink_metadata(&path)?;
             let identity = (metadata.dev(), metadata.ino());
             let binary = tokio::task::spawn_blocking(executable_digest).await?.ok();
+            let binary_sha256 = binary.clone();
             let task = tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     // A single bounded request at a time; a stalled local peer
@@ -963,7 +1178,12 @@ pub(crate) mod local {
                 task,
                 path,
                 identity,
+                binary_sha256,
             })
+        }
+
+        pub(crate) fn image_digest(&self) -> Option<String> {
+            self.binary_sha256.clone()
         }
     }
 

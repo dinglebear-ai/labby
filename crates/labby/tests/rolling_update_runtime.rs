@@ -232,6 +232,7 @@ async fn configured_gateway_candidate(oauth: bool) {
     .await;
     assert_eq!(refused["phase"], "unsupported");
     assert_eq!(refused["active_work"], "unknown");
+    assert_eq!(refused["baseline_known"], true);
     assert_eq!(refused["handoff_ready"], false);
     assert_eq!(refused["binary_sha256"], digest);
     call_fixture(&old, &calls, "after-refusal").await;
@@ -320,6 +321,7 @@ async fn configured_gateway_candidate(oauth: bool) {
     assert_eq!(status["phase"], "quarantined");
     assert_eq!(status["application_ready"], true);
     assert_eq!(status["active_work"], "unknown");
+    assert_eq!(status["baseline_known"], false);
     assert_eq!(status["recovery_precondition"], true);
     let release = control(
         &home,

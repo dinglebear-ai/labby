@@ -46,6 +46,7 @@ fn quarantine_fixture() -> (
         },
         Some(path),
     );
+    gate.allow_synthetic_generation_fixture();
     let owners = REQUIRED_SOURCES
         .iter()
         .map(|source| {

@@ -541,6 +541,7 @@ fn quarantined_readiness_proof(report: &Observation, pid: u32, expected: &str) -
         && report.application_ready == Some(true)
         && report.recovery_precondition == Some(true)
         && report.storage_precondition == Some(true)
+        && report.baseline_known == Some(true)
         && report.active_work == "zero"
         && report.http_requests == Some(0)
         && report.upgraded_connections == Some(0)
@@ -659,7 +660,14 @@ impl Backend for SystemdBackend<'_> {
             "old committed generation changed"
         );
         run_systemctl(&["stop", SERVICE_NAME]).await?;
-        self.stopped().await
+        self.stopped().await?;
+        crate::update_drain::generation::verify_stopped_generation(
+            &self.root,
+            self.uid,
+            &self.id,
+            &self.previous_sha256,
+            &self.stage.sha256,
+        )
     }
 
     async fn backup(&mut self) -> Result<()> {

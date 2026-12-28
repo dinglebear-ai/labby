@@ -89,6 +89,7 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
             id: "fixture".into(),
             phase: "quarantined".into(),
             active_work: "zero".into(),
+            baseline_known: Some(true),
             http_requests: Some(0),
             upgraded_connections: Some(0),
             pid: 42,

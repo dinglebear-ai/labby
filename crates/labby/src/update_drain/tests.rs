@@ -4,6 +4,7 @@ fn request_only_fixture() -> Arc<DrainGate> {
     Arc::new(DrainGate {
         inner: Mutex::new(Inner {
             application_ready: true,
+            synthetic_generation: true,
             ..Inner::default()
         }),
         required_sources: &[],
@@ -376,6 +377,7 @@ fn safe_automatic_staging_is_explicit_opt_in() {
 
 fn fully_accounted_fixture() -> (Arc<DrainGate>, Vec<SourceRegistration>) {
     let gate = DrainGate::unsupported();
+    gate.allow_synthetic_generation_fixture();
     let owners = REQUIRED_SOURCES
         .iter()
         .map(|source| {
@@ -392,6 +394,7 @@ fn fully_accounted_fixture() -> (Arc<DrainGate>, Vec<SourceRegistration>) {
 fn missing_source_or_withdrawn_owner_never_proves_idle() {
     let gate = DrainGate::unsupported();
     assert!(gate.mark_application_ready());
+    gate.allow_synthetic_generation_fixture();
     let owners: Vec<_> = REQUIRED_SOURCES
         .iter()
         .skip(1)
@@ -496,6 +499,7 @@ fn candidate_requires_application_and_source_readiness_before_release() {
         },
         Some(path.clone()),
     );
+    gate.allow_synthetic_generation_fixture();
     let owners: Vec<_> = REQUIRED_SOURCES
         .iter()
         .map(|source| {
@@ -540,6 +544,7 @@ fn candidate_never_opens_when_marker_retirement_is_unconfirmed() {
         },
         Some(path.clone()),
     );
+    gate.allow_synthetic_generation_fixture();
     let owners: Vec<_> = REQUIRED_SOURCES
         .iter()
         .map(|source| {
@@ -652,4 +657,87 @@ async fn integrated_readiness_is_not_a_local_rolling_probe() {
     let _registration = gate.attach_readiness_state(&state).unwrap();
     gate.refresh_application_readiness().await;
     assert!(!status(&gate, "candidate").application_ready);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn actual_generation_receipt_requires_each_explicit_shutdown_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths =
+        crate::installation::InstallationPaths::from_root(directory.path().join("installation"))
+            .unwrap();
+    let lifecycle = crate::installation::InstallationLifecycleLock::acquire_daemon(&paths).unwrap();
+    let installation = crate::installation::identity::installation_id(&paths).unwrap();
+    let gate = DrainGate::unsupported();
+    let old = "a".repeat(64);
+    let next = "b".repeat(64);
+    gate.begin_generation(&lifecycle, &installation, true, Some(old.clone()))
+        .unwrap();
+    let owners: Vec<_> = REQUIRED_SOURCES
+        .iter()
+        .map(|source| {
+            let owner = gate.register_source(*source).unwrap();
+            assert!(owner.mark_accounted());
+            owner
+        })
+        .collect();
+    assert!(gate.mark_application_ready());
+    assert_eq!(
+        gate.observe(
+            Command::Prepare {
+                id: "fixture".into(),
+                candidate_sha256: next.clone(),
+                timeout_ms: 1000
+            },
+            Some(old.clone())
+        )
+        .phase,
+        Phase::Drained
+    );
+    assert_eq!(
+        gate.observe(
+            Command::Commit {
+                id: "fixture".into(),
+                candidate_sha256: next.clone()
+            },
+            Some(old.clone())
+        )
+        .phase,
+        Phase::Committed
+    );
+    for owner in owners.iter().skip(1) {
+        assert!(owner.mark_shutdown_settled());
+    }
+    assert!(!gate.finish_generation());
+    assert!(
+        generation::verify_stopped_generation(
+            paths.root(),
+            nix::unistd::Uid::effective(),
+            "fixture",
+            &old,
+            &next
+        )
+        .is_err()
+    );
+    assert!(owners[0].mark_shutdown_settled());
+    drop(owners);
+    assert!(gate.finish_generation());
+    assert!(
+        generation::verify_stopped_generation(
+            paths.root(),
+            nix::unistd::Uid::effective(),
+            "fixture",
+            &old,
+            &next
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn explicit_unknown_cannot_be_cleared_by_accounting_again() {
+    let (gate, owners) = fully_accounted_fixture();
+    owners[0].mark_unknown();
+    assert!(!owners[0].mark_accounted());
+    assert_eq!(prepare(&gate, "candidate").active_work, ActiveWork::Unknown);
 }

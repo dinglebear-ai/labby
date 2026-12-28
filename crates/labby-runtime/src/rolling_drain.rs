@@ -11,8 +11,20 @@ pub trait RuntimeDrainSource: Send + Sync {
     /// Acquire before admitting work. None means admission is closed.
     fn enter(&self) -> Option<Arc<dyn RuntimeDrainLease>>;
 
+    /// A verified installation generation predecessor exists. This is a
+    /// prerequisite, not source-specific census or settlement proof.
+    fn baseline_known(&self) -> bool {
+        false
+    }
+
     /// Only after all preexisting work is reconciled and all routes fenced.
     fn mark_accounted(&self) -> bool;
+
+    /// Explicit final receipt after actual owner shutdown under a committed
+    /// fence. An ordinary empty queue or dropped owner is not settlement.
+    fn mark_shutdown_settled(&self) -> bool {
+        false
+    }
 
     /// Withdraw proof when authoritative observation is incomplete.
     fn mark_unknown(&self);

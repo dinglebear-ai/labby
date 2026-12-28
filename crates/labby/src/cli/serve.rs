@@ -646,16 +646,20 @@ async fn run_server(
             .runtime_source(crate::update_drain::DrainSource::BackgroundWorkers)
             .context("background update admission owner unavailable")?,
     );
-    remove_abandoned_temporary_files(installation_paths.root());
-    if !candidate_fenced {
+    // Fresh qualification is decided before creating installation identity
+    // or opening any runtime store, against the exact lifecycle-owned root.
+    #[cfg(unix)]
+    let fresh_generation =
+        crate::update_drain::generation::fresh_installation(&installation_paths, config);
+    // Preserve the existing refusal of a prepare with missing identity:
+    // such a journal cannot perform recovery before existing identity check.
+    let identity_missing =
+        crate::installation::identity::existing_installation_id(&installation_paths).is_err();
+    if identity_missing && !candidate_fenced {
         crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
             .await
-            .context("reconcile access-bootstrap prepare journal before serving")?;
+            .context("reconcile access-bootstrap prepare journal before identity creation")?;
     }
-    // Candidate preflight requires all prepares already terminal; do not
-    // activate/revoke/delete prepared outputs during fenced startup.
-    // Reconcile first: an existing journal with a missing identity must remain
-    // a recovery error, not cause a new identity to be invented before refusal.
     let installation_id = crate::installation::identity::installation_id(&installation_paths)
         .with_context(|| {
             format!(
@@ -663,6 +667,30 @@ async fn run_server(
                 crate::installation::identity::installation_id_path(&installation_paths).display()
             )
         })?;
+    #[cfg(unix)]
+    if let Err(error) = update_gate.begin_generation(
+        &_installation_lifecycle,
+        &installation_id,
+        fresh_generation,
+        _update_control
+            .as_ref()
+            .and_then(crate::update_drain::local::Control::image_digest),
+    ) {
+        if !crate::update_drain::generation::definitely_unsettled(&installation_paths) {
+            return Err(error.context("cannot invalidate prior rolling generation receipt"));
+        }
+        tracing::warn!(
+            "rolling generation qualification unavailable; ordinary admission remains conservative"
+        );
+    }
+    remove_abandoned_temporary_files(installation_paths.root());
+    if !identity_missing && !candidate_fenced {
+        crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
+            .await
+            .context("reconcile access-bootstrap prepare journal before serving")?;
+    }
+    // A candidate preflight requires all prepares terminal; never activate,
+    // revoke or delete prepared outputs during fenced startup.
     let capability_health = crate::runtime_health::SubsystemHealth::process();
     let mut state_directories = vec![installation_paths.root().to_path_buf()];
     if registry.service("stash").is_some() {
@@ -1451,7 +1479,7 @@ async fn run_server(
         peer_auth_enabled,
         args.auto_update,
         args.stage_updates,
-        update_gate,
+        Arc::clone(&update_gate),
         background_drain,
         startup_effects,
     )
@@ -1461,6 +1489,15 @@ async fn run_server(
     // Last, so that nothing still stopping can reconnect an upstream.
     #[cfg(feature = "gateway")]
     upstream_shutdown.shutdown_upstream_pool().await;
+    #[cfg(unix)]
+    if result.is_ok() {
+        // A terminal generation receipt requires every owning source's
+        // explicit shutdown settlement. An ordinary successful listener exit
+        // alone is never evidence that detached work stopped.
+        if update_gate.finish_generation() {
+            tracing::info!("rolling generation settlement receipt recorded");
+        }
+    }
     result
 }
 

@@ -23,6 +23,8 @@ pub(crate) struct Observation {
     pub id: String,
     pub phase: String,
     pub active_work: String,
+    #[serde(default)]
+    pub baseline_known: Option<bool>,
     pub http_requests: Option<usize>,
     pub upgraded_connections: Option<usize>,
     pub pid: u32,
