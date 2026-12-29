@@ -36,6 +36,7 @@ pub(crate) fn prepare(work: &std::path::Path) -> Check {
         ("deleted.txt", "delete me"),
         ("versioned.txt", "one"),
         ("full/file.txt", "keep me"),
+        ("own/notes.txt", "note this"),
         ("changed.txt", "before\n"),
     ] {
         std::fs::write(work.join(name), content).map_err(text)?;
