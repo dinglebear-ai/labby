@@ -421,10 +421,18 @@ test_a_release_that_does_not_exist_is_named_as_the_cause() {
     make_release "$fixtures" v1.0.0 release-v1
     make_fake_tools "$fake_bin" "$fixtures"
     run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.1 \
-        LABBY_TEST_GH_LOG="$case_root/gh.log" >"$case_root/out" 2>"$case_root/err" || status=$?
+        >"$case_root/out" 2>"$case_root/err" || status=$?
     [ "$status" -eq 4 ] || fail "a missing release exited with $status, not 4"
     assert_contains "$case_root/err" 'there is no release v1.0.1 with a build for Linux/x86_64'
-    if grep -q 'auth status' "$case_root/gh.log"; then fail "a missing release asked for a GitHub account"; fi
+    # Without a GitHub account too, where it stops before the archive.
+    sed 's/ --hostname github.com") exit 0/ --hostname github.com") exit 1/' "$fake_bin/gh" >"$case_root/gh"
+    install -m 755 "$case_root/gh" "$fake_bin/gh"
+    status=0
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.1 \
+        >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" -eq 4 ] || fail "a missing release exited with $status without an account, not 4"
+    assert_contains "$case_root/err" 'there is no release v1.0.1'
+    if grep -q 'must be authenticated' "$case_root/err"; then fail "a missing release asked for a GitHub account"; fi
     [ ! -e "$home/.local/bin/labby" ] || fail "a missing release installed something"
 }
 
