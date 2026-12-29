@@ -238,6 +238,14 @@ impl SecretSealer for TagSealer {
 
 fn extras() -> SessionExtras {
     SessionExtras {
+        linked_agents: vec![crate::library::LinkedAgent {
+            plugin: "kit".into(),
+            name: "editor".into(),
+            description: "Review".into(),
+            tools: None,
+            claude: Some("Edit.".into()),
+            codex: None,
+        }],
         read_only: false,
         config: serde_json::from_value(serde_json::json!({
             "schema": {"type": "object", "properties": {"mode": {"type": "string", "title": "Mode", "enum": ["plan"], "sessionMutable": true}}},

@@ -194,7 +194,7 @@ async fn a_client_that_does_not_read_loses_its_socket() {
     let once = Arc::new(std::sync::Mutex::new(Some(connection)));
     let route = axum::routing::any(move |upgrade: WebSocketUpgrade| async move {
         let connection = once.lock().unwrap().take().unwrap();
-        upgrade.on_upgrade(|socket| pump(socket, connection, std::future::pending()))
+        upgrade.on_upgrade(|socket| pump(socket, connection, false, std::future::pending()))
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/", listener.local_addr().unwrap());

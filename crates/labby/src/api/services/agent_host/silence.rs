@@ -78,7 +78,7 @@ const WAYS: [&str; 2] = ["host", "joined"];
 async fn client(which: &str) -> (Client, Host, oneshot::Receiver<()>) {
     let (connection, host) = host();
     let (client, ended) = if which == "host" {
-        connect(move |socket| pump(socket, connection, std::future::pending())).await
+        connect(move |socket| pump(socket, connection, false, std::future::pending())).await
     } else {
         let leash = CancellationToken::new();
         connect(move |socket| relay::carry(socket, connection, leash)).await
@@ -96,7 +96,7 @@ async fn linked() -> (
     let near = WebSocketStream::from_raw_socket(near, Role::Client, Some(any_size())).await;
     let peer = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
     let (client, ended) =
-        connect(move |socket| peers::relay(socket, near, std::future::pending())).await;
+        connect(move |socket| peers::relay(socket, near, true, std::future::pending())).await;
     (client, peer, ended)
 }
 

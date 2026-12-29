@@ -95,7 +95,7 @@ fn says(id: &str) -> Value {
 
 #[tokio::test]
 async fn linked_instructions_reach_the_session_library() {
-    struct Receiving(tokio::sync::mpsc::UnboundedSender<String>);
+    struct Receiving(mpsc::UnboundedSender<String>);
     impl Library for Receiving {
         fn offer(&self, user: LibraryUser<'_>) -> LibraryOffer {
             for agent in user.linked_agents {
@@ -106,7 +106,7 @@ async fn linked_instructions_reach_the_session_library() {
     }
 
     let (host, _, _, _) = host(Limits::default());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     host.set_library(Arc::new(Receiving(tx)));
     let mut alice = Client::new(&host, "alice");
     alice.initialize("c1").await;
