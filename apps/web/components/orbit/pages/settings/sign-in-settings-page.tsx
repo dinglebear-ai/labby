@@ -1,6 +1,9 @@
 'use client'
 
 import Link from 'next/link'
+import useSWR from 'swr'
+import { setupApi } from '@/lib/api/setup-client'
+import { getBrowserSessionEpoch } from '@/lib/auth/session-store'
 
 import { OrbitBadge } from '@/components/orbit/orbit-page'
 import { SettingsCard, SettingsRow, SettingsValue } from '@/components/settings/SettingsChrome'
@@ -14,6 +17,10 @@ export function SignInSettingsPage(): React.ReactElement {
   const session = useBrowserSession()
   const bearer = isStandaloneBearerAuthMode()
   const mock = hasMockDataAuthMode()
+  const { data, error, isLoading } = useSWR(
+    !mock && (bearer || session.status === 'authenticated') ? ['sign-in-providers', getBrowserSessionEpoch()] : null,
+    setupApi.signInProviders, { shouldRetryOnError: false },
+  )
   // The session response reports offered methods, not which credentials are set.
   const answered = session.status === 'authenticated' || session.status === 'unauthenticated'
   const browserOffer = mock ? false : answered ? session.loginAvailable : undefined
@@ -42,11 +49,29 @@ export function SignInSettingsPage(): React.ReactElement {
         />
         <SettingsRow
           label="Provider configuration"
-          description="Provider client IDs and secrets are read-only in the browser and shown redacted."
+          description="Check which settings are in place. Client IDs and secrets stay on the gateway."
           control={<Link href="/settings/advanced/" className="orbit-btn orbit-btn-outline">Open Advanced</Link>}
         />
-        <SettingsNotReported>This gateway does not report which OAuth providers are configured.</SettingsNotReported>
+        {isLoading && <SettingsNotReported>Checking providers…</SettingsNotReported>}
+        {error && <p role="alert">{error.message}</p>}
+        {data?.problem && <p role="alert">{data.problem}</p>}
+        {data?.public_address && <SettingsRow label="Labby address" control={<SettingsValue>{data.public_address}</SettingsValue>} />}
       </SettingsCard>
+      {data?.providers?.map((provider) => (
+        <SettingsCard key={provider.id} title={provider.name} description={provider.description}
+          action={<OrbitBadge tone={provider.state === 'in_use' ? 'success' : 'neutral'}>{provider.state.replaceAll('_', ' ')}</OrbitBadge>}>
+          {provider.warning && <div role="alert" className="hs-result text-aurora-warn">
+            <div>{provider.warning.message}
+              <ol className="list-decimal pl-5">{provider.warning.steps.map(step => <li key={step}>{step}</li>)}</ol>
+            </div>
+          </div>}
+          {provider.return_address && <SettingsRow layout="stacked" label="Return address" control={<SettingsValue>{provider.return_address}</SettingsValue>} />}
+          {provider.settings.map(item => (
+            <SettingsRow key={item.name} label={item.label} description={item.name}
+              control={<SettingsValue>{item.set ? 'Configured' : item.optional ? 'Optional' : 'Missing'}</SettingsValue>} />
+          ))}
+        </SettingsCard>
+      ))}
     </>
   )
 }
