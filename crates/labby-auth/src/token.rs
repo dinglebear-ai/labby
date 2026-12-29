@@ -4759,7 +4759,9 @@ mod tests {
         let replayed_at = replacement.created_at + i64::try_from(elapsed).unwrap();
         assert!((before..=after).contains(&replayed_at));
         expected.expires_in = actual.expires_in;
-        assert!(replay_body == serde_json::to_vec(&expected).unwrap());
+        // Keep both tokens out of assertion diagnostics.
+        let matches_rotation = replay_body == serde_json::to_vec(&expected).unwrap();
+        assert!(matches_rotation, "replay changed the rotated response");
     }
 
     #[tokio::test]
