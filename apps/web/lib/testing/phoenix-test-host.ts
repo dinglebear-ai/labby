@@ -40,6 +40,7 @@ export const phoenixTestHost: PhoenixHost = {
   // Nothing changes by itself here; phoenix-live-chat.test.tsx has a host that does.
   watched: () => undefined,
   onChange: () => () => undefined,
+  moves: async () => [],
 }
 
 export function installPhoenixTestHost(): void {

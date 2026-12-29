@@ -2101,6 +2101,8 @@ fn broken_agent() -> (Harness, PathBuf) {
     let config = ProviderConfig {
         claude: spec.clone(),
         codex: spec,
+        // Count one process per start. The v2 negotiation case is tested below.
+        acp_v2: false,
         shutdown_grace: Duration::from_millis(500),
         ..ProviderConfig::default()
     };
@@ -2218,6 +2220,7 @@ async fn an_agent_that_starts_again_has_all_its_tries_back() {
         tries.display()
     );
     let h = scripted(&dir, &script, Duration::from_secs(60));
+    h.offer_acp_v2(false);
     let start = || h.start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
     for works in [false, false, true, false, false, false] {
         assert_eq!(start().await.is_ok(), works);
@@ -2240,6 +2243,7 @@ async fn an_agent_that_writes_its_sign_in_and_fails_is_still_left_alone() {
         tries.display()
     );
     let h = scripted(&dir, &script, Duration::from_secs(60));
+    h.offer_acp_v2(false);
     let env = [("CODEX_HOME", dir.path().to_str().unwrap())];
     for _ in 0..6 {
         let request = start_request("h1", ProviderKind::Codex, launch("x", &env));
@@ -2274,14 +2278,14 @@ async fn an_agent_offered_acp_v2_is_left_alone_as_well() {
     let dir = tempfile::tempdir().unwrap();
     let tries = dir.path().join("tries");
     let script = format!("echo try >> {}; exit 7", tries.display());
-    let mut h = scripted(&dir, &script, Duration::from_secs(60));
-    h.config.acp_v2 = true;
+    let h = scripted(&dir, &script, Duration::from_secs(60));
     let tried = || std::fs::read_to_string(&tries).unwrap().lines().count();
     let start = || h.start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
     for _ in 0..3 {
         start().await.unwrap_err();
     }
     let before = tried();
+    assert_eq!(before, 6, "each failed v2 offer also tried v1");
     let why = start().await.unwrap_err().to_string();
     assert!(why.contains("3 times"), "{why}");
     assert_eq!(tried(), before);

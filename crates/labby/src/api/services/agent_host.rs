@@ -248,7 +248,7 @@ async fn host(
         state.oauth_state.clone(),
         state.bearer_token.is_some(),
     );
-    accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate).await
+    accounts::installation_host(&state.config.agent_host, state.agent_tokens(), gate).await
 }
 
 async fn handle_action(
@@ -308,6 +308,7 @@ async fn handle_action(
     }
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let actor = auth.actor_key.clone();
     let public_url = state.auth_config.as_ref();
     let public_url = public_url.and_then(|config| config.public_url.clone());
     handle_action_with_meta(
@@ -323,6 +324,7 @@ async fn handle_action(
                 None
             };
             let context = AgentHostDispatchContext {
+                actor,
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 made_by,
@@ -747,7 +749,21 @@ async fn device_action(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let answer = async {
-        // Authenticated owner-bound remote action, with no remote exit receipt.
+        if crate::dispatch::helpers::optional_bool(&request.params, "relay")?.unwrap_or(false) {
+            let relay = accounts::relay::installation_relay().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "account relay is unavailable".into(),
+            })?;
+            // Authenticated, owner-bound action on a linked host; its
+            // terminal outcome cannot be proved by this process.
+            accounts::withdraw_host_idle();
+            let answer = relay
+                .hub
+                .codex(&owner, &name, &request.action, &request.params)
+                .await?;
+            return Ok((axum::http::StatusCode::OK, answer));
+        }
+        // Authenticated owner-bound device action, no remote exit receipt.
         accounts::withdraw_host_idle();
         accounts::devices::installation_devices()
             .await?

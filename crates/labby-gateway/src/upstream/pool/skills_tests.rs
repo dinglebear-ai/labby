@@ -1443,7 +1443,7 @@ async fn operator_skills_explain_exposed_and_hidden_policy_decisions() {
     let config = skills_config("up", Some(vec!["review-*"]));
 
     let operator = pool
-        .upstream_skills_operator(&config)
+        .upstream_skills_operator(&config, None)
         .await
         .expect("operator skills");
 
@@ -1587,6 +1587,32 @@ async fn narrowing_the_allowlist_takes_effect_without_waiting_for_the_ttl() {
         .expect("policy change applies to the cached snapshot");
     assert_eq!(after.skills.len(), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "no refetch was needed");
+}
+
+#[tokio::test]
+async fn operator_skills_reuse_only_the_callers_oauth_catalog() {
+    let server = SkillsServer::new(vec![
+        json!({ "skills": [entry("up", "alpha")], "ttlMs": 600_000 }),
+    ]);
+    let calls = Arc::clone(&server.list_calls);
+    let pool = subject_catalog_pool_with_server("up", server).await;
+    let mut config = oauth_skills_config("up", None);
+
+    pool.upstream_skills(&config, Some("alice")).await.unwrap();
+    for subject in ["alice", "bob"] {
+        let operator = pool
+            .upstream_skills_operator(&config, Some(subject))
+            .await
+            .unwrap();
+        assert_eq!(operator.skills.len(), 1);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    config.proxy_skills = false;
+    let hidden = pool
+        .upstream_skills_operator(&config, Some("alice"))
+        .await
+        .unwrap();
+    assert!(hidden.skills.is_empty());
 }
 
 #[tokio::test]

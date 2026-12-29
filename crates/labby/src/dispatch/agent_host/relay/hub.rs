@@ -18,6 +18,7 @@ use super::{
     FromMachine, LimitAnswer, OpenUsage, OtherMachine, SyncAnswer, SyncRequest, ToMachine,
     UsageCopied, UsageCopy,
 };
+use crate::dispatch::agent_host::shared_settings::{Given, SharedSettings};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::to_json;
@@ -32,6 +33,7 @@ const UNREAD: usize = 64;
 
 /// A machine's open connection.
 struct Online {
+    codex_sign_in: bool,
     number: u64,
     tell: mpsc::Sender<ToMachine>,
 }
@@ -57,6 +59,9 @@ pub struct Hub {
     accounts: Arc<Accounts>,
     name: String,
     open_usage: OpenUsage,
+    settings: SharedSettings,
+    /// The settings that all machines know or were told to ask for.
+    told: Mutex<Option<Given>>,
     state: Mutex<State>,
     numbers: AtomicU64,
     closed: CancellationToken,
@@ -72,11 +77,18 @@ pub struct Presence {
 }
 
 impl Hub {
-    pub(super) fn new(accounts: Arc<Accounts>, name: String, open_usage: OpenUsage) -> Self {
+    pub(super) fn new(
+        accounts: Arc<Accounts>,
+        name: String,
+        open_usage: OpenUsage,
+        settings: SharedSettings,
+    ) -> Self {
         Self {
             accounts,
             name,
             open_usage,
+            settings,
+            told: Mutex::default(),
             state: Mutex::default(),
             numbers: AtomicU64::new(0),
             closed: CancellationToken::new(),
@@ -117,13 +129,22 @@ impl Hub {
 
     /// `machine` connected. It has one connection: an older one, which it lost
     /// without this Labby noticing, ends. `leash` is its [`Self::leash`].
-    pub fn arrived(&self, machine: &Machine, leash: CancellationToken) -> Presence {
+    pub fn arrived(
+        &self,
+        machine: &Machine,
+        leash: CancellationToken,
+        codex_sign_in: bool,
+    ) -> Presence {
         let (tell, told) = mpsc::channel(UNREAD);
         let number = self.numbers.fetch_add(1, Ordering::Relaxed);
-        let before = self
-            .state()
-            .online
-            .insert(machine.id.clone(), Online { number, tell });
+        let before = self.state().online.insert(
+            machine.id.clone(),
+            Online {
+                codex_sign_in,
+                number,
+                tell,
+            },
+        );
         tracing::info!(
             service = SERVICE,
             event = "relay.connected",
@@ -166,6 +187,14 @@ impl Hub {
 
     pub fn is_connected(&self, machine: &str) -> bool {
         self.state().online.contains_key(machine)
+    }
+
+    /// None when offline. The invitation controls access in the other direction.
+    pub(super) fn codex_sign_in(&self, machine: &str) -> Option<bool> {
+        self.state()
+            .online
+            .get(machine)
+            .map(|online| online.codex_sign_in)
     }
 
     /// Tell every connected machine. One that does not read what it is told
@@ -268,9 +297,74 @@ impl Hub {
         Some(theirs)
     }
 
+    /// Forward just device approval for a shared Codex account. No credentials
+    /// or arbitrary action parameters are sent down the control connection.
+    pub async fn codex(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        action: &str,
+        params: &Value,
+    ) -> Result<Value, ToolError> {
+        use super::CodexOperation;
+        let id = super::super::account_id(params)?;
+        let sign_in = || super::require_str(params, "sign_in_id").map(str::to_owned);
+        let operation = match action {
+            "agent_host.accounts.check" => CodexOperation::Check,
+            "agent_host.accounts.sign_in" => CodexOperation::Start,
+            "agent_host.accounts.sign_in_finish" => CodexOperation::Finish(sign_in()?),
+            "agent_host.accounts.sign_in_cancel" => CodexOperation::Cancel(sign_in()?),
+            _ => {
+                return Err(super::invalid(
+                    "action",
+                    "only Codex sign-in and readiness checks can use the relay",
+                ));
+            }
+        };
+        let accounts = self
+            .accounts
+            .list(owner, Some(labby_agent_host::ProviderKind::Codex))
+            .await
+            .map_err(tool_error)?;
+        if !accounts.iter().any(|a| a.id == id && a.shared) {
+            return Err(super::invalid(
+                "account_id",
+                "choose a shared Codex account",
+            ));
+        }
+        let mut tunnel = self
+            .connect(owner, name, |ticket| ToMachine::Codex {
+                ticket,
+                account: id,
+                operation,
+            })
+            .await?
+            .ok_or_else(|| super::invalid("machine", "no such joined machine"))?;
+        let answer = tokio::time::timeout(Duration::from_secs(60), tunnel.outbound.recv()).await;
+        let reply = answer
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<super::CodexReply>(&text).ok())
+            .ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "agent_host_peer_unreachable".into(),
+                message: "the joined machine did not answer the Codex request".into(),
+            })?;
+        reply.map_err(|(sdk_kind, message)| ToolError::Sdk { sdk_kind, message })
+    }
+
     /// Open the agent host of the owner's joined machine `name`. `None` when
     /// there is no such machine.
     pub async fn open(&self, owner: &OwnerId, name: &str) -> Result<Option<Connection>, ToolError> {
+        self.connect(owner, name, |ticket| ToMachine::Open { ticket })
+            .await
+    }
+
+    async fn connect(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        request: impl FnOnce(String) -> ToMachine,
+    ) -> Result<Option<Connection>, ToolError> {
         let machines = self.accounts.machines(owner).await.map_err(tool_error)?;
         let Some(machine) = machines.into_iter().find(|machine| machine.name == name) else {
             return Ok(None);
@@ -296,9 +390,7 @@ impl Hub {
             let mut state = self.state();
             match state.online.get(&machine.id) {
                 Some(online) => {
-                    let open = ToMachine::Open {
-                        ticket: ticket.clone(),
-                    };
+                    let open = request(ticket.clone());
                     let told = online.tell.try_send(open).is_ok();
                     if told {
                         let opening = Opening {
@@ -429,7 +521,48 @@ impl Hub {
         Ok(SyncAnswer {
             catalog,
             machines: self.others(machine).await?,
+            settings: (self.settings().await).and_then(|given| serde_json::to_value(given).ok()),
         })
+    }
+
+    /// This Labby's settings for its machines, unless it takes them from
+    /// another Labby itself. Borrowing does not wait for a file that is broken.
+    async fn settings(&self) -> Option<Given> {
+        let given = match self.accounts.settings_from().await {
+            Ok(None) => self.settings.given().await,
+            Ok(Some(_)) => return None,
+            Err(error) => Err(error.to_string()),
+        };
+        match given {
+            Ok(given) => {
+                // One machine that asks early does not make it old news to the
+                // others.
+                let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+                told.get_or_insert_with(|| given.clone());
+                Some(given)
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    service = SERVICE,
+                    event = "relay.settings",
+                    outcome = "failed",
+                    %reason,
+                    "this Labby's settings could not be read for the machines that joined it"
+                );
+                None
+            }
+        }
+    }
+
+    /// Whether the settings are others than the ones machines were told of,
+    /// who are to be told now. Nobody has old ones before the first sync.
+    pub(super) async fn has_new_settings(&self) -> bool {
+        let Some(now) = self.settings().await else {
+            return false;
+        };
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.replace(now.clone())
+            .is_some_and(|before| before != now)
     }
 
     /// The Labbys `machine` can open through this one.

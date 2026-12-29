@@ -1,7 +1,7 @@
 ---
 title: "Runtime Configuration"
 created: "2026-07-30"
-updated: "2026-12-27"
+updated: "2026-12-28"
 ---
 
 # Runtime Configuration
@@ -296,7 +296,10 @@ environment is an external override and stays authoritative until restart.
 - `[agent_host]` `name`: what your other Labbys call this one over the
   [relay](../services/AGENT_HOST.md#share-accounts-with-your-other-machines).
   Left out, it is the host's name. Read at start.
-- `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
+- A Labby that joined another one can take some of these settings from it. The
+  other one's values are then written here, and changes to them here do not last:
+  see [Share accounts with your other machines](../services/AGENT_HOST.md#share-accounts-with-your-other-machines).
+- `[agent_host]` `acp_v2` (`true` by default): offer the agents above the
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time. AHP clients
   can change it while Labby runs, which writes it here.

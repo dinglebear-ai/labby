@@ -53,6 +53,7 @@ use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionI
 mod activity;
 mod annotations;
 pub(crate) mod canvases;
+pub(super) mod looks;
 mod past_use;
 pub(super) mod plugins;
 mod replies;
@@ -496,12 +497,14 @@ pub(super) struct Core {
     /// stays until its start fails or its dispose finishes.
     pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Where a client's change of the host's own settings goes.
-    settings: Option<mpsc::UnboundedSender<Map<String, Value>>>,
+    settings: Option<mpsc::UnboundedSender<(Source, Map<String, Value>)>>,
     /// What clients can sign in to for an agent, by its provider.
     sign_ins: BTreeMap<ProviderKind, crate::SignInSpec>,
     /// The tokens clients handed over, by whose they are and what for.
     tokens: HashMap<(OwnerId, String), sign_in::Token>,
     last_token: u64,
+    /// What agents say a new session offers.
+    looks: looks::Looks,
     /// The copies of plugins that are being made, for any session.
     copying: HashSet<std::path::PathBuf>,
     last_offer: u64,
@@ -589,6 +592,7 @@ impl Core {
             sign_ins: BTreeMap::new(),
             tokens: HashMap::new(),
             last_token: 0,
+            looks: looks::Looks::default(),
             copying: HashSet::new(),
             last_offer: 0,
             no_client_tools: HashSet::new(),
@@ -1603,6 +1607,7 @@ impl Core {
         working_directories: Vec<String>,
         active_client: Option<Value>,
         extras: SessionExtras,
+        runs_under: Option<&AccountId>,
         job: Job,
     ) -> Result<mpsc::UnboundedReceiver<Box<Job>>, RpcError> {
         if kind_of(uri) != Some(Kind::Session) {
@@ -1646,14 +1651,15 @@ impl Core {
             working_directories,
             active_client,
             extras,
+            runs_under,
             job,
         );
         self.list_plugins(uri);
         Ok(jobs)
     }
 
-    /// Add a new session and have its agent started. The caller runs the
-    /// returned job queue.
+    /// Add a new session and have its agent started, as it seems under the
+    /// account `runs_under`. The caller runs the returned job queue.
     #[allow(clippy::too_many_arguments)]
     fn open_session(
         &mut self,
@@ -1663,6 +1669,7 @@ impl Core {
         working_directories: Vec<String>,
         active_client: Option<Value>,
         extras: SessionExtras,
+        runs_under: Option<&AccountId>,
         job: Job,
     ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let created_at = now();
@@ -1679,7 +1686,7 @@ impl Core {
         // action brings a schema. So a client that follows the start has the one
         // `resolveSessionConfig` shows for the agent, and gets the values with it.
         let mut config = crate::map::config::empty();
-        config.schema.properties = self.offered_settings(&owner, provider);
+        config.schema.properties = self.offered_settings(&owner, provider, runs_under);
         state.config = Some(config);
         state.origin = session_origin(&extras);
         let modified_at = created_at.clone();
@@ -2853,11 +2860,18 @@ impl Core {
     pub(super) fn set_settings(
         &mut self,
         settings: ahp_types::state::RootConfigState,
-    ) -> mpsc::UnboundedReceiver<Map<String, Value>> {
+    ) -> mpsc::UnboundedReceiver<(Source, Map<String, Value>)> {
         let (changes, changed) = mpsc::unbounded_channel();
         self.root.config = Some(settings);
         self.settings = Some(changes);
         changed
+    }
+
+    /// The product changed the host's own settings itself.
+    pub(super) fn settings_changed(&self, change: Map<String, Value>) {
+        if let Some(settings) = &self.settings {
+            drop(settings.send((Source::Host, change)));
+        }
     }
 
     /// Show clients that the host's own settings are these after all, if they
@@ -3252,7 +3266,8 @@ impl Core {
                 if let StateAction::RootConfigChanged(change) = action
                     && let Some(settings) = &self.settings
                 {
-                    drop(settings.send(change.config.clone().into_iter().collect()));
+                    let change = change.config.clone().into_iter().collect();
+                    drop(settings.send((Source::Client, change)));
                 }
             }
             Kind::Root
@@ -4449,36 +4464,23 @@ impl Core {
         self.sync_config(uri);
     }
 
-    /// The settings the owner's most recently used session of `provider`
-    /// offers: the agent lists its modes, models and options only once a
-    /// session runs. Empty when the owner has none whose agent said so.
-    pub(super) fn offered_settings(
+    /// The owner's most recently used session of `provider`, under `account` if
+    /// one is named, whose agent said what it offers.
+    fn last_configured(
         &self,
         owner: &OwnerId,
         provider: ProviderKind,
-    ) -> HashMap<String, ahp_types::state::SessionConfigPropertySchema> {
-        self.last_configured(owner, provider)
-            .and_then(|entry| entry.state.config.as_ref())
-            .map(|config| config.schema.properties.clone())
-            .unwrap_or_default()
-    }
-
-    /// One of [`Self::offered_settings`] with the choices its schema has no
-    /// room for, if that session's agent has run since the host started.
-    pub(super) fn whole_setting(
-        &self,
-        owner: &OwnerId,
-        provider: ProviderKind,
-        key: &str,
-    ) -> Option<ahp_types::state::SessionConfigPropertySchema> {
-        let meta = self.last_configured(owner, provider)?.state.meta.as_ref()?;
-        crate::map::config::whole_property(meta.get("acpSession")?, key)
-    }
-
-    fn last_configured(&self, owner: &OwnerId, provider: ProviderKind) -> Option<&SessionEntry> {
+        account: Option<&AccountId>,
+    ) -> Option<&SessionEntry> {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
+            .filter(|entry| {
+                let record = entry.record.as_ref();
+                account.is_none_or(|account| {
+                    record.is_some_and(|record| record.account.as_ref() == Some(account))
+                })
+            })
             // One whose agent has not started only shows another's.
             .filter(|entry| entry.state.lifecycle == SessionLifecycle::Ready)
             .filter(|entry| {
@@ -4648,6 +4650,67 @@ impl Core {
                 let chat = self.chats.get(chat);
                 chat.is_none_or(|chat| chat.subs.is_empty())
             })
+    }
+
+    /// Refuse a session that `conn` cannot see, or that has not started yet.
+    pub(super) fn has_started(&self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
+        self.visible_inc(conn, uri)
+            .filter(|_| kind_of(uri) == Some(Kind::Session))
+            .ok_or_else(|| not_found(uri))?;
+        if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "session is not ready",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The entries that run the chats of the session at `uri`, its own first,
+    /// or why they cannot leave this host together now.
+    pub(super) fn chats_to_move(&self, uri: &str) -> Result<Vec<String>, String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.parent.is_some() {
+            return Err("it is a chat of another session, and moves with that".to_owned());
+        }
+        let mut chats = self.children(uri);
+        chats.sort_unstable();
+        chats.insert(0, uri.to_owned());
+        for uri in &chats {
+            if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
+                return Err("one of its chats is still starting".to_owned());
+            }
+            self.at_rest(uri)?;
+        }
+        Ok(chats)
+    }
+
+    /// Why an entry cannot leave this host now, if it cannot: its agent works
+    /// on something, or is about to.
+    pub(super) fn at_rest(&self, uri: &str) -> Result<(), String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.rewinding || entry.reading {
+            return Err("its agent is still busy with its history".to_owned());
+        }
+        if entry.deleting || entry.moving || entry.reopening > 0 {
+            return Err("it is being changed or deleted".to_owned());
+        }
+        for chat in &entry.state.chats {
+            let Some(chat) = self.chats.get(&chat.resource) else {
+                continue;
+            };
+            if chat.state.active_turn.is_some()
+                || chat.state.background_work.iter().flatten().next().is_some()
+            {
+                return Err("its agent is still working".to_owned());
+            }
+            if chat.state.steering_message.is_some()
+                || chat.state.queued_messages.iter().flatten().next().is_some()
+            {
+                return Err("a message is still waiting for its agent".to_owned());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn take_idle(&mut self) {

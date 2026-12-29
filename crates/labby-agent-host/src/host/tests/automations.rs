@@ -14,8 +14,8 @@ const A: &str = "ahp-automation:/a";
 
 /// Answers `Yes`, but for the owners named here.
 #[derive(Default, Clone)]
-struct Gate(
-    Arc<Mutex<HashMap<&'static str, Admission>>>,
+pub(super) struct Gate(
+    pub(super) Arc<Mutex<HashMap<&'static str, Admission>>>,
     /// The tools it called: whose, which and with what.
     Arc<Mutex<Vec<(String, String, Value)>>>,
     /// Each answer takes one of these, once there are any.

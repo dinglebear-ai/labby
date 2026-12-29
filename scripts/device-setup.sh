@@ -1,7 +1,7 @@
 #!/bin/sh
 # Set up Labby on this machine for the Labby that signed in here over SSH.
 #
-#   ssh HOST sh -s -- install VERSION CHANNEL
+#   ssh HOST sh -s -- install VERSION CHANNEL ACP_V2
 #   ssh HOST sh -s -- token LABBY_HOME PORT
 #   ssh HOST sh -s -- remove
 #
@@ -296,6 +296,7 @@ start_service() {
 install() {
     case "$1" in '' | *[!0-9A-Za-z.-]*) stop "unsupported that is not a version of Labby" ;; esac
     case "$2" in stable | dev) ;; *) stop "unsupported the channel must be stable or dev" ;; esac
+    case "$3" in true | false) ;; *) stop "unsupported acp_v2 must be true or false" ;; esac
     tell step checking
     if ! installed && own_labby; then return; fi
     check_machine
@@ -314,6 +315,9 @@ install() {
     tell step node
     install_node
     tell step adapters
+    if [ ! -e "$DIR/config.toml" ]; then
+        printf '[agent_host]\nacp_v2 = %s\n' "$3" >"$DIR/config.toml"
+    fi
     install_adapters
     tell step service
     start_service
@@ -358,11 +362,11 @@ main() {
     # Not every SSH login gets it, and `systemctl --user` needs it.
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     case "${1:-} $#" in
-        'install 3') install "$2" "$3" ;;
+        'install 4') install "$2" "$3" "$4" ;;
         'token 3') token "$2" "$3" ;;
         'remove 1') remove ;;
         *)
-            echo "usage: device-setup.sh install VERSION CHANNEL | token LABBY_HOME PORT | remove"
+            echo "usage: device-setup.sh install VERSION CHANNEL ACP_V2 | token LABBY_HOME PORT | remove"
             exit 2
             ;;
     esac

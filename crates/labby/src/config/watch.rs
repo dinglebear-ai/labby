@@ -278,6 +278,9 @@ async fn run(
             Ok(Some(applied)) => {
                 state.pending_credentials.clear();
                 apply_host_sections(&applied, &mut state);
+                if let Some(relay) = crate::dispatch::agent_host::relay::installation_relay() {
+                    relay.settings_changed().await;
+                }
             }
             Ok(None) => {}
             Err(_) => {

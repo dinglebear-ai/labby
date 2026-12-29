@@ -476,10 +476,17 @@ test('a connection that held for 20 seconds gets all tries again when it drops',
     const opener = oneByOne(hosts)
     const phoenix = new PhoenixAgentHost(opener.open, async () => ['claude'], [5])
     await phoenix.read(hosts[0].session)
-    for (const host of hosts.slice(0, 3)) {
+    for (const [index, host] of hosts.slice(0, 3).entries()) {
       now += held
       host.close()
-      await settle()
+      if (index === 0 || held === 20_000) {
+        await t.waitFor(() => {
+          assert.equal(opener.opened, index + 2)
+          assert.ok(phoenix.watched(host.session))
+        })
+      } else {
+        await settle()
+      }
     }
     await phoenix.shutdown()
     return opener.opened

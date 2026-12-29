@@ -2249,12 +2249,18 @@ pub(super) fn runtime_owner(
 ///
 /// Admin/operator callers share the single gateway-owned upstream credential
 /// (`SHARED_GATEWAY_OAUTH_SUBJECT`); non-admin callers keep their own `sub` so a
-/// personal upstream grant is used. Missing or blank subjects fail closed for
+/// personal upstream grant is used. An agent of the static token's owner on a
+/// Labby without OAuth has no grant of its own to use, so its host marks it to
+/// use the gateway-owned one (`installation_sign_ins`). Missing or blank subjects fail closed for
 /// every non-admin caller, including callers wrapped in host authority.
 /// Trusted-local callers are explicitly administrative; an absent subject on
 /// a scoped caller is never evidence of local trust.
 pub(super) fn oauth_subject(caller: &CodeModeCaller) -> Option<&str> {
-    if caller.is_admin() {
+    if caller.is_admin()
+        || caller
+            .host_context()
+            .is_some_and(|host| host.installation_sign_ins)
+    {
         return Some(SHARED_GATEWAY_OAUTH_SUBJECT);
     }
     caller
@@ -3184,6 +3190,7 @@ mod tests {
                     request_id: "request".into(),
                 }),
                 shared_subject: false,
+                installation_sign_ins: false,
             },
         };
         let auth = propagated_caller_auth(&caller);

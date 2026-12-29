@@ -94,6 +94,10 @@ pub(crate) fn refused_at_limit(params: &Value) -> bool {
     let error = &params["error"];
     error["code"] == json!(QUOTA_EXCEEDED)
         || error.pointer("/data/rateLimit/status") == Some(&json!("rejected"))
+        // What codex-acp makes of a plan that is used up for the apps it is
+        // shared with. Codex tried a few times by then.
+        || error.pointer("/data/codexErrorInfo/responseTooManyFailedAttempts/httpStatusCode")
+            == Some(&json!(429))
 }
 
 /// `(windows, message)`, the parts of [`AccountUsage`] a provider fills.

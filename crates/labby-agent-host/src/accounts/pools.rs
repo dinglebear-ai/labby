@@ -271,6 +271,9 @@ impl Accounts {
         };
         let labels = self.list(owner, Some(pool.provider)).await?;
         let label = |id: &AccountId| label_in(&labels, id);
+        // Codex keeps a chat with the kind of login it began under.
+        let by_labby = |id: &AccountId| labels.iter().any(|one| one.id == *id && one.chatgpt);
+        let same_kind = |id: &AccountId| by_labby(id) == by_labby(account);
         let itself = || LimitReached {
             account: label(account),
             next: Some((account.clone(), label(account))),
@@ -311,11 +314,12 @@ impl Accounts {
             refused.clone()
         };
         let mut can = pool.accounts.clone();
+        can.retain(same_kind);
         if let Some(from) = &from {
             can.retain(|id| from.usable.contains(id));
         }
         if pool.borrowed_from.is_some() {
-            can = self.usable_here(&pool.accounts).await?;
+            can = self.usable_here(&can).await?;
             if let Some(lender) = self.lender.get() {
                 match lender.at_limit(owner, account, can.clone()).await {
                     Ok(None) => return Ok(None),

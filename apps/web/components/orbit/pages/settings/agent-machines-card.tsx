@@ -7,6 +7,7 @@ import { SETTINGS_CONTROL_STYLE, SettingsCard, SettingsRow } from '@/components/
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import {
+  followSettings,
   inviteAgentMachine,
   joinLabby,
   leaveLabby,
@@ -43,7 +44,7 @@ interface FormDraft { form: 'invite' | 'join'; text: string }
 const DRAFT_KEY = 'settings:agent-machine'
 
 /** The caller's machines that use this Labby's accounts, and the Labby whose accounts this one uses. */
-export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): React.ReactElement {
+export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => void; onMachines?: (machines: AgentMachine[]) => void }): React.ReactElement {
   const [status, setStatus] = useState<AgentRelayStatus>()
   const [loadError, setLoadError] = useState<string>()
   const [restored] = useState(() => readKeptDraft<FormDraft>(DRAFT_KEY))
@@ -71,6 +72,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
       const read = await readAgentRelay(signal)
       if (signal?.aborted || turn !== latestLoad.current) return
       setStatus(read)
+      onMachines?.(read.machines)
       setLoadError(undefined)
       // It did its work once the machine is in. A code for a machine that is in already gives it a new key.
       setInvite((open) => open && (Date.parse(open.expires_at) < Date.now() || read.machines.some((machine) => machine.name === open.machine && machine.connected)) ? undefined : open)
@@ -78,7 +80,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(getErrorMessage(reason, 'Could not load your machines.'))
     }
-  }, [])
+  }, [onMachines])
 
   const waiting = invite !== undefined
   useEffect(() => {
@@ -173,7 +175,7 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
 
   return (
     <SettingsCard title="Your other machines">
-      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>A machine that joins this Labby can use the accounts and pools you share here, and nobody signs in to Claude there. Codex needs one sign-in on each machine.</p>
+      <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Joined machines can use shared accounts and pools. Claude, and Codex accounts added with “Continue with ChatGPT”, need one sign-in here. A Codex account with Codex’s own sign-in needs an approval once per machine. Machines that allow incoming chats can start it here. On other machines, sign in locally.</p>
       {loadError ? <p role="alert" className="hs-result"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-aurora-error" />{loadError}</p> : null}
       {joined ? (
         <SettingsRow
@@ -186,6 +188,15 @@ export function AgentMachinesCard({ onChanged }: { onChanged: () => void }): Rea
               <OrbitButton aria-label={`Leave ${joined.labby}`} disabled={busy} onClick={() => { setError(undefined); setRemoving('leave') }}>Leave</OrbitButton>
             </>
           }
+        />
+      ) : null}
+      {joined?.settings && joined.state !== 'ended' ? (
+        <SettingsRow
+          label={<span className="[overflow-wrap:anywhere]">{`Use ${joined.labby}’s settings`}</span>}
+          htmlFor="agent-follow-settings"
+          description="ACP v2, when idle agents stop, Code Mode limits, MCP Apps and upstream timeouts come from there and replace the ones here, now and whenever they change. Paths, ports, sign-ins, servers and schedules stay this machine’s own."
+          meta={joined.settings.following && (joined.settings.problem || joined.settings.needs_restart.length) ? <p className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]"><CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />{joined.settings.problem ?? `Restart this Labby to use ${joined.settings.needs_restart.join(', ')} too.`}</p> : undefined}
+          control={<Switch id="agent-follow-settings" checked={joined.settings.following} disabled={busy} onCheckedChange={(follow) => void run(() => followSettings(follow))} />}
         />
       ) : null}
       {status?.machines.map((machine) => (

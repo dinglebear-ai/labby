@@ -25,7 +25,7 @@ impl SecretSealer for TestSealer {
     }
 }
 
-pub(super) fn fixture() -> (tempfile::TempDir, Accounts) {
+pub(crate) fn fixture() -> (tempfile::TempDir, Accounts) {
     let dir = tempfile::tempdir().unwrap();
     let accounts = Accounts::memory(dir.path().join("codex"), Arc::new(TestSealer)).unwrap();
     (dir, accounts)
@@ -1039,7 +1039,7 @@ fn a_copy_stays_while_a_fork_needs_it_or_may() {
     ]
     .map(str::to_owned);
     let day = dir.path().join("sessions/2026/12/25");
-    let copy = |id: &str| codex::copy_in(dir.path(), id).unwrap();
+    let copy = |id: &str| codex::copy_in(dir.path(), id, &[]).unwrap();
     assert_eq!(copy(&first), codex::Kept::Missing);
     std::fs::create_dir_all(&day).unwrap();
     let file = |id: &str| day.join(format!("rollout-x-{id}.jsonl"));
@@ -1049,6 +1049,8 @@ fn a_copy_stays_while_a_fork_needs_it_or_may() {
     std::fs::write(file(&fork), format!("{meta}\n")).unwrap();
     assert_eq!(copy(&first), codex::Kept::Needed);
     assert_eq!(copy(&fork), codex::Kept::Free);
+    let both = codex::copy_in(dir.path(), &first, std::slice::from_ref(&fork));
+    assert_eq!(both.unwrap(), codex::Kept::Free, "the fork goes too");
 
     // Compressed, it cannot be read, and may be a fork of an earlier one only.
     std::fs::rename(file(&fork), day.join(format!("rollout-x-{fork}.jsonl.zst"))).unwrap();
@@ -1087,7 +1089,7 @@ async fn deleting_a_chat_leaves_its_moved_fork_whole() {
 
     let copies = async |at: &AccountId, session: &str| {
         let copies = accounts
-            .copies(&jake, ProviderKind::Codex, at, session)
+            .copies(&jake, ProviderKind::Codex, at, session, &[])
             .await?;
         Ok::<_, AgentHostError>(
             copies
@@ -1163,6 +1165,35 @@ async fn relay_inventory_is_installation_wide_and_unknown_on_schema_error() {
     assert!(accounts.relay_inventory_empty().await.unwrap());
     accounts
         .blocking(|db| {
+            db.execute("INSERT INTO chatgpt_host(id) VALUES ('fixture')", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(!accounts.relay_inventory_empty().await.unwrap());
+    accounts
+        .blocking(|db| {
+            db.execute("DELETE FROM chatgpt_host", [])?;
+            db.execute(
+                "INSERT INTO accounts(id,owner,provider,label,sealed,created_at)
+            VALUES ('fixture','owner','codex','fixture',X'00','fixture')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(!accounts.relay_inventory_empty().await.unwrap());
+    accounts
+        .blocking(|db| {
+            db.execute("DELETE FROM accounts WHERE id='fixture'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(accounts.relay_inventory_empty().await.unwrap());
+    accounts
+        .blocking(|db| {
             db.execute("INSERT INTO shared(id) VALUES ('fixture')", [])?;
             Ok(())
         })
@@ -1177,4 +1208,69 @@ async fn relay_inventory_is_installation_wide_and_unknown_on_schema_error() {
         .await
         .unwrap();
     assert!(accounts.relay_inventory_empty().await.is_err());
+}
+
+#[tokio::test]
+async fn usable_accounts_are_those_signed_in_and_a_new_sign_in_shows() {
+    let (dir, accounts) = fixture();
+    let (jake, eli) = (owner("user-jake"), owner("user-eli"));
+    let claude = accounts
+        .add_claude(&jake, "personal", token("tok-one"))
+        .await
+        .unwrap();
+    let (codex, _) = accounts.add_codex(&eli, "work").await.unwrap();
+    let usable = async || accounts.usable().await.unwrap();
+
+    // Codex is not signed in yet, and nobody's login is in what tells them apart.
+    let first = usable().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!((&first[0].owner, &first[0].account), (&jake, &claude.id));
+    assert!(!first[0].login.contains("tok"), "{first:?}");
+    assert_eq!(usable().await, first);
+
+    let home = dir.path().join("codex").join(codex.id.as_str());
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(LOGIN_FILE), "{}").unwrap();
+    assert_eq!(usable().await.len(), 2);
+    let sealed = accounts.sealed(&claude.id, &token("tok-two")).unwrap();
+    let (of, id) = (jake.clone(), claude.id.clone());
+    let reseal =
+        move |connection: &mut rusqlite::Connection| store::reseal(connection, &of, &id, &sealed);
+    accounts.blocking(reseal).await.unwrap();
+    let now = usable().await;
+    let now = now.iter().find(|one| one.account == claude.id).unwrap();
+    assert_ne!(now.login, first[0].login);
+}
+
+#[tokio::test]
+async fn a_session_runs_under_the_account_it_names_or_the_default() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("user-jake");
+    let first = accounts
+        .add_claude(&jake, "one", token("tok-one"))
+        .await
+        .unwrap();
+    let second = accounts
+        .add_claude(&jake, "two", token("tok-two"))
+        .await
+        .unwrap();
+    let under = async |who: &OwnerId, provider, asked: Option<&AccountId>| {
+        accounts.runs_under(who, provider, asked).await
+    };
+    assert_eq!(
+        under(&jake, ProviderKind::Claude, None).await,
+        Some(first.id.clone())
+    );
+    assert_eq!(
+        under(&jake, ProviderKind::Claude, Some(&second.id)).await,
+        Some(second.id)
+    );
+    assert_eq!(
+        under(&jake, ProviderKind::Codex, Some(&first.id)).await,
+        None
+    );
+    assert_eq!(
+        under(&owner("user-eli"), ProviderKind::Claude, Some(&first.id)).await,
+        None
+    );
 }

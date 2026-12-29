@@ -23,11 +23,13 @@ import {
   type AgentProvider,
   type AgentSignIn,
   type AgentSignInFor,
+  type SignInTarget,
 } from '@/lib/api/agent-accounts-client'
-import { shareWithMachines } from '@/lib/api/agent-relay-client'
+import { shareWithMachines, type AgentMachine } from '@/lib/api/agent-relay-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
+import { AgentAutomationsCard } from './agent-automations-card'
 import { AgentMachinesCard } from './agent-machines-card'
 import { AgentPoolsCard } from './agent-pools-card'
 import { AgentSignInSteps } from './agent-sign-in'
@@ -54,7 +56,7 @@ function loadFailure(reason: unknown, device?: string): string {
 }
 
 /** It ends by itself after a while if this does not reach the server. */
-function stopSignIn(id: string, device?: string): void {
+function stopSignIn(id: string, device?: SignInTarget): void {
   cancelAgentSignIn(id, device).catch(() => undefined)
 }
 
@@ -83,7 +85,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   const [onMachine, setOnMachine] = useState(restored?.onMachine ?? false)
   const kept = useMemo(() => label.trim() && mayKeepText(label) ? { provider, label, byHand, onMachine } : null, [provider, label, byHand, onMachine])
   useKeptDraft(draftKey, kept)
-  const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string; accountId?: string }>()
+  const [machines, setMachines] = useState<AgentMachine[]>([])
+  const [signIn, setSignIn] = useState<{ start: AgentSignIn; name: string; accountId?: string; target?: SignInTarget }>()
   const [hasToken, setHasToken] = useState(false)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string>()
@@ -98,7 +101,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   // Only the newest list counts, so a slow older one never brings back a removed account.
   const latestLoad = useRef(0)
   // The sign-in the server waits for, stopped when these accounts are closed.
-  const waiting = useRef<string>(undefined)
+  const waiting = useRef<{ id: string; target?: SignInTarget }>(undefined)
   const closed = useRef(false)
 
   // When each account's plan use was last asked for. Only the newest answer counts.
@@ -147,7 +150,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     closed.current = false
     return () => {
       closed.current = true
-      if (waiting.current) stopSignIn(waiting.current, device)
+      if (waiting.current) stopSignIn(waiting.current.id, waiting.current.target)
     }
   }, [device])
 
@@ -169,7 +172,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     readUsage(id)
   }
 
-  async function add(event: React.FormEvent): Promise<void> {
+  /** With `here`, Codex signs in by itself and on this machine only. */
+  async function add(event: React.SyntheticEvent, here = false): Promise<void> {
     event.preventDefault()
     const secret = token.current?.value.trim() ?? ''
     const name = label.trim()
@@ -177,8 +181,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       setAddError('That is a token, not a name. Paste it into the token field and give the account a name.')
       return
     }
-    if (adding || !name) return
-    if (!byHand && !onMachine) return startSignIn({ provider, label: name }, `${PROVIDER_NAMES[provider]} ${name}`)
+    if (busy !== undefined || adding || !name) return
+    if (!byHand && !onMachine) return startSignIn({ provider, label: name, method: provider === 'codex' && !here ? 'chatgpt' : undefined }, `${PROVIDER_NAMES[provider]} ${name}`)
     if (byHand && provider === 'claude' && !secret) return
     setAdding(true)
     setAddError(undefined)
@@ -203,15 +207,15 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
     }
   }
 
-  async function startSignIn(wanted: AgentSignInFor, name: string): Promise<void> {
+  async function startSignIn(wanted: AgentSignInFor, name: string, target: SignInTarget | undefined = device): Promise<void> {
     setAdding(true)
     setAddError(undefined)
     setLoginCommand(undefined)
     try {
-      const start = await startAgentSignIn(wanted, device)
-      if (closed.current) return stopSignIn(start.sign_in_id, device)
-      waiting.current = start.sign_in_id
-      setSignIn({ start, name, accountId: 'account_id' in wanted ? wanted.account_id : undefined })
+      const start = await startAgentSignIn(wanted, target)
+      if (closed.current) return stopSignIn(start.sign_in_id, target)
+      waiting.current = { id: start.sign_in_id, target }
+      setSignIn({ start, name, target, accountId: 'account_id' in wanted ? wanted.account_id : undefined })
       // The form makes way for the steps, and its token goes with it.
       setHasToken(false)
     } catch (reason) {
@@ -263,6 +267,19 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
               description={`${PROVIDER_NAMES[account.provider]}${account.machine_login ? ' · the machine’s own login' : ''} · ${account.borrowed ? `${account.borrowed.withdrawn ? 'no longer shared by' : 'borrowed from'} ${account.borrowed.name} · ` : ''}added ${new Date(account.created_at).toLocaleDateString()}`}
               meta={<>
                 <AgentUsageLines name={named(account)} usage={usage[account.id]} />
+                {account.shared && account.provider === 'codex' && !account.chatgpt && !account.borrowed && !account.machine_login ? machines.filter(machine => !machine.connected || machine.codex_sign_in).map((machine) => (
+                  <OrbitButton
+                    key={machine.id}
+                    aria-label={`Check and sign in to ${named(account)} on ${machine.name}`}
+                    disabled={!machine.connected || busy !== undefined || adding || signIn !== undefined}
+                    onClick={() => void run(account, async () => {
+                      const target = { machine: machine.name, account_id: account.id }
+                      const health = await checkAgentAccount(account.id, target)
+                      if (health.ready) return { ok: true, text: `${machine.name} is already signed in to ${named(account)}.` }
+                      if (!closed.current) await startSignIn({ account_id: account.id }, `${named(account)} on ${machine.name}`, target)
+                    })}
+                  >{machine.connected ? `Check and sign in on ${machine.name}` : `${machine.name} is offline`}</OrbitButton>
+                )) : null}
                 {notice ? <p role={notice.ok ? 'status' : 'alert'} className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">
                   {notice.ok ? <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-aurora-success" /> : <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />}
                   {notice.text}
@@ -279,7 +296,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                       return { ok: health.ready, text: health.message }
                     })}
                   >Check</OrbitButton>
-                  {account.machine_login || (account.borrowed && account.provider === 'claude') ? null : <OrbitButton
+                  {account.machine_login || (account.borrowed && (account.provider === 'claude' || account.chatgpt)) ? null : <OrbitButton
                     aria-label={`Sign in to ${named(account)} again`}
                     disabled={busy !== undefined || adding || signIn !== undefined}
                     onClick={() => void startSignIn({ account_id: account.id }, named(account))}
@@ -293,7 +310,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                         await load()
                         return account.shared
                           ? { ok: true, text: 'Your other machines can start no more chats with it.' }
-                          : { ok: true, text: 'Every machine that joined this Labby can use it now.' }
+                          : { ok: true, text: account.provider === 'codex' && !account.chatgpt ? 'Shared. Approve the same ChatGPT account on each connected machine.' : 'Every machine that joined this Labby can use it now.' }
                       })}
                     >{account.shared ? 'Stop sharing' : 'Share'}</OrbitButton>
                   )}
@@ -318,7 +335,8 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
 
       {accounts && !device ? <AgentPoolsCard accounts={accounts} providerNames={PROVIDER_NAMES} reloadAccounts={load} /> : null}
 
-      {accounts && !device ? <AgentMachinesCard onChanged={() => void load()} /> : null}
+      {accounts && !device ? <AgentMachinesCard onMachines={setMachines} onChanged={() => void load()} /> : null}
+      {accounts && !device ? <AgentAutomationsCard accounts={accounts} /> : null}
 
       {signIn ? (
         <SettingsCard title={`Sign in to ${signIn.name}`}>
@@ -326,9 +344,14 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             key={signIn.start.sign_in_id}
             signIn={signIn.start}
             agentName={PROVIDER_NAMES[signIn.start.provider]}
-            device={device}
+            device={signIn.target}
             onDone={(account) => {
               endSignIn()
+              const target = signIn.target
+              if (typeof target === 'object') {
+                setNotices((all) => ({ ...all, [target.account_id]: { ok: true, text: `Signed in to ${signIn.name}.` } }))
+                return
+              }
               setLabel('')
               setNotices((all) => ({ ...all, [account.id]: { ok: true, text: `Signed in to ${named(account)}.` } }))
               forgetUsage(account.id)
@@ -341,7 +364,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
               if (signIn.accountId) forgetUsage(signIn.accountId)
               void load()
             }}
-            onCancel={() => { endSignIn(); stopSignIn(signIn.start.sign_in_id, device) }}
+            onCancel={() => { endSignIn(); stopSignIn(signIn.start.sign_in_id, signIn.target) }}
           />
         </SettingsCard>
       ) : accounts ? <form onSubmit={(event) => void add(event)}>
@@ -366,6 +389,9 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             description="Your name for this login, such as personal or work."
             control={<Input id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />}
           />
+          {!onMachine && !byHand && provider === 'codex' ? (
+            <SettingsRow label="Sign-in" description="With ChatGPT you sign in once: Labby keeps the login and every machine you share the account with can use it. Codex’s own sign-in stays on one machine, so each needs its own." />
+          ) : null}
           {onMachine ? (
             <SettingsRow label="Sign-in" description={`Sessions use the ${PROVIDER_NAMES[provider]} login and folder ${device ?? 'the gateway’s machine'} already has. The machine’s owner has to allow you first.`} />
           ) : !byHand ? null : provider === 'claude' ? (
@@ -391,13 +417,16 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
                   </OrbitButton>
                 )}
                 {byHand || onMachine ? (
-                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim() || (byHand && provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
+                  <OrbitButton type="submit" tone="primary" disabled={busy !== undefined || adding || !label.trim() || (byHand && provider === 'claude' && !hasToken)} icon={adding ? <Loader2 className="animate-spin" /> : <Plus aria-hidden="true" />}>
                     Add account
                   </OrbitButton>
                 ) : (
-                  <OrbitButton type="submit" tone="primary" disabled={adding || !label.trim()} icon={adding ? <Loader2 className="animate-spin" /> : <KeyRound aria-hidden="true" />}>
-                    {adding ? 'Getting the link…' : `Sign in to ${PROVIDER_NAMES[provider]}`}
-                  </OrbitButton>
+                  <>
+                    {provider === 'codex' ? <OrbitButton disabled={busy !== undefined || adding || !label.trim()} onClick={(event) => void add(event, true)}>Sign in to Codex on one machine</OrbitButton> : null}
+                    <OrbitButton type="submit" tone="primary" disabled={busy !== undefined || adding || !label.trim()} icon={adding ? <Loader2 className="animate-spin" /> : <KeyRound aria-hidden="true" />}>
+                      {adding ? 'Getting the link…' : provider === 'codex' ? 'Continue with ChatGPT' : 'Sign in to Claude'}
+                    </OrbitButton>
+                  </>
                 )}
               </>
             }

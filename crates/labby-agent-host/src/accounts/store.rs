@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::borrowed::Mirrored;
-use super::{Account, BorrowedFrom, machine};
+use super::{Account, BorrowedFrom, chatgpt, machine};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -86,6 +86,7 @@ pub(super) fn migrate(
     tx.execute_batch(super::lending::SCHEMA)?;
     tx.execute_batch(super::borrowed::SCHEMA)?;
     tx.execute_batch(HOMES_SCHEMA)?;
+    tx.execute_batch(chatgpt::SCHEMA)?;
     if version == 0 {
         for home in found() {
             tx.execute(
@@ -104,11 +105,11 @@ pub(super) fn relay_inventory_empty(db: &Connection) -> Result<bool> {
     let tables: i64 = db.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
             ('accounts','shared','invites','machines','loans','joined',
-             'borrowed_accounts','borrowed_pools')",
+             'borrowed_accounts','borrowed_pools','chatgpt_host')",
         [],
         |row| row.get(0),
     )?;
-    if version != SCHEMA_VERSION || tables != 8 {
+    if version != SCHEMA_VERSION || tables != 9 {
         return Err(AgentHostError::Conflict(
             "account inventory schema unavailable".into(),
         ));
@@ -120,7 +121,9 @@ pub(super) fn relay_inventory_empty(db: &Connection) -> Result<bool> {
             OR EXISTS(SELECT 1 FROM loans)
             OR EXISTS(SELECT 1 FROM joined)
             OR EXISTS(SELECT 1 FROM borrowed_accounts)
-            OR EXISTS(SELECT 1 FROM borrowed_pools))",
+            OR EXISTS(SELECT 1 FROM borrowed_pools)
+            OR EXISTS(SELECT 1 FROM chatgpt_host)
+            OR EXISTS(SELECT 1 FROM accounts WHERE provider='codex' AND sealed IS NOT NULL))",
         [],
         |row| row.get(0),
     )?)
@@ -185,6 +188,7 @@ pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
         id: row.id.clone(),
         owner: row.owner.clone(),
         provider: row.provider,
+        chatgpt: row.provider == ProviderKind::Codex && row.sealed.is_some(),
         label: row.label.clone(),
         is_default,
         machine_login,
@@ -222,6 +226,15 @@ pub(super) fn list(
     rows.map(|row| Ok(row??.account)).collect()
 }
 
+/// Every owner's accounts, without those a newer Labby wrote.
+pub(super) fn all(connection: &mut Connection) -> Result<Vec<StoredAccount>> {
+    let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM {TABLES}"))?;
+    let rows = statement
+        .query_map([], stored)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().filter_map(Result::ok).collect())
+}
+
 /// The one of an owner's `accounts` that runs when none is named: the default,
 /// or the only one when there is just one. The machine's own login runs only as
 /// the default, which somebody made it, and does not count otherwise.
@@ -249,7 +262,13 @@ pub(super) fn set_default(
     id: &AccountId,
 ) -> Result<Account> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut account = owned(&tx, owner, id)?;
+    let account = set_default_in(&tx, owner, id)?;
+    tx.commit()?;
+    Ok(account)
+}
+
+pub(super) fn set_default_in(tx: &Connection, owner: &OwnerId, id: &AccountId) -> Result<Account> {
+    let mut account = owned(tx, owner, id)?;
     if let Some(borrowed) = account.borrowed.as_ref().filter(|from| from.withdrawn) {
         return Err(AgentHostError::InvalidRequest(super::borrowed::withdrawn(
             &account.label,
@@ -264,9 +283,23 @@ pub(super) fn set_default(
         "UPDATE accounts SET is_default = 1 WHERE id = ?1",
         [id.as_str()],
     )?;
-    tx.commit()?;
     account.is_default = true;
     Ok(account)
+}
+
+/// Replace the sealed secret `before` of an account with its renewed one. One
+/// that its owner signed in to again meanwhile keeps that login.
+pub(super) fn renew(
+    connection: &mut Connection,
+    id: &AccountId,
+    before: Option<&[u8]>,
+    sealed: &[u8],
+) -> Result<()> {
+    connection.execute(
+        "UPDATE accounts SET sealed = ?3 WHERE id = ?1 AND sealed = ?2",
+        params![id.as_str(), before, sealed],
+    )?;
+    Ok(())
 }
 
 /// Replace the sealed secret of an account the owner has.
@@ -401,9 +434,15 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     let machine_login = machine::is(&AccountId::new(id.as_str()));
     // The machine's own login stays there, also when its pool is shared.
     let shared = row.get::<_, bool>(14)? && !machine_login;
+    // Codex keeps the login of any other Codex account itself.
+    let has_login = match &mirrored {
+        Some(mirrored) => chatgpt::is_version(&mirrored.version),
+        None => sealed.is_some(),
+    };
     Ok(parsed.map(|(provider, created_at)| StoredAccount {
         account: Account {
             machine_login,
+            chatgpt: provider == ProviderKind::Codex && has_login,
             id: AccountId::new(id),
             owner: OwnerId::new(owner),
             provider,

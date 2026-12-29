@@ -2096,6 +2096,25 @@ async fn run_http(
         (state, None)
     };
 
+    // The state gets OAuth and the bearer token only as the router is built, so
+    // what starts before that is told of them here.
+    #[cfg(feature = "gateway")]
+    let agent_host_auth = auth_state.clone().map(Arc::new);
+    #[cfg(feature = "gateway")]
+    let (state, agent_tokens) = {
+        let own_mcp = match (&state.listener_host, &tcp_listener) {
+            (Some(host), Some(listener))
+                if mount_http_mcp
+                    && bearer_token.is_some()
+                    && state.trusted_host_verifier.is_none() =>
+            {
+                Some(format!("{host}:{}", listener.local_addr()?.port()))
+            }
+            _ => None,
+        };
+        state.with_agent_tokens(agent_host_auth.as_ref(), own_mcp.as_deref())
+    };
+
     let web_assets_enabled = state.web_assets_enabled();
     let bearer_token_configured = bearer_token.is_some();
     let resource_registry = auth_state
@@ -2118,11 +2137,11 @@ async fn run_http(
         && let Some(installation) = state.installation_id.as_deref()
     {
         let preferences = state.config.agent_host.clone();
-        let oauth = state.oauth_state.clone();
+        let relay_tokens = agent_tokens.clone();
         let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
             Arc::clone(&state.access_runtime),
-            oauth.clone(),
-            state.bearer_token.is_some(),
+            agent_host_auth.clone(),
+            bearer_token_configured,
         );
         let installation = installation.to_owned();
         let public_url = state.config.public_urls().app;
@@ -2132,7 +2151,7 @@ async fn run_http(
         startup_effects.start_or_hold(move || {
             crate::dispatch::agent_host::relay::start(
                 preferences,
-                oauth,
+                relay_tokens,
                 gate,
                 installation,
                 public_url,
@@ -2146,8 +2165,6 @@ async fn run_http(
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
-    #[cfg(feature = "gateway")]
-    let agent_host_auth = auth_state.clone().map(Arc::new);
     #[cfg(feature = "gateway")]
     let router = build_http_router(
         state,
@@ -2208,7 +2225,7 @@ async fn run_http(
             .run_or_hold(async move {
                 crate::dispatch::agent_host::resume_installation_host(
                     &preferences,
-                    agent_host_auth.as_ref(),
+                    agent_tokens,
                     gate,
                 )
                 .await;

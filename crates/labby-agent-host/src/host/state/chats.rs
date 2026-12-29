@@ -77,7 +77,7 @@ impl Core {
     }
 
     /// The entries that run a session's other chats.
-    pub(super) fn children(&self, uri: &str) -> Vec<String> {
+    pub(in crate::host) fn children(&self, uri: &str) -> Vec<String> {
         self.sessions
             .iter()
             .filter(|(_, entry)| entry.parent.as_deref() == Some(uri))

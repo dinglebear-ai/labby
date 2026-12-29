@@ -7,7 +7,10 @@
 //! - **Codex**: `codex login --device-auth` shows a link and a code, and writes
 //!   `auth.json` in its `CODEX_HOME` once the owner approves.
 //!
-//! Both run in a terminal of their own ([`terminal`]), because `claude` prints
+//! - **Codex with ChatGPT** ([`super::chatgpt`]): Labby is the program. The
+//!   owner approves on ChatGPT's page and brings back the address it ends on.
+//!
+//! The first two run in a terminal of their own ([`terminal`]), because `claude` prints
 //! nothing without one. Each also has a folder of its own, so a sign-in that
 //! fails leaves the account it was for as it is. An owner has one sign-in at a
 //! time; a new one stops the last. The token never leaves here.
@@ -24,7 +27,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::{Account, Accounts, codex, login, refuse_machine_login, store, valid_label};
+use super::{Account, Accounts, chatgpt, codex, login, refuse_machine_login, store, valid_label};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 use terminal::Terminal;
 
@@ -67,7 +70,8 @@ pub struct SignIn {
     /// The one-time code to type on that page (Codex).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_code: Option<String>,
-    /// Whether that page ends with a code to bring back here (Claude).
+    /// Whether that page ends with something to bring back here: Claude's
+    /// code, or for Codex the address that ChatGPT sent the browser to.
     pub needs_code: bool,
     /// When it stops waiting.
     pub expires_at: jiff::Timestamp,
@@ -95,8 +99,11 @@ pub enum SignInFor {
         provider: ProviderKind,
         /// The owner's name for it.
         label: String,
+        /// Codex only: sign in with ChatGPT once for all machines, instead of
+        /// with Codex's own login on each.
+        chatgpt: bool,
     },
-    /// An account that exists, whose login is replaced.
+    /// An account that exists, whose login is replaced by one of its kind.
     Existing(AccountId),
 }
 
@@ -123,6 +130,8 @@ struct Progress {
 struct Running {
     id: String,
     provider: ProviderKind,
+    /// Whether it takes the address a page ended on, and no code.
+    chatgpt: bool,
     trace: Trace,
     /// The account it signs in again.
     account: Option<AccountId>,
@@ -211,13 +220,23 @@ impl Failure {
     }
 }
 
-/// Everything a sign-in's task owns. Fields drop in this order, so the
-/// program is stopped before its folders go.
+/// Everything a sign-in's task owns.
 struct Flow {
     accounts: Accounts,
     owner: OwnerId,
     provider: ProviderKind,
     target: Target,
+    way: Way,
+}
+
+enum Way {
+    Program(Box<Program>),
+    ChatGpt(chatgpt::Attempt),
+}
+
+/// An agent program's own login. Fields drop in this order, so the program is
+/// stopped before its folder goes.
+struct Program {
     terminal: Terminal,
     /// The program's settings folder for this run, so it neither reads nor
     /// changes the host user's own or those of the account it signs in again.
@@ -228,7 +247,7 @@ impl Accounts {
     /// Start a sign-in and return the link to open. A sign-in the owner
     /// already had is stopped.
     pub async fn sign_in(&self, owner: &OwnerId, wanted: SignInFor) -> Result<SignIn> {
-        let (provider, target) = self.sign_in_target(owner, wanted).await?;
+        let (provider, target, chatgpt) = self.sign_in_target(owner, wanted).await?;
         self.cancel_running(owner, None);
         if self.sign_ins.with(|running| {
             running.retain(|_, one| {
@@ -257,7 +276,7 @@ impl Accounts {
             "started for a new account"
         });
         let flow = self
-            .start_flow(owner, provider, target)
+            .start_flow(owner, provider, target, chatgpt)
             .await
             .inspect_err(|error| {
                 trace.failed(match error {
@@ -281,6 +300,7 @@ impl Accounts {
                 Running {
                     id: id.clone(),
                     provider,
+                    chatgpt,
                     trace: trace.clone(),
                     account,
                     expires_at,
@@ -305,7 +325,7 @@ impl Accounts {
                     provider,
                     url,
                     user_code,
-                    needs_code: provider == ProviderKind::Claude,
+                    needs_code: chatgpt || provider == ProviderKind::Claude,
                     expires_at,
                 });
             }
@@ -326,8 +346,18 @@ impl Accounts {
         Err(AgentHostError::Provider(failed))
     }
 
-    /// Hand over the code Claude's page showed, or ask whether the owner has
-    /// approved yet. A code Claude turns down can be sent again. An end is
+    /// A relay can only finish or cancel a sign-in for the specified borrowed account.
+    #[must_use]
+    pub fn signing_in_to(&self, owner: &OwnerId, id: &AccountId, sign_in: &str) -> bool {
+        self.sign_ins.with(|running| {
+            running
+                .get(owner)
+                .is_some_and(|one| one.id == sign_in && one.account.as_ref() == Some(id))
+        })
+    }
+
+    /// Hand over what the page ended with, or ask whether the owner has
+    /// approved yet. One that is turned down can be sent again. An end is
     /// answered the same way until the time runs out, so a lost answer can be
     /// asked for again.
     pub async fn finish_sign_in(
@@ -336,13 +366,14 @@ impl Accounts {
         sign_in: &str,
         code: Option<SecretValue>,
     ) -> Result<SignInStatus> {
-        let (provider, trace, mut progress, codes) = self.sign_ins.with(|running| {
+        let (provider, chatgpt, trace, mut progress, codes) = self.sign_ins.with(|running| {
             running
                 .get(owner)
                 .filter(|one| one.id == sign_in)
                 .map(|one| {
                     (
                         one.provider,
+                        one.chatgpt,
                         one.trace.clone(),
                         one.progress.clone(),
                         one.codes.clone(),
@@ -355,7 +386,7 @@ impl Accounts {
         let refused = progress.borrow().refused;
         let limit = match code {
             Some(code) => {
-                if provider != ProviderKind::Claude {
+                if provider != ProviderKind::Claude && !chatgpt {
                     return Err(AgentHostError::InvalidRequest(
                         "type the code on the page you opened; Codex takes none back".into(),
                     ));
@@ -365,11 +396,13 @@ impl Accounts {
                     || code.len() > MAX_CODE_BYTES
                     || code.contains(|c: char| c.is_whitespace() || c.is_control())
                 {
-                    return Err(AgentHostError::InvalidRequest(
-                        "paste the whole code from the page, on one line".into(),
-                    ));
+                    return Err(AgentHostError::InvalidRequest(if chatgpt {
+                        "paste the whole address the page ended on, on one line".into()
+                    } else {
+                        "paste the whole code from the page, on one line".into()
+                    }));
                 }
-                if code.starts_with("https://") || code.starts_with("http://") {
+                if !chatgpt && (code.starts_with("https://") || code.starts_with("http://")) {
                     return Err(AgentHostError::InvalidRequest(
                         "That is a page's address. Paste the code the page shows.".into(),
                     ));
@@ -444,10 +477,19 @@ impl Accounts {
         &self,
         owner: &OwnerId,
         wanted: SignInFor,
-    ) -> Result<(ProviderKind, Target)> {
-        let (provider, target) = match wanted {
-            SignInFor::New { provider, label } => {
+    ) -> Result<(ProviderKind, Target, bool)> {
+        let (provider, target, chatgpt) = match wanted {
+            SignInFor::New {
+                provider,
+                label,
+                chatgpt,
+            } => {
                 let label = valid_label(&label)?;
+                if chatgpt && provider != ProviderKind::Codex {
+                    return Err(AgentHostError::InvalidRequest(
+                        "only a Codex account can sign in with ChatGPT".into(),
+                    ));
+                }
                 // Said now rather than after the owner went through the page.
                 if self
                     .list(owner, Some(provider))
@@ -461,7 +503,7 @@ impl Accounts {
                     )));
                 }
                 let id = AccountId::new(uuid::Uuid::new_v4().to_string());
-                (provider, Target::New { id, label })
+                (provider, Target::New { id, label }, chatgpt)
             }
             SignInFor::Existing(id) => {
                 let account = self.owned(owner, &id).await?.account;
@@ -470,7 +512,7 @@ impl Accounts {
                         let why = super::borrowed::withdrawn(&account.label, &from.name);
                         return Err(AgentHostError::InvalidRequest(why));
                     }
-                    if account.provider == ProviderKind::Claude {
+                    if account.provider == ProviderKind::Claude || account.chatgpt {
                         return Err(AgentHostError::InvalidRequest(format!(
                             "`{}` belongs to {}, which sends its login here: sign in to it there",
                             account.label, from.name
@@ -478,7 +520,8 @@ impl Accounts {
                     }
                 }
                 refuse_machine_login(&account)?;
-                (account.provider, Target::Existing(account))
+                let chatgpt = account.chatgpt;
+                (account.provider, Target::Existing(account), chatgpt)
             }
         };
         if !provider.has_accounts() {
@@ -486,7 +529,7 @@ impl Accounts {
                 "custom agents bring their own login".into(),
             ));
         }
-        Ok((provider, target))
+        Ok((provider, target, chatgpt))
     }
 
     async fn start_flow(
@@ -494,7 +537,22 @@ impl Accounts {
         owner: &OwnerId,
         provider: ProviderKind,
         target: Target,
+        chatgpt: bool,
     ) -> Result<Flow> {
+        if chatgpt {
+            let account = match &target {
+                Target::New { .. } => None,
+                Target::Existing(account) => Some(account),
+            };
+            let attempt = self.chatgpt_attempt(account).await?;
+            return Ok(Flow {
+                accounts: self.clone(),
+                owner: owner.clone(),
+                provider,
+                target,
+                way: Way::ChatGpt(attempt),
+            });
+        }
         let accounts = self.clone();
         let owner = owner.clone();
         tokio::task::spawn_blocking(move || {
@@ -519,8 +577,7 @@ impl Accounts {
                 owner,
                 provider,
                 target,
-                terminal,
-                folder,
+                way: Way::Program(Box::new(Program { terminal, folder })),
             })
         })
         .await
@@ -546,7 +603,15 @@ async fn run(
     tell: watch::Sender<Progress>,
     mut codes: mpsc::Receiver<SecretValue>,
 ) {
-    let followed = tokio::time::timeout(SIGN_IN_LIMIT, follow(&mut flow, &tell, &mut codes));
+    let followed = async {
+        match &mut flow.way {
+            Way::Program(program) => follow(program, flow.provider, &tell, &mut codes).await,
+            Way::ChatGpt(attempt) => {
+                follow_page(attempt, &flow.accounts.chatgpt, &tell, &mut codes).await
+            }
+        }
+    };
+    let followed = tokio::time::timeout(SIGN_IN_LIMIT, followed);
     let ended = match followed.await {
         // A task of its own, so that a cancel cannot stop it half way.
         Ok(Ok(token)) => match tokio::spawn(keep_and_log(flow, token, trace.clone())).await {
@@ -607,9 +672,41 @@ async fn run(
     tell.send_modify(|now| now.phase = ended);
 }
 
+/// Take addresses until one of them yields a login, which is the result.
+async fn follow_page(
+    attempt: &chatgpt::Attempt,
+    chatgpt: &chatgpt::ChatGpt,
+    tell: &watch::Sender<Progress>,
+    addresses: &mut mpsc::Receiver<SecretValue>,
+) -> std::result::Result<Option<SecretValue>, Failure> {
+    tell.send_modify(|now| {
+        now.phase = Phase::Waiting {
+            url: attempt.url.clone(),
+            user_code: None,
+        };
+    });
+    while let Some(address) = addresses.recv().await {
+        match chatgpt.finish(attempt, address.expose()).await {
+            Ok(login) => return Ok(Some(login)),
+            Err(chatgpt::Refused::Now(why)) => tell.send_modify(|now| {
+                now.refused += 1;
+                now.why = why;
+            }),
+            Err(chatgpt::Refused::ForGood(why)) => {
+                return Err(Failure::new("ChatGPT gave no login", why));
+            }
+        }
+    }
+    Err(Failure::new(
+        "it was stopped",
+        "this sign-in was stopped; start a new one",
+    ))
+}
+
 /// Watch the program until it is signed in; Claude's token is the result.
 async fn follow(
-    flow: &mut Flow,
+    program: &mut Program,
+    provider: ProviderKind,
     tell: &watch::Sender<Progress>,
     codes: &mut mpsc::Receiver<SecretValue>,
 ) -> std::result::Result<Option<SecretValue>, Failure> {
@@ -625,19 +722,19 @@ async fn follow(
     let mut token: Option<(SecretValue, Instant)> = None;
     loop {
         tokio::select! {
-            more = flow.terminal.read(), if open => open = more,
+            more = program.terminal.read(), if open => open = more,
             Some(code) = codes.recv() => {
                 if tell.borrow().refused > 0 {
                     // Clear what the refused code left, as a key of its own.
-                    flow.terminal.write(b"\x15").await.map_err(stopped)?;
+                    program.terminal.write(b"\x15").await.map_err(stopped)?;
                     tokio::time::sleep(PASTE_PAUSE).await;
                 }
-                flow.terminal
+                program.terminal
                     .write(code.expose().as_bytes())
                     .await
                     .map_err(stopped)?;
                 tokio::time::sleep(PASTE_PAUSE).await;
-                flow.terminal.write(b"\r").await.map_err(stopped)?;
+                program.terminal.write(b"\r").await.map_err(stopped)?;
                 judge_after = Some(Instant::now() + REDRAW);
             }
             () = tokio::time::sleep(TICK) => {}
@@ -649,11 +746,11 @@ async fn follow(
             }
             continue;
         }
-        let lines = flow.terminal.lines();
-        if flow.provider == ProviderKind::Codex {
+        let lines = program.terminal.lines();
+        if provider == ProviderKind::Codex {
             if !open {
-                let signed_in = flow.terminal.succeeded().await
-                    && flow.folder.path().join(codex::LOGIN_FILE).is_file();
+                let signed_in = program.terminal.succeeded().await
+                    && program.folder.path().join(codex::LOGIN_FILE).is_file();
                 return if signed_in {
                     Ok(None)
                 } else {
@@ -695,7 +792,7 @@ async fn follow(
             }
         }
         if matches!(tell.borrow().phase, Phase::Starting) {
-            if let Some((url, user_code)) = link(&lines, flow.provider) {
+            if let Some((url, user_code)) = link(&lines, provider) {
                 tell.send_modify(|now| now.phase = Phase::Waiting { url, user_code });
             }
         }
@@ -719,12 +816,17 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
         // Read again: it can have been removed while its owner signed in.
         Target::Existing(account) => (accounts.owned(&owner, &account.id).await?.account.id, None),
     };
-    let sealed = token
-        .map(|token| accounts.sealed(&id, &token))
-        .transpose()?;
+    let sealed = match (&flow.way, token) {
+        (_, None) => None,
+        (Way::Program(_), Some(token)) => Some(accounts.sealed(&id, &token)?),
+        (Way::ChatGpt(_), Some(login)) => {
+            let login = login.expose().as_bytes();
+            Some(accounts.sealer.seal(&super::aad(&id), login)?)
+        }
+    };
     let home = codex::home(&accounts.codex_root, &id)?;
-    if flow.provider == ProviderKind::Codex {
-        let (from, home) = (flow.folder.path().to_path_buf(), home.clone());
+    if let (Way::Program(program), ProviderKind::Codex) = (&flow.way, flow.provider) {
+        let (from, home) = (program.folder.path().to_path_buf(), home.clone());
         tokio::task::spawn_blocking(move || codex::take_login(&from, &home))
             .await
             .map_err(super::join_error)??;

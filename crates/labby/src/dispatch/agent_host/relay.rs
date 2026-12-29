@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use labby_agent_host::accounts::{
-    Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, NextAccount, UsageWindow,
+    Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, NextAccount, Purpose, UsageWindow,
 };
 use labby_agent_host::host::Connection;
 use labby_agent_host::usage::{Usage, UsageRow};
@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::automations::AdministratorGate;
+use super::mcp_tokens::AgentMcpTokens;
+use super::shared_settings::SharedSettings;
 use super::{AgentHostDispatchContext, SERVICE, tool_error, unknown_action};
 use crate::config::AgentHostPreferences;
 use crate::dispatch::error::ToolError;
@@ -44,6 +46,8 @@ use local_tasks::LocalTasks;
 pub const PATH: &str = "/agent-relay";
 /// The header that says which opening a tunnel is for.
 pub const TICKET_HEADER: &str = "x-labby-relay-ticket";
+/// Advertised only on a connection that accepts remote device approval.
+pub const CODEX_SIGN_IN_HEADER: &str = "x-labby-relay-codex-sign-in";
 /// The error kind that tells a machine its relay key is worth nothing now.
 /// Only this ends a link: a proxy between the two can answer 401 as well.
 pub const KEY_REFUSED: &str = "relay_key_refused";
@@ -64,12 +68,37 @@ const LOCAL_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum ToMachine {
     /// Something it shares changed: ask for it again.
     Changed,
+    /// Approve a borrowed Codex login on this machine over a one-use tunnel.
+    Codex {
+        /// One-use ticket like an agent host opening.
+        ticket: String,
+        /// Account shared by this main Labby.
+        account: AccountId,
+        /// The only operations accepted on this tunnel.
+        operation: CodexOperation,
+    },
     /// Somebody opens the machine's agent host: dial back with this ticket.
     Open {
         /// Good for one tunnel, within seconds.
         ticket: String,
     },
 }
+
+/// Codex device approval stays on the machine that owns the Codex home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexOperation {
+    /// Check readiness.
+    Check,
+    /// Start device authorization.
+    Start,
+    /// Wait for browser approval of this sign-in.
+    Finish(String),
+    /// Stop this sign-in.
+    Cancel(String),
+}
+
+type CodexReply = Result<Value, (String, String)>;
 
 /// What a connected machine tells the main Labby.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +165,11 @@ pub struct SyncAnswer {
     /// open them.
     #[serde(default)]
     machines: Vec<OtherMachine>,
+    /// The main Labby's settings, for a machine that follows them. A Labby that
+    /// takes them from another itself gives none, so they never go in a circle.
+    /// Read apart, since loans do not wait for them.
+    #[serde(default)]
+    settings: Option<Value>,
 }
 
 /// The main Labby's answer to a [`labby_agent_host::accounts::LimitReport`].
@@ -188,6 +222,8 @@ pub struct Setup {
     pub open_host: OpenHost,
     /// Its record of token use.
     pub open_usage: OpenUsage,
+    /// Its settings, as far as Labbys share them.
+    pub settings: SharedSettings,
 }
 
 /// One Labby's relay, in both roles: what it shares, and what it joined.
@@ -198,6 +234,7 @@ pub struct Relay {
     public_url: Option<String>,
     open_host: OpenHost,
     open_usage: OpenUsage,
+    settings: SharedSettings,
     network: Network,
     /// The main Labby's side.
     pub hub: Hub,
@@ -230,7 +267,7 @@ pub fn installation_relay() -> Option<Arc<Relay>> {
 /// long as it cannot start.
 pub fn start(
     preferences: AgentHostPreferences,
-    oauth: Option<Arc<labby_auth::state::AuthState>>,
+    tokens: Option<Arc<AgentMcpTokens>>,
     gate: AdministratorGate,
     installation: String,
     public_url: Option<String>,
@@ -240,11 +277,11 @@ pub fn start(
         let name = own_name(preferences.name.as_deref());
         for tries in 1.. {
             let of_usage = preferences.clone();
-            let host = (preferences.clone(), oauth.clone(), gate.clone());
+            let host = (preferences.clone(), tokens.clone(), gate.clone());
             let open_host: OpenHost = Arc::new(move |owner| {
-                let (preferences, oauth, gate) = host.clone();
+                let (preferences, tokens, gate) = host.clone();
                 Box::pin(async move {
-                    let opened = super::installation_host(&preferences, oauth.as_ref(), gate).await;
+                    let opened = super::installation_host(&preferences, tokens, gate).await;
                     let (host, _) = opened.map_err(|error| {
                         AgentHostError::Unavailable(error.user_message().to_owned())
                     })?;
@@ -266,6 +303,7 @@ pub fn start(
                             public_url: public_url.clone(),
                             open_host,
                             open_usage,
+                            settings: super::installation_settings()?,
                         })?;
                         Arc::clone(RELAY.get_or_init(|| relay))
                     }
@@ -379,6 +417,7 @@ impl Relay {
                 Arc::clone(&setup.accounts),
                 setup.name.clone(),
                 Arc::clone(&setup.open_usage),
+                setup.settings.clone(),
             ),
             accounts: setup.accounts,
             installation: setup.installation,
@@ -386,6 +425,7 @@ impl Relay {
             public_url: setup.public_url,
             open_host: setup.open_host,
             open_usage: setup.open_usage,
+            settings: setup.settings,
             network: Network::new()?,
             links: Mutex::default(),
             local_tasks: Arc::new(LocalTasks::default()),
@@ -425,6 +465,7 @@ impl Relay {
             self.connect(joined)?;
             count += 1;
         }
+        self.settings.say_followed(&self.accounts).await;
         Ok(count)
     }
 
@@ -480,8 +521,8 @@ impl Relay {
             self.network.clone(),
             Arc::clone(&self.open_host),
             Arc::clone(&self.open_usage),
-            Arc::clone(&self.local_tasks),
-            &admission,
+            self.settings.clone(),
+            (Arc::clone(&self.local_tasks), &admission),
         );
         if let Some(before) = self.links().insert(owner, Arc::clone(&link)) {
             before.close();
@@ -601,6 +642,7 @@ impl Relay {
         let (address, code) =
             link::address_and_code(optional_str(params, "url")?, require_str(params, "code")?)?;
         let accounts_only = accounts_only(params)?;
+        let follow = optional_bool(params, "follow_settings")?;
         let _one = self.moving.lock().await;
         let current = self.accounts.joined().await.map_err(tool_error)?;
         let current = current
@@ -617,10 +659,21 @@ impl Relay {
         if let Some(joined) = current.as_ref().filter(|joined| joined.url != address) {
             return Err(elsewhere(joined));
         }
+        if follow.is_some()
+            && let Some((other, labby)) = self.accounts.settings_from().await.map_err(tool_error)?
+            && other != *owner
+        {
+            return Err(tool_error(labby_agent_host::accounts::settings_taken(
+                &labby,
+            )));
+        }
         let request = JoinRequest {
             code: code.expose().to_owned(),
             installation: self.installation.clone(),
         };
+        // A failed response cannot prove the remote did not accept the join.
+        // Withdraw relay proof before sending the actual request.
+        super::withdraw_relay_use();
         let answer = self.network.join(&address, &request).await?;
         if let Some(joined) = current
             .as_ref()
@@ -653,9 +706,44 @@ impl Relay {
             accounts_only,
             "this machine joined another Labby"
         );
+        // Before the first exchange, so that one brings them. What a machine
+        // that joins again had chosen stays unless it says otherwise.
+        let chosen = match follow {
+            Some(follow) => self.choose_settings(owner, follow).await,
+            None => Ok(()),
+        };
+        // The remote join may already have succeeded. A locally closing
+        // relay must not publish a link whose workers cannot be admitted.
         let link = self.connect(joined)?;
         link.settled(Duration::from_secs(8)).await;
+        chosen?;
         self.status(owner).await
+    }
+
+    async fn choose_settings(&self, owner: &OwnerId, follow: bool) -> Result<(), ToolError> {
+        let _held = self.settings.hold().await;
+        let labby = self
+            .accounts
+            .follow_settings(owner, follow)
+            .await
+            .map_err(tool_error)?;
+        tracing::info!(
+            service = SERVICE,
+            event = "relay.settings",
+            labby = %labby,
+            follow,
+            "where this Labby takes its settings from was chosen"
+        );
+        self.settings.say_followed(&self.accounts).await;
+        Ok(())
+    }
+
+    /// Tell the machines when this Labby's settings are others than they were
+    /// last told. For when `config.toml` was changed.
+    pub(crate) async fn settings_changed(&self) {
+        if self.hub.has_new_settings().await {
+            self.hub.tell_all(&ToMachine::Changed);
+        }
     }
 
     async fn leave(&self, owner: &OwnerId) -> Result<Value, ToolError> {
@@ -676,10 +764,12 @@ impl Relay {
             }
             None => false,
         };
+        let _held = self.settings.hold().await;
         self.accounts
             .forget_joined(owner)
             .await
             .map_err(tool_error)?;
+        self.settings.say_followed(&self.accounts).await;
         tracing::info!(
             service = SERVICE,
             event = "relay.leave",
@@ -761,14 +851,28 @@ impl Relay {
         let machines = machines
             .into_iter()
             .map(|machine| {
-                let connected = self.hub.is_connected(&machine.id);
+                let approval = self.hub.codex_sign_in(&machine.id);
                 let mut view = to_json(machine)?;
-                view["connected"] = connected.into();
+                view["connected"] = approval.is_some().into();
+                view["codex_sign_in"] = approval.unwrap_or(false).into();
                 Ok(view)
             })
             .collect::<Result<Vec<_>, ToolError>>()?;
-        let joined = self.link(owner).map(|link| link.view());
-        Ok(json!({ "name": self.name, "machines": machines, "joined": joined }))
+        let mut joined = self.link(owner).map(|link| link.view());
+        if let Some(joined) = &mut joined {
+            let from = self.accounts.settings_from().await.map_err(tool_error)?;
+            joined["settings"]["following"] =
+                from.is_some_and(|(follower, _)| follower == *owner).into();
+        }
+        // A first OAuth upstream is loaded only after restart. Check this
+        // daemon's prerequisites before a client persists one on joining.
+        let can_add_oauth_upstream = self.public_url.is_some()
+            && std::env::var("LABBY_OAUTH_ENCRYPTION_KEY")
+                .is_ok_and(|key| labby_auth::upstream::encryption::load_key(&key).is_ok());
+        Ok(
+            json!({ "name": self.name, "machines": machines, "joined": joined,
+            "can_add_oauth_upstream": can_add_oauth_upstream }),
+        )
     }
 }
 
@@ -793,8 +897,19 @@ impl Lender for Links {
         &'a self,
         owner: &'a OwnerId,
         account: &'a labby_agent_host::accounts::Account,
+        purpose: Purpose,
     ) -> Asking<'a, SecretValue> {
-        Box::pin(async move { self.of(owner)?.borrow(account).await })
+        Box::pin(async move { self.of(owner)?.borrow(account, purpose).await })
+    }
+
+    fn look_over(&self, owner: &OwnerId, account: &AccountId) {
+        if let Ok(link) = self.of(owner) {
+            link.look_over(account);
+        }
+    }
+
+    fn answers(&self, owner: &OwnerId) -> bool {
+        self.of(owner).is_ok_and(|link| link.answers())
     }
 
     fn using(&self, owner: &OwnerId, account: &labby_agent_host::accounts::Account) {
@@ -891,6 +1006,14 @@ pub(super) async fn dispatch(
             Ok(json!({ "id": id, "label": label, "shared": shared }))
         }
         "agent_host.relay.join" => relay.join(owner, params).await,
+        "agent_host.relay.follow_settings" => {
+            let follow = optional_bool(params, "follow")?.unwrap_or(true);
+            relay.choose_settings(owner, follow).await?;
+            if follow && let Some(link) = relay.link(owner) {
+                link.retry_now().await;
+            }
+            relay.status(owner).await
+        }
         "agent_host.relay.leave" => relay.leave(owner).await,
         "agent_host.relay.retry" => {
             let link = relay.link(owner).ok_or_else(|| {

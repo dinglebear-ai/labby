@@ -17,6 +17,8 @@
 pub mod cli;
 pub mod env_merge;
 mod env_writer;
+#[cfg(feature = "gateway")]
+pub mod followed;
 pub mod host_write;
 #[cfg(test)]
 mod host_write_tests;
@@ -2036,15 +2038,15 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
 /// The ACP adapters the agent host starts. Claude and Codex left out run
 /// the official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`; any
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHostPreferences {
     /// What the owner's other machines call this Labby once they join it. The
     /// host's name when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Offer agents the draft ACP v2, and use version 1 with those that do
-    /// not speak it. Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// not speak it. Set to false to start with version 1.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub acp_v2: bool,
     /// Who may run agents on the Claude and Codex logins of the user Labby
     /// runs as, by the owner id their accounts are filed under. Nobody by
@@ -2070,6 +2072,16 @@ pub struct AgentHostPreferences {
     /// Other ACP agents, by provider name. They bring their own login.
     #[serde(flatten)]
     pub agents: BTreeMap<labby_agent_host::ProviderKind, CustomAgentPreferences>,
+}
+
+impl Default for AgentHostPreferences {
+    fn default() -> Self {
+        toml::from_str("").expect("the empty agent host configuration must deserialize")
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl AgentHostPreferences {
@@ -4100,15 +4112,19 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
     }
 
     #[test]
-    fn agent_host_offers_acp_v2_only_when_told_to() {
-        assert!(!parse_normalized_config("").agent_host.acp_v2);
+    fn agent_host_offers_acp_v2_unless_disabled() {
+        assert!(parse_normalized_config("").agent_host.acp_v2);
+        assert!(parse_normalized_config("[agent_host]").agent_host.acp_v2);
         let cfg = parse_normalized_config(
             "[agent_host]\nacp_v2 = true\n[agent_host.happier]\ncommand = \"happier\"\n",
         );
         assert!(cfg.agent_host.acp_v2);
         assert_eq!(cfg.agent_host.agents.len(), 1);
         assert!(toml::from_str::<LabConfig>("[agent_host]\nacp_v2 = \"yes\"\n").is_err());
-        // Left off, it is not written out.
+        let disabled = parse_normalized_config("[agent_host]\nacp_v2 = false\n");
+        let written = toml::to_string(&disabled).expect("serialize");
+        assert!(!parse_normalized_config(&written).agent_host.acp_v2);
+        // The default need not be written out.
         let written = toml::to_string(&AgentHostPreferences::default()).expect("serialize");
         assert!(!written.contains("acp_v2"), "{written}");
     }
