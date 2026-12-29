@@ -164,7 +164,13 @@ impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
         let process_free = runtime_job.is_none();
         #[cfg(not(any(unix, windows)))]
         let process_free = runtime.pid.is_none();
-        let clean = matches!(&result, Ok(Some(_))) && server_joined && process_free;
+        let clean = matches!(
+            &result,
+            Ok(Some(
+                rmcp::service::QuitReason::Closed | rmcp::service::QuitReason::Cancelled
+            ))
+        ) && server_joined
+            && process_free;
 
         let mut termination_failures = Vec::new();
 

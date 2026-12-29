@@ -112,6 +112,7 @@ mod legacy_pooled_events_tests;
 mod legacy_subscriptions;
 mod registration;
 mod relay;
+mod rolling_transport;
 pub use events::{EVENTS_EXTENSION_KEY, UpstreamEventError, UpstreamEvents};
 mod relay_cache;
 mod relay_input;

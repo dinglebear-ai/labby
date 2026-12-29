@@ -167,7 +167,7 @@ impl UpstreamPool {
                     concurrency: self.call_concurrency,
                     request_timeout: self.request_timeout,
                 },
-                self.rolling_source.as_deref(),
+                self.rolling_source.clone(),
             )
             .await?;
             Ok((connection, tools, receipt))
