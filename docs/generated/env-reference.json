@@ -1,6 +1,15 @@
 [
   {
     "service": "auth",
+    "env_var": "LABBY_ACTOR_KEY_SECRET",
+    "required": false,
+    "secret": true,
+    "description": "Key that hides who did what in the activity log.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "auth",
     "env_var": "LABBY_AUTHELIA_CA_CERT_PATH",
     "required": false,
     "secret": false,
@@ -163,6 +172,15 @@
   },
   {
     "service": "auth",
+    "env_var": "LABBY_AUTH_PERSONAL_OAUTH_RETURN_ORIGINS",
+    "required": false,
+    "secret": false,
+    "description": "Other sites a personal sign-in may send the browser back to. See auth.personal_oauth_return_origins in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "auth",
     "env_var": "LABBY_AUTH_PROVIDER",
     "required": false,
     "secret": false,
@@ -271,11 +289,29 @@
   },
   {
     "service": "auth",
+    "env_var": "LABBY_HOST_VALIDATION_DISABLED",
+    "required": false,
+    "secret": false,
+    "description": "Turns off the check of the host name. For tests.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "auth",
     "env_var": "LABBY_LINEAR_CLIENT_ID",
     "required": true,
     "secret": false,
     "description": "Linear OAuth application client ID; required when OAuth mode selects Linear",
     "example": "linear-client-id",
+    "default_port": null
+  },
+  {
+    "service": "auth",
+    "env_var": "LABBY_LINEAR_MCP_UPSTREAM",
+    "required": false,
+    "secret": false,
+    "description": "Sign in through this connected server instead of a Linear app. See auth.linear_mcp_upstream in config.toml.",
+    "example": "",
     "default_port": null
   },
   {
@@ -316,6 +352,15 @@
   },
   {
     "service": "auth",
+    "env_var": "LABBY_OAUTH_ENCRYPTION_KEY",
+    "required": false,
+    "secret": true,
+    "description": "Protects sign-ins to connected servers. Labby creates it on HTTP or socket startup when safe.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "auth",
     "env_var": "LABBY_OIDC_CLIENT_ID",
     "required": true,
     "secret": false,
@@ -343,11 +388,263 @@
   },
   {
     "service": "auth",
+    "env_var": "LABBY_SHELL_SECRET",
+    "required": false,
+    "secret": true,
+    "description": "Labby's terminal uses this to trust its own shell.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "auth",
     "env_var": "LABBY_TOKEN_ENCRYPTION_KEY",
     "required": true,
     "secret": true,
     "description": "Encryption key for persisted provider access and refresh tokens",
     "example": "<64-hex-or-base64url-key>",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "ANTHROPIC_API_KEY",
+    "required": false,
+    "secret": true,
+    "description": "Let Claude write server descriptions.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "CLAUDE_PLUGIN_OPTION_API_TOKEN",
+    "required": false,
+    "secret": true,
+    "description": "The token that the Claude plugin sends.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "CLAUDE_PLUGIN_OPTION_SERVER_URL",
+    "required": false,
+    "secret": false,
+    "description": "The Labby that the Claude plugin talks to.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_ADMIN_ENABLED",
+    "required": false,
+    "secret": false,
+    "description": "Shows the internal audit tool to agents. See admin.enabled in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_AGENT_RUN",
+    "required": false,
+    "secret": false,
+    "description": "Labby marks the agents it starts with this.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_ALLOW_SOURCE_FALLBACK",
+    "required": false,
+    "secret": false,
+    "description": "Builds Labby itself when the download fails.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_API_BASE_URL",
+    "required": false,
+    "secret": false,
+    "description": "Where the first-owner setup command finds the running Labby.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CLI_MCP_MANIFEST_ROOT",
+    "required": false,
+    "secret": false,
+    "description": "Folder for CLI manifests. Defaults to cli-tools in the Labby folder.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_ARTIFACT_MAX_MIB",
+    "required": false,
+    "secret": false,
+    "description": "Largest single file a program may save. See code_mode.artifact_max_mib in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_ARTIFACT_MAX_STORE_MIB",
+    "required": false,
+    "secret": false,
+    "description": "Space for all saved files. See code_mode.artifact_max_store_mib in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_ARTIFACT_RETENTION_RUNS",
+    "required": false,
+    "secret": false,
+    "description": "Runs whose files are kept. See code_mode.artifact_retention_runs in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_AUTO_ARTIFACT_THRESHOLD_BYTES",
+    "required": false,
+    "secret": false,
+    "description": "Answers larger than this are saved as a file. See code_mode.artifact_auto_bytes in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_CALLTOOL_RESULT_MAX_MIB",
+    "required": false,
+    "secret": false,
+    "description": "Largest result one call may bring back. See code_mode.calltool_result_max_mib in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_GIT_EXE",
+    "required": false,
+    "secret": false,
+    "description": "Another git program. See programs.git in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_JOURNAL_DISABLED",
+    "required": false,
+    "secret": false,
+    "description": "Keeps the steps of each Code Mode run, so it can be looked at later. See code_mode.journal in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_MAX_CALLS_PER_RUN",
+    "required": false,
+    "secret": false,
+    "description": "Tool calls one program may make. See code_mode.max_calls_per_run in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_MICROSANDBOX_EXE",
+    "required": false,
+    "secret": false,
+    "description": "Program that starts the virtual machines. See code_mode.runner.vm_program in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_MICROSANDBOX_HELPER_TIMEOUT_MS",
+    "required": false,
+    "secret": false,
+    "description": "How long starting one may take. See code_mode.runner.vm_start_timeout_ms in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_MICROSANDBOX_IMAGE",
+    "required": false,
+    "secret": false,
+    "description": "Disk image of the virtual machines. See code_mode.runner.vm_image in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_MICROSANDBOX_MAX_RUNNERS",
+    "required": false,
+    "secret": false,
+    "description": "Virtual machines at the same time. See code_mode.runner.vm_max in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_POOL_MAX_OVERFLOW",
+    "required": false,
+    "secret": false,
+    "description": "Extra runners when busy. See code_mode.runner.extra in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_POOL_RECYCLE_AFTER",
+    "required": false,
+    "secret": false,
+    "description": "Uses before a runner is replaced. See code_mode.runner.recycle_after in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_POOL_SIZE",
+    "required": false,
+    "secret": false,
+    "description": "Program runners kept ready. See code_mode.runner.pool_size in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_RUNNER_BACKEND",
+    "required": false,
+    "secret": false,
+    "description": "Runs programs in a normal process or a small virtual machine. See code_mode.runner.backend in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_RUNNER_EXE",
+    "required": false,
+    "secret": false,
+    "description": "Another runner program. See code_mode.runner.program in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_SANDBOX_PROFILE_JSON",
+    "required": false,
+    "secret": false,
+    "description": "Rules for programs that run whole workloads. See code_mode.runner.vm_rules_json in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CODE_MODE_WIDGET_CALLBACKS",
+    "required": false,
+    "secret": false,
+    "description": "Lets a widget call a hidden tool by name. See code_mode.widget_callbacks in config.toml.",
+    "example": "",
     "default_port": null
   },
   {
@@ -361,11 +658,290 @@
   },
   {
     "service": "lab",
+    "env_var": "LABBY_CORE_PROVIDER_SOCKET_PATH",
+    "required": false,
+    "secret": false,
+    "description": "Socket of that program's own tools. See mcp.trusted_host.socket_path in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_CORS_ORIGINS",
+    "required": false,
+    "secret": false,
+    "description": "Other web pages whose scripts may call Labby. See api.cors_origins in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_DEV_MODE",
+    "required": false,
+    "secret": false,
+    "description": "Lets web pages on ports 3000, 5173 and 8080 call Labby. See api.dev_mode in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_E2E_BOOTSTRAP_STATIC_OWNER",
+    "required": false,
+    "secret": false,
+    "description": "For Labby's own tests.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_E2E_TEAM_ID",
+    "required": false,
+    "secret": false,
+    "description": "For Labby's own tests.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_ENABLE_ANDROID_SDK",
+    "required": false,
+    "secret": false,
+    "description": "Installs the Android tools during setup. See setup.install_android_sdk in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_GATEWAY_ISOLATED_TEST",
+    "required": false,
+    "secret": false,
+    "description": "For Labby's own tests.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS",
+    "required": false,
+    "secret": false,
+    "description": "How long to wait for servers when a client asks for the tool list. See gateway.mcp_list_warm_timeout_ms in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_GATEWAY_USAGE_DISABLED",
+    "required": false,
+    "secret": false,
+    "description": "Counts which tools are used, for the Usage page. See gateway.usage_counts in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_GW_UPSTREAM_MAX_IN_FLIGHT",
+    "required": false,
+    "secret": false,
+    "description": "Calls to one server at the same time. See gateway.max_calls_per_server in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_HOME",
+    "required": false,
+    "secret": false,
+    "description": "Where Labby keeps settings, secrets and databases.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_HOST_SERVICE_FAIL_AFTER",
+    "required": false,
+    "secret": false,
+    "description": "For Labby's own tests.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_HOST_WATCHDOG",
+    "required": false,
+    "secret": false,
+    "description": "Adds a watcher that restarts a stuck service.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_CHANNEL",
+    "required": false,
+    "secret": false,
+    "description": "Finished versions or early ones.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_DIR",
+    "required": false,
+    "secret": false,
+    "description": "Where the installer puts Labby.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_DOWNLOAD_TO",
+    "required": false,
+    "secret": false,
+    "description": "Where to save the downloaded program.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_EXPECTED_CHANNEL",
+    "required": false,
+    "secret": false,
+    "description": "Kind of version the updater expects back.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_EXPECTED_VERSION",
+    "required": false,
+    "secret": false,
+    "description": "Version the updater expects back.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_LOCAL_BINARY",
+    "required": false,
+    "secret": false,
+    "description": "Installs a file from this computer.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_LOCAL_SHA256",
+    "required": false,
+    "secret": false,
+    "description": "Fingerprint that file must have.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_NO_SETUP",
+    "required": false,
+    "secret": false,
+    "description": "Installs without the first-run questions.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_RECOVER_ONLY",
+    "required": false,
+    "secret": false,
+    "description": "Finishes an update that was cut off.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_REPO",
+    "required": false,
+    "secret": false,
+    "description": "Where the installer downloads from.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_ROLLBACK",
+    "required": false,
+    "secret": false,
+    "description": "Goes back to the version before.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_TARGET",
+    "required": false,
+    "secret": false,
+    "description": "Platform to download for.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INSTALL_VERSION",
+    "required": false,
+    "secret": false,
+    "description": "Which version to install.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_INTEGRATED_TRUSTED_HOST",
+    "required": false,
+    "secret": false,
+    "description": "Lets another program on this machine sign people in for Labby. See mcp.trusted_host.enabled in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_LAUNCHD_LABEL",
+    "required": false,
+    "secret": false,
+    "description": "Name of the macOS service.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_LINEAR_MCP_URL",
+    "required": false,
+    "secret": false,
+    "description": "Labby fills this in from the connected server. A value from outside is ignored.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
     "env_var": "LABBY_LOG",
     "required": false,
     "secret": false,
     "description": "Tracing filter directive",
-    "example": "labby=info,labby_apis=warn",
+    "example": "labby=info,rmcp=warn",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_LOG_COLOR",
+    "required": false,
+    "secret": false,
+    "description": "Colors in the terminal's log lines. See log.color in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_LOG_DIR",
+    "required": false,
+    "secret": false,
+    "description": "Folder for the log files. See log.dir in config.toml.",
+    "example": "",
     "default_port": null
   },
   {
@@ -374,7 +950,70 @@
     "required": false,
     "secret": false,
     "description": "Tracing output format",
-    "example": "json",
+    "example": "text",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_ALLOWED_HOSTS",
+    "required": false,
+    "secret": false,
+    "description": "Extra host names Labby answers to. See mcp.allowed_hosts in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_CATALOG_CHURN_THRESHOLD",
+    "required": false,
+    "secret": false,
+    "description": "Changes in the window before the log warns. See mcp.catalog.warn_after_changes in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_CATALOG_CHURN_WINDOW_SECS",
+    "required": false,
+    "secret": false,
+    "description": "Length of that window. See mcp.catalog.warn_window_secs in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_CATALOG_COALESCE_MS",
+    "required": false,
+    "secret": false,
+    "description": "Waits this long to bundle tool list changes. See mcp.catalog.bundle_ms in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_CATALOG_MAX_HOLD_MS",
+    "required": false,
+    "secret": false,
+    "description": "Longest a change is held back. See mcp.catalog.max_hold_ms in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_CATALOG_NOTIFICATION_TIMEOUT_MS",
+    "required": false,
+    "secret": false,
+    "description": "How long to wait while telling one client the tool list changed. See mcp.catalog_notification_timeout_ms in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_FORCE_STANDALONE",
+    "required": false,
+    "secret": false,
+    "description": "Labby starts a helper copy of itself with this.",
+    "example": "",
     "default_port": null
   },
   {
@@ -406,11 +1045,461 @@
   },
   {
     "service": "lab",
+    "env_var": "LABBY_MCP_NO_BUNDLED_SKILLS",
+    "required": false,
+    "secret": false,
+    "description": "Leaves out the skills that ship with Labby, for a client that has them already.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_PROXY_AGGREGATE",
+    "required": false,
+    "secret": false,
+    "description": "Labby starts a helper copy of itself with this.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_TEAM_URL",
+    "required": false,
+    "secret": false,
+    "description": "Labby fills this in from the connected server. A value from outside is ignored.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_TRANSPORT",
+    "required": false,
+    "secret": false,
+    "description": "Web server, terminal pipe or socket. See mcp.transport in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_UNIX_PEER_GID",
+    "required": false,
+    "secret": false,
+    "description": "Only this group may connect. See mcp.peer_gid in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_UNIX_PEER_UID",
+    "required": false,
+    "secret": false,
+    "description": "Only this user may connect. See mcp.peer_uid in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_UNIX_SOCKET_GID",
+    "required": false,
+    "secret": false,
+    "description": "Group of the socket file. See mcp.socket_gid in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_UNIX_SOCKET_MODE",
+    "required": false,
+    "secret": false,
+    "description": "Who may open the socket file. See mcp.socket_mode in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_UNIX_SOCKET_PATH",
+    "required": false,
+    "secret": false,
+    "description": "Socket file to listen on. See mcp.socket_path in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_MCP_UNIX_SOCKET_UID",
+    "required": false,
+    "secret": false,
+    "description": "Owner of the socket file. See mcp.socket_uid in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_OPENAPI_MCP_BIN",
+    "required": false,
+    "secret": false,
+    "description": "OpenAPI adapter. Defaults to labby-openapi-mcp beside Labby.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_OPENAPI_SPEC_ROOT",
+    "required": false,
+    "secret": false,
+    "description": "Folder for API descriptions. Defaults to specs in the Labby folder.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_OP_PROGRAM",
+    "required": false,
+    "secret": false,
+    "description": "Another 1Password program. See programs.op in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS",
+    "required": false,
+    "secret": false,
+    "description": "How long to wait to reach a protected route's server. See api.protected_mcp_connect_timeout_secs in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
     "env_var": "LABBY_RECOVERY_KEY_PATH",
     "required": true,
     "secret": true,
     "description": "External HMAC key for durable-state export, verification, and restore",
     "example": "/secure/labby-recovery.key",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SERVER_URL",
+    "required": false,
+    "secret": false,
+    "description": "The Labby that commands on this computer talk to. See cli.current_context in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SERVICE_BIN",
+    "required": false,
+    "secret": false,
+    "description": "Program the macOS service starts.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SERVICE_HOST",
+    "required": false,
+    "secret": false,
+    "description": "Bind address passed to the macOS service installer.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SERVICE_PORT",
+    "required": false,
+    "secret": false,
+    "description": "Port passed to the macOS service installer.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_AUTH",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_DEPLOYMENT",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_DESKTOP",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_HOST",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_NO_BROWSER",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_OAUTH",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_PORT",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_PUBLIC_URL",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_ROLE",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SETUP_SERVER_URL",
+    "required": false,
+    "secret": false,
+    "description": "Answer supplied by the installer during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SKIP_SETUP",
+    "required": false,
+    "secret": false,
+    "description": "Skips the first-run questions.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SPAWN_DEPTH",
+    "required": false,
+    "secret": false,
+    "description": "Stops a Labby from starting itself in a loop.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_STDIO_OAUTH_CALLBACK_PORT",
+    "required": false,
+    "secret": false,
+    "description": "Fixed port for a sign-in started from `labby mcp`. See oauth.callback_port in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_STDIO_SANDBOX_BACKEND",
+    "required": false,
+    "secret": false,
+    "description": "Runs local servers locked in a sandbox. See gateway.sandbox in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_STDIO_SANDBOX_REQUIRED",
+    "required": false,
+    "secret": false,
+    "description": "Runs local servers locked in a sandbox. See gateway.sandbox in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_SYMBOLS",
+    "required": false,
+    "secret": false,
+    "description": "Plain letters instead of symbols in the terminal. See output.symbols in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TAILSCALE_HOSTNAME",
+    "required": false,
+    "secret": false,
+    "description": "This machine's name on Tailscale, during setup.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TEST_GOOGLE_JWKS_ENDPOINT",
+    "required": false,
+    "secret": false,
+    "description": "For Labby's own tests.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TEST_GOOGLE_TOKEN_ENDPOINT",
+    "required": false,
+    "secret": false,
+    "description": "For Labby's own tests.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TRUSTED_HOST_AUTHORITY_GENERATION",
+    "required": false,
+    "secret": false,
+    "description": "Number to raise when that program starts over. See mcp.trusted_host.generation in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TRUSTED_HOST_CURRENT_KEY_ID",
+    "required": false,
+    "secret": false,
+    "description": "Name of that program's key. See mcp.trusted_host.key_id in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TRUSTED_HOST_CURRENT_PUBLIC_KEY",
+    "required": false,
+    "secret": false,
+    "description": "That program's public key. See mcp.trusted_host.public_key in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TRUSTED_HOST_PREVIOUS_KEY_ID",
+    "required": false,
+    "secret": false,
+    "description": "Name of the key before, while changing keys. See mcp.trusted_host.previous_key_id in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_TRUSTED_HOST_PREVIOUS_PUBLIC_KEY",
+    "required": false,
+    "secret": false,
+    "description": "The key before, while changing keys. See mcp.trusted_host.previous_public_key in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_UPSTREAM_DISCOVERY_CONCURRENCY",
+    "required": false,
+    "secret": false,
+    "description": "Servers contacted at the same time at start. See gateway.upstream_discovery_concurrency in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_UPSTREAM_MAX_RESPONSE_BYTES",
+    "required": false,
+    "secret": false,
+    "description": "Largest answer accepted from a server. See gateway.upstream_max_response_bytes in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_WEB_ASSETS_DIR",
+    "required": false,
+    "secret": false,
+    "description": "Folder with another build of the web app. See web.assets_dir in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_WEB_UI_AUTH_DISABLED",
+    "required": false,
+    "secret": false,
+    "description": "Opens the web app without signing in. For development. See web.disable_auth in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "LABBY_WEB_UI_DISABLE_AUTH",
+    "required": false,
+    "secret": false,
+    "description": "Opens the web app without signing in. For development. See web.disable_auth in config.toml.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "OPENAI_API_KEY",
+    "required": false,
+    "secret": true,
+    "description": "Let Codex write server descriptions.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "OP_SERVICE_ACCOUNT_TOKEN",
+    "required": false,
+    "secret": true,
+    "description": "Read service credentials from 1Password.",
+    "example": "",
+    "default_port": null
+  },
+  {
+    "service": "lab",
+    "env_var": "TS_AUTHKEY",
+    "required": false,
+    "secret": true,
+    "description": "Joins this machine to Tailscale during setup.",
+    "example": "",
     "default_port": null
   },
   {

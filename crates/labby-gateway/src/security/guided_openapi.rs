@@ -23,11 +23,22 @@ pub struct HostPaths {
 impl HostPaths {
     /// Resolve the host operator's configured binary and spec root.
     pub fn from_env() -> Result<Self> {
-        let binary = std::env::var_os(BIN_ENV)
-            .context("OpenAPI Add Server requires LABBY_OPENAPI_MCP_BIN")?;
-        let root = std::env::var_os(ROOT_ENV)
-            .context("OpenAPI Add Server requires LABBY_OPENAPI_SPEC_ROOT")?;
-        Self::new(Path::new(&binary), Path::new(&root))
+        let binary = match std::env::var_os(BIN_ENV) {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let path = std::env::current_exe()?.with_file_name(BINARY_NAME);
+                ensure!(
+                    path.is_file(),
+                    "OpenAPI Add Server requires LABBY_OPENAPI_MCP_BIN"
+                );
+                path
+            }
+        };
+        let root = match std::env::var_os(ROOT_ENV) {
+            Some(path) => PathBuf::from(path),
+            None => super::guided_directory("specs")?,
+        };
+        Self::new(&binary, &root)
     }
 
     /// Check the host paths before preparing a typed registration.

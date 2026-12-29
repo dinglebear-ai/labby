@@ -86,6 +86,11 @@ fn build_artifacts(projection: &DocsProjection) -> Result<Vec<Artifact>> {
             render::json(&projection.service_catalog)?,
         ),
         artifact(
+            "docs/generated/settings-fields.json",
+            "crates/labby/src/config/names/table.rs",
+            render::json(&crate::dispatch::setup::settings_fields())?,
+        ),
+        artifact(
             "docs/generated/env-reference.md",
             "crates/labby/src/docs/projection.rs",
             render::env_reference(&projection.env_reference),

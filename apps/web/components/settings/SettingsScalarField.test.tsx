@@ -99,3 +99,14 @@ test('SettingsScalarField names the file an editable field is saved to', () => {
   assert.equal(pill({ backend: 'config_toml' }), 'Saves to config.toml')
   assert.equal(pill({ backend: 'config_toml', write_policy: 'read_only', control: 'read_only' }), undefined)
 })
+
+test('numeric presets keep the configured step and unit', () => {
+  const html = renderToStaticMarkup(
+    <SettingsScalarField field={{ ...field, key: 'upstream_request_timeout_ms', control: 'number',
+      step: 5000, unit: 'ms', presets: [{ value: 300000, label: '5 minutes' }] }}
+      value={300000} state={state} onChange={() => undefined} />,
+  )
+  assert.match(html, /step="5000"/)
+  assert.match(html, /5 minutes/)
+  assert.match(html, /aria-pressed="true"/)
+})

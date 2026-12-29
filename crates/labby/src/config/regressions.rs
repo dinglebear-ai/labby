@@ -1,5 +1,17 @@
 use super::*;
 
+#[test]
+fn port_resolution_prefers_cli_then_env_then_config() {
+    assert_eq!(
+        resolve_port(Some(9999), Some("8888".into()), Some(7777)),
+        9999
+    );
+    assert_eq!(resolve_port(None, Some("8888".into()), Some(7777)), 8888);
+    assert_eq!(resolve_port(None, None, Some(7777)), 7777);
+    assert_eq!(resolve_port(None, Some("bad".into()), Some(7777)), 7777);
+    assert_eq!(resolve_port(None, None, None), 8765);
+}
+
 /// A container bind mount of a missing file leaves a directory at `.env`,
 /// and every read of a directory fails without reaching the end.
 #[cfg(all(unix, feature = "gateway"))]

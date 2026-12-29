@@ -39,6 +39,30 @@ pub async fn discover_published_metadata(
     })?
 }
 
+/// The address that a server publishes as its own, when it answers at another.
+/// It is what that server says about itself: show it, but never follow it.
+pub async fn published_resource(upstream_url: &str) -> Option<url::Url> {
+    let upstream = url::Url::parse(upstream_url).ok()?;
+    let client = TrustedOriginOAuthHttpClient::new(upstream_url).ok()?;
+    let metadata_url = protected_resource_metadata_candidates(&upstream)
+        .into_iter()
+        .next()?;
+    let mut ignored = None;
+    let metadata = fetch_metadata::<ProtectedResourceMetadata>(
+        &client,
+        metadata_url,
+        "protected-resource",
+        &mut ignored,
+    );
+    let published = tokio::time::timeout(OAUTH_METADATA_DISCOVERY_TIMEOUT, metadata)
+        .await
+        .ok()?
+        .ok()??
+        .resource?;
+    let published = url::Url::parse(&published).ok()?;
+    (published != upstream).then_some(published)
+}
+
 async fn discover_published_metadata_inner(
     upstream_url: &str,
 ) -> Result<Option<AuthorizationMetadata>, OauthError> {

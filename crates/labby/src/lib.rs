@@ -67,6 +67,8 @@ pub(crate) mod openapi_registration;
 pub mod output;
 #[cfg(feature = "skills")]
 pub(crate) mod plugin_layout;
+#[cfg(feature = "skills")]
+mod plugin_servers;
 #[allow(unreachable_pub)]
 pub mod process;
 #[allow(unreachable_pub)]

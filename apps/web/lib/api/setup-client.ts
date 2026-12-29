@@ -266,6 +266,16 @@ export interface SettingsOption {
 }
 
 export interface SettingsFieldSpec {
+  default?: unknown
+  unit?: string | null
+  step?: number | null
+  presets?: { value: number; label: string }[]
+  effect?: string
+  custom?: boolean
+  group?: string
+  advanced?: boolean
+  old_names?: string[]
+  operator_only?: boolean
   key: string
   label: string
   description: string

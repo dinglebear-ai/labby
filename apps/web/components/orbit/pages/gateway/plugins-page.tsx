@@ -8,9 +8,12 @@ import { AppHeader } from '@/components/app-header'
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
-import { addSkillSource, exposeSkillSource, listSkillSources, syncSkillSources, type SkillSource } from '@/lib/api/skill-sources-client'
-import { catalogPlugins, exposeList, remotePlugins, sourceNameFor, type CatalogPlugin, type ItemKind, type RemotePlugin } from '@/lib/plugin-catalog'
+import { addSkillSource, exposeSkillSource, listSkillSources, syncSkillSources, type PluginServer, type SkillSource } from '@/lib/api/skill-sources-client'
+import { gatewayAction, gatewayApi } from '@/lib/api/gateway-client'
+import { confirmGatewayParams } from '@/lib/api/gateway-request'
+import { catalogPlugins, exposeList, remotePlugins, serverParams, sourceNameFor, type CatalogPlugin, type ItemKind, type RemotePlugin } from '@/lib/plugin-catalog'
 import { getErrorMessage } from '@/lib/utils'
+import { PluginServerRow } from './plugin-server-row'
 
 type View = 'have' | 'more'
 const KINDS: { kind: ItemKind; title: string; hint: string }[] = [
@@ -20,8 +23,24 @@ const KINDS: { kind: ItemKind; title: string; hint: string }[] = [
 
 /** `3 of 5`, or a dash when a plugin has none of that kind. */
 export function onCount(plugin: CatalogPlugin, kind: ItemKind): string {
-  const items = plugin.items.filter((item) => item.kind === kind)
-  return items.length ? `${items.filter((item) => item.on).length} of ${items.length}` : '—'
+  return countOf(plugin.items.filter((item) => item.kind === kind).map((item) => item.on))
+}
+
+const countOf = (on: boolean[]) => on.length ? `${on.filter(Boolean).length} of ${on.length}` : '—'
+
+/** Add a plugin's server, or bring the one made from it up to date and turn it on. */
+async function turnServerOn(server: PluginServer, values: Record<string, string>) {
+  const params = serverParams(server, values)
+  const made = server.upstream
+  if (!made) {
+    await gatewayAction('gateway.add', confirmGatewayParams(params))
+    return
+  }
+  if (made.outdated) {
+    const { command = null, args = [], url = null } = params.spec
+    await gatewayAction('gateway.update', confirmGatewayParams({ name: made.name, patch: { command, args, url } }))
+  }
+  if (!made.enabled) await gatewayApi.enableGateway(made.name)
 }
 
 /** Gateway · Plugins: what every added repository holds, and what clients and chats get of it. */
@@ -71,6 +90,18 @@ export function PluginsPage() {
     }
   }
 
+  const switchServer = async (server: PluginServer, change: () => Promise<unknown>) => {
+    setBusy(`server/${server.name}`)
+    try {
+      await change()
+    } catch (cause) {
+      toast.error(getErrorMessage(cause, `${server.name} could not be changed.`))
+    } finally {
+      await load()
+      setBusy(null)
+    }
+  }
+
   const add = async (plugin: RemotePlugin) => {
     const name = sourceNameFor(plugin.name, sources.map((source) => source.name))
     setBusy(`add/${plugin.name}`)
@@ -91,7 +122,7 @@ export function PluginsPage() {
 
   const needle = filter.trim().toLowerCase()
   const has = (...texts: (string | undefined)[]) => !needle || texts.some((text) => text?.toLowerCase().includes(needle))
-  const rows = plugins.filter((plugin) => has(plugin.name, plugin.source, ...plugin.items.flatMap((item) => [item.name, item.description])))
+  const rows = plugins.filter((plugin) => has(plugin.name, plugin.source, ...plugin.items.flatMap((item) => [item.name, item.description]), ...plugin.servers.map((server) => server.name)))
   const moreRows = remote.filter((plugin) => has(plugin.name, plugin.description, plugin.category, plugin.url))
 
   const columns: OrbitColumn<CatalogPlugin>[] = [
@@ -99,6 +130,7 @@ export function PluginsPage() {
     { id: 'source', label: 'Repository', width: '1fr', render: (plugin) => <span className="orbit-mono orbit-muted">{plugin.source}</span> },
     { id: 'skills', label: 'Skills on', width: '.7fr', render: (plugin) => <span>{onCount(plugin, 'skill')}</span> },
     { id: 'agents', label: 'Subagents on', width: '.7fr', render: (plugin) => <span>{onCount(plugin, 'agent')}</span> },
+    { id: 'servers', label: 'Servers on', width: '.7fr', render: (plugin) => <span>{countOf(plugin.servers.map((server) => server.upstream?.enabled ?? false))}</span> },
   ]
   const moreColumns: OrbitColumn<RemotePlugin>[] = [
     { id: 'plugin', label: 'Plugin', width: '1fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">{plugin.name}</OrbitCellName> },
@@ -113,7 +145,7 @@ export function PluginsPage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Plugins"
-          sub="What your repositories hold, by plugin. Pick the skills that every client lists and the subagents that chats get. Nothing else of a plugin runs."
+          sub="What your repositories hold, by plugin. Pick the skills that every client lists and the subagents that chats get. A plugin's server runs only after you turn it on here."
           actions={<div className="orbit-chips" role="group" aria-label="View">
             <button type="button" className="orbit-filter-chip" aria-pressed={view === 'have'} onClick={() => setView('have')}>Yours<span className="orbit-chip-count">{plugins.length}</span></button>
             <button type="button" className="orbit-filter-chip" aria-pressed={view === 'more'} onClick={() => setView('more')}>More in your marketplaces<span className="orbit-chip-count">{remote.length}</span></button>
@@ -180,6 +212,20 @@ export function PluginsPage() {
                   </ul>
                 </section>
               })}
+              {detail.servers.length ? <section className="grid gap-2" aria-label="Servers">
+                <h3 className="text-sm font-semibold">MCP servers</h3>
+                <p className="text-xs text-aurora-text-muted">On: Labby starts or connects to it, and agents reach its tools like those of your other servers.</p>
+                <ul className="grid gap-3">
+                  {detail.servers.map((server) => <PluginServerRow
+                    key={server.name}
+                    server={server}
+                    busy={busy === `server/${server.name}`}
+                    disabled={busy !== null}
+                    onTurnOn={(values) => void switchServer(server, () => turnServerOn(server, values))}
+                    onTurnOff={() => void switchServer(server, () => gatewayApi.disableGateway(server.upstream?.name ?? server.name))}
+                  />)}
+                </ul>
+              </section> : null}
             </div>
           </> : null}
         </SheetContent>

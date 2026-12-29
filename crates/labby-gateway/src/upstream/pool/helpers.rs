@@ -318,15 +318,19 @@ fn explicit_response_bytes() -> Option<usize> {
         let Ok(raw) = std::env::var("LABBY_UPSTREAM_MAX_RESPONSE_BYTES") else {
             return None;
         };
-        match parse_response_bytes(&raw) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        match parse_response_bytes(raw) {
             Ok(value) => Some(value),
             Err(reason) => {
-                tracing::error!(
+                tracing::warn!(
                     variable = "LABBY_UPSTREAM_MAX_RESPONSE_BYTES",
                     reason,
-                    "invalid upstream response cap; failing closed at one byte"
+                    "ignoring invalid upstream response cap"
                 );
-                Some(1)
+                None
             }
         }
     })

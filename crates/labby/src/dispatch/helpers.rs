@@ -209,7 +209,16 @@ thread_local! {
 pub fn env_set_outside_dotenv(name: &str) -> bool {
     ENV_KEYS_OUTSIDE_DOTENV_OVERRIDE
         .with(|slot| slot.borrow().as_ref().map(|keys| keys.contains(name)))
-        .unwrap_or_else(|| crate::config::env_key_set_outside_dotenv(name))
+        .unwrap_or_else(|| {
+            #[cfg(feature = "gateway")]
+            {
+                labby_gateway::upstream::auth::environment_key_overrides_dotenv(name)
+            }
+            #[cfg(not(feature = "gateway"))]
+            {
+                crate::config::env_key_set_outside_dotenv(name)
+            }
+        })
 }
 
 pub fn with_env_keys_set_outside_dotenv<T>(

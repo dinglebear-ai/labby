@@ -34,7 +34,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "skill_sources.list",
-        description: "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, and sync status of each",
+        description: "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, MCP servers of its plugins with what `gateway.add` takes for each, and sync status of each",
         destructive: false,
         requires_admin: true,
         params: &[],

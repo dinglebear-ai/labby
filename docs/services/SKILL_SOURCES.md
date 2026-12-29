@@ -95,8 +95,34 @@ An added plugin is a source like any other: it has its own name, stays in sync,
 and can be removed alone. `expose_skills = []` adds it with nothing listed.
 
 **Gateway, Plugins** in the web UI shows all of this by plugin: a switch for each
-skill and subagent, and the plugins of your marketplaces with a button to add
+skill, subagent and MCP server, and the plugins of your marketplaces with a button to add
 one, which starts with everything off.
+
+## MCP servers of plugins
+
+A plugin can bring MCP servers, in its `.mcp.json` or under `mcpServers` in its
+manifest. `skill_sources.list` names them under `servers`, and Labby starts or
+contacts none of them until you turn one on: in **Gateway, Plugins**, which shows
+first what it runs or connects to, or by passing its `spec` to `gateway.add`. From
+then on it is an upstream like any other, with the same checks, sharing rules and
+[exposure](GATEWAY.md).
+
+- **`asks`** names the values that the plugin leaves to you, and where each goes:
+  `text` replaces `${NAME}` in the `spec`, `bearer_token` is
+  `bearer_token_value`, `secret_env` is an entry of `secret_env_values`, and
+  `labby_env` has to be in Labby's own environment.
+- **`upstream`** is there once it was turned on.
+- **`refusal`** says why Labby cannot run it.
+
+A server that runs a file of its plugin (`${CLAUDE_PLUGIN_ROOT}`) runs it from a
+copy in `$LABBY_HOME/plugin-files/`. When the repository changes the plugin later,
+the copy stays as it is and `upstream.outdated` is true, so an update runs only
+after you ask for it. What such a server keeps under `${CLAUDE_PLUGIN_DATA}` is in
+`$LABBY_HOME/plugin-data/`.
+
+A server you turned on stays when its source is removed; remove it like any other.
+
+Labby does not run a plugin's hooks.
 
 ## Subagents
 
@@ -119,8 +145,8 @@ plugin is listed once, from the first file. A repository that is no plugin goes
 by its source's name, so `team:*` picks what is in the source `team` itself.
 
 **Claude** gets the file as it is, in a plugin that holds nothing else, so the
-subagent is `review-kit:security-reviewer` there. Hooks and MCP servers of the
-plugin do not run.
+subagent is `review-kit:security-reviewer` there. The plugin's hooks do
+not run, and its [MCP servers](#mcp-servers-of-plugins) reach chats through Labby.
 
 **Codex** gets the repository's own Codex file unchanged when there is one.
 Otherwise Labby converts the Markdown, as the

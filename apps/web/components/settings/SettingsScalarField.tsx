@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
@@ -50,6 +51,8 @@ export function SettingsScalarField({
   const descriptionId = `${id}-description`
   const secretConfigured = field.secret && typeof value === 'object' && value !== null && (value as { configured?: unknown }).configured === true
   const inputValue = field.secret ? (typeof value === 'string' ? value : '') : valueAsInputString(value)
+  const [custom, setCustom] = useState(false)
+  const showCustom = field.custom && (custom || (inputValue !== '' && !field.options.some((option) => option.value === inputValue)))
   const source = state.sources[field.key]
   const envOverride = source?.overridden_by_env
   const isEnvShadowedConfig = field.backend === 'config_toml' && Boolean(envOverride)
@@ -84,7 +87,7 @@ export function SettingsScalarField({
     typeof value === 'string' ||
     typeof value === 'number' ||
     typeof value === 'boolean'
-  const stacked = field.control === 'url' || field.secret ||
+  const stacked = field.custom || Boolean(field.presets?.length) || field.control === 'url' || field.secret ||
     field.control === 'text' ||
     field.control === 'string_list' ||
     (field.control === 'read_only' && !isPrimitive)
@@ -105,7 +108,11 @@ export function SettingsScalarField({
         )
       case 'enum':
         return (
-          <Select value={inputValue} disabled={disabled} onValueChange={(next) => onChange(field.key, next)}>
+          <div className="flex flex-wrap items-center gap-2">
+          <Select value={showCustom ? '__custom' : inputValue} disabled={disabled} onValueChange={(next) => {
+            setCustom(next === '__custom')
+            if (next !== '__custom') onChange(field.key, next)
+          }}>
             <SelectTrigger {...controlProps} style={{ ...SETTINGS_CONTROL_STYLE, minWidth: stacked ? 0 : 150, width: stacked ? '100%' : undefined }}>
               <SelectValue placeholder={field.example ?? 'Select'} />
             </SelectTrigger>
@@ -115,8 +122,12 @@ export function SettingsScalarField({
                   {option.label}
                 </SelectItem>
               ))}
+              {field.custom ? <SelectItem value="__custom">Something else</SelectItem> : null}
             </SelectContent>
           </Select>
+          {showCustom ? <Input aria-label={field.label} disabled={disabled} value={inputValue}
+            onChange={(event) => onChange(field.key, parseFieldInput(field, event.target.value))} /> : null}
+          </div>
         )
       case 'string_list':
         return (
@@ -146,21 +157,27 @@ export function SettingsScalarField({
         )
       default:
         return (
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+          {field.presets?.map((preset) => (
+            <Button key={preset.value} type="button" variant="outline" size="sm" disabled={disabled}
+              aria-pressed={value === preset.value} onClick={() => onChange(field.key, preset.value)}>
+              {preset.label}
+            </Button>
+          ))}
           <Input
             {...controlProps}
             ref={field.control === 'number' ? numberRef : undefined}
             type={field.secret ? 'password' : field.control === 'number' ? 'number' : field.control === 'url' ? 'url' : 'text'}
             min={field.control === 'number' ? field.min ?? undefined : undefined}
             max={field.control === 'number' ? field.max ?? undefined : undefined}
-            step={field.control === 'number' ? 1 : undefined}
+            step={field.control === 'number' ? field.step ?? 1 : undefined}
             list={logFilter ? `${id}-levels` : undefined}
             required={field.required}
             value={inputValue}
             placeholder={field.secret && secretConfigured ? 'Configured ••••••••' : field.example ?? undefined}
             className={stacked ? 'w-full' : undefined}
             style={
-              stacked
+              stacked && field.control !== 'number'
                 ? { ...SETTINGS_CONTROL_STYLE, width: '100%' }
                 : { ...SETTINGS_CONTROL_STYLE, width: 150 }
             }
@@ -169,7 +186,8 @@ export function SettingsScalarField({
               : parseFieldInput(field, event.target.value))}
           />
           {logFilter ? <datalist id={`${id}-levels`}>{logLevels.map((level) => <option key={level} value={level} />)}</datalist> : null}
-          </>
+          {field.unit && !['port', 'count'].includes(field.unit) ? <SettingsValue>{field.unit}</SettingsValue> : null}
+          </div>
         )
     }
   }
@@ -194,6 +212,8 @@ export function SettingsScalarField({
   const description = (
     <span id={descriptionId}>
       {field.description}
+      {field.effect ? <span className="block mt-1">{field.effect}</span> : null}
+      {field.operator_only ? <span className="block mt-1">Only the operator can change this.</span> : null}
       {logFilter ? <span style={{ display: 'block', marginTop: 4 }}>Levels: {logLevels.join(', ')}. Set one level for everything, or use component=level entries separated by commas.</span> : null}
       {field.control === 'number' && (field.min !== null || field.max !== null) ? (
         <span style={{ display: 'block', marginTop: 4 }}>

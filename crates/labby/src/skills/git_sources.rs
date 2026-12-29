@@ -52,6 +52,7 @@ use serde::Serialize;
 use crate::chat_library::{self, PluginNames, SourceAgent};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 use crate::plugin_layout::{confined, read_capped, real_dir, remote_plugins};
+use crate::plugin_servers::{self, PluginServer};
 
 use super::discovery::{skill_dirs, skill_folders};
 use super::local::SkillRoot;
@@ -615,6 +616,9 @@ pub(crate) struct SourceStatus {
     /// added as a source of its own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) remote_plugins: Vec<ListedPlugin>,
+    /// MCP servers of its plugins. None runs until `gateway.add` adds it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) servers: Vec<PluginServer>,
     pub(crate) syncing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_attempt_at: Option<String>,
@@ -1062,6 +1066,7 @@ impl Runtime {
                 current.url == url_key(&source.url) && current.git_ref == ref_key(source)
             })
             .map(|current| current.commit);
+        let checkout = live_checkout(&self.home, source);
         SourceStatus {
             name: source.name.clone(),
             url: redact(source.url.trim()),
@@ -1075,9 +1080,12 @@ impl Runtime {
             agents: chat_library::current().agents_of(&source.name),
             expose_skills: source.expose_skills.clone(),
             expose_agents: source.expose_agents.clone().unwrap_or_default(),
-            remote_plugins: live_checkout(&self.home, source)
-                .map(|checkout| listed_plugins(&checkout, &self.prefs().sources))
-                .unwrap_or_default(),
+            remote_plugins: checkout.as_deref().map_or_else(Vec::new, |checkout| {
+                listed_plugins(checkout, &self.prefs().sources)
+            }),
+            servers: checkout.as_deref().map_or_else(Vec::new, |checkout| {
+                plugin_servers::servers(&self.home, checkout, &source.name)
+            }),
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,

@@ -74,11 +74,9 @@ pub(crate) fn artifact_retention_runs() -> usize {
                 surface = "dispatch",
                 service = "code_mode",
                 action = "codemode",
-                value = %raw,
-                default = DEFAULT_ARTIFACT_RETENTION_RUNS,
-                "ignoring unparseable LABBY_CODE_MODE_ARTIFACT_RETENTION_RUNS; using default"
+                "ignoring unparseable LABBY_CODE_MODE_ARTIFACT_RETENTION_RUNS"
             );
-            DEFAULT_ARTIFACT_RETENTION_RUNS
+            ARTIFACT_RETENTION_RUNS_CONFIG_DEFAULT.load(Ordering::Relaxed)
         }
     }
 }
@@ -103,9 +101,7 @@ pub(crate) fn artifact_max_bytes() -> usize {
                 surface = "dispatch",
                 service = "code_mode",
                 action = "codemode",
-                value = %raw,
-                default_mib = DEFAULT_ARTIFACT_MAX_MIB,
-                "ignoring invalid LABBY_CODE_MODE_ARTIFACT_MAX_MIB; using default"
+                "ignoring invalid LABBY_CODE_MODE_ARTIFACT_MAX_MIB"
             );
             default_bytes
         }
@@ -132,9 +128,7 @@ pub(crate) fn artifact_max_store_bytes() -> u64 {
                 surface = "dispatch",
                 service = "code_mode",
                 action = "codemode",
-                value = %raw,
-                default_mib = DEFAULT_ARTIFACT_MAX_STORE_MIB,
-                "ignoring unparseable LABBY_CODE_MODE_ARTIFACT_MAX_STORE_MIB; using default"
+                "ignoring unparseable LABBY_CODE_MODE_ARTIFACT_MAX_STORE_MIB"
             );
             default_bytes
         }

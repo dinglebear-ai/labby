@@ -37,7 +37,7 @@ pub(in crate::dispatch::setup) async fn check(
         message: format!("no setting is named `{key}`; settings.schema lists them"),
         param: "key".into(),
     })?;
-    if field.write_policy != SettingsWritePolicy::Editable {
+    if field.secret || field.write_policy != SettingsWritePolicy::Editable {
         return Err(ToolError::InvalidParam {
             message: format!("setting `{key}` is only shown here, so there is nothing to try"),
             param: "key".into(),
@@ -96,6 +96,7 @@ fn kept(field: &SettingsFieldSpec, value: &Value) -> Result<Value, ToolError> {
         previous_present: false,
     };
     Ok(match config_patch_for_field(field, &entry)?.value {
+        Kept::Decimal(value) => json!(value),
         Kept::Bool(value) => json!(value),
         Kept::I64(value) => json!(value),
         Kept::String(value) => json!(value),

@@ -1,16 +1,44 @@
 ---
 title: "Environment Variables"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # Environment Variables
 
 This document lists the `labby` environment variables that matter for transport
-and auth setup. The complete per-service env inventory is generated from
-`PluginMeta` and lives in
+and auth setup. The full list of variables and what they do is in
 [generated/env-reference.md](../generated/env-reference.md) and
 [generated/env-reference.json](../generated/env-reference.json).
+
+## Moving from an older setup
+
+You can keep your current `.env`. At startup Labby lists older names and
+the setting each one controls. When two names disagree it tells you which
+one wins without printing either value.
+
+- `LABBY_PUBLIC_URL` still sets the web address. Google sign-in uses that
+  address with `/auth/google/callback` unless you already set a callback.
+- `LABBY_GATEWAY_USAGE_DISABLED=true` and `LABBY_CODE_MODE_JOURNAL_DISABLED=true`
+  now work like `1`.
+- `0` turns off `LABBY_DEV_MODE`, `LABBY_CODE_MODE_WIDGET_CALLBACKS` and
+  `LABBY_ENABLE_ANDROID_SDK` even when the file turns them on.
+
+## Keys and folders
+
+HTTP and socket servers save a missing `LABBY_OAUTH_ENCRYPTION_KEY` in
+`.env` for connections to other servers. With OAuth sign-in they also save
+`LABBY_TOKEN_ENCRYPTION_KEY`. Setup and the service preflight can create
+the sign-in key too. Stdio does not create either key.
+
+Keep both keys safe. If the authorization database cannot be read or still
+holds data locked with a missing key, restore the original key before
+starting again. A new key cannot unlock those records.
+
+By default Labby looks for `labby-openapi-mcp` beside its own executable
+and creates private `specs` and `cli-tools` folders in its home as needed.
+Use `LABBY_OPENAPI_MCP_BIN`, `LABBY_OPENAPI_SPEC_ROOT` or
+`LABBY_CLI_MCP_MANIFEST_ROOT` to choose other locations.
 
 ## State Root
 
@@ -220,7 +248,9 @@ LABBY_SERVER_URL=https://labby.example.com
 ```
 
 - When using static bearer authentication, `LABBY_MCP_HTTP_TOKEN` must be the *same* token the daemon itself uses for
-  bearer auth. It takes precedence over a saved operator OAuth session.
+  bearer auth. Exported by the caller, it takes precedence over a saved operator
+  OAuth session. From Labby's own `.env`, it comes after a sign-in saved for that
+  server when a CLI command runs.
   Without either credential, protected operations fail with `auth_required`
   or `auth_failed`, as applicable.
 - `CLAUDE_PLUGIN_OPTION_SERVER_URL` is the invocation-scoped target supplied by

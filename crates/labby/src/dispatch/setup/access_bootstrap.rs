@@ -226,9 +226,7 @@ pub(crate) async fn reconcile_daemon_prepares(paths: &InstallationPaths) -> anyh
 /// client never writes the journal or deletes either artifact.
 pub async fn consume_prepare(prepare_id: &str) -> anyhow::Result<serde_json::Value> {
     let bundle = load_bundle(prepare_id)?;
-    let base =
-        std::env::var("LABBY_API_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".to_owned());
-    let origin = bootstrap_api_origin(&base)?;
+    let origin = configured_bootstrap_origin()?;
     let url = origin.join("auth/bootstrap/consume")?;
     let client = bootstrap_http_client()?;
     let response = client
@@ -264,9 +262,7 @@ pub async fn consume_prepare(prepare_id: &str) -> anyhow::Result<serde_json::Val
 /// request-only and cannot advance local journal state from the CLI process.
 pub async fn status_prepare(prepare_id: &str) -> anyhow::Result<serde_json::Value> {
     let bundle = load_bundle(prepare_id)?;
-    let base =
-        std::env::var("LABBY_API_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".to_owned());
-    let origin = bootstrap_api_origin(&base)?;
+    let origin = configured_bootstrap_origin()?;
     let url = origin.join("auth/bootstrap/status")?;
     let client = bootstrap_http_client()?;
     let response = client
@@ -285,6 +281,22 @@ pub async fn status_prepare(prepare_id: &str) -> anyhow::Result<serde_json::Valu
         anyhow::bail!("bootstrap status and credential recovery were denied");
     }
     Ok(probe.json().await?)
+}
+
+fn configured_bootstrap_origin() -> anyhow::Result<reqwest::Url> {
+    match std::env::var("LABBY_API_BASE_URL") {
+        Ok(raw) => bootstrap_api_origin(&raw),
+        Err(std::env::VarError::NotPresent) => {
+            let cfg = crate::config::load_toml(&crate::config::toml_candidates()?)?;
+            let port = crate::config::resolve_port(
+                None,
+                std::env::var("LABBY_MCP_HTTP_PORT").ok(),
+                cfg.mcp.port,
+            );
+            bootstrap_api_origin(&format!("http://127.0.0.1:{port}"))
+        }
+        Err(_) => anyhow::bail!("LABBY_API_BASE_URL must be an absolute URL"),
+    }
 }
 
 fn bootstrap_api_origin(raw: &str) -> anyhow::Result<reqwest::Url> {

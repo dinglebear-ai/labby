@@ -74,10 +74,27 @@ fn blank_to_none(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn list() -> Result<Value, ToolError> {
-    to_json(SourceList {
-        sources: git_sources::statuses(),
-    })
+async fn list() -> Result<Value, ToolError> {
+    listed(git_sources::statuses()).await
+}
+
+async fn listed(sources: Vec<SourceStatus>) -> Result<Value, ToolError> {
+    #[cfg(feature = "gateway")]
+    let sources = with_upstreams(sources).await;
+    to_json(SourceList { sources })
+}
+
+#[cfg(feature = "gateway")]
+async fn with_upstreams(mut sources: Vec<SourceStatus>) -> Vec<SourceStatus> {
+    if sources.iter().any(|source| !source.servers.is_empty())
+        && let Some(manager) = crate::dispatch::gateway::current_gateway_manager()
+    {
+        let config = manager.current_config().await;
+        for source in &mut sources {
+            crate::plugin_servers::find_upstreams(&mut source.servers, &config.upstream);
+        }
+    }
+    sources
 }
 
 fn sync_error(error: SyncRequestError) -> ToolError {
@@ -154,14 +171,14 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
             let action = require_str(&params, "action")?;
             action_schema(ACTIONS, action)
         }
-        "skill_sources.list" => list(),
+        "skill_sources.list" => list().await,
         "skill_sources.sync" => {
             let params: SyncParams = parse(params)?;
             let name = blank_to_none(params.name);
             let sources = git_sources::sync_now(name.as_deref())
                 .await
                 .map_err(sync_error)?;
-            to_json(SourceList { sources })
+            listed(sources).await
         }
         "skill_sources.read" => {
             let source = require_str(&params, "name")?.trim().to_string();
@@ -191,7 +208,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 expose_agents: params.expose_agents,
             };
             edit(move |path| config_write::upsert(path, &source)).await?;
-            list()
+            list().await
         }
         "skill_sources.expose" => {
             let ExposeParams {
@@ -206,12 +223,12 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 });
             }
             edit(move |path| config_write::expose(path, name.trim(), skills, agents)).await?;
-            list()
+            list().await
         }
         "skill_sources.remove" => {
             let name = require_str(&params, "name")?.trim().to_string();
             edit(move |path| config_write::remove(path, &name)).await?;
-            list()
+            list().await
         }
         unknown => Err(ToolError::UnknownAction {
             message: format!("unknown action `{unknown}` for service `skill_sources`"),

@@ -13,10 +13,10 @@ pub(super) const LIBRARY_DIR: &str = "agent-library";
 const FORMAT: &str = "1";
 
 /// Names a folder after what is in it.
-pub(super) struct Hash(sha2::Sha256);
+pub(crate) struct Hash(sha2::Sha256);
 
 impl Hash {
-    pub(super) fn new(kind: &str) -> Self {
+    pub(crate) fn new(kind: &str) -> Self {
         let mut hash = Self(sha2::Sha256::new());
         hash.add(FORMAT.as_bytes());
         hash.add(kind.as_bytes());
@@ -24,12 +24,12 @@ impl Hash {
     }
 
     /// Each part goes in with its length, so no two inputs read the same.
-    pub(super) fn add(&mut self, part: &[u8]) {
+    pub(crate) fn add(&mut self, part: &[u8]) {
         self.0.update((part.len() as u64).to_le_bytes());
         self.0.update(part);
     }
 
-    pub(super) fn name(self) -> String {
+    pub(crate) fn name(self) -> String {
         let mut name = hex::encode(self.0.finalize());
         name.truncate(32);
         name
@@ -38,7 +38,7 @@ impl Hash {
 
 /// Fill a new folder and only then give it its name, so that none is ever there
 /// in part. Only Labby's user can read it: a repository may be private.
-pub(super) fn write_new(
+pub(crate) fn write_new(
     folder: &Path,
     fill: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
@@ -54,7 +54,7 @@ pub(super) fn write_new(
     })
 }
 
-pub(super) fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }

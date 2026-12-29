@@ -24,6 +24,7 @@ The [artifact manifest](../../crates/labby/src/docs/artifacts.rs) owns this comp
 | [README.md](README.md) | [`crates/labby/src/docs/render.rs`](../../crates/labby/src/docs/render.rs) |
 | [service-catalog.md](service-catalog.md) | [`crates/labby/src/docs/projection.rs`](../../crates/labby/src/docs/projection.rs) |
 | [service-catalog.json](service-catalog.json) | [`crates/labby/src/docs/projection.rs`](../../crates/labby/src/docs/projection.rs) |
+| [settings-fields.json](settings-fields.json) | [`crates/labby/src/config/names/table.rs`](../../crates/labby/src/config/names/table.rs) |
 | [env-reference.md](env-reference.md) | [`crates/labby/src/docs/projection.rs`](../../crates/labby/src/docs/projection.rs) |
 | [env-reference.json](env-reference.json) | [`crates/labby/src/docs/projection.rs`](../../crates/labby/src/docs/projection.rs) |
 | [proxy-config-reference.md](proxy-config-reference.md) | [`crates/labby/src/docs/projection.rs`](../../crates/labby/src/docs/projection.rs) |

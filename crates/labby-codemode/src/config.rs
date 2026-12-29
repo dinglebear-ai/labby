@@ -76,11 +76,9 @@ pub(crate) fn max_calltool_per_run() -> u64 {
                 surface = "dispatch",
                 service = SERVICE,
                 action = "codemode",
-                value = %raw,
-                default = DEFAULT_MAX_CALLTOOL_PER_RUN,
-                "ignoring invalid LABBY_CODE_MODE_MAX_CALLS_PER_RUN; using default"
+                "ignoring invalid LABBY_CODE_MODE_MAX_CALLS_PER_RUN"
             );
-            DEFAULT_MAX_CALLTOOL_PER_RUN
+            MAX_CALLS_PER_RUN_CONFIG_DEFAULT.load(Ordering::Relaxed)
         }
     }
 }
@@ -101,9 +99,7 @@ pub(crate) fn calltool_result_max_bytes() -> usize {
                 surface = "dispatch",
                 service = SERVICE,
                 action = "codemode",
-                value = %raw,
-                default_mib = DEFAULT_CALLTOOL_RESULT_MAX_MIB,
-                "ignoring invalid LABBY_CODE_MODE_CALLTOOL_RESULT_MAX_MIB; using default"
+                "ignoring invalid LABBY_CODE_MODE_CALLTOOL_RESULT_MAX_MIB"
             );
             default_bytes
         }

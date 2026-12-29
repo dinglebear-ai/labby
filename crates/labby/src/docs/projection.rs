@@ -181,10 +181,59 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
         ));
     }
     vars.extend([
+        core_env("OP_SERVICE_ACCOUNT_TOKEN", false, true, "", "Read service credentials from 1Password."),
+        core_env("ANTHROPIC_API_KEY", false, true, "", "Let Claude write server descriptions."),
+        core_env("OPENAI_API_KEY", false, true, "", "Let Codex write server descriptions."),
+        core_env("LABBY_HOME", false, false, "", "Where Labby keeps settings, secrets and databases."),
+        core_env("LABBY_SERVICE_HOST", false, false, "", "Bind address passed to the macOS service installer."),
+        core_env("LABBY_SERVICE_PORT", false, false, "", "Port passed to the macOS service installer."),
+        core_env("LABBY_API_BASE_URL", false, false, "", "Where the first-owner setup command finds the running Labby."),
+        core_env("LABBY_LINEAR_MCP_URL", false, false, "", "Labby fills this in from the connected server. A value from outside is ignored."),
+        core_env("LABBY_MCP_TEAM_URL", false, false, "", "Labby fills this in from the connected server. A value from outside is ignored."),
+        auth_env("LABBY_OAUTH_ENCRYPTION_KEY", false, true, "", "Protects sign-ins to connected servers. Labby creates it on HTTP or socket startup when safe."),
+        auth_env("LABBY_ACTOR_KEY_SECRET", false, true, "", "Key that hides who did what in the activity log."),
+        auth_env("LABBY_HOST_VALIDATION_DISABLED", false, false, "", "Turns off the check of the host name. For tests."),
+        core_env("LABBY_MCP_NO_BUNDLED_SKILLS", false, false, "", "Leaves out the skills that ship with Labby, for a client that has them already."),
+        core_env("LABBY_OPENAPI_MCP_BIN", false, false, "", "OpenAPI adapter. Defaults to labby-openapi-mcp beside Labby."),
+        core_env("LABBY_OPENAPI_SPEC_ROOT", false, false, "", "Folder for API descriptions. Defaults to specs in the Labby folder."),
+        core_env("LABBY_CLI_MCP_MANIFEST_ROOT", false, false, "", "Folder for CLI manifests. Defaults to cli-tools in the Labby folder."),
+        core_env("LABBY_TAILSCALE_HOSTNAME", false, false, "", "This machine's name on Tailscale, during setup."),
+        core_env("LABBY_SKIP_SETUP", false, false, "", "Skips the first-run questions."),
+        core_env("LABBY_HOST_WATCHDOG", false, false, "", "Adds a watcher that restarts a stuck service."),
+        core_env("LABBY_LAUNCHD_LABEL", false, false, "", "Name of the macOS service."),
+        core_env("LABBY_SERVICE_BIN", false, false, "", "Program the macOS service starts."),
+        core_env("LABBY_INSTALL_DIR", false, false, "", "Where the installer puts Labby."),
+        core_env("LABBY_INSTALL_REPO", false, false, "", "Where the installer downloads from."),
+        core_env("LABBY_INSTALL_CHANNEL", false, false, "", "Finished versions or early ones."),
+        core_env("LABBY_INSTALL_VERSION", false, false, "", "Which version to install."),
+        core_env("LABBY_INSTALL_NO_SETUP", false, false, "", "Installs without the first-run questions."),
+        core_env("LABBY_INSTALL_ROLLBACK", false, false, "", "Goes back to the version before."),
+        core_env("LABBY_INSTALL_LOCAL_BINARY", false, false, "", "Installs a file from this computer."),
+        core_env("LABBY_INSTALL_LOCAL_SHA256", false, false, "", "Fingerprint that file must have."),
+        core_env("LABBY_ALLOW_SOURCE_FALLBACK", false, false, "", "Builds Labby itself when the download fails."),
+        core_env("LABBY_INSTALL_RECOVER_ONLY", false, false, "", "Finishes an update that was cut off."),
+        core_env("LABBY_INSTALL_EXPECTED_VERSION", false, false, "", "Version the updater expects back."),
+        core_env("LABBY_INSTALL_EXPECTED_CHANNEL", false, false, "", "Kind of version the updater expects back."),
+        core_env("LABBY_AGENT_RUN", false, false, "", "Labby marks the agents it starts with this."),
+        auth_env("LABBY_SHELL_SECRET", false, true, "", "Labby's terminal uses this to trust its own shell."),
+        core_env("LABBY_SPAWN_DEPTH", false, false, "", "Stops a Labby from starting itself in a loop."),
+        core_env("LABBY_MCP_FORCE_STANDALONE", false, false, "", "Labby starts a helper copy of itself with this."),
+        core_env("LABBY_MCP_PROXY_AGGREGATE", false, false, "", "Labby starts a helper copy of itself with this."),
+        core_env("LABBY_E2E_TEAM_ID", false, false, "", "For Labby's own tests."),
+        core_env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", false, false, "", "For Labby's own tests."),
+        core_env("LABBY_HOST_SERVICE_FAIL_AFTER", false, false, "", "For Labby's own tests."),
+        core_env("LABBY_TEST_GOOGLE_TOKEN_ENDPOINT", false, false, "", "For Labby's own tests."),
+        core_env("LABBY_TEST_GOOGLE_JWKS_ENDPOINT", false, false, "", "For Labby's own tests."),
+        core_env("LABBY_GATEWAY_ISOLATED_TEST", false, false, "", "For Labby's own tests."),
+        core_env("CLAUDE_PLUGIN_OPTION_SERVER_URL", false, false, "", "The Labby that the Claude plugin talks to."),
+        core_env("CLAUDE_PLUGIN_OPTION_API_TOKEN", false, true, "", "The token that the Claude plugin sends."),
+        core_env("TS_AUTHKEY", false, true, "", "Joins this machine to Tailscale during setup."),
+        core_env("LABBY_INSTALL_TARGET", false, false, "", "Platform to download for."),
+        core_env("LABBY_INSTALL_DOWNLOAD_TO", false, false, "", "Where to save the downloaded program."),
         core_env("LABBY_MCP_HTTP_HOST", false, false, "127.0.0.1", "HTTP MCP bind host"),
         core_env("LABBY_MCP_HTTP_PORT", false, false, "8765", "HTTP MCP bind port"),
-        core_env("LABBY_LOG", false, false, "labby=info,labby_apis=warn", "Tracing filter directive"),
-        core_env("LABBY_LOG_FORMAT", false, false, "json", "Tracing output format"),
+        core_env("LABBY_LOG", false, false, "labby=info,rmcp=warn", "Tracing filter directive"),
+        core_env("LABBY_LOG_FORMAT", false, false, "text", "Tracing output format"),
         core_env("LABBY_CONFIG_WATCH", false, false, "1", "Reload the running gateway when config.toml or .env is saved; 0 turns the watcher off (SIGUSR1 and gateway.reload still work)"),
         core_env("LABBY_RECOVERY_KEY_PATH", true, true, "/secure/labby-recovery.key", "External HMAC key for durable-state export, verification, and restore"),
         core_env("LABBY_MCP_GATEWAY_URL", false, false, "https://mcp.example.com", "Canonical public MCP gateway URL"),
@@ -268,6 +317,44 @@ fn build_env_reference(services: &[ServiceDoc]) -> Vec<EnvDoc> {
             default_port: None,
         },
     ]);
+    for setting in crate::config::names::SETTINGS {
+        for &name in setting.variables {
+            if !vars.iter().any(|entry| entry.env_var == name) {
+                let describe = if setting.key.starts_with("auth.") {
+                    auth_env
+                } else {
+                    core_env
+                };
+                vars.push(describe(
+                    name,
+                    false,
+                    false,
+                    "",
+                    &format!("{} See {} in config.toml.", setting.what, setting.key),
+                ));
+            }
+        }
+    }
+    for name in [
+        "LABBY_SETUP_AUTH",
+        "LABBY_SETUP_DEPLOYMENT",
+        "LABBY_SETUP_DESKTOP",
+        "LABBY_SETUP_HOST",
+        "LABBY_SETUP_NO_BROWSER",
+        "LABBY_SETUP_OAUTH",
+        "LABBY_SETUP_PORT",
+        "LABBY_SETUP_PUBLIC_URL",
+        "LABBY_SETUP_ROLE",
+        "LABBY_SETUP_SERVER_URL",
+    ] {
+        vars.push(core_env(
+            name,
+            false,
+            false,
+            "",
+            "Answer supplied by the installer during setup.",
+        ));
+    }
     vars.sort_by(|a, b| {
         (a.service.as_str(), a.env_var.as_str()).cmp(&(b.service.as_str(), b.env_var.as_str()))
     });
@@ -1106,6 +1193,12 @@ mod tests {
         assert_eq!(
             projected,
             BTreeSet::from([
+                "LABBY_OAUTH_ENCRYPTION_KEY",
+                "LABBY_ACTOR_KEY_SECRET",
+                "LABBY_HOST_VALIDATION_DISABLED",
+                "LABBY_SHELL_SECRET",
+                "LABBY_LINEAR_MCP_UPSTREAM",
+                "LABBY_AUTH_PERSONAL_OAUTH_RETURN_ORIGINS",
                 "LABBY_AUTH_ACCESS_TOKEN_TTL_SECS",
                 "LABBY_AUTH_ADMIN_EMAIL",
                 "LABBY_AUTH_ALLOWED_EMAIL_DOMAINS",

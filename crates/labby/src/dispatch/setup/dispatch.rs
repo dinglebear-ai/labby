@@ -156,9 +156,20 @@ async fn dispatch_inner(
             .await
         }
         "settings.config.update" => {
+            let entries = parse_update_entries(params)?;
+            if caller != SetupCaller::Operator
+                && entries.iter().any(|entry| {
+                    crate::config::names::setting(&entry.key)
+                        .is_some_and(|row| row.edit == crate::config::names::Edit::Operator)
+                })
+            {
+                return Err(ToolError::Forbidden {
+                    message: "Only the operator can change this setting".into(),
+                    required_scopes: Vec::new(),
+                });
+            }
             #[cfg(feature = "gateway")]
             {
-                let entries = parse_update_entries(params)?;
                 let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
                 crate::config::followed::may_change(&keys)?;
             }
@@ -473,7 +484,7 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
     // Authentication keys (for example the administrator list) are reserved
     // for the operator on this path exactly as on draft.set/draft.commit.
     caller.ensure_may_write(entries.iter().map(|entry| entry.key.as_str()))?;
-    let env_entries = super::settings::env_entries_from_updates(&entries)?;
+    let env_entries = super::settings::env_entries_from_updates(caller, &entries)?;
     let env = env_path();
     let expected_mtime = snapshot_mtime(&env);
     super::settings::validate_env_previous(&entries, &env)?;
@@ -501,19 +512,16 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
 
 fn settings_config_update_action(params: &Value) -> Result<Value, ToolError> {
     let entries = parse_update_entries(params)?;
-    let patches = super::settings::config_patches_from_entries(&entries)?;
+    let changes = super::settings::config_patches_from_entries(&entries)?;
     let path = config_toml_path().map_err(|error| ToolError::Sdk {
         sdk_kind: "internal_error".into(),
         message: format!("cannot resolve config.toml path: {error}"),
     })?;
-    let expected = super::settings::expected_config_scalars(&entries)?;
-    let outcome = crate::config::patch_config_scalars_checked(&path, &patches, &expected)
-        .map_err(config_io_error)?;
-    if patches
-        .iter()
-        .any(|patch| patch.path == "services.built_in_upstream_apis_enabled")
-    {
-        refresh_built_in_upstream_registry(outcome.config.services.built_in_upstream_apis_enabled);
+    let outcome =
+        crate::config::patch_config_scalars_checked(&path, &changes.patches, &changes.expected)
+            .map_err(config_io_error)?;
+    for name in changes.remove {
+        env_merge::remove_key(&env_path(), name).map_err(map_merge_err)?;
     }
     to_json(super::settings::SettingsMutationOutcome {
         state: super::settings::state_response(
@@ -709,11 +717,11 @@ fn settings_surfaces_json(cfg: &crate::config::LabConfig) -> Value {
         .ok()
         .or_else(|| cfg.mcp.host.clone())
         .unwrap_or_else(|| "127.0.0.1".into());
-    let mcp_port = std::env::var("LABBY_MCP_HTTP_PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .or(cfg.mcp.port)
-        .unwrap_or(8765);
+    let mcp_port = crate::config::resolve_port(
+        None,
+        std::env::var("LABBY_MCP_HTTP_PORT").ok(),
+        cfg.mcp.port,
+    );
     let web_auth_disabled = std::env::var(crate::config::WEB_UI_AUTH_DISABLED_ENV)
         .ok()
         .or_else(|| std::env::var(crate::config::WEB_UI_AUTH_DISABLED_LEGACY_ENV).ok())
@@ -728,9 +736,7 @@ fn settings_surfaces_json(cfg: &crate::config::LabConfig) -> Value {
         .ok()
         .or_else(|| cfg.auth.as_ref().and_then(|auth| auth.mode.clone()))
         .unwrap_or_else(|| "bearer".into());
-    let public_url = std::env::var("LABBY_PUBLIC_URL")
-        .ok()
-        .or_else(|| cfg.auth.as_ref().and_then(|auth| auth.public_url.clone()));
+    let public_url = cfg.public_urls().app;
 
     json!({
         "mcp": {
@@ -1129,6 +1135,7 @@ fn assert_action_count_const() {
 }
 
 #[cfg(test)]
+#[path = "dispatch"]
 mod tests {
     #![allow(clippy::await_holding_lock, clippy::panic)]
 
@@ -1137,6 +1144,7 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+    mod settings_saves;
 
     fn audit_report(severities: &[Severity]) -> Value {
         serde_json::to_value(Report {
@@ -1698,7 +1706,7 @@ mod tests {
         let updated = dispatch(
             "settings.config.update",
             json!({
-                "section": "surfaces",
+                "section": "core",
                 "confirm": true,
                 "entries": [{
                     "key": "mcp.port",
@@ -1724,7 +1732,7 @@ mod tests {
         let err = dispatch(
             "settings.config.update",
             json!({
-                "section": "surfaces",
+                "section": "core",
                 "confirm": true,
                 "entries": [{
                     "key": "mcp.port",
@@ -1768,7 +1776,7 @@ mod tests {
         let err = dispatch(
             "settings.config.update",
             json!({
-                "section": "surfaces",
+                "section": "core",
                 "confirm": true,
                 "entries": [{
                     "key": "mcp.port",
@@ -1819,7 +1827,7 @@ mod tests {
         .await
         .expect("settings env update");
 
-        assert_eq!(updated["values"]["LABBY_LOG"], "labby=debug");
+        assert_eq!(updated["values"]["log.filter"], "labby=debug");
         assert!(
             std::fs::read_to_string(&env_file)
                 .unwrap()

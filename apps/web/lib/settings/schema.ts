@@ -21,7 +21,6 @@ export function isInvalidFieldInput(value: unknown): value is InvalidFieldInput 
 export function fieldsForSection(schemaFields: SettingsFieldSpec[], section: string): SettingsFieldSpec[] {
   return schemaFields
     .filter((field) => field.section === section)
-    .sort((a, b) => a.label.localeCompare(b.label))
 }
 
 export function editableFields(fields: SettingsFieldSpec[]): SettingsFieldSpec[] {
@@ -62,7 +61,7 @@ export function parseFieldInput(field: SettingsFieldSpec, raw: string | boolean)
     }
     return entries
   }
-  if (field.control === 'enum' && !field.options.some((option) => option.value === text)) {
+  if (field.control === 'enum' && !field.custom && !field.options.some((option) => option.value === text)) {
     return invalidFieldInput(text, 'Select one of the available values.')
   }
   if (field.control === 'url' && text.trim()) {
