@@ -461,3 +461,78 @@ async fn cli_mcp_is_an_ordinary_gateway_upstream() -> Result<()> {
     assert!(cleanup.is_clean(), "{cleanup:?}");
     Ok(())
 }
+
+/// Over the wire, since the server reads what the client can show from there.
+#[tokio::test]
+async fn a_command_that_loses_data_runs_only_on_a_yes() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let (dir, manifest) = manifest_fixture()?;
+    let file = dir.path().join("throwaway");
+    std::fs::write(
+        &manifest,
+        format!(
+            r#"
+[[tools]]
+name = "empty"
+description = "Empty a file"
+executable = "/usr/bin/truncate"
+args = ["-s", "0", {file:?}]
+effect = "destroy"
+"#
+        ),
+    )?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_labby"))
+        .args(["cli", "serve", "--manifest"])
+        .arg(&manifest)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().context("stdin")?;
+    let mut output = BufReader::new(child.stdout.take().context("stdout")?).lines();
+    let mut id = 0;
+    let mut call = async |capabilities: Value, answer: Option<(&Value, bool)>| -> Result<Value> {
+        id += 1;
+        let mut params = json!({
+            "name": "empty",
+            "arguments": {},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": capabilities,
+            },
+        });
+        if let Some((question, confirm)) = answer {
+            let asked = question["inputRequests"].as_object().context("requests")?;
+            let key = asked.keys().next().context("a question")?;
+            params["requestState"] = question["requestState"].clone();
+            params["inputResponses"] =
+                json!({key: {"action": "accept", "content": {"confirm": confirm}}});
+        }
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+        input.write_all(format!("{request}\n").as_bytes()).await?;
+        let line = tokio::time::timeout(Duration::from_secs(20), output.next_line()).await??;
+        let reply: Value = serde_json::from_str(&line.context("no reply")?)?;
+        Ok(reply["result"].clone())
+    };
+    let form = json!({"elicitation": {"form": {}}});
+
+    std::fs::write(&file, "keep")?;
+    let refused = call(json!({}), None).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    let question = call(form.clone(), None).await?;
+    assert_eq!(question["resultType"], "input_required", "{question}");
+    let refused = call(form.clone(), Some((&question, false))).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    // An answer counts once.
+    let refused = call(form.clone(), Some((&question, true))).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(std::fs::read_to_string(&file)?, "keep");
+
+    let question = call(form.clone(), None).await?;
+    let done = call(form, Some((&question, true))).await?;
+    assert_ne!(done["isError"], true, "{done}");
+    assert_eq!(std::fs::read_to_string(&file)?, "");
+    Ok(())
+}

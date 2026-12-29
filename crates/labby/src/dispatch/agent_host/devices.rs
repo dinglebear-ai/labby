@@ -37,7 +37,7 @@ use ssh::{Ssh, failed, quoted};
 mod downloads;
 pub(super) mod hosts;
 pub(super) mod sharing;
-mod ssh;
+pub(crate) mod ssh;
 
 /// Installs or removes Labby on the machine it runs on, reads its token, or
 /// downloads what a device needs.

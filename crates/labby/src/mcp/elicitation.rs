@@ -56,13 +56,31 @@ pub(crate) fn destructive_confirmation(
     binding: &str,
     owner: &str,
 ) -> DestructiveConfirmation {
-    let supports_form_elicitation = request
+    let message = format!(
+        "Action `{service}.{action}` is destructive and cannot be undone. \
+         Set `confirm` to true to proceed."
+    );
+    confirmation(request, message, binding, owner)
+}
+
+/// Whether the caller can put a question to a person.
+pub(crate) fn supports_confirmation(request: &CallToolRequestParams) -> bool {
+    request
         .meta
         .as_ref()
         .and_then(|meta| meta.client_capabilities())
         .and_then(|capabilities| capabilities.elicitation)
-        .is_some_and(|elicitation| elicitation.supports_form());
-    if !supports_form_elicitation {
+        .is_some_and(|elicitation| elicitation.supports_form())
+}
+
+/// [`destructive_confirmation`] with a MESSAGE of its own.
+pub(crate) fn confirmation(
+    request: &CallToolRequestParams,
+    message: String,
+    binding: &str,
+    owner: &str,
+) -> DestructiveConfirmation {
+    if !supports_confirmation(request) {
         return DestructiveConfirmation::Refused;
     }
 
@@ -124,10 +142,7 @@ pub(crate) fn destructive_confirmation(
     };
     let params = ElicitRequestParams::FormElicitationParams {
         meta: None,
-        message: format!(
-            "Action `{service}.{action}` is destructive and cannot be undone. \
-             Set `confirm` to true to proceed."
-        ),
+        message,
         requested_schema: schema,
     };
     let requests = InputRequests::from([(

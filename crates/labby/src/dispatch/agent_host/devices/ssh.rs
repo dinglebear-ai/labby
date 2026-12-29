@@ -41,10 +41,10 @@ pub(super) struct OfferedKey {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Ssh {
-    pub(super) program: PathBuf,
+pub(crate) struct Ssh {
+    pub(crate) program: PathBuf,
     /// Keys confirmed through Labby.
-    pub(super) known_hosts: PathBuf,
+    pub(crate) known_hosts: PathBuf,
 }
 
 pub(super) fn failed(kind: &str, message: impl Into<String>) -> ToolError {
@@ -56,7 +56,7 @@ pub(super) fn failed(kind: &str, message: impl Into<String>) -> ToolError {
 
 /// An SSH destination: a configured alias, a host name or `user@host`. It can
 /// be neither an option nor anything a shell reads.
-pub(super) fn valid_destination(value: &str) -> bool {
+pub(crate) fn valid_destination(value: &str) -> bool {
     value.len() <= 255
         && value.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '_')
         && value.matches('@').count() <= 1
@@ -66,14 +66,14 @@ pub(super) fn valid_destination(value: &str) -> bool {
 }
 
 /// VALUE as one word for a POSIX shell.
-pub(super) fn quoted(value: &str) -> String {
+pub(crate) fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 impl Ssh {
     /// `ssh` with FIRST before the options every use has: it takes the first
     /// value it is given for an option.
-    fn command(&self, first: &[String]) -> Command {
+    pub(crate) fn command(&self, first: &[String]) -> Command {
         let mut command = Command::new(&self.program);
         // A configuration can send it.
         only_these(
@@ -359,7 +359,7 @@ fn pipes(child: &mut Child) -> Result<(ChildStdin, ChildStdout, ChildStderr), To
 }
 
 /// Read all of STDERR and keep its end.
-async fn last_errors(mut stderr: ChildStderr) -> String {
+pub(crate) async fn last_errors(mut stderr: ChildStderr) -> String {
     let mut kept = Vec::new();
     let mut buffer = [0_u8; 1024];
     while let Ok(read @ 1..) = stderr.read(&mut buffer).await {
@@ -383,7 +383,7 @@ pub(super) async fn tunnel_refusal(host: &str, mut ssh: Child) -> ToolError {
     refusal(host, &errors)
 }
 
-fn last_line(errors: &str) -> &str {
+pub(crate) fn last_line(errors: &str) -> &str {
     errors
         .lines()
         .map(str::trim)
@@ -392,7 +392,7 @@ fn last_line(errors: &str) -> &str {
 }
 
 /// What `ssh` said when it could not connect. OpenSSH does not translate it.
-fn refusal(host: &str, errors: &str) -> ToolError {
+pub(crate) fn refusal(host: &str, errors: &str) -> ToolError {
     if errors.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         failed(
             HOST_KEY_CHANGED,
@@ -447,7 +447,7 @@ pub(super) fn not_reached(error: &ToolError) -> bool {
 }
 
 /// Where Labby keeps the host keys confirmed through it.
-pub(super) fn known_hosts(directory: &Path) -> PathBuf {
+pub(crate) fn known_hosts(directory: &Path) -> PathBuf {
     directory.join("device_known_hosts")
 }
 

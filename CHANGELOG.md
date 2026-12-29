@@ -13,6 +13,16 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **cli:** one manifest of `labby cli serve` can run its tools on several machines
+  over SSH: each tool takes a `device`, and one that only reads takes `all`. Tools can
+  look a command up by name, take values that the device itself lists, and change
+  things. One that loses data asks the person each time through MCP elicitation, and is
+  refused where the client can't show the question. `docker`, `zfs`, `zpool` and
+  `systemctl` are limited to a fixed set of subcommands.
+- **skills:** `making-pages` teaches an agent to turn tool data into an A2UI page: one
+  finding first, the drawing that fits the data, and a script that draws the page as a
+  picture without a browser and names its faults.
+
 - **mcp/codemode:** an upstream tool's MCP elicitation (`input_required`)
   raised inside a Code Mode run is now forwarded to the caller over HTTP and
   stdio instead of failing the call. Tasks-capable clients answer through
