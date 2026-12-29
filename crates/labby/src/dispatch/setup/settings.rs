@@ -463,7 +463,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         field.effect = description;
         field.secret = true;
         field.operator_only = true;
-        field.advanced = false;
         field.group = "Passwords and keys";
         field.backend = SettingsBackend::Env;
         field.control = SettingsControl::Text;

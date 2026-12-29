@@ -330,3 +330,17 @@ fn only_refused_web_origins_are_suggested_for_cors() {
     assert_eq!(found[0].name, "https://app.example");
     assert_eq!(found[0].times, 2);
 }
+
+#[test]
+fn everyday_settings_leave_page_switches_and_secret_replacement_in_advanced() {
+    let fields = settings_fields();
+    assert_eq!(fields.iter().filter(|field| !field.advanced).count(), 16);
+    assert_eq!(
+        fields
+            .iter()
+            .filter(|field| field.group == "Pages chats can open" && field.advanced)
+            .count(),
+        7
+    );
+    assert!(fields.iter().all(|field| !field.secret || field.advanced));
+}
