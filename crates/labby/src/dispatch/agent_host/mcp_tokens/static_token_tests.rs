@@ -198,7 +198,7 @@ async fn an_agent_is_not_taken_for_its_owner() {
 }
 
 /// The main Labby, as far as this one sees it: an upstream somebody signed in
-/// to with OAuth. It serves one tool, and only to that sign-in.
+/// to with OAuth. It serves tools only to that sign-in.
 pub(in crate::dispatch::agent_host) async fn main_labby() -> Fixture {
     let mut fixture = Fixture::new().await;
     let manager = Arc::try_unwrap(fixture.manager).unwrap_or_else(|_| panic!("it is shared"));
@@ -223,9 +223,20 @@ pub(in crate::dispatch::agent_host) async fn main_labby() -> Fixture {
                 }),
                 "tools/list" => json!({
                     "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
-                    "tools": [{"name": "shared_tool", "description": "Answers",
-                        "inputSchema": {"type": "object"}}],
+                    "tools": [
+                        {"name": "shared_tool", "description": "Answers",
+                            "inputSchema": {"type": "object"}},
+                        {"name": "get_issue", "description": "Read an issue",
+                            "annotations": {"readOnlyHint": true},
+                            "inputSchema": {"type": "object", "required": ["id"],
+                                "properties": {"id": {"type": "string"}}}}
+                    ],
                 }),
+                "tools/call" if call["params"]["name"] == "get_issue" => {
+                    assert_eq!(call["params"]["arguments"]["id"], "TEST-1");
+                    json!({"resultType": "complete",
+                        "content": [{"type": "text", "text": "TEST-1 is open"}]})
+                }
                 "tools/call" => json!({
                     "resultType": "complete",
                     "content": [{"type": "text", "text": "answered by the main Labby"}],
@@ -331,9 +342,18 @@ async fn an_agent_uses_the_main_labbys_tools() {
     let (agent, nobody) = (agent.unwrap().text().await, nobody.unwrap().text().await);
     assert_eq!(agent.unwrap(), nobody.unwrap());
 
-    // One that only reads is not given a tool that does not say it only reads.
+    // The reader can discover and open an issue, but cannot run the unannotated tool.
     let reader = tokens.issue(&owner(), &SessionId::new("s2"), true).unwrap();
     let reader = reader.bearer.expose();
+    let (_, listed) = ask(reader, "tools/list", json!({})).await;
+    assert!(listed.contains(r#""name":"codemode_read""#), "{listed}");
+    let search = "async () => (await codemode.search({query: 'get_issue'})).results";
+    let (_, found) = ask(reader, "tools/call", run("codemode_read", search)).await;
+    assert!(found.contains("den::get_issue"), "{found}");
+    let issue = "async () => await callTool('den::get_issue', {id: 'TEST-1'})";
+    let (_, answer) = ask(reader, "tools/call", run("codemode_read", issue)).await;
+    assert!(answer.contains("TEST-1 is open"), "{answer}");
+
     for tool in ["codemode", "codemode_read"] {
         let (_, refused) = ask(reader, "tools/call", run(tool, call)).await;
         assert!(!refused.contains("answered by"), "{tool}: {refused}");

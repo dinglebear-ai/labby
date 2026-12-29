@@ -401,6 +401,15 @@ async fn sessions_of_a_webhook_only_read_unless_the_owner_says_otherwise() {
     let entry = rig.entry("alice", runs(1, "completed")).await;
     let first = entry["runs"][0]["primarySession"].clone();
     assert!(issued()[0].ends_with(" to read"), "{:?}", issued());
+    let calls = rig.provider.calls();
+    assert!(
+        calls.iter().any(|call| {
+            call.starts_with("told ")
+                && call.contains("mcp__labby__codemode_read")
+                && call.contains("codemode.search")
+        }),
+        "{calls:?}"
+    );
 
     // Nor does a client bring it tools.
     let me = alice.call("subscribe", json!({"channel": first})).await;
