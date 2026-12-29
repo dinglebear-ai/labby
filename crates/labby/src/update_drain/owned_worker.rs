@@ -6,6 +6,26 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+// Shared hosted owner for actual product work that has not yet acquired a
+// complete local settlement contract. Ordinary routes continue unchanged.
+static HOSTED_BACKGROUND: std::sync::OnceLock<Arc<dyn labby_runtime::RuntimeDrainSource>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn bind_hosted_source(source: Arc<dyn labby_runtime::RuntimeDrainSource>) {
+    if let Err(source) = HOSTED_BACKGROUND.set(source) {
+        source.mark_unknown();
+        if let Some(existing) = HOSTED_BACKGROUND.get() {
+            existing.mark_unknown();
+        }
+    }
+}
+
+pub(crate) fn withdraw_for_actual_unowned_work() {
+    if let Some(source) = HOSTED_BACKGROUND.get() {
+        source.mark_unknown();
+    }
+}
+
 pub(crate) struct OwnedBackgroundWorker {
     inner: Arc<Inner>,
 }

@@ -650,6 +650,7 @@ async fn run_server(
         crate::update_drain::owned_worker::OwnedBackgroundWorkers::default();
     if let Some(source) = &background_drain {
         crate::dispatch::browser::runtime::bind_rolling_background(source.clone());
+        crate::update_drain::owned_worker::bind_hosted_source(source.clone());
     }
     // Fresh qualification is decided before creating installation identity
     // or opening any runtime store, against the exact lifecycle-owned root.

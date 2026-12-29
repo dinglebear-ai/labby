@@ -144,6 +144,9 @@ async fn stream_audit_full(
     let public_relay = state.public_relay.clone();
     let auth = state.auth_config.as_deref().cloned();
 
+    // The actual audit producer can escape a canceled response. Preserve
+    // normal audit behavior, but do not certify this generation as idle.
+    crate::update_drain::owned_worker::withdraw_for_actual_unowned_work();
     let producer = tokio::spawn(async move {
         crate::dispatch::doctor::service::stream_audit_full_with_relay_and_auth(
             clients,
