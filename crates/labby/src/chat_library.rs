@@ -30,8 +30,9 @@ mod shelf;
 mod skills;
 mod store;
 
-pub(crate) use scan::PluginNames;
+pub(crate) use scan::{PluginNames, plugin_name};
 pub(crate) use shelf::{Checkout, current, prune, refresh};
+pub(crate) use store::{Hash, write, write_new};
 
 /// What a plugin writes for its own folder. Claude Code replaces it when it
 /// loads a subagent; Codex does not know it.

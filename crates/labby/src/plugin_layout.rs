@@ -32,6 +32,8 @@ pub(crate) struct LocalPlugin {
     /// the default `<dir>/skills`. Each is one skill or a folder of skills,
     /// relative to the repository, and need not exist.
     pub(crate) skills: Vec<String>,
+    /// Its MCP servers by name, each as its file has it.
+    pub(crate) servers: Vec<(String, Value)>,
 }
 
 /// Where a plugin's manifests say its agents are.
@@ -235,12 +237,47 @@ fn plugin(checkout: &Path, dir: String, entry: Option<&Value>) -> LocalPlugin {
         let name = manifest?.get("name")?.as_str()?.trim();
         (!name.is_empty()).then(|| name.to_string())
     };
+    let (listed, declared) = field("mcpServers");
+    let declared = declared.or_else(|| own.as_ref()?.get("mcpServers"));
+    let servers = servers(checkout, &dir, [declared, listed]);
     LocalPlugin {
         name: name(own.as_ref()).or_else(|| name(entry)),
         agents: AgentPaths { only, files },
         dir,
         skills,
+        servers,
     }
+}
+
+/// The MCP servers of the plugin in `dir`: its `.mcp.json`, then what its
+/// manifests give, which is a file, a map of servers, or a list of these. The
+/// first of a name counts.
+fn servers(checkout: &Path, dir: &str, given: [Option<&Value>; 2]) -> Vec<(String, Value)> {
+    let read = |path: &str| {
+        let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
+        read_manifest(checkout, folder, file)
+    };
+    let mut maps = vec![read(&join(dir, ".mcp.json"))];
+    for value in given.into_iter().flatten() {
+        let one = std::slice::from_ref(value);
+        for value in value.as_array().map_or(one, Vec::as_slice) {
+            maps.push(match value {
+                Value::String(path) => relative(dir, path).and_then(|path| read(&path)),
+                map => Some(map.clone()),
+            });
+        }
+    }
+    let mut servers: Vec<(String, Value)> = Vec::new();
+    for map in maps.into_iter().flatten() {
+        // The file holds the map itself or has it under `mcpServers`.
+        let map = map.get("mcpServers").unwrap_or(&map).as_object().cloned();
+        for (name, server) in map.into_iter().flatten() {
+            if server.is_object() && !servers.iter().any(|(known, _)| *known == name) {
+                servers.push((name, server));
+            }
+        }
+    }
+    servers
 }
 
 fn read_manifest(checkout: &Path, folder: &str, file: &str) -> Option<Value> {

@@ -14,8 +14,18 @@ const team = (): SkillSource => ({
   name: 'team', url: 'https://git.example/team.git', interval_secs: 300, syncing: false, commit: 'abc',
   skills: [{ name: 'tidy', plugin: 'review-kit', uri: 'skill://labby/tidy/SKILL.md', status: 'served' }],
   agents: [{ name: 'security-reviewer', plugin: 'review-kit', path: 'agents/s.md', description: 'Reviews', status: 'off', codex_native: false, codex_lost: ['tools'] }],
+  servers: [{
+    plugin: 'review-kit', name: 'scan', asks: [{ name: 'SCAN_URL', goes_to: 'text' }, { name: 'SCAN_TOKEN', goes_to: 'bearer_token' }],
+    spec: { name: 'scan', url: '${SCAN_URL}/mcp', headers: { 'X-Team': 'red' } },
+  }],
   remote_plugins: [{ name: 'Far', url: 'https://github.com/acme/far.git', ref: 'v1', root: 'plugins/far' }],
 })
+
+/** Set a field the way a person does, so React sees it. */
+function typeInto(field: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value)
+  field.dispatchEvent(new window.Event('input', { bubbles: true }))
+}
 
 test('a switch exposes one subagent, and a marketplace plugin is added with its skills off', async () => {
   const [{ renderClient }, { ShellRoute }, { PluginsPage }, { __setBrowserSessionStateForTests }] = await Promise.all([
@@ -30,9 +40,10 @@ test('a switch exposes one subagent, and a marketplace plugin is added with its 
   const previous = globalThis.fetch
   globalThis.fetch = async (_input, init) => {
     const { action, params } = JSON.parse(String(init?.body ?? '{"action":"GET"}')) as { action: string; params: Record<string, unknown> }
+    if (action === 'gateway.add') { calls.push({ action, params }); return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }) }
     if (action.startsWith('skill_sources.') && action !== 'skill_sources.list') calls.push({ action, params })
     if (action === 'skill_sources.expose') sources = [{ ...sources[0], agents: sources[0].agents?.map((agent) => ({ ...agent, status: 'exposed' as const })) }]
-    if (action === 'skill_sources.add') sources = [{ ...sources[0], remote_plugins: [{ ...team().remote_plugins![0], added_as: 'far' }] }, { ...team(), name: 'far', skills: [], agents: [], remote_plugins: [] }]
+    if (action === 'skill_sources.add') sources = [{ ...sources[0], remote_plugins: [{ ...team().remote_plugins![0], added_as: 'far' }] }, { ...team(), name: 'far', skills: [], agents: [], servers: [], remote_plugins: [] }]
     return new Response(JSON.stringify({ sources }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
   const view = await renderClient(<ShellRoute pathname="/plugins"><PluginsPage /></ShellRoute>)
@@ -51,6 +62,19 @@ test('a switch exposes one subagent, and a marketplace plugin is added with its 
     await click('[role="switch"][aria-label="security-reviewer"]')
     assert.deepEqual(calls, [{ action: 'skill_sources.expose', params: { name: 'team', agents: ['review-kit:*'] } }])
     assert.equal(document.querySelector('[role="switch"][aria-label="security-reviewer"]')?.getAttribute('aria-checked'), 'true')
+
+    assert.match(document.body.textContent ?? '', /Connects to \$\{SCAN_URL\}\/mcp/)
+    await click('[role="switch"][aria-label="scan"]')
+    assert.equal(calls.length, 1, 'nothing is added before its questions are answered')
+    const fields = [...document.querySelectorAll<HTMLInputElement>('[aria-label="Servers"] input')]
+    assert.deepEqual(fields.map((field) => field.type), ['text', 'password'])
+    for (const [at, value] of ['https://scan.example', 'token'].entries()) await act(async () => typeInto(fields[at], value))
+    await act(async () => { document.querySelector('[aria-label="Servers"] form')?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
+    await settle()
+    assert.deepEqual(calls.splice(1), [{
+      action: 'gateway.add',
+      params: { spec: { name: 'scan', url: 'https://scan.example/mcp', headers: { 'X-Team': 'red' } }, bearer_token_value: 'token', confirm: true },
+    }])
 
     const more = [...view.container.querySelectorAll('button')].find((button) => button.textContent?.startsWith('More in'))
     await act(async () => { more?.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })

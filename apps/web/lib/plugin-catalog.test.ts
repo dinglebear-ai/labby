@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import type { SkillSource, SourceAgent, SourceSkill } from './api/skill-sources-client.ts'
-import { catalogPlugins, exposeList, remotePlugins, sourceNameFor } from './plugin-catalog.ts'
+import type { PluginServer, SkillSource, SourceAgent, SourceSkill } from './api/skill-sources-client.ts'
+import { catalogPlugins, exposeList, remotePlugins, serverParams, serverTarget, sourceNameFor } from './plugin-catalog.ts'
 
 const skill = (plugin: string, name: string, status: SourceSkill['status'] = 'served'): SourceSkill => ({ plugin, name, status, uri: `skill://labby/${name}/SKILL.md` })
 const agent = (plugin: string, name: string, status: SourceAgent['status'] = 'off'): SourceAgent => ({ plugin, name, status, path: `agents/${name}.md`, description: name, codex_native: false })
@@ -34,6 +34,19 @@ test('a switch changes one plugin and keeps the rest of the repository', () => {
   assert.deepEqual(agents(['sec']), ['kit:sec'])
   assert.deepEqual(agents(['sec', 'perf']), ['kit:*'])
   assert.deepEqual(exposeList(plugins, 'team', 'agent', { plugin: 'kit', names: new Set(['sec']), on: false }), [])
+})
+
+test('a server is added with its answers where they belong', () => {
+  const server: PluginServer = {
+    plugin: 'kit', name: 'near',
+    spec: { name: 'near', command: 'node', args: ['/kept/server.js', '--team=${TEAM}'], env: { LEVEL: '3' } },
+    asks: [{ name: 'KEY', goes_to: 'secret_env' }, { name: 'TEAM', goes_to: 'text' }],
+  }
+  assert.equal(serverTarget(server), 'node /kept/server.js --team=${TEAM}')
+  assert.deepEqual(serverParams(server, { KEY: 'k', TEAM: '$&' }), {
+    spec: { name: 'near', command: 'node', args: ['/kept/server.js', '--team=$&'], env: { LEVEL: '3' } },
+    secret_env_values: { KEY: 'k' },
+  })
 })
 
 test('plugins of other repositories come once, with a free name to add them under', () => {

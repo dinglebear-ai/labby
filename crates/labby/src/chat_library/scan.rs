@@ -96,7 +96,7 @@ pub(super) fn plain_name(name: &str) -> Option<String> {
 }
 
 /// The name a plugin goes by here: its own, or its folder's, or else its source's.
-fn plugin_name(plugin: &LocalPlugin, source: &str) -> String {
+pub(crate) fn plugin_name(plugin: &LocalPlugin, source: &str) -> String {
     let folder = plugin.dir.rsplit('/').next().unwrap_or_default();
     let name = plugin.name.as_deref().and_then(plain_name);
     let name = name.or_else(|| plain_name(folder));

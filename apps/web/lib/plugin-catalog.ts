@@ -1,4 +1,4 @@
-import type { ListedPlugin, SkillSource } from './api/skill-sources-client'
+import type { ListedPlugin, PluginServer, SkillSource } from './api/skill-sources-client'
 
 export type ItemKind = 'skill' | 'agent'
 
@@ -18,6 +18,7 @@ export interface CatalogPlugin {
   source: string
   name: string
   items: CatalogItem[]
+  servers: PluginServer[]
 }
 
 /** A plugin that a source's marketplace lists from another repository. */
@@ -30,11 +31,13 @@ export interface RemotePlugin extends ListedPlugin {
 export function catalogPlugins(sources: readonly SkillSource[]): CatalogPlugin[] {
   return sources.flatMap((source) => {
     const plugins = new Map<string, CatalogPlugin>()
-    const add = (plugin: string, item: CatalogItem) => {
-      const known = plugins.get(plugin) ?? { source: source.name, name: plugin, items: [] }
-      known.items.push(item)
-      plugins.set(plugin, known)
+    const pluginOf = (name: string) => {
+      const known = plugins.get(name) ?? { source: source.name, name, items: [], servers: [] }
+      plugins.set(name, known)
+      return known
     }
+    const add = (plugin: string, item: CatalogItem) => pluginOf(plugin).items.push(item)
+    for (const server of source.servers ?? []) pluginOf(server.plugin).servers.push(server)
     for (const skill of source.skills) {
       add(skill.plugin ?? source.name, {
         kind: 'skill',
@@ -89,6 +92,30 @@ export function exposeList(
     else list.push(...on.map((item) => `${plugin.name}:${item.name}`))
   }
   return kind === 'skill' && everything ? null : list
+}
+
+/** What a server runs or connects to, as one line. */
+export function serverTarget(server: PluginServer): string {
+  const { command, args = [], url } = server.spec ?? {}
+  return command ? [command, ...args].join(' ') : url ?? ''
+}
+
+/** What `gateway.add` takes for a server, with `values` for what it asks. */
+export function serverParams(server: PluginServer, values: Readonly<Record<string, string>>) {
+  const given = (goesTo: string) => server.asks.filter((ask) => ask.goes_to === goesTo)
+  const fill = (text: string) => given('text').reduce((filled, { name }) => filled.replaceAll(`\${${name}}`, () => values[name] ?? ''), text)
+  const { command, args, url, ...rest } = server.spec ?? { name: server.name }
+  const token = given('bearer_token')[0]
+  const secrets = given('secret_env')
+  return {
+    spec: {
+      ...rest,
+      ...(command === undefined ? {} : { command: fill(command), args: args?.map(fill) ?? [] }),
+      ...(url === undefined ? {} : { url: fill(url) }),
+    },
+    ...(token ? { bearer_token_value: values[token.name] } : {}),
+    ...(secrets.length ? { secret_env_values: Object.fromEntries(secrets.map(({ name }) => [name, values[name] ?? ''])) } : {}),
+  }
 }
 
 /** A source name for a plugin that no other source has. */

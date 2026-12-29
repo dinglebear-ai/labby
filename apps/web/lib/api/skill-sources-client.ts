@@ -81,6 +81,30 @@ export interface ListedPlugin {
   added_as?: string
 }
 
+/** An MCP server of a plugin. It runs only once `gateway.add` has added it. */
+export interface PluginServer {
+  plugin: string
+  name: string
+  /** What `gateway.add` takes as `spec`, with `${NAME}` left in for each `text` ask. */
+  spec: PluginServerSpec | null
+  /** Values its files leave to whoever turns it on. */
+  asks: { name: string; goes_to: 'text' | 'bearer_token' | 'secret_env' | 'labby_env' }[]
+  /** The upstream made from it. `outdated`: the plugin would now have Labby run something else. */
+  upstream?: { name: string; enabled: boolean; outdated: boolean }
+  /** Why Labby cannot run it. */
+  refusal?: string
+}
+
+export interface PluginServerSpec {
+  name: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  headers_env?: Record<string, string>
+}
+
 /** One git repository Labby ingests skills from, as `skill_sources.list` reports it. */
 export interface SkillSource {
   name: string
@@ -101,6 +125,8 @@ export interface SkillSource {
   agents?: SourceAgent[]
   /** Plugins that its marketplace lists from other repositories. */
   remote_plugins?: ListedPlugin[]
+  /** MCP servers of its plugins. */
+  servers?: PluginServer[]
   /** The skills that clients list: every one when absent. */
   expose_skills?: string[]
   /** The subagents that chats get. */
