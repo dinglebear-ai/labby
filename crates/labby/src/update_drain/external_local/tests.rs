@@ -185,3 +185,21 @@ fn settling_new_owner_preserves_missing_legacy_history() {
     assert!(record.unresolved);
     assert!(!record.clean());
 }
+
+#[test]
+fn second_builder_refuses_first_managers_terminal_receipt() {
+    let (_dir, paths, _lifecycle, installation) = fixture();
+    assert!(initialize(&paths, &installation, true).unwrap());
+    let mut owner = LocalOwner::acquire(&paths).unwrap();
+    owner.register(&paths).unwrap();
+    assert!(owner.settle(&paths).is_err());
+    assert!(!clean(paths.root(), &installation));
+    assert_eq!(
+        read(paths.root(), &installation)
+            .unwrap()
+            .unwrap()
+            .pending
+            .len(),
+        1
+    );
+}

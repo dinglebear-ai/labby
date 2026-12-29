@@ -131,6 +131,7 @@ struct LocalOwner {
     // Keep the exact installation and registration alive for the process.
     installation: String,
     id: Option<String>,
+    manager_starts: usize,
 }
 
 #[cfg(feature = "gateway")]
@@ -147,6 +148,7 @@ impl LocalOwner {
             lease,
             installation,
             id: None,
+            manager_starts: 0,
         };
         owner.register(paths)?;
         Ok(owner)
@@ -164,6 +166,10 @@ impl LocalOwner {
     fn register(&mut self, paths: &InstallationPaths) -> Result<()> {
         self.matches(paths)?;
         if self.id.is_some() {
+            // A second builder in this process shares the lifetime lock but
+            // invalidates single-manager terminal proof, even before it
+            // publishes an Arc. Never let one scope settle another.
+            self.manager_starts = self.manager_starts.saturating_add(1);
             return Ok(());
         }
         let id = bridge_lock::with_local_cli_journal(paths, || {
@@ -181,6 +187,7 @@ impl LocalOwner {
         })
         .context("cannot durably register local CLI work; no local manager was started")?;
         self.id = Some(id);
+        self.manager_starts = 1;
         Ok(())
     }
 
@@ -189,6 +196,10 @@ impl LocalOwner {
     /// A record of any other owner is never cleared by this operation.
     fn settle(&mut self, paths: &InstallationPaths) -> Result<()> {
         self.matches(paths)?;
+        ensure!(
+            self.manager_starts == 1,
+            "multiple local manager starts lack a single terminal receipt"
+        );
         let id = self.id.as_ref().context("local CLI receipt not active")?;
         bridge_lock::with_local_cli_journal(paths, || {
             let mut record =
@@ -202,6 +213,7 @@ impl LocalOwner {
             write(paths, &record)
         })?;
         self.id = None;
+        self.manager_starts = 0;
         Ok(())
     }
 }
