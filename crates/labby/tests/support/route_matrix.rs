@@ -140,6 +140,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the GET /login callback of the OIDC provider, plus the opt-in verified
 // team MCP OAuth callback GET /auth/mcp-team/callback,
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
+// and the admin-only POST /v1/oauth_relay dispatch for OAuth relay machines,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby or a device (GET /v1/agent-host/peers/{name}), its
 // POST account-action dispatch, here and on a device
@@ -147,9 +148,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // machines: POST join takes a one-time code, and POST call and GET connect,
 // tunnel and hosts/{name} take only the machine's own key,
 // and the public POST /webhooks/{address} for signed events.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 127;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 128;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "059963594850479fd9f73b34141eec53bf4f5f2d51fa05d78e329f7c02980f4f";
+    "d02cc014dbe54e68a700a5228f54d6e6b622f8e1bdb97e5d0839e5e725685a32";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

@@ -67,6 +67,8 @@ pub enum PublicRelayError {
     ForwarderInitFailed(String),
     #[error("machine is not registered")]
     UnknownMachine,
+    #[error("a relay with this machine id already exists")]
+    DuplicateMachine,
     #[error("machine is disabled")]
     DisabledMachine,
     #[error("relay overloaded")]
@@ -92,6 +94,7 @@ impl PublicRelayError {
             Self::RegistryUnavailable(_) => "relay_registry_unavailable",
             Self::ForwarderInitFailed(_) => "relay_forwarder_init_failed",
             Self::UnknownMachine => "not_found",
+            Self::DuplicateMachine => "conflict",
             Self::DisabledMachine => "forbidden",
             Self::Overloaded => "queue_saturated",
             Self::BodyTooLarge => "content_too_large",

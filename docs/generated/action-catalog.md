@@ -147,6 +147,15 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `lab_admin` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp |
 | `lab_admin` | `onboarding.audit` | false | false | false |  | `transport` | `-` | `-` | `services*: string[]` | `AuditReport` | mcp |
 | `lab_admin` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp |
+| `oauth_relay` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `oauth_relay` | `oauth_relay.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`target*: string`<br>`description: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.check` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`source: string` | `OauthRelayCheck` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.disable` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.enable` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.remove` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.update` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`target: string`<br>`description: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `server_logs` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `server_logs` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `server_logs` | `server_logs.query` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `limit: integer`<br>`level: string`<br>`levels: string[]`<br>`target: string`<br>`service: string`<br>`action: string`<br>`kind: string`<br>`query: string`<br>`file: string`<br>`max_scan_bytes: integer`<br>`stop_after_limit: boolean`<br>`correlated_only: boolean` | `ServerLogsQueryResult` | cli, mcp, api |

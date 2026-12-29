@@ -1727,6 +1727,162 @@
         ]
       }
     },
+    "/v1/oauth_relay": {
+      "post": {
+        "tags": [
+          "oauth_relay"
+        ],
+        "summary": "Dispatch action to oauth_relay",
+        "description": "Execute an action on the oauth_relay service. Use `action: \"help\"` to list available actions. Actions whose schema reports `requires_admin: true` require the `lab:admin` scope. Every non-2xx response uses AgentErrorResponse; follow `recovery.guidance` and do not repeat requests unchanged when `side_effects` is `possible` or `unknown`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Oauth_relayActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful action response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown action or malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing, invalid, or must be renewed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated caller lacks required scope or policy permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested service, action target, or upstream was not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict, ambiguity, stale state, or restart required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or generated content exceeds the configured limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation, confirmation, path-safety, or tool-execution error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit or queue saturation; honor recovery.retry_after_ms when present",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal failure requiring diagnostic inspection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream gateway, provider, OAuth-resource, or transport failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service or provider temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Operation timed out; use recovery guidance before retrying",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/server-logs/query": {
       "get": {
         "tags": [
@@ -7777,6 +7933,124 @@
             ]
           },
           "status": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayActionRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "help",
+              "schema",
+              "oauth_relay.list",
+              "oauth_relay.check",
+              "oauth_relay.add",
+              "oauth_relay.update",
+              "oauth_relay.enable",
+              "oauth_relay.disable",
+              "oauth_relay.remove"
+            ]
+          },
+          "params": {
+            "type": "object"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayAddParams": {
+        "type": "object",
+        "required": [
+          "machine_id",
+          "target"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayCheckParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayDisableParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayEnableParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayRemoveParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayUpdateParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relaySchemaParams": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
             "type": "string"
           }
         }

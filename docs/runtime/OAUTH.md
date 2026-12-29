@@ -1,7 +1,7 @@
 ---
 title: "HTTP Auth Modes"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # HTTP Auth Modes
@@ -1036,6 +1036,10 @@ Public relay constraints:
 labby doctor relay --probe-targets --json
 ```
 
+Admins can also manage the registry under **Settings › OAuth relay** or with the
+[`oauth_relay` service](../services/OAUTH_RELAY.md), which check one machine at a
+time and list the `[oauth.machines]` targets too.
+
 The registry is separate from `[oauth.machines]` and is stored at:
 
 ```text
@@ -1046,6 +1050,7 @@ Offline registry management:
 
 ```bash
 labby auth relay registry list --json
+labby auth relay registry check --machine devhost
 labby auth relay registry import --file /tmp/callback-relay-registry.json --json
 labby auth relay registry register \
   --machine devhost \
@@ -1057,8 +1062,9 @@ labby auth relay registry remove --machine devhost
 
 CLI registry mutations write the sidecar file and report
 `restart_required: true`; restart `labby serve` to refresh a running server's
-in-memory snapshot. The authenticated admin API updates the live snapshot and
-the sidecar together. Registry imports are all-or-nothing: any quarantined
+in-memory snapshot. The authenticated admin API and the `oauth_relay` service
+update the live snapshot and the sidecar together, and start from the sidecar as
+it is, so a machine the CLI registered meanwhile is kept. Registry imports are all-or-nothing: any quarantined
 machine or invalid target rejects the import without replacing the active
 registry.
 

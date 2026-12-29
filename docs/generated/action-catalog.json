@@ -5146,6 +5146,306 @@
     "builtin": false
   },
   {
+    "service": "oauth_relay",
+    "action": "help",
+    "description": "Show this action catalog",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Catalog",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.add",
+    "description": "Add a machine to the public relay registry; a name that is already registered is refused",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      },
+      {
+        "name": "target",
+        "ty": "string",
+        "required": true,
+        "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+      },
+      {
+        "name": "description",
+        "ty": "string",
+        "required": false,
+        "description": "Note shown beside the machine"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.check",
+    "description": "Try to connect to one relay machine's target and say whether it answers; no callback is sent",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      },
+      {
+        "name": "source",
+        "ty": "string",
+        "required": false,
+        "description": "Where the machine is set: registry or config; without it the registry is looked at first"
+      }
+    ],
+    "returns": "OauthRelayCheck",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.disable",
+    "description": "Turn a registered relay machine off and keep it; callbacks for it are refused",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.enable",
+    "description": "Turn a registered relay machine on",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.list",
+    "description": "List OAuth relay machines from the public registry and config.toml, with the callback address, target, and whether each is on",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.remove",
+    "description": "Remove a machine from the public relay registry",
+    "destructive": true,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.update",
+    "description": "Change a registered machine's target or description; whether it is on stays as it is",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      },
+      {
+        "name": "target",
+        "ty": "string",
+        "required": false,
+        "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+      },
+      {
+        "name": "description",
+        "ty": "string",
+        "required": false,
+        "description": "Note shown beside the machine; an empty one clears it"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "schema",
+    "description": "Return the parameter schema for a named action",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "action",
+        "ty": "string",
+        "required": true,
+        "description": "Action name to describe"
+      }
+    ],
+    "returns": "Schema",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
     "service": "server_logs",
     "action": "help",
     "description": "Show this action catalog",

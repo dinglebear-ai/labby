@@ -527,6 +527,10 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         crate::api::services::oauth_relay::admin_descriptors(),
     ));
     routes.extend(prefixed(
+        "/v1/oauth_relay",
+        crate::api::services::oauth_relay::actions::descriptors(),
+    ));
+    routes.extend(prefixed(
         "/v1/catalog",
         crate::api::services::catalog::descriptors(),
     ));

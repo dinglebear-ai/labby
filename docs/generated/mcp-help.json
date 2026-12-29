@@ -3994,6 +3994,190 @@
       ]
     },
     {
+      "name": "oauth_relay",
+      "description": "Manage and check the machines OAuth sign-in callbacks are passed on to",
+      "category": "bootstrap",
+      "status": "available",
+      "caller_bound": false,
+      "requires_http_subject": false,
+      "actions": [
+        {
+          "name": "help",
+          "description": "Show this action catalog",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [],
+          "returns": "Catalog"
+        },
+        {
+          "name": "schema",
+          "description": "Return the parameter schema for a named action",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "action",
+              "ty": "string",
+              "required": true,
+              "description": "Action name to describe"
+            }
+          ],
+          "returns": "Schema"
+        },
+        {
+          "name": "oauth_relay.list",
+          "description": "List OAuth relay machines from the public registry and config.toml, with the callback address, target, and whether each is on",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.check",
+          "description": "Try to connect to one relay machine's target and say whether it answers; no callback is sent",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            },
+            {
+              "name": "source",
+              "ty": "string",
+              "required": false,
+              "description": "Where the machine is set: registry or config; without it the registry is looked at first"
+            }
+          ],
+          "returns": "OauthRelayCheck"
+        },
+        {
+          "name": "oauth_relay.add",
+          "description": "Add a machine to the public relay registry; a name that is already registered is refused",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            },
+            {
+              "name": "target",
+              "ty": "string",
+              "required": true,
+              "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+            },
+            {
+              "name": "description",
+              "ty": "string",
+              "required": false,
+              "description": "Note shown beside the machine"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.update",
+          "description": "Change a registered machine's target or description; whether it is on stays as it is",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            },
+            {
+              "name": "target",
+              "ty": "string",
+              "required": false,
+              "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+            },
+            {
+              "name": "description",
+              "ty": "string",
+              "required": false,
+              "description": "Note shown beside the machine; an empty one clears it"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.enable",
+          "description": "Turn a registered relay machine on",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.disable",
+          "description": "Turn a registered relay machine off and keep it; callbacks for it are refused",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.remove",
+          "description": "Remove a machine from the public relay registry",
+          "destructive": true,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            }
+          ],
+          "returns": "OauthRelayList"
+        }
+      ]
+    },
+    {
       "name": "skill_sources",
       "description": "Ingest Agent Skills from git repositories and keep them in sync",
       "category": "bootstrap",

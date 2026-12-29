@@ -1213,7 +1213,8 @@ Manage the public OAuth callback relay sidecar registry
 Usage: labby auth relay registry [OPTIONS] <COMMAND>
 
 Commands:
-  list      List registered public callback relay machines
+  list      List public callback relay machines and the ones set in config.toml
+  check     Check whether a callback relay machine's target answers
   import    Import a standalone callback-relay registry JSON file
   register  Register or update a public callback relay machine
   remove    Remove a public callback relay machine
@@ -1255,7 +1256,7 @@ Options:
 ## `labby auth relay registry list`
 
 ```text
-List registered public callback relay machines
+List public callback relay machines and the ones set in config.toml
 
 Usage: labby auth relay registry list [OPTIONS]
 
@@ -1289,6 +1290,53 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `labby auth relay registry check`
+
+```text
+Check whether a callback relay machine's target answers.
+
+Only opens a connection; no callback is sent. A target listens while a sign-in is waiting there, so one that does not is often fine.
+
+Usage: labby auth relay registry check [OPTIONS] --machine <MACHINE>
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --machine <MACHINE>
+
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --config
+          Check a machine from `[oauth.machines]` in config.toml
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby auth relay registry import`

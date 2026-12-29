@@ -91,6 +91,8 @@ const KNOWN_SERVICES: &[&str] = &[
     "file_stash",
     "gateway",
     "lab_admin",
+    // OAuth callback relay machines: registry edits and reachability checks.
+    "oauth_relay",
     "server_logs",
     "setup",
     "skill_library",
