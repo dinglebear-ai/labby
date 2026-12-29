@@ -188,9 +188,11 @@ const CLI_DISPATCH_SOURCES: &[&str] = &[
     include_str!("../cli/gateway/dispatch.rs"),
     include_str!("../cli/gateway/oauth.rs"),
     include_str!("../cli/oauth.rs"),
+    include_str!("../cli/operator.rs"),
     include_str!("../cli/setup.rs"),
     include_str!("../cli/skills.rs"),
     include_str!("../cli/snippets.rs"),
+    include_str!("../cli/state.rs"),
 ];
 
 pub(super) fn build_action_catalog(services: &[RegisteredService]) -> Vec<ActionDoc> {
