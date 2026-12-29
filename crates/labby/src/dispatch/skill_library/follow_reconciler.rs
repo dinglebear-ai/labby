@@ -96,7 +96,7 @@ async fn run_ticks<F>(
     cadence: Duration,
     mut tick: impl FnMut() -> F,
 ) where
-    F: std::future::Future<Output = bool>,
+    F: Future<Output = bool>,
 {
     let mut interval = tokio::time::interval(cadence);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
