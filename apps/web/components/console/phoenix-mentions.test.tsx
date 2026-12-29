@@ -243,3 +243,22 @@ for (const back of [false, true]) test(`guidance that the host refuses after ano
   assert.match(chat.alert(), /refused this message: chat not found/)
   assert.equal(chat.host.watched('ahp-chat:').join(), 'ahp-chat:/s1')
 })
+
+test('guidance that the host refuses while another chat is still opening is not lost', async (t) => {
+  const chat = await openChat(t, { prepare: (host) => {
+    host.sessions.push({ resource: 'ahp-session:/s3', title: 'Another chat', provider: 'claude', status: 1 })
+    host.mute.push('ahp-session:/s3')
+    host.chat['ahp-chat:/s1'] = { activeTurn: { id: 't1', startedAt: '2026-12-19T10:00:00.000Z', message: { text: 'go', origin: { kind: 'user' } }, responseParts: [] } }
+  } })
+  await chat.write('use @ear')
+  await chat.enter()
+  await chat.press('Steer Phoenix')
+  await chat.press('Switch Phoenix thread')
+  await chat.press('Another chat')
+  chat.host.take('chat not found: ahp-chat:/s2')
+  await chat.settle(100)
+  assert.deepEqual([chat.field().value, chat.alert()], ['', ''], 'the composer goes along to the chat that opens')
+  await chat.press('Shared chat')
+  assert.deepEqual([chat.field().value, chat.chips()], ['use @"Earlier talk"', ['Earlier talk']])
+  assert.match(chat.alert(), /refused this message: chat not found/)
+})

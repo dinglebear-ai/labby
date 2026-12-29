@@ -341,9 +341,13 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
 
   useEffect(() => { openRef.current = open }, [open])
   useEffect(() => { sessionIdRef.current = sessionId }, [sessionId])
-  // Counts how often a chat was left.
-  const visitRef = useRef(0)
-  useEffect(() => () => { visitRef.current += 1 }, [sessionId])
+  // How many messages were sent to each chat.
+  const sendsRef = useRef(new Map<string, number>())
+  const countSend = (id: string) => {
+    const sends = (sendsRef.current.get(id) ?? 0) + 1
+    sendsRef.current.set(id, sends)
+    return sends
+  }
   useEffect(() => { modelRef.current = model }, [model])
   useEffect(() => { titleRef.current = title }, [title])
   useEffect(() => { if (!editingTitle) titleBeforeEditRef.current = undefined }, [editingTitle])
@@ -492,7 +496,9 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
 
   // Guidance that was refused after its chat was left comes back with that chat.
   const [, setRefusals] = useState(0)
-  const back = status?.available && sessionId ? kept.refused?.get(sessionId) : undefined
+  // The request that opens another chat now. The composer is that one's already.
+  const [opening, setOpening] = useState<number>()
+  const back = status?.available && sessionId && opening === undefined ? kept.refused?.get(sessionId) : undefined
   useEffect(() => {
     if (!sessionId || !back || !kept.refused?.delete(sessionId)) return
     giveBack(back.message)
@@ -520,6 +526,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     }
     setMessages((current) => [...current, { role: 'user', text: displayText, ...(outgoing.mentions.length ? { attachments: outgoing.mentions.map(({ name, kind }) => ({ name, kind })) } : {}) }])
     let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
+    if (activeSessionId) countSend(activeSessionId)
     const pending = { generation: requestGeneration, sessionId, starting: !activeSessionId }
     pendingSendRef.current = pending
     try {
@@ -607,7 +614,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     const displayText = text || `Attached: ${outgoingAttachments.map((attachment) => attachment.name).join(', ')}`
     const requestGeneration = requestGenerationRef.current
     const isCurrent = () => requestGeneration === requestGenerationRef.current
-    const visit = visitRef.current
+    const sends = countSend(sessionId)
     setSteering(true)
     setError(undefined)
     setInput('')
@@ -623,8 +630,8 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     } catch (reason) {
       const why = reason instanceof Error ? reason.message : 'Phoenix could not steer the active turn'
       if (!isCurrent()) {
-        // In a chat that stayed open, a newer message took its place.
-        if (visit === visitRef.current) return
+        // A newer message to this chat took its place.
+        if (sends !== sendsRef.current.get(sessionId)) return
         kept.refused ??= new Map()
         kept.refused.set(sessionId, { message: outgoing, attachments: outgoingAttachments, reason: why })
         // The chat may be open again already.
@@ -814,6 +821,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
 
   const switchThread = async (id: string) => {
     const requestGeneration = ++requestGenerationRef.current
+    setOpening(requestGeneration)
     setSending(false)
     setInterrupting(false)
     setSteering(false)
@@ -839,6 +847,8 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     } catch (reason) {
       if (requestGeneration !== requestGenerationRef.current) return
       setError(reason instanceof Error ? reason.message : 'Phoenix could not open that thread')
+    } finally {
+      setOpening((current) => current === requestGeneration ? undefined : current)
     }
   }
 
