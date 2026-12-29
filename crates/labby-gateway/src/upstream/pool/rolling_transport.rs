@@ -213,6 +213,7 @@ impl Ledger {
         // On committed/quarantined refusal close the service transport rather
         // than admitting a new callback after the generation fence.
         let Some(_owner) = self.source.enter_transport() else {
+            self.source.mark_unknown();
             tracing::warn!("upstream transport closed before unowned message delivery");
             return false;
         };

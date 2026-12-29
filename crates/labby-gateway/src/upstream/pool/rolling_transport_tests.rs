@@ -177,3 +177,19 @@ async fn unowned_server_request_withdraws_before_delivery() {
     assert!(source.unknown.load(Ordering::SeqCst));
     transport.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn committed_unowned_message_withdraws_without_delivery() {
+    let source = Arc::new(Source::default());
+    source.closed.store(true, Ordering::SeqCst);
+    let mut fixture = Fixture::default();
+    fixture.incoming.push_back(JsonRpcMessage::request(
+        rmcp::model::ServerRequest::PingRequest(PingRequest::default()),
+        rmcp::model::NumberOrString::Number(17),
+    ));
+    let mut transport = RollingTransport::new(fixture, Some(source.clone()));
+    assert!(transport.receive().await.is_none());
+    assert!(source.unknown.load(Ordering::SeqCst));
+    assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    transport.close().await.unwrap();
+}
