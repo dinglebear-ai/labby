@@ -1876,6 +1876,15 @@ rejects subject overrides and route-hidden upstreams, and cannot replace central
 Google-provider or shared operator credentials. The callback requires the matching
 browser account and consumes the expiring PKCE state once. No admin scope is added.
 
+The authorization server returns to `LABBY_PUBLIC_URL`, while the browser's Labby
+session cookie exists only on the address where browser logins land. Those differ
+when `LABBY_GOOGLE_CALLBACK_URL` names another host. A callback that arrives without
+the caller's session is handed to the login address once, with the same request. A
+browser that is signed out there logs in once and then carries on. A browser signed
+in to a different account gets a page that names the account the sign-in belongs to,
+and the pending sign-in stays open until it expires. Only the account that started
+a personal sign-in can finish it.
+
 To send the browser back to another application after the callback, pass
 `return_to` with an `https` URL:
 `{ "upstream": "<name>", "return_to": "https://app.example/after" }`.

@@ -320,7 +320,44 @@ impl Default for AuthConfig {
     }
 }
 
+/// Longest `return_to` a browser login keeps, in bytes.
+pub const MAX_LOGIN_RETURN_BYTES: usize = 4096;
+
 impl AuthConfig {
+    /// `path` on the address where browser logins land. Only that address
+    /// holds the browser's session cookie, and it differs from `public_url`
+    /// when the Google callback names another host.
+    #[must_use]
+    pub fn browser_url(&self, path: &str) -> Option<Url> {
+        let google = matches!(
+            self.inbound_provider,
+            None | Some(InboundProviderKind::Google)
+        );
+        let (mut url, base) = match self.google.callback_url.as_ref().filter(|_| google) {
+            Some(callback) => {
+                let base = callback.path().strip_suffix(&self.google.callback_path);
+                (callback.clone(), base.unwrap_or_default().to_owned())
+            }
+            None => {
+                let public = self.public_url.as_ref()?;
+                (public.clone(), public.path().to_owned())
+            }
+        };
+        url.set_path(&format!("{}{path}", base.trim_end_matches('/')));
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(url)
+    }
+
+    /// Whether browser logins land on another origin than the gateway's.
+    #[must_use]
+    pub fn browser_uses_another_address(&self) -> bool {
+        match (&self.public_url, self.browser_url("/")) {
+            (Some(public), Some(browser)) => public.origin() != browser.origin(),
+            _ => false,
+        }
+    }
+
     /// Whether `email` is one of the configured administrators
     /// (case-insensitive through the shared email normalization).
     #[must_use]
@@ -1420,6 +1457,44 @@ fn read_bool(vars: &HashMap<String, String>, key: &str) -> Result<Option<bool>, 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn browser_url_follows_the_login_callback() {
+        let url = |text: &str| Some(reqwest::Url::parse(text).unwrap());
+        let mut config = AuthConfig {
+            public_url: url("https://gateway.example/labby/"),
+            ..AuthConfig::default()
+        };
+        config.google.callback_path = super::GOOGLE_CALLBACK_PATH.into();
+        let login = |config: &AuthConfig| config.browser_url("/auth/login");
+        assert_eq!(
+            login(&config),
+            url("https://gateway.example/labby/auth/login")
+        );
+        assert!(!config.browser_uses_another_address());
+
+        config.google.callback_url = url("https://web.example/ui/auth/google/callback");
+        assert_eq!(login(&config), url("https://web.example/ui/auth/login"));
+        assert!(config.browser_uses_another_address());
+
+        config.google.callback_url = url("https://gateway.example/labby/auth/google/callback");
+        assert_eq!(
+            login(&config),
+            url("https://gateway.example/labby/auth/login")
+        );
+        assert!(!config.browser_uses_another_address());
+
+        // The Google callback says nothing about another provider's logins.
+        config.google.callback_url = url("https://web.example/auth/google/callback");
+        config.inbound_provider = Some(InboundProviderKind::Oidc);
+        assert_eq!(
+            login(&config),
+            url("https://gateway.example/labby/auth/login")
+        );
+
+        config.public_url = None;
+        assert_eq!(login(&config), None);
+    }
 
     #[test]
     fn personal_oauth_return_origins_accept_only_bare_https_origins() {
