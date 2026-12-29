@@ -120,7 +120,18 @@ impl<H: rmcp::ClientHandler> Drop for UpstreamConnection<H> {
 }
 
 impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
-    pub(crate) async fn shutdown(mut self, upstream_name: &str, reason: &'static str) {
+    pub(crate) async fn shutdown(self, upstream_name: &str, reason: &'static str) {
+        self.shutdown_with_receipt(upstream_name, reason).await;
+    }
+
+    /// Local connection closure only: a successful RMCP close and no
+    /// unsettled in-process/task or process-tree fallback. Never evidence of
+    /// an upstream application's remote work completing.
+    pub(super) async fn shutdown_with_receipt(
+        mut self,
+        upstream_name: &str,
+        reason: &'static str,
+    ) -> bool {
         // Clone runtime BEFORE taking pgid / job so subsequent log
         // lines still surface the original values.
         let runtime = self.runtime.clone();
@@ -135,9 +146,25 @@ impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
             ._client_service
             .close_with_timeout(STDIO_SHUTDOWN_TIMEOUT)
             .await;
-        if let Some(server_task) = self._server_task.take() {
-            server_task.abort();
-        }
+        let server_joined = if let Some(server_task) = self._server_task.take() {
+            if server_task.is_finished() {
+                server_task.await.is_ok()
+            } else {
+                // Preserve ordinary exit's forced cleanup, but it cannot
+                // produce a clean rolling receipt.
+                server_task.abort();
+                false
+            }
+        } else {
+            true
+        };
+        #[cfg(unix)]
+        let process_free = runtime_pgid.is_none();
+        #[cfg(windows)]
+        let process_free = runtime_job.is_none();
+        #[cfg(not(any(unix, windows)))]
+        let process_free = runtime.pid.is_none();
+        let clean = matches!(&result, Ok(Some(_))) && server_joined && process_free;
 
         let mut termination_failures = Vec::new();
 
@@ -234,6 +261,7 @@ impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
                 "upstream connection shutdown failed"
             ),
         }
+        clean
     }
 }
 

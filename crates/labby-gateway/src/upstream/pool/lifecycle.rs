@@ -265,10 +265,13 @@ impl UpstreamPool {
 
     pub async fn drain_for_swap(&self, reason: &'static str) {
         let _invocations = self.invocation_barrier.write().await;
-        self.drain_connections(reason).await;
+        if !self.drain_connections(reason).await {
+            self.withdraw_shutdown_proof();
+        }
     }
 
-    async fn drain_connections(&self, reason: &'static str) {
+    // This is a local closure receipt, not aggregate UpstreamRuntime proof.
+    async fn drain_connections(&self, reason: &'static str) -> bool {
         // Subscription retirement is permanent for this pool. Fence before
         // any await so older callers cannot register another generation while
         // the drain is waiting for the rest of the pool.
@@ -321,6 +324,12 @@ impl UpstreamPool {
         // Evict all subject-scoped cached connections first so the
         // per-`(upstream, subject)` handles are dropped before the pool-level
         // connections are shut down (P-C1 cleanup).
+        // These existing cleanup paths do not return authoritative receipts.
+        // Presence of any such work is conservatively unknown, not inferred
+        // from the empty caches after detaching them.
+        let ordinary_only = self.subject_connections.read().await.is_empty()
+            && self.relay_connections.read().await.is_empty()
+            && self.task_routes.read().await.is_empty();
         self.evict_all_subject_connections().await;
 
         // Evict all cached relay connections (and reap any stdio children they
@@ -344,7 +353,7 @@ impl UpstreamPool {
         self.clear_all_cached_skills().await;
 
         let (drained, drained_catalog_count) = self.drain_connection_catalog_bindings().await;
-        let drained_connection_count = {
+        let (drained_connection_count, connections_closed) = {
             let count = drained.len();
             // Shut down all connections in parallel so an N-upstream pool
             // drains in ~1 shutdown timeout rather than N × shutdown timeout
@@ -352,11 +361,13 @@ impl UpstreamPool {
             let futs: Vec<_> = drained
                 .into_iter()
                 .map(|(upstream_name, connection)| async move {
-                    connection.shutdown(&upstream_name, reason).await;
+                    connection
+                        .shutdown_with_receipt(&upstream_name, reason)
+                        .await
                 })
                 .collect();
-            join_all(futs).await;
-            count
+            let clean = join_all(futs).await.into_iter().all(|closed| closed);
+            (count, clean)
         };
         self.resource_upstreams.write().await.clear();
 
@@ -373,6 +384,13 @@ impl UpstreamPool {
             cancelled_probe_count,
             "upstream pool drain finish"
         );
+        ordinary_only && connections_closed
+    }
+
+    fn withdraw_shutdown_proof(&self) {
+        if let Some(source) = &self.rolling_source {
+            source.mark_unknown();
+        }
     }
 
     /// Forget the published definitions: a connection that is still being opened
@@ -398,12 +416,18 @@ impl UpstreamPool {
 
     async fn drain_for_exit_within(&self, call_grace: Duration, grace: Duration) {
         let drain = async {
-            let _calls = tokio::time::timeout(call_grace, self.invocation_barrier.write()).await;
+            let calls = tokio::time::timeout(call_grace, self.invocation_barrier.write()).await;
             self.refuse_new_connections();
-            self.drain_connections("process.exit").await;
+            let closed = self.drain_connections("process.exit").await;
+            calls.is_ok() && closed
         };
-        if tokio::time::timeout(grace, drain).await.is_ok() {
-            return;
+        match tokio::time::timeout(grace, drain).await {
+            Ok(true) => return,
+            Ok(false) => {
+                self.withdraw_shutdown_proof();
+                return;
+            }
+            Err(_) => self.withdraw_shutdown_proof(),
         }
         tracing::warn!(
             surface = "dispatch",
