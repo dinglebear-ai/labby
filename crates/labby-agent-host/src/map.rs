@@ -183,6 +183,11 @@ struct Change {
     value: Value,
     /// What the agent had when it was asked.
     before: Option<Value>,
+    /// The choices it listed then.
+    choices: Vec<Value>,
+    /// It was still to take an earlier change of the setting to something else,
+    /// so what it has after this one can be that.
+    mixed: bool,
     /// Who waits for the answer, for one set on a just-started agent.
     done: Option<oneshot::Sender<Result<(), Unsettled>>>,
 }
@@ -322,8 +327,9 @@ struct Live {
     /// Changes counted as refused because the agent was slow. A late answer
     /// still says what the agent has now.
     overdue: HashMap<String, (String, Value)>,
-    /// The value of the last such change of each setting.
-    given_up: HashMap<String, Value>,
+    /// What each setting's last change asked for, or what the agent said it has
+    /// after that.
+    last: HashMap<String, Value>,
     /// The settings changed ahead of the waiting turn that did not take, each
     /// with why. Also those of a change still under way, for a turn that comes.
     refused: BTreeMap<String, String>,
@@ -470,16 +476,41 @@ impl Live {
         self.names.same(key, asked, self.config.get(key))
     }
 
-    /// Whether the agent's `answer` says that it took `asked`; `before` is what
-    /// it had. Its own name for that is kept.
-    fn took(&mut self, answer: &Value, key: &str, asked: &Value, before: Option<&Value>) -> bool {
-        let values = config::values(answer);
-        let now = values.get(key);
-        let took = config::took(answer, key, asked, before) || self.names.answered(key, asked, now);
-        if took && let Some(now) = now {
+    /// Note the change `id` of a setting to `value`, which the agent is asked for
+    /// now. `result` is its session result.
+    fn ask(&mut self, id: &str, key: &str, value: Value, result: &Value) -> &mut Change {
+        let listed = config::whole_property(result, key);
+        let mut overdue = self.overdue.values();
+        self.changing.insert(Change {
+            id: id.to_owned(),
+            before: self.config.get(key).cloned(),
+            choices: listed.and_then(|one| one.r#enum).unwrap_or_default(),
+            mixed: overdue.any(|(late, asked)| late == key && *asked != value),
+            key: key.to_owned(),
+            value,
+            done: None,
+        })
+    }
+
+    /// Whether the agent's `answer` says that it took the `change`; `before` is
+    /// what it had.
+    fn took(&self, answer: &Value, change: &Change, before: Option<&Value>) -> bool {
+        let (key, asked) = (&change.key, &change.value);
+        let now = config::values(answer).remove(key);
+        config::took(answer, key, asked, before) || self.names.answered(key, asked, now.as_ref())
+    }
+
+    /// Whether `now`, which the agent has since it took the `change`, stands for
+    /// what it was asked for: not when that is another one of its choices. Its
+    /// own name is kept.
+    fn stands(&mut self, answer: &Value, change: &Change, now: &Value) -> bool {
+        let (key, asked) = (&change.key, &change.value);
+        let own = !change.mixed && !change.choices.contains(now);
+        let stands = now == asked || own || self.names.answered(key, asked, Some(now));
+        if stands && config::values(answer).contains_key(key) {
             self.names.note(key, asked, now, answer);
         }
-        took
+        stands
     }
 
     /// Whether the agent can still take a change that it was too slow for, unless
@@ -487,7 +518,9 @@ impl Live {
     /// take, and asking over and over would hold up every message.
     fn may_differ(&self, key: &str) -> bool {
         let mut overdue = self.overdue.values();
-        overdue.any(|(late, _)| late == key) && self.given_up.get(key) != self.config.get(key)
+        let now = self.config.get(key);
+        let same = |last| self.names.same(key, last, now) || self.names.answered(key, last, now);
+        overdue.any(|(late, _)| late == key) && !self.last.get(key).is_some_and(same)
     }
 
     /// Change what a message asks for and the agent will not have by its turn:
@@ -509,6 +542,9 @@ impl Live {
             .filter_map(|(key, _)| Some((key.clone(), self.config.get(key)?.clone())))
             .collect();
         change.extend(in_order(&not_asked));
+        for (key, value) in &mut change {
+            *value = self.names.again(key, value);
+        }
         if !change.is_empty() {
             self.change(&change);
             self.picked
@@ -1846,13 +1882,7 @@ impl AcpMapper {
             let id = uuid::Uuid::new_v4().to_string();
             let (method, params) = config::set_request(&result, &key, &value);
             let tag = json!({"id": id, "method": method});
-            live.changing = Some(Change {
-                id,
-                before: live.config.get(&key).cloned(),
-                key,
-                value,
-                done: None,
-            });
+            live.ask(&id, &key, value, &result);
             Some((method, params, tag))
         });
         if let Some((method, params, tag)) = next {
@@ -1933,9 +1963,8 @@ impl AcpMapper {
             if params.get("timedOut").is_some() {
                 live.overdue
                     .insert(id.to_owned(), (change.key.clone(), change.value.clone()));
-                live.given_up
-                    .insert(change.key.clone(), change.value.clone());
             }
+            live.last.insert(change.key.clone(), change.value.clone());
             match error {
                 Some(error) => {
                     let part = live.together.remove(&change.key).is_some();
@@ -1968,7 +1997,11 @@ impl AcpMapper {
                     let again = retried.is_some();
                     let before = retried.map_or_else(|| change.before.clone(), |(_, had)| had);
                     let now = taken.get(&change.key);
-                    took = live.took(result, &change.key, &change.value, before.as_ref());
+                    took = live.took(result, &change, before.as_ref());
+                    let stands = took && now.is_some_and(|now| live.stands(result, &change, now));
+                    if let Some(now) = now {
+                        live.last.insert(change.key.clone(), now.clone());
+                    }
                     let newer = live.changes.iter().any(|(key, _)| *key == change.key);
                     if live.together.contains_key(&change.key) {
                         // `recheck` looks at it once they all are answered.
@@ -1980,8 +2013,13 @@ impl AcpMapper {
                                 .asked
                                 .iter_mut()
                                 .find(|(key, value)| *key == change.key && *value == change.value);
-                            if let (Some((_, value)), Some(now), true) = (asked, now, took) {
-                                value.clone_from(now);
+                            match (asked, now) {
+                                (Some((_, value)), Some(now)) if stands => value.clone_from(now),
+                                // The message is for the one asked for.
+                                (Some(_), Some(_)) if took && !newer => {
+                                    live.refused.insert(change.key.clone(), set_instead(now));
+                                }
+                                _ => {}
                             }
                         }
                     } else if again {
@@ -2225,17 +2263,12 @@ impl AcpMapper {
         if left.is_zero() {
             return Err(Unsettled::new(How::NoAnswer, NO_ANSWER));
         }
-        let (method, params) = config::set_request(&agent_result(dispatcher, session), key, &asks);
+        let result = agent_result(dispatcher, session);
+        let (method, params) = config::set_request(&result, key, &asks);
         let id = uuid::Uuid::new_v4().to_string();
         let (done, answered) = oneshot::channel();
         self.with(session, |live| {
-            live.changing = Some(Change {
-                id: id.clone(),
-                before: live.config.get(key).cloned(),
-                key: key.to_owned(),
-                value: asks,
-                done: Some(done),
-            });
+            live.ask(&id, key, asks, &result).done = Some(done);
         });
         self.spawn_request(
             context.provider,

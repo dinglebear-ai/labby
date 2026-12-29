@@ -1756,14 +1756,18 @@ agent are set the same way.
   refused. If the agent refuses the change, answers with another model or
   exits, or a client chooses another model meanwhile, the turn ends with a
   `chat/error` that says so. After an exit the chat has the model from before the
-  message.
+  message, and after an answer with another model the chat has that one.
 - **The agent's own name** for a model will do: asked for `large`, one can say that it
   has `large-2026`. The chat then shows that name, and a message that asks for
   `large` again goes out without another change. Labby keeps such names with the
-  session, and asks again once the agent lists other models.
+  session, asks again once the agent lists other models, and forgets the name once
+  the agent says `large` itself. A model that the agent listed as a choice of
+  its own is another model, not a name, and neither is one that it can have from an
+  earlier change it has not answered.
 - **After a change that got no answer** in 30 seconds, clients see the model
   before it, but the agent can still take the change. So the next message has
-  the model that clients see set again first. The same goes for other settings.
+  the model that clients see set again first, once: if that gets no answer either,
+  the messages after it do not wait for one. The same goes for other settings.
 - **Queued messages** switch when their turn comes, not before.
 - **Steering messages** go into the turn that runs, whose model cannot change. One
   that names another is refused.

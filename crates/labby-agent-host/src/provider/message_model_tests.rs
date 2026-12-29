@@ -242,6 +242,36 @@ async fn an_agents_own_name_for_the_model_will_do() {
     assert_eq!(agent.setting("model"), Some(json!("large-2026")));
 }
 
+/// One that falls back to another model it offers does not have the one asked
+/// for, the first time or later.
+#[tokio::test]
+async fn a_message_does_not_go_to_another_offered_model_the_agent_falls_back_to() {
+    for config in [Value::Null, json!({"effort": "high"})] {
+        let mut profile = profile();
+        profile["session"]["configOptions"][1] =
+            select("model", "small", &["small", "medium", "large"]);
+        profile["settles_on"] = json!({"large": "medium"});
+        let mut agent = start(profile).await;
+        let mut large = json!({"id": "large"});
+        if !config.is_null() {
+            large["config"] = config;
+        }
+        for (count, id) in [(1, "t1"), (2, "t2")] {
+            assert_eq!(send(&mut agent, turn(id, large.clone())).await, None);
+            let failed = ended(&agent, count).await[count - 1].clone();
+            assert_eq!(failed["state"], "error", "{failed}");
+            let why = "the agent set it to \\\"medium\\\" instead";
+            assert!(failed.to_string().contains(why), "{failed}");
+            assert_eq!(agent.sent("session/prompt"), Vec::<Value>::new());
+            assert_eq!(agent.setting("model"), Some(json!("medium")));
+        }
+        // One that names none goes to what the chat shows.
+        assert_eq!(send(&mut agent, turn("t3", Value::Null)).await, None);
+        ended(&agent, 3).await;
+        assert_eq!(agent.sent("session/prompt").len(), 1);
+    }
+}
+
 /// The agent has a model under its own name: one that asks for it again gets it.
 #[tokio::test]
 async fn a_model_the_agent_has_under_its_own_name_can_be_asked_for_again() {

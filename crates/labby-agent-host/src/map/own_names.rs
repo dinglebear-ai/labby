@@ -57,11 +57,27 @@ impl OwnNames {
         found.map(|(asked, _)| Value::from(asked.as_str()))
     }
 
+    /// The value to ask for so that the agent has `now` again: its choice for
+    /// that, when `now` is no choice itself.
+    pub(super) fn again(&self, key: &str, now: &Value) -> Value {
+        let choices = self.0.get(key).map_or(&[][..], |names| &names.choices);
+        let choice = self.asked_for(key, now).filter(|asked| {
+            choices.is_empty() || !choices.contains(now) && choices.contains(asked)
+        });
+        choice.unwrap_or_else(|| now.clone())
+    }
+
     /// The agent took `asked` and calls it `now`, as its answer `result` says.
     pub(super) fn note(&mut self, key: &str, asked: &Value, now: &Value, result: &Value) {
-        let Some(asked) = asked.as_str().filter(|asked| now != asked) else {
+        let Some(asked) = asked.as_str() else {
             return;
         };
+        if now == asked {
+            if let Some(names) = self.0.get_mut(key) {
+                names.names.remove(asked);
+            }
+            return;
+        }
         self.0.entry(key.to_owned()).or_default();
         self.listed(result);
         let names = &mut self.0.entry(key.to_owned()).or_default().names;

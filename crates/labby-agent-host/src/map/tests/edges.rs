@@ -818,6 +818,129 @@ async fn an_agent_that_never_answers_a_change_gets_the_message_after_next() {
     asked(&f, 2).await;
 }
 
+/// Change `model` as a client does, without waiting for it.
+async fn change_model(f: &Fixture, id: &str) {
+    let context = MapContext {
+        provider: &f.adapter,
+        dispatcher: &f.host.dispatcher(),
+        session: &f.session,
+    };
+    let change = serde_json::Map::from_iter([("model".to_owned(), json!(id))]);
+    f.mapper.change_config(&context, &change).await;
+}
+
+/// The agent runs `big` as `big-2026`, which is not one of its choices, and was
+/// too slow for a change after that. It is asked for `big` again.
+#[tokio::test]
+async fn a_model_with_an_own_name_is_set_again_by_the_name_the_agent_offers() {
+    for answers in [true, false] {
+        let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+        f.pump();
+        f.adapter
+            .answer("session/set_config_option", with_model("big-2026", MODELS));
+        change_model(&f, "big").await;
+        f.eventually(|f| f.setting("model") == "big-2026").await;
+        f.mapper.config_timeout = Duration::from_millis(50);
+        f.adapter.hold_config(true);
+        change_model(&f, "tiny").await;
+        f.eventually(|f| !f.mapper.lock()[&f.session].overdue.is_empty())
+            .await;
+        if answers {
+            f.mapper.config_timeout = Duration::from_secs(60);
+        }
+        let start = f.answer_in_chat(&turn("t1"));
+        f.hear(&start).await;
+        asked(&f, 3).await;
+        assert_eq!(
+            f.adapter.calls("session/set_config_option")[2]["value"],
+            "big"
+        );
+        if answers {
+            // The late one first.
+            answer_next(&f, with_model("tiny", MODELS));
+            f.eventually(|f| f.mapper.lock()[&f.session].overdue.is_empty())
+                .await;
+            answer_next(&f, with_model("big-2026", MODELS));
+        } else {
+            f.eventually(|f| ended_with(f, "a settings change before it failed"))
+                .await;
+            // It has both to take, so the next one does not wait for it.
+            let start = f.answer_in_chat(&turn("t2"));
+            f.hear(&start).await;
+        }
+        f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+            .await;
+        assert_eq!(f.setting("model"), "big-2026");
+        asked(&f, 3).await;
+    }
+}
+
+/// Nor does a change from before the last one it answered hold up messages.
+#[tokio::test]
+async fn an_agent_that_answered_a_newer_change_is_not_asked_again() {
+    for now in ["tiny", "preview"] {
+        let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+        f.mapper.config_timeout = Duration::from_millis(50);
+        f.pump();
+        f.adapter.hold_config(true);
+        change_model(&f, "big").await;
+        f.eventually(|f| !f.mapper.lock()[&f.session].overdue.is_empty())
+            .await;
+        f.adapter.hold_config(false);
+        f.adapter
+            .answer("session/set_config_option", with_model(now, MODELS));
+        change_model(&f, "tiny").await;
+        f.eventually(|f| f.setting("model") == now).await;
+        let start = f.answer_in_chat(&turn("t1"));
+        f.hear(&start).await;
+        f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+            .await;
+        assert_eq!(f.adapter.calls("session/set_config_option").len(), 2);
+    }
+}
+
+/// While the agent still has an earlier change to take, what it says it has can
+/// be that one: it is no name for the one asked for.
+#[tokio::test]
+async fn a_change_that_was_given_up_teaches_no_wrong_name() {
+    let mut f = Fixture::started_with(with_model("tiny", MODELS)).await;
+    f.mapper.config_timeout = Duration::from_millis(50);
+    f.pump();
+    f.adapter.hold_config(true);
+    change_model(&f, "big").await;
+    f.eventually(|f| !f.mapper.lock()[&f.session].overdue.is_empty())
+        .await;
+    f.adapter.hold_config(false);
+    f.adapter
+        .answer("session/set_config_option", with_model("big-2026", MODELS));
+    let start = f.answer_in_chat(&turn_with_model("t1", "small"));
+    f.hear(&start).await;
+    f.eventually(|f| ended_with(f, "the agent set it to \\\"big-2026\\\" instead"))
+        .await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+    let names = f.mapper.lock()[&f.session].names.clone();
+    assert!(!names.same("model", &json!("small"), Some(&json!("big-2026"))));
+}
+
+/// An own name goes once the agent has the model as it was asked for.
+#[tokio::test]
+async fn an_own_name_the_agent_no_longer_uses_is_forgotten() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.pump();
+    for (asks, now) in [("big", "big-2026"), ("small", "small"), ("big", "big")] {
+        f.adapter
+            .answer("session/set_config_option", with_model(now, MODELS));
+        change_model(&f, asks).await;
+        f.eventually(|f| f.setting("model") == now).await;
+        let named = f.mapper.lock()[&f.session].names.same(
+            "model",
+            &json!("big"),
+            Some(&json!("big-2026")),
+        );
+        assert_eq!(named, (asks, now) != ("big", "big"), "{asks} {now}");
+    }
+}
+
 /// A change that only a message asked for goes with that message: clients see
 /// the model before it, and a later message runs on that one.
 #[tokio::test]
