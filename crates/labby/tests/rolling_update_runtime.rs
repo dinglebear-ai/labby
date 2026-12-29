@@ -210,6 +210,67 @@ async fn actual_local_skill_catalog_settles_exact_owner_with_daemon_running() {
     assert!(daemon.finish().await.is_clean());
 }
 
+/// Ordinary direct snippet-store CLI does not construct a gateway manager.
+/// Its exact scoped receipt must settle without an implicit remote reroute.
+#[tokio::test]
+async fn actual_direct_snippet_store_cli_settles_local_owner() {
+    let daemon = live_labby::LiveLabbyBuilder::new()
+        .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .config("gateway_import_mode = \"off\"\n[gateway]\nauto_reconnect = false\n")
+        .start()
+        .await
+        .expect("disposable owner daemon");
+    let root = daemon.root();
+    let home = root.join("labby-home");
+    let before = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+    assert_eq!(before["baseline_known"], true);
+    assert_eq!(before["external_local_clear"], true);
+    for args in [
+        vec![
+            "snippet",
+            "add",
+            "rolling-local-direct",
+            "--code",
+            "async () => ({ value: 'local' })",
+        ],
+        vec!["snippet", "get", "rolling-local-direct"],
+        vec!["snippet", "list"],
+        vec!["snippet", "remove", "rolling-local-direct", "--dry-run"],
+        vec!["snippet", "remove", "rolling-local-direct", "--yes"],
+    ] {
+        let previous = fs::read(home.join("rolling-local-cli.json")).unwrap();
+        let mut command =
+            tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
+        command
+            .env("LABBY_HOME", &home)
+            .env("TMPDIR", root.join("tmp"))
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .args(&args)
+            .arg("--json");
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("direct local CLI deadline")
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            evidence::sanitize(&String::from_utf8_lossy(&output.stderr))
+        );
+        let actual = fs::read(home.join("rolling-local-cli.json")).unwrap();
+        if args.contains(&"--dry-run") {
+            assert_eq!(actual, previous, "dry run must not register an owner");
+        }
+        let receipt: Value = serde_json::from_slice(&actual).unwrap();
+        assert_eq!(receipt["pending"], json!([]), "{args:?}");
+        assert_eq!(receipt["unresolved"], false, "{args:?}");
+        let after = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+        assert_eq!(after["external_local_clear"], true);
+        assert_eq!(after["pid"], before["pid"]);
+    }
+    assert!(daemon.finish().await.is_clean());
+}
+
 /// Ordinary configured HTTP resource traffic while Code Mode remains
 /// available but unused. Real upstream replies are not treated as external
 /// application completion; the source owner reports its actual census.
