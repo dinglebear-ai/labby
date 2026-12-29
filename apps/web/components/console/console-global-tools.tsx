@@ -727,8 +727,22 @@ export function PhoenixAvailability() {
     }
     setWorkflowNotice(`${name ? `“${name}”` : 'The chat'} now runs ${machine ? `on ${machine}. Open it from there.` : 'here.'}`)
   })
+  // The threads known here can be from before a move broke off, so they are read again.
+  const unfinished = allMoves.open.filter((move) => move.state === 'unfinished').map((move) => move.id).join(' ')
+  const [readSince, setReadSince] = useState('')
+  useEffect(() => {
+    if (!unfinished) return
+    let isCurrent = true
+    void agentHost.list().then((result) => {
+      if (!isCurrent) return
+      setThreadHistory(result.sessions ?? [])
+      setReadSince(unfinished)
+    }, () => undefined)
+    return () => { isCurrent = false }
+  }, [agentHost, unfinished])
   // One that is here again needs no finishing.
-  const moves = { ...allMoves, open: allMoves.open.filter((move) => move.state === 'moving' || !threadHistory.some((thread) => thread.session_id === move.session)) }
+  const isBack = (move: { id: string; session: string }) => readSince.split(' ').includes(move.id) && threadHistory.some((thread) => thread.session_id === move.session)
+  const moves = { ...allMoves, open: allMoves.open.filter((move) => move.state === 'moving' || !isBack(move)) }
 
   const commitTitle = async () => {
     const requestGeneration = requestGenerationRef.current
