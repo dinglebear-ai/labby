@@ -17,13 +17,14 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 
 | Action | Effect |
 | --- | --- |
-| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, shadowed by another source, or invalid (not served, with the reason) |
+| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, off (not picked), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
-| `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it |
+| `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills` or `expose_agents` is given |
+| `skill_sources.expose` | Pick the skills and subagents of one source that are given out, as `skills` and `agents`; `null` goes back to the default |
 | `skill_sources.remove` | Remove a source from `config.toml`; its skills stop being served and its cache is deleted (destructive) |
 
-`add` and `remove` edit `config.toml` under the host config lock with
+`add`, `expose` and `remove` edit `config.toml` under the host config lock with
 `toml_edit`, so comments and other sections are preserved, and validate the
 whole file before writing. The running daemon applies the change immediately;
 the config watcher applies the same edit when it is made by hand.
@@ -68,6 +69,49 @@ one and every other folder is extra. When it finds none, as in a marketplace,
 all folders are main. The main folders of every source are read before any extra
 folder, in the order the sources are listed, so what a repository keeps outside
 `skills/` never replaces a skill from another source's main folders.
+
+## Subagents
+
+A source can also hold subagents: Markdown files with a `description` in their
+frontmatter and instructions below it, as Claude Code reads them. Labby gives
+the ones that `expose_agents` picks to every Claude and Codex chat that its
+[agent host](./AGENT_HOST.md#labbys-own-library) starts. None is given out before
+that. A `path` limits only where skills are looked for.
+
+Labby looks in each plugin the repository lists or holds in `plugin/`,
+`dist/plugins/*/` or `plugins/*/`, then in the repository itself:
+
+| For | Files |
+| --- | --- |
+| Claude Code | the `agents` of the plugin's manifest, or else `agents/`; `.apm/agents/`; at the top level also `.claude/agents/` |
+| Codex | `codex-agents/`, `.apm/agents/codex/` and `.codex/agents/`, as TOML |
+
+A file without a `description`, such as a README, is no subagent. One name in one
+plugin is listed once, from the first file. A repository that is no plugin goes
+by its source's name, so `team:*` picks what is in the source `team` itself.
+
+**Claude** gets the file as it is, in a plugin that holds nothing else, so the
+subagent is `review-kit:security-reviewer` there. Hooks and MCP servers of the
+plugin do not run.
+
+**Codex** gets the repository's own Codex file unchanged when there is one.
+Otherwise Labby converts the Markdown, as the
+[Agent Package Manager](https://github.com/microsoft/apm) does: the name and
+description stay, and the text becomes `developer_instructions`. Codex has no
+place for the other fields. `codex_lost` lists them; a list of `tools` is one, so
+**a converted subagent is not held to its tools in Codex**. The model of a Claude
+subagent is left out too, and it runs on the chat's own. Codex does not know
+plugins, so when two subagents have the same name, the later one is
+`<plugin>-<name>`. A subagent in the person's own Codex folder or project keeps
+its name, and Labby's is left out of that chat.
+
+`${CLAUDE_PLUGIN_ROOT}` in a subagent stands for its plugin's folder. Labby then
+keeps a copy of that folder, up to 512 files and 16 MiB, and puts its path in. A
+larger plugin is not copied, and the subagent's `notes` say so.
+
+What chats get is in `$LABBY_HOME/agent-library/`, one folder per version, so a
+chat that is running keeps its files when a new commit comes in. It gets the new
+ones the next time its agent starts. Labby removes old folders when it starts.
 
 ## Limits
 

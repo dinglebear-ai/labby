@@ -345,7 +345,15 @@ url = "https://github.com/acme/agent-skills.git"
 ref = "main"          # optional; default: the remote's default branch
 path = "skills"       # optional; default: every folder that commonly holds skills
 interval_secs = 300   # optional; default 300, minimum 30
+expose_skills = ["review-*"]       # optional; default: every skill
+expose_agents = ["review-kit:*"]   # optional; default: no subagent
 ```
+
+`expose_skills` picks the skills that are served, and `expose_agents` the
+[subagents](../services/SKILL_SOURCES.md#subagents) that chats started by Labby
+get. An entry is a name, or `plugin:name`, in which `*` stands for any text. An
+empty list picks nothing. Skills that are not picked stay in
+`skill_sources.list` and take no name from another source.
 
 The daemon fetches each source with the host's `git` (shallow, no tags, no
 submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves its skills with
@@ -377,7 +385,8 @@ removed ones stop being served and lose their cache.
 Admins can also manage sources through the `skill_sources` service (MCP tool,
 `POST /v1/skill_sources`): `skill_sources.list` reports each source's commit,
 skills, and last sync result; `skill_sources.sync` fetches now;
-`skill_sources.add` and `skill_sources.remove` edit `config.toml` in place.
+`skill_sources.add`, `skill_sources.expose` and `skill_sources.remove` edit
+`config.toml` in place.
 
 ## Phoenix Assistant
 

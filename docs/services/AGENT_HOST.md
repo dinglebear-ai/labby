@@ -1941,6 +1941,28 @@ still goes to the agent as it is. What clients lent, or a new
 [sign-in](#sign-in-through-a-client), comes once that work is over. A chat that
 moves to another session gets what that one's clients lend.
 
+### Labby's own library
+
+Labby gives the chats it starts the subagents that its
+[skill sources](./SKILL_SOURCES.md#subagents) expose, with nothing to install
+for the account. Claude's adapter gets them as local plugins next to the ones a
+client lends. Codex gets each as `agents.<name>` in the configuration of its
+process (`CODEX_CONFIG`), with the file it reads the instructions from. An
+`agents.<name>` in the operator's own `CODEX_CONFIG` wins. An agent added under
+`[agent_host.<name>]` gets none.
+
+A session lists them in `customizations`, as `plugin` entries with no `clientId`,
+whose id begins with `labby-library:` and whose `children` are the subagents that
+this agent has. No client can bring a customization with such an id. `load` is
+`degraded` when the agent does not get a subagent as its file has it, and the
+message says what is missing, such as its tool limits in Codex.
+`session/customizationToggled` turns a plugin off or on for the session, and the
+agent opens its session again before the next message. A new commit or another
+choice in `expose_agents` reaches a chat the next time its agent starts.
+
+Codex starts a subagent mostly when it is asked for by name or by its kind of
+work; Claude also picks one by its description.
+
 ### Artifacts
 
 An agent shows a page, an image or a document beside its chat with the tool

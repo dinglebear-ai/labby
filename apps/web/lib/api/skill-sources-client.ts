@@ -30,11 +30,35 @@ export interface SourceSkill {
   description?: string
   /** `skill://` URI clients load it by. */
   uri: string
-  /** `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
-  status: 'served' | 'shadowed' | 'invalid'
+  /** The plugin it is in, or else its source's name. */
+  plugin?: string
+  /** `off`: not picked in `expose_skills`. `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
+  status: 'served' | 'off' | 'shadowed' | 'invalid'
   reason?: string
   /** Copies in other folders, in order of preference. */
   copies?: SkillCopy[]
+}
+
+/** One subagent in a source's served commit. */
+export interface SourceAgent {
+  name: string
+  /** The plugin it is in, or else its source's name. */
+  plugin: string
+  /** Its file in the repository. */
+  path: string
+  description: string
+  model?: string
+  /** The only tools it may use, when it names some. */
+  tools?: string[]
+  /** `shadowed`: an earlier source gives the same subagent of the same plugin. */
+  status: 'exposed' | 'off' | 'shadowed'
+  /** Its name in Codex, when Codex chats get it. */
+  codex_name?: string
+  /** Whether the repository has its own Codex version. */
+  codex_native: boolean
+  /** Fields that a copy converted for Codex lacks. */
+  codex_lost?: string[]
+  notes?: string[]
 }
 
 /** One skill's `SKILL.md` and file list, as `skill_sources.read` returns it. */
@@ -59,6 +83,12 @@ export interface SkillSource {
   folders?: SourceFolder[]
   /** Skills in the served commit. */
   skills: SourceSkill[]
+  /** Subagents in the served commit. Absent from an older Labby. */
+  agents?: SourceAgent[]
+  /** What is served: every skill when absent. */
+  expose_skills?: string[]
+  /** The subagents that chats get. */
+  expose_agents?: string[]
   syncing: boolean
   last_attempt_at?: string
   last_success_at?: string
