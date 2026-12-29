@@ -13,6 +13,9 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify, Semaphore};
 
+mod work_owner;
+use work_owner::StashWorkOwner;
+
 const SHUTDOWN_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +52,7 @@ pub(crate) struct FileStashRuntime {
     state: Arc<Mutex<State>>,
     blobs: Option<BlobStore>,
     drain: Option<Arc<dyn RuntimeDrainSource>>,
+    work_owner: Arc<StashWorkOwner>,
     janitor_admission: Arc<Semaphore>,
     janitor_start: Arc<Notify>,
     janitor_cancel: tokio_util::sync::CancellationToken,
@@ -66,6 +70,7 @@ impl FileStashRuntime {
             ))),
             blobs: None,
             drain: None,
+            work_owner: Arc::new(StashWorkOwner::default()),
             janitor_admission: Arc::new(Semaphore::new(1)),
             janitor_start: Arc::new(Notify::new()),
             janitor_cancel: tokio_util::sync::CancellationToken::new(),
@@ -127,6 +132,7 @@ impl FileStashRuntime {
                 ))),
                 blobs: None,
                 drain: None,
+                work_owner: Arc::new(StashWorkOwner::default()),
                 janitor_admission: Arc::new(Semaphore::new(1)),
                 janitor_start: Arc::new(Notify::new()),
                 janitor_cancel: tokio_util::sync::CancellationToken::new(),
@@ -138,6 +144,7 @@ impl FileStashRuntime {
         #[cfg(target_os = "linux")]
         {
             let initialized = initialize_owned(&root, &preferences).await;
+            let work_owner = Arc::new(StashWorkOwner::default());
             let admission = Arc::new(Semaphore::new(1));
             let start = Arc::new(Notify::new());
             let cancel = tokio_util::sync::CancellationToken::new();
@@ -156,7 +163,7 @@ impl FileStashRuntime {
                             std::time::Duration::from_secs(preferences.janitor_interval_seconds),
                             std::time::Duration::from_secs(preferences.janitor_backoff_max_seconds),
                         ),
-                        drain.clone(),
+                        (drain.clone(), Arc::clone(&work_owner)),
                     );
                     (state, Some(Arc::new(handle)), Some(blob_store), Some(task))
                 }
@@ -176,6 +183,7 @@ impl FileStashRuntime {
                 state,
                 blobs,
                 drain,
+                work_owner,
                 janitor_admission: admission,
                 janitor_start: start,
                 janitor_cancel: cancel,
@@ -200,10 +208,14 @@ impl FileStashRuntime {
     pub(crate) fn admit_work(
         &self,
     ) -> Result<Option<Arc<dyn RuntimeDrainLease>>, FileStashStoreError> {
-        match &self.drain {
-            Some(source) => source.enter().map(Some).ok_or(FileStashStoreError::Busy),
-            None => Ok(None),
-        }
+        let source_lease = match &self.drain {
+            Some(source) => Some(source.enter().ok_or(FileStashStoreError::Busy)?),
+            None => None,
+        };
+        self.work_owner
+            .enter(source_lease)
+            .map(Some)
+            .ok_or(FileStashStoreError::Busy)
     }
 
     pub(crate) fn page_limit(&self) -> usize {
@@ -272,22 +284,45 @@ impl FileStashRuntime {
             let _unused = task.await;
         }
     }
-    pub(crate) async fn shutdown(&self) {
-        let store = match &*self.state.lock().await {
-            State::Recovering(store) | State::Ready(store) => Some(store.clone()),
-            State::Blocked(_) | State::Shutdown => None,
+    /// Local shutdown receipt only. The installation owner must separately
+    /// verify generation provenance and all other source owners.
+    pub(crate) async fn shutdown(&self) -> bool {
+        self.work_owner.close();
+        let (store, ready) = match &*self.state.lock().await {
+            State::Ready(store) => (Some(store.clone()), true),
+            State::Recovering(store) => (Some(store.clone()), false),
+            State::Blocked(_) | State::Shutdown => (None, false),
         };
         self.janitor_admission.close();
         self.janitor_cancel.cancel();
-        if let Some(mut task) = self.janitor_task.lock().await.take()
-            && tokio::time::timeout(SHUTDOWN_STEP_TIMEOUT, &mut task)
-                .await
-                .is_err()
-        {
-            tracing::warn!("file stash janitor did not stop before the shutdown deadline");
-            task.abort();
+        let joined = if let Some(mut task) = self.janitor_task.lock().await.take() {
+            match tokio::time::timeout(SHUTDOWN_STEP_TIMEOUT, &mut task).await {
+                Ok(Ok(())) => true,
+                Ok(Err(error)) => {
+                    tracing::warn!(?error, "file stash worker exit unconfirmed");
+                    false
+                }
+                Err(_) => {
+                    tracing::warn!("file stash janitor did not stop before the shutdown deadline");
+                    task.abort();
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        let idle = tokio::time::timeout(SHUTDOWN_STEP_TIMEOUT, self.work_owner.wait_idle())
+            .await
+            .is_ok();
+        if !idle {
+            tracing::warn!("file stash local work did not settle before shutdown deadline");
         }
-        if let Some(store) = store {
+        let mut durable = false;
+        // Do not treat a checkpoint racing live work as evidence. On
+        // ordinary shutdown the existing store close still runs.
+        if let Some(store) = store
+            && idle
+        {
             match tokio::time::timeout(SHUTDOWN_STEP_TIMEOUT, store.checkpoint()).await {
                 Ok(Ok(())) => match tokio::time::timeout(
                     SHUTDOWN_STEP_TIMEOUT,
@@ -295,7 +330,7 @@ impl FileStashRuntime {
                 )
                 .await
                 {
-                    Ok(Ok(false)) => {}
+                    Ok(Ok(false)) => durable = true,
                     Ok(Ok(true)) => {
                         tracing::warn!("file stash durable recovery or upload work remains pending")
                     }
@@ -306,8 +341,12 @@ impl FileStashRuntime {
                         tracing::warn!("file stash durable settlement query exceeded its deadline")
                     }
                 },
-                Ok(Err(error)) => tracing::warn!(?error, "file stash shutdown checkpoint failed"),
-                Err(_) => tracing::warn!("file stash shutdown checkpoint exceeded its deadline"),
+                Ok(Err(error)) => {
+                    tracing::warn!(?error, "file stash shutdown checkpoint failed")
+                }
+                Err(_) => {
+                    tracing::warn!("file stash shutdown checkpoint exceeded its deadline")
+                }
             }
         }
         if let Some(store) = match &*self.state.lock().await {
@@ -317,6 +356,7 @@ impl FileStashRuntime {
             store.close();
         }
         *self.state.lock().await = State::Shutdown;
+        ready && joined && idle && durable
     }
     pub(crate) fn root(&self) -> &Path {
         &self.root
@@ -328,6 +368,7 @@ impl Drop for FileStashRuntime {
         // Startup can fail before the explicit async shutdown path owns this
         // runtime. Stop admitting hygiene and wake a parked worker. Drop
         // cannot join a running worker or prove that persistence settled.
+        self.work_owner.close();
         self.janitor_admission.close();
         self.janitor_cancel.cancel();
     }
@@ -340,16 +381,20 @@ fn spawn_recovery_and_janitor(
     start: Arc<Notify>,
     cancel: tokio_util::sync::CancellationToken,
     timing: (std::time::Duration, std::time::Duration),
-    drain: Option<Arc<dyn RuntimeDrainSource>>,
+    ownership: (Option<Arc<dyn RuntimeDrainSource>>, Arc<StashWorkOwner>),
 ) -> tokio::task::JoinHandle<()> {
     let (interval, max_backoff) = timing;
+    let (drain, work_owner) = ownership;
     tokio::spawn(async move {
         // Ordinary startup recovery participates in the local work census.
         // Quarantined startup must still reconcile local durable state before
         // readiness, but a closed source cannot prove that generation settled.
         let recovery = {
-            let recovery_lease = drain.as_ref().and_then(|source| source.enter());
-            let recovery_blobs = blobs.clone().with_drain_lease(recovery_lease);
+            let source_lease = drain.as_ref().and_then(|source| source.enter());
+            let Some(recovery_lease) = work_owner.enter(source_lease) else {
+                return;
+            };
+            let recovery_blobs = blobs.clone().with_drain_lease(Some(recovery_lease));
             tokio::select! {
                 () = cancel.cancelled() => return,
                 result = recovery_blobs.recover() => result,
@@ -391,7 +436,10 @@ fn spawn_recovery_and_janitor(
                 () = cancel.cancelled() => return,
                 lease = crate::update_drain::watch_admission::wait_for_admission(drain.as_ref()) => lease,
             };
-            let admitted = blobs.clone().with_drain_lease(lease);
+            let Some(lease) = work_owner.enter(lease) else {
+                return;
+            };
+            let admitted = blobs.clone().with_drain_lease(Some(lease));
             if let Err(error) = admitted.scrub_integrity(cancel.clone()).await {
                 tracing::warn!(?error, "file stash background integrity scrub failed");
             }
@@ -409,7 +457,8 @@ fn spawn_recovery_and_janitor(
                         }
                         None => None,
                     };
-                    let admitted = blobs.clone().with_drain_lease(lease);
+                    let Some(lease) = work_owner.enter(lease) else { break };
+                    let admitted = blobs.clone().with_drain_lease(Some(lease));
                     match admitted.cleanup_expired().await {
                         Ok(_) => delay = interval,
                         Err(error) => {

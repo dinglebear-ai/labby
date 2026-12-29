@@ -1058,3 +1058,91 @@ async fn stash_admitted_service_settles_existing_upload_while_drain_refuses_new_
     );
     runtime.shutdown().await;
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stash_shutdown_receipt_waits_for_actual_local_worker_exit() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(
+        FileStashRuntime::initialize_with_preferences_deferred(
+            root(&temp, "stash"),
+            FileStashPreferences::default(),
+        )
+        .await,
+    );
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    let admitted = runtime
+        .store()
+        .await
+        .unwrap()
+        .with_drain_lease(runtime.admit_work().unwrap());
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let waiter = tokio::spawn(async move {
+        admitted
+            .with_connection(move |_| {
+                entered.send(()).unwrap();
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Ok(())
+            })
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    let closing = runtime.clone();
+    let mut shutdown = tokio::spawn(async move { closing.shutdown().await });
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            if runtime.admit_work().is_err() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(25), &mut shutdown)
+            .await
+            .is_err()
+    );
+    release.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), shutdown)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(runtime.admit_work().is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stash_shutdown_receipt_refuses_durable_pending_upload() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = FileStashRuntime::initialize_with_preferences_deferred(
+        root(&temp, "stash"),
+        FileStashPreferences::default(),
+    )
+    .await;
+    assert_eq!(runtime.wait_for_recovery().await, FileStashStatus::Ready);
+    let owner = super::super::PrincipalId::for_test("owner");
+    let blobs = runtime
+        .blob_store()
+        .await
+        .unwrap()
+        .with_drain_lease(runtime.admit_work().unwrap());
+    let (_, admission) = blobs
+        .reserve(&owner, "a.txt".into(), "a.txt".into(), 4)
+        .await
+        .unwrap();
+    drop(admission);
+    drop(blobs);
+    assert!(!runtime.shutdown().await);
+}
