@@ -90,7 +90,7 @@ export function RelaySettingsPage(): React.ReactElement {
     } catch (reason) {
       if (signal?.aborted || isAbortError(reason)) return
       setLoadError(reason instanceof OauthRelayApiError && reason.status === 404
-        ? 'Relays can be managed here only once this gateway asks people to sign in.'
+        ? 'Relays can be managed here only once this gateway asks people to sign in. If sign-in is already enabled, this page needs a newer Labby.'
         : getErrorMessage(reason, 'Could not load the relays.'))
     }
   }, [])

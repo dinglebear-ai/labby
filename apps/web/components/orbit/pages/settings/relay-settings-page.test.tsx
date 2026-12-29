@@ -165,6 +165,7 @@ test('a gateway without sign-in says why there is nothing to manage', async () =
   const page = await open([], () => refused('not_found', 'no route', 404))
   try {
     assert.match(page.alert(), /only once this gateway asks people to sign in/)
+    assert.match(page.alert(), /needs a newer Labby/)
     assert.equal(document.querySelector('form'), null)
   } finally { await page.unmount() }
 })
