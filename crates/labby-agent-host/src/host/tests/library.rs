@@ -94,6 +94,34 @@ fn says(id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn linked_instructions_reach_the_session_library() {
+    struct Receiving(tokio::sync::mpsc::UnboundedSender<String>);
+    impl Library for Receiving {
+        fn offer(&self, user: LibraryUser<'_>) -> LibraryOffer {
+            for agent in user.linked_agents {
+                self.0.send(agent.name.clone()).unwrap();
+            }
+            LibraryOffer::default()
+        }
+    }
+
+    let (host, _, _, _) = host(Limits::default());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    host.set_library(Arc::new(Receiving(tx)));
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    let params = json!({"channel": S1, "provider": "claude", "workingDirectories": ["file:///tmp/work"],
+        "_meta": {"acp": {"linkedAgents": [{"plugin": "kit", "name": "editor", "description": "Review", "claude": "Edit."}]}}});
+    let created = alice.call("createSession", params).await;
+    assert!(created["error"].is_null(), "{created}");
+    let name = tokio::time::timeout(Duration::from_secs(4), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(name, "editor");
+}
+
+#[tokio::test]
 async fn claude_gets_the_library_as_plugins_until_a_client_turns_one_off() {
     let (host, _, provider, _) = host(Limits::default());
     let shelf = Arc::new(Shelf(Mutex::default()));

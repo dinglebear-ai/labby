@@ -52,7 +52,16 @@ impl Library for ChatLibrary {
             ProviderKind::Codex => self.codex,
             ProviderKind::Custom(_) => return LibraryOffer::default(),
         };
-        let mut plugins = current().library(user);
+        let local = current();
+        let linked = if user.linked_agents.is_empty() {
+            None
+        } else {
+            local
+                .with_linked(&labby_runtime::lab_home(), user.linked_agents)
+                .inspect_err(|error| tracing::warn!(%error, "could not prepare linked subagents"))
+                .ok()
+        };
+        let mut plugins = linked.as_ref().unwrap_or(&local).library(user);
         let mut instructions = None;
         match skills {
             ChatSkills::Search if crate::config::process_code_mode_enabled() => {

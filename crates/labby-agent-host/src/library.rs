@@ -10,11 +10,24 @@ use std::path::{Path, PathBuf};
 
 use crate::ProviderKind;
 
+/// Instructions lent to one linked session. No paths or executable plugin configuration.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LinkedAgent {
+    pub plugin: String,
+    pub name: String,
+    pub description: String,
+    pub tools: Option<Vec<String>>,
+    pub claude: Option<String>,
+    pub codex: Option<String>,
+}
+
 /// Who a [`Library`] is asked for.
 #[derive(Debug, Clone, Copy)]
 pub struct LibraryUser<'a> {
     /// The agent that starts.
     pub provider: ProviderKind,
+    /// Agents brought by the gateway that opened this chat.
+    pub linked_agents: &'a [LinkedAgent],
     /// The `CODEX_HOME` a Codex agent starts with, if its account sets one.
     pub codex_home: Option<&'a Path>,
     /// The session's folders, its working directory first.

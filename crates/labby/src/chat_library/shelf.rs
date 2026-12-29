@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use labby_agent_host::ProviderKind;
-use labby_agent_host::library::{LibraryAgent, LibraryPlugin, LibraryUser};
+use labby_agent_host::library::{LibraryAgent, LibraryPlugin, LibraryUser, LinkedAgent};
 
 use crate::plugin_layout::{confined, real_dir};
 
@@ -56,6 +56,7 @@ pub(crate) struct Checkout {
 #[derive(Debug, Default)]
 pub(crate) struct Shelf {
     made_of: Vec<Checkout>,
+    linked: Vec<LinkedAgent>,
     plugins: Vec<ShelfPlugin>,
     agents: BTreeMap<String, Vec<SourceAgent>>,
 }
@@ -155,6 +156,73 @@ pub(crate) fn prune(home: &Path) {
 }
 
 impl Shelf {
+    /// Lend only instructions to new linked chats. Leave all other frames alone.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn for_peer(&self, text: &str) -> Option<String> {
+        if self.linked.is_empty() {
+            return None;
+        }
+        let mut message: serde_json::Value = serde_json::from_str(text).ok()?;
+        if message["method"] != "createSession" {
+            return None;
+        }
+        let params = message["params"].as_object_mut()?;
+        let meta = params
+            .entry("_meta")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()?;
+        let acp = meta
+            .entry("acp")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()?;
+        acp.insert(
+            "linkedAgents".into(),
+            serde_json::to_value(&self.linked).ok()?,
+        );
+        Some(message.to_string())
+    }
+
+    /// Scan the lent definitions like a final source for this session only.
+    /// The sender supplies neither file paths nor raw Claude or Codex configuration.
+    pub(super) fn with_linked(&self, home: &Path, agents: &[LinkedAgent]) -> std::io::Result<Self> {
+        let temp = tempfile::tempdir_in(home)?;
+        for agent in agents.iter().take(scan::MAX_AGENTS) {
+            let (Some(plugin), Some(name)) = (
+                scan::plain_name(&agent.plugin),
+                scan::plain_name(&agent.name),
+            ) else {
+                continue;
+            };
+            let dir = temp.path().join("plugins").join(plugin);
+            if let Some(body) = &agent.claude {
+                let mut fields =
+                    serde_json::json!({"name": name, "description": agent.description});
+                if let Some(tools) = &agent.tools {
+                    fields["tools"] = serde_json::json!(tools);
+                }
+                let text = format!("---\n{fields}\n---\n{body}");
+                write(&dir.join(format!("agents/{name}.md")), text.as_bytes())?;
+            }
+            if let Some(body) = &agent.codex {
+                let mut file = toml::Table::new();
+                file.insert("name".into(), name.clone().into());
+                file.insert("description".into(), agent.description.clone().into());
+                file.insert("developer_instructions".into(), body.clone().into());
+                write(
+                    &dir.join(format!("codex-agents/{name}.toml")),
+                    file.to_string().as_bytes(),
+                )?;
+            }
+        }
+        let mut sources = self.made_of.clone();
+        sources.push(Checkout {
+            source: "linked".into(),
+            dir: temp.path().to_owned(),
+            expose: vec!["*".into()],
+        });
+        Ok(Self::make(home, sources))
+    }
+
     /// The subagents that `source` holds, exposed or not.
     pub(crate) fn agents_of(&self, source: &str) -> Vec<SourceAgent> {
         self.agents.get(source).cloned().unwrap_or_default()
@@ -200,10 +268,24 @@ impl Shelf {
                 let (at, agents): (Vec<_>, Vec<_>) = agents.into_iter().unzip();
                 match put_away(home, checkout, &plugin, &name, &agents, &mut codex_names) {
                     Ok(made) => {
-                        for (at, agent) in at.iter().zip(&made.agents) {
-                            listed[*at].codex_name =
-                                agent.codex.as_ref().map(|codex| codex.name.clone());
-                            listed[*at].notes.clone_from(&agent.notes);
+                        for ((index, agent), stored) in at.into_iter().zip(agents).zip(&made.agents)
+                        {
+                            listed[index].codex_name =
+                                stored.codex.as_ref().map(|codex| codex.name.clone());
+                            listed[index].notes.clone_from(&stored.notes);
+                            let doc = agent.markdown.map(|file| file.doc);
+                            let codex = agent.codex.and_then(|file| {
+                                let table = file.text.parse::<toml::Table>().ok()?;
+                                Some(table.get("developer_instructions")?.as_str()?.to_owned())
+                            });
+                            shelf.linked.push(LinkedAgent {
+                                plugin: name.clone(),
+                                name: agent.name,
+                                description: listed[index].description.clone(),
+                                tools: doc.as_ref().and_then(|doc| doc.tools.clone()),
+                                claude: doc.map(|doc| doc.body),
+                                codex,
+                            });
                         }
                         shelf.plugins.push(made);
                     }

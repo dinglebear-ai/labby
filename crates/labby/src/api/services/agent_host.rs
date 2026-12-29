@@ -600,7 +600,7 @@ async fn upgrade(
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            pump(socket, connection, signed_in.ended()).await;
+            pump(socket, connection, false, signed_in.ended()).await;
         }))
 }
 
@@ -667,7 +667,7 @@ async fn peer_upgrade(
                     close = signed_in.ended() => close,
                 }
             };
-            let ended_by = peers::relay(socket, device.socket, ended).await;
+            let ended_by = peers::relay(socket, device.socket, false, ended).await;
             tracing::info!(
                 surface = "api",
                 service = accounts::SERVICE,
@@ -688,7 +688,7 @@ async fn peer_upgrade(
         let opened = relay.open(&owner, &upstream).await.map_err(ApiError::new)?;
         if let Some(connection) = opened {
             return Ok(upgrade.on_upgrade(move |socket| async move {
-                pump(socket, connection, signed_in.ended()).await;
+                pump(socket, connection, true, signed_in.ended()).await;
             }));
         }
     }
@@ -719,7 +719,7 @@ async fn peer_upgrade(
             upstream,
             "a linked Labby's agent host opened"
         );
-        let ended_by = peers::relay(socket, peer, ended).await;
+        let ended_by = peers::relay(socket, peer, true, ended).await;
         tracing::info!(
             surface = "api",
             service = accounts::SERVICE,
@@ -776,9 +776,27 @@ async fn device_action(
     Ok((status, Json(body)).into_response())
 }
 
+fn outgoing(text: &str, linked: bool) -> String {
+    if linked
+        && text.contains("createSession")
+        && let Some(message) = crate::chat_library::current().for_peer(text)
+    {
+        if message.len() <= MAX_MESSAGE_BYTES {
+            return message;
+        }
+        tracing::warn!("linked subagents would exceed the session message limit");
+    }
+    text.to_owned()
+}
+
 /// Copy text frames both ways until either side closes, or the client is gone
 /// without a word.
-async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future<Output = Close>) {
+async fn pump(
+    socket: WebSocket,
+    connection: Connection,
+    linked: bool,
+    signed_out: impl Future<Output = Close>,
+) {
     let Connection {
         inbound,
         mut outbound,
@@ -809,7 +827,7 @@ async fn pump(socket: WebSocket, connection: Connection, signed_out: impl Future
         while let Some(said) = pulse.hear(source.next()).await {
             match said {
                 Some(Ok(Message::Text(text))) => {
-                    if inbound.send(text.as_str().to_owned()).await.is_err() {
+                    if inbound.send(outgoing(text.as_str(), linked)).await.is_err() {
                         return None;
                     }
                 }
@@ -1186,7 +1204,7 @@ mod tests {
             get(move |upgrade: WebSocketUpgrade| async move {
                 let (peer, _) = tokio_tungstenite::connect_async(linked).await.unwrap();
                 upgrade.on_upgrade(|socket| async move {
-                    peers::relay(socket, peer, std::future::pending()).await;
+                    peers::relay(socket, peer, true, std::future::pending()).await;
                 })
             }),
         );

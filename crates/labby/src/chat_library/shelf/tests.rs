@@ -21,6 +21,7 @@ fn checkout(source: &str, dir: &Path, expose: &[&str]) -> Checkout {
 
 fn library(shelf: &Shelf, provider: ProviderKind, codex_home: &Path) -> Vec<LibraryPlugin> {
     shelf.library(LibraryUser {
+        linked_agents: &[],
         provider,
         codex_home: Some(codex_home),
         directories: &[],
@@ -259,6 +260,7 @@ fn a_persons_own_codex_agents_stay() {
     let inside = project.path().join("src/deep");
     fs::create_dir_all(&inside).unwrap();
     let plugins = shelf.library(LibraryUser {
+        linked_agents: &[],
         provider: ProviderKind::Codex,
         codex_home: Some(codex_home.path()),
         directories: &[inside],
@@ -281,4 +283,52 @@ fn startup_removes_only_what_nothing_uses() {
     assert!(given[0].folder.as_ref().unwrap().exists());
     refresh(home.path(), Vec::new());
     assert_eq!(current().agents_of("team"), Vec::new());
+}
+
+#[cfg(feature = "gateway")]
+#[test]
+fn linked_chats_receive_only_picked_instructions_and_keep_local_agents() {
+    let main = tempfile::tempdir().unwrap();
+    let peer = tempfile::tempdir().unwrap();
+    let root = main.path();
+    write_file(
+        root,
+        "plugins/kit/agents/editor.md",
+        &agent("editor", "tools: Read\n", "Edit."),
+    );
+    write_file(
+        root,
+        "plugins/kit/agents/private.md",
+        &agent("private", "", "Never send."),
+    );
+    write_file(
+        root,
+        "plugins/kit/codex-agents/editor.toml",
+        "name = 'editor'\ndescription = 'Review'\ndeveloper_instructions = 'Check.'\n",
+    );
+    write_file(root, "plugins/kit/hooks/hooks.json", "Never send.");
+    let main = Shelf::make(root, vec![checkout("team", root, &["kit:editor"])]);
+    let frame =
+        r#"{"id":1,"method":"createSession","params":{"_meta":{"acp":{"sessionId":"same"}}}}"#;
+    let sent = main.for_peer(frame).unwrap();
+    assert!(!sent.contains("Never send."));
+    assert!(main.for_peer(r#"{"method":"subscribe"}"#).is_none());
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    let acp = &sent["params"]["_meta"]["acp"];
+    assert_eq!(acp["sessionId"], "same");
+    let agents: Vec<LinkedAgent> = serde_json::from_value(acp["linkedAgents"].clone()).unwrap();
+    let home = peer.path();
+    write_file(home, "agents/local.md", &agent("local", "", "Stay."));
+    let local = Shelf::make(home, vec![checkout("own", home, &["*"])]);
+    let shared = local.with_linked(home, &agents).unwrap();
+    let claude = library(&shared, ProviderKind::Claude, home);
+    assert_eq!(claude[0].agents[0].name, "own:local");
+    assert_eq!(claude[1].agents[0].name, "kit:editor");
+    assert_eq!(claude[1].agents[0].tools.as_deref().unwrap(), ["Read"]);
+    let file = claude[1].folder.as_ref().unwrap().join("agents/editor.md");
+    assert!(fs::read_to_string(file).unwrap().contains("Edit."));
+    let codex = library(&shared, ProviderKind::Codex, home);
+    let file = codex[1].agents[0].codex_file.as_ref().unwrap();
+    assert!(fs::read_to_string(file).unwrap().contains("Check."));
+    assert_eq!(library(&local, ProviderKind::Claude, home).len(), 1);
 }

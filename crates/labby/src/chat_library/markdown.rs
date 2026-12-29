@@ -21,7 +21,7 @@ pub(super) struct AgentDoc {
     pub(super) tools: Option<Vec<String>>,
     /// What the file sets that Codex has no place for.
     pub(super) lost: Vec<String>,
-    body: String,
+    pub(super) body: String,
 }
 
 /// Fields that say nothing about how the subagent works.

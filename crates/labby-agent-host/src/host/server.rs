@@ -1508,6 +1508,9 @@ where
         extras.context = source.extras.context;
         extras.own_names = source.extras.own_names;
         extras.read_only = source.extras.read_only;
+        if extras.linked_agents.is_empty() {
+            extras.linked_agents = source.extras.linked_agents;
+        }
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;
         }
@@ -1841,6 +1844,12 @@ fn client_acp(meta: Option<&serde_json::Map<String, Value>>) -> Result<ClientAcp
         resume,
         fork,
         extras: SessionExtras {
+            linked_agents: acp
+                .get("linkedAgents")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|_| invalid("_meta.acp.linkedAgents must be a list of subagents"))?
+                .unwrap_or_default(),
             mcp_servers,
             system_prompt,
             agent_options,
@@ -2693,6 +2702,7 @@ async fn give_library<S, P, A, M>(
     account: &crate::AccountLaunch,
     cwd: &Path,
     directories: &[PathBuf],
+    linked_agents: Vec<crate::library::LinkedAgent>,
 ) -> library::Given {
     let Some(library) = inner.library.get().map(Arc::clone) else {
         return library::Given::default();
@@ -2706,6 +2716,7 @@ async fn give_library<S, P, A, M>(
     folders.extend(directories.iter().skip(1).cloned());
     let offered = tokio::task::spawn_blocking(move || {
         library.offer(LibraryUser {
+            linked_agents: &linked_agents,
             provider,
             codex_home: codex_home.as_deref(),
             directories: &folders,
@@ -4809,7 +4820,16 @@ where
     lend(inner, &uri, id).await;
     copy_plugins(inner, &uri).await;
     let mut plugins = inner.dispatcher.lock().give_plugins(&uri);
-    let library = give_library(inner, &uri, provider, &launch, &cwd, directories).await;
+    let library = give_library(
+        inner,
+        &uri,
+        provider,
+        &launch,
+        &cwd,
+        directories,
+        std::mem::take(&mut extras.linked_agents),
+    )
+    .await;
     plugins.extend(library.folders);
     extras.agent_options.extend(library.options);
     if !plugins.is_empty() {

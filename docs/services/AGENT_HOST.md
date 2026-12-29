@@ -958,7 +958,11 @@ a command is in a `command` part of its own, in the snapshot too.
 
 Labbys link to each other as ordinary MCP upstreams. `GET /v1/agent-host/peers/{name}`
 (a WebSocket, `lab:admin`) reaches a linked Labby's agent host through this one: Labby
-opens that Labby's `/v1/agent-host` as you and copies text frames both ways, unchanged.
+opens that Labby's `/v1/agent-host` as you and copies text frames both ways.
+When you open a chat through the link, Labby adds its selected subagent instructions
+to `createSession`. The linked host gives them to that chat alongside its own agents,
+which keep their names. Plugin files, hooks and server settings stay on the sending
+host. Changes to the selection apply to new sessions.
 You see the same sessions and accounts as when you connect to that Labby directly, and
 nobody else's.
 

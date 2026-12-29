@@ -20,7 +20,7 @@ use super::markdown::{self, AgentDoc};
 /// Largest subagent file that is read.
 const MAX_AGENT_BYTES: u64 = 256 * 1024;
 /// Most subagents listed for one source.
-const MAX_AGENTS: usize = 1024;
+pub(super) const MAX_AGENTS: usize = 1024;
 /// Folders inside an `agents` folder that are looked in.
 const MAX_DEPTH: usize = 4;
 /// Longest name given out.

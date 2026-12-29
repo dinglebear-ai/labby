@@ -3,10 +3,9 @@
 //! Labbys link to each other as ordinary MCP upstreams. An AHP client of
 //! this Labby (VML, Phoenix) reaches another machine's agent host here: this
 //! Labby opens that Labby's `/v1/agent-host` WebSocket as the person asking
-//! (`dispatch/agent_host/peers.rs`) and copies text frames both ways. Nothing
-//! is read or changed on the way; the peer checks its own scopes, owners and
-//! limits. A device (`dispatch/agent_host/devices.rs`) is relayed the same way,
-//! over SSH.
+//! (`dispatch/agent_host/peers.rs`) and copies text frames both ways. New
+//! sessions on linked hosts also get the selected subagents. Device connections
+//! over SSH pass through unchanged. The peer checks its own scopes and limits.
 
 use std::time::Duration;
 
@@ -83,6 +82,7 @@ impl Pace {
 pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     client: WebSocket,
     peer: WebSocketStream<S>,
+    linked: bool,
     ended: impl Future<Output = (u16, &'static str)>,
 ) -> &'static str {
     let (client_sink, mut client_source) = client.split();
@@ -107,9 +107,10 @@ pub(super) async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
             };
             match said {
                 Some(Ok(Message::Text(text))) => {
+                    let text = super::outgoing(text.as_str(), linked);
                     peer_pulse.sends(&text);
                     let bytes = text.len();
-                    let text = tungstenite::Message::Text(text.as_str().into());
+                    let text = tungstenite::Message::Text(text.into());
                     let write = async { peer_sink.lock().await.send(text).await };
                     if !pace.sent(bytes, write).await {
                         return lost();
@@ -240,7 +241,9 @@ mod tests {
                             }
                             (close_code::POLICY, "revoked")
                         };
-                        say.send(relay(socket, near, revoked).await).await.unwrap();
+                        say.send(relay(socket, near, true, revoked).await)
+                            .await
+                            .unwrap();
                     })
             });
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

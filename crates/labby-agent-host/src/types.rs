@@ -342,6 +342,9 @@ pub struct ForkPoint {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionExtras {
+    /// Selected subagents from the gateway through which this session was opened.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linked_agents: Vec<crate::library::LinkedAgent>,
     /// ACP `McpServer` objects, sent beside the host's own.
     pub mcp_servers: Vec<Value>,
     /// The names of the MCP servers, the host's own included, that a client
@@ -496,7 +499,8 @@ impl SessionExtras {
     /// Whether there is anything a restart must keep.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mcp_servers.is_empty()
+        self.linked_agents.is_empty()
+            && self.mcp_servers.is_empty()
             && self.stopped_mcp_servers.is_empty()
             && self.system_prompt.is_none()
             && self.agent_options.is_empty()
