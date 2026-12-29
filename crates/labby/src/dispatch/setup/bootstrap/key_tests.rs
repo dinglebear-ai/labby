@@ -5,6 +5,7 @@ fn never_replace_keys_for_unreadable_or_locked_stores() {
     let dir = tempfile::tempdir().unwrap();
     let env = dir.path().join(".env");
     let db = dir.path().join("auth.db");
+    assert!(locked_rows(Path::new(""), true).is_err());
     let original = "LABBY_AUTH_MODE=oauth\n";
     std::fs::write(&env, original).unwrap();
     std::fs::write(&db, "unreadable").unwrap();

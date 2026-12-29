@@ -38,6 +38,10 @@ pub fn ensure_oauth_encryption_key_at(env: &Path) -> Result<OAuthEncryptionKeyOu
 const UPSTREAM_KEY: &str = "LABBY_OAUTH_ENCRYPTION_KEY";
 
 fn locked_rows(path: &Path, upstream: bool) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        !path.as_os_str().is_empty(),
+        "Empty authorization store path"
+    );
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         result => {
