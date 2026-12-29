@@ -106,6 +106,8 @@ Normative cross-surface contracts live under [contracts/](./contracts/):
 - [Code Mode tool errors](./contracts/code-mode-tool-errors.md)
 - [MCP tool output](./contracts/mcp-tool-output.md)
 - [Gateway schema resources](./contracts/gateway-schema-resources.md)
+- [Linked Labbys](./contracts/linked-labby.md) — how one Labby lists and calls
+  what is behind another.
 - [Skills extension](./contracts/skills-extension.md)
 - [Stdio MCP proxy](./contracts/stdio-mcp-proxy.md)
 - [Unraid Core integration](./contracts/unraid-core-integration-v1.md) —

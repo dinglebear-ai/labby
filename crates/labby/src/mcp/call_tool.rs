@@ -1894,8 +1894,25 @@ impl LabMcpServer {
         let mut resolved_upstream_tool = None;
         #[cfg(feature = "gateway")]
         let raw_tool_visibility = self.code_mode_visibility().await;
+        // A Labby that links to this one calls what it was listed by that name.
+        #[cfg(feature = "gateway")]
+        if svc.is_none()
+            && raw_tool_visibility.hides_raw_tools()
+            && let Some(hops) = labby_gateway::upstream::pool::linked_wire::marked_hops(
+                upstream_request.meta.as_ref(),
+            )
+        {
+            match Box::pin(self.resolve_marked_call(&service, hops, &context)).await {
+                Ok(resolved) => resolved_upstream_tool = Some(resolved),
+                Err(err) => {
+                    let envelope = tool_error_envelope(&service, "call_tool", &err);
+                    return Ok(error_result_from_envelope(envelope).into());
+                }
+            }
+        }
         #[cfg(feature = "gateway")]
         if raw_tool_visibility.hides_raw_tools()
+            && resolved_upstream_tool.is_none()
             && !(svc.is_some()
                 && (crate::mcp::peer_contract::native_router_callable(
                     raw_tool_visibility,

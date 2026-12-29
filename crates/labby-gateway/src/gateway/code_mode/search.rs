@@ -189,10 +189,36 @@ pub(crate) async fn build_tools_render(
         upstream_scope_restricted = allowed_upstreams.is_some(),
         "enumerated Code Mode upstream tool catalog"
     );
-    let metadata_entries = manager
+    let mut metadata_entries = manager
         .code_mode_metadata_entries(caller, surface, scope)
         .await;
     let mut raw_tools = raw_tools;
+    let linked = manager
+        .linked_discovery(scope, oauth_subject, &raw_tools)
+        .await;
+    let (linked_tools, linked_snippets) = {
+        let shown = raw_tools
+            .iter()
+            .map(|tool| tool.upstream_name.as_ref())
+            .collect();
+        let snippets = if include_snippets {
+            let local = saved_snippets(manager)
+                .await?
+                .into_iter()
+                .map(|info| info.name)
+                .collect();
+            linked.discovery_snippets(&shown, &local)
+        } else {
+            Vec::new()
+        };
+        (linked.discovery_tools(&shown), snippets)
+    };
+    linked.name_metadata(&mut metadata_entries);
+    // The pool's generation says nothing about what a linked Labby lists.
+    let catalog_generation = catalog_generation.filter(|_| linked_tools.is_empty());
+    linked.drop_repeated(&mut raw_tools);
+    raw_tools.extend(linked_tools);
+    metadata_entries.extend(linked_snippets);
     raw_tools.extend(native_tools);
     let accessible = filter_in_process_for_access(manager, raw_tools, caller);
     let (tools, withheld) = partition_tools_for_access(accessible, scope);
@@ -352,6 +378,7 @@ async fn catalog_from_tools_with_generation(
                 &entry.name,
                 &entry.description,
                 tags,
+                &entry.inputs,
             ))
             .expect("metadata fingerprint is serializable");
             rows.push(Sha256::digest(encoded).into());
@@ -532,6 +559,16 @@ fn warn_when_snippets_are_not_kept(reason: Option<&str>) {
         );
     }
     *last = reason.map(str::to_owned);
+}
+
+/// The snippets saved here and the ones that ship with Labby.
+pub(crate) async fn saved_snippets(
+    manager: &GatewayManager,
+) -> Result<Vec<SnippetInfo>, ToolError> {
+    let fingerprint = snippet_directory_fingerprint("admin")
+        .await?
+        .unwrap_or_else(|| "snippets:absent".to_string());
+    Ok(snippet_metadata_for_catalog(manager, &fingerprint).await?.0)
 }
 
 async fn snippet_directory_fingerprint(policy: &str) -> Result<Option<String>, ToolError> {

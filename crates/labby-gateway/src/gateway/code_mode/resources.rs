@@ -138,6 +138,15 @@ pub(super) async fn list_resources(
             {"uri":"lab://capabilities","name":"Capability overview","mimeType":"application/json"}
         ]}));
     }
+    // A linked Labby lists the resources behind it with their own Labby URIs.
+    let linked = match manager.upstream_config(upstream).await {
+        Some(_) => None,
+        None => manager.linked_namespace(upstream, caller, scope).await?,
+    };
+    let behind = linked
+        .as_ref()
+        .map(|(link, remote)| format!("lab://upstream/{link}/lab://upstream/{remote}/"));
+    let upstream = linked.as_ref().map_or(upstream, |(link, _)| link.as_str());
     // Check scope before inspecting configuration or establishing a connection.
     if !scope.allows_resources()
         || manager
@@ -205,5 +214,13 @@ pub(super) async fn list_resources(
             .map(|listed| listed.resource)
             .collect()
     };
+    let resources = resources
+        .into_iter()
+        .filter(|resource: &rmcp::model::Resource| {
+            behind
+                .as_ref()
+                .is_none_or(|prefix| resource.uri.starts_with(prefix.as_str()))
+        })
+        .collect::<Vec<_>>();
     Ok(json!({ "resources": resources }))
 }

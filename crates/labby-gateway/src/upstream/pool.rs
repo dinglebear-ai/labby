@@ -73,6 +73,8 @@ mod lifecycle;
 mod lifecycle_compat;
 #[cfg(all(test, unix))]
 mod lifecycle_fallback_tests;
+pub(crate) mod linked;
+pub mod linked_wire;
 mod list_changed_refresh;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
@@ -454,6 +456,8 @@ pub struct UpstreamPool {
     skills_cache_epochs: Arc<RwLock<HashMap<String, u64>>>,
     /// Per-key single-flight guards for skill-catalog fetches.
     skills_fetch_locks: Arc<skills_cache::SkillsFetchLocks>,
+    /// What is behind each linked Labby, per caller.
+    linked: Arc<linked::LinkedCatalogs>,
     /// Tracks detached stale-while-revalidate tasks so pool drain can cancel and await them.
     skills_refresh_tasks: TaskTracker,
     /// Cancels every tracked background Skill refresh when this pool generation drains.
@@ -817,6 +821,7 @@ impl UpstreamPool {
             skills_cache: Arc::new(RwLock::new(HashMap::new())),
             skills_cache_epochs: Arc::new(RwLock::new(HashMap::new())),
             skills_fetch_locks: Arc::new(skills_cache::SkillsFetchLocks::default()),
+            linked: Arc::default(),
             skills_refresh_tasks: TaskTracker::new(),
             skills_refresh_cancel: CancellationToken::new(),
             lifecycle_tasks: TaskTracker::new(),

@@ -84,7 +84,9 @@ impl SnippetToolDeclarations {
             }
         }
         let scope = ToolScope::scoped_namespaces(namespaces, tools)
-            .with_resources_visible(parent.allows_resources());
+            .with_resources_visible(parent.allows_resources())
+            .with_link_namespaces(parent.link_namespaces().cloned())
+            .with_linked_namespaces(parent.linked_namespaces().clone());
         let scope = match parent.request_skill_context() {
             Some(token) => scope.with_request_skill_context(token),
             None => scope,

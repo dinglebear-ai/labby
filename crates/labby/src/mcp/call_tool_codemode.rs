@@ -735,12 +735,21 @@ impl LabMcpServer {
         };
         let mut available_upstreams = manager.upstream_names().await;
         available_upstreams.retain(|name| self.route_scope.allows_upstream(name));
+        // A filter may name what is behind a linked Labby this route allows.
+        let protected = self.route_scope.protected_upstreams();
+        let linked = if args.contains_key("upstreams") || args.contains_key("tools") {
+            self.linked_filter_names(context).await
+        } else {
+            BTreeSet::new()
+        };
+        let route_allowed = protected.map(|allowed| allowed.union(&linked).cloned().collect());
+        available_upstreams.extend(linked);
         let capability_filter = match route_scoped_capability_filter(
             args,
-            self.route_scope.protected_upstreams(),
+            route_allowed.as_ref(),
             &available_upstreams,
         ) {
-            Ok(filter) => filter,
+            Ok(filter) => filter.with_link_namespaces(protected.cloned()),
             Err(err) => {
                 let env = tool_error_envelope(service, "call_tool", &err);
                 return Ok(error_result_from_envelope(env));
@@ -755,6 +764,7 @@ impl LabMcpServer {
         } else {
             capability_filter
         };
+        let capability_filter = self.bind_linked_scope(capability_filter, context).await;
         let code_hash = hash_arguments(&Value::String(code.to_string()));
         // V4: random component so a crashing/restarting host can never mint a
         // colliding id (mirror runtime.ts:360 `exec_<ts>_<uuid>`).

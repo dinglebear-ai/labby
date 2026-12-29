@@ -21,6 +21,7 @@ pub mod discovery;
 mod dispatch;
 mod enrichment;
 pub mod execution_loadout;
+mod linked_names;
 pub mod manager;
 pub mod oauth;
 mod oauth_lifecycle;

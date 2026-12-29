@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-12-26"
+updated: "2026-12-29"
 ---
 
 # Code Mode
@@ -618,6 +618,12 @@ Upstream tool IDs use:
 ```text
 <upstream-name>::<tool-name>
 ```
+
+When an upstream is itself a Labby, the tools behind it have ids of the same
+form under their own namespace, or under `<upstream>.<namespace>` when that name
+is taken here. The `upstreams` filter takes these names too, and naming the link
+includes everything behind it. See
+[Linked Labbys](../services/UPSTREAM.md#linked-labbys).
 
 `codemode` injects a runtime proxy generated from the live readable catalog, so
 `codemode.github.search_issues(params)` calls the same bridge as:
