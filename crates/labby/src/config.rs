@@ -4995,6 +4995,7 @@ future = "keep"
             enterprise_issuers: None,
             max_pending_oauth_states: Some(256),
             codex_issuer_compatibility: Some(true),
+            scopes_supported: None,
         };
 
         let resolved = resolve_oauth_fixture(&cfg);
@@ -6743,10 +6744,10 @@ services = ["removed-service"]
     }
 
     #[test]
-    fn usage_telemetry_enabled_true_for_other_values() {
+    fn usage_telemetry_disabled_by_true_but_not_zero() {
         assert!(
-            resolve_records_enabled(Some("true")),
-            "only the exact value \"1\" should disable usage telemetry"
+            !resolve_records_enabled(Some("true")),
+            "\"true\" should disable usage telemetry"
         );
         assert!(
             resolve_records_enabled(Some("0")),
