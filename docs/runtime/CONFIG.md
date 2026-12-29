@@ -1,12 +1,42 @@
 ---
 title: "Runtime Configuration"
 created: "2026-07-30"
-updated: "2026-12-28"
+updated: "2026-12-29"
 ---
 
 # Runtime Configuration
 
-Labby separates non-secret preferences from secrets and endpoint credentials.
+Open Settings for the usual choices. Turn on **Advanced** to see more.
+Keep preferences in `config.toml` and passwords in `.env`. The
+[settings list](../generated/settings-fields.json) gives the choices, units,
+limits and old names for each field.
+
+A command-line flag wins over an environment variable, then Labby checks
+`config.toml`, then it uses its built-in value. Older names still work.
+When you save a setting that came from `.env`, Labby writes the new key to
+`config.toml` first and removes the old entry. A different value supplied by
+the service manager must be changed there. The administrator list stays in
+`.env`.
+
+For example, to use port 8766 and a web address behind a reverse proxy, set
+
+```toml
+[mcp]
+port = 8766
+
+[public_urls]
+app = "https://labby.example.com"
+```
+
+With a token or sign-in, the web pages also accept requests for the configured
+web and sign-in hosts and the names in `mcp.allowed_hosts`. Setting a web
+address alone does not open remote access. Saving the web address replaces
+the older `auth.public_url` entry.
+
+If Labby cannot read a number from the environment, it warns you and uses
+the file or the built-in value. An invalid sign-in number still stops startup.
+Use `gateway.usage_counts = false` to stop counting calls and
+`code_mode.journal = false` to stop keeping run history.
 
 ## Files And Precedence
 
@@ -245,7 +275,7 @@ environment is an external override and stays authoritative until restart.
 
 - `[output]`: CLI rendering defaults.
 - `[cli]`: non-secret named server/Team contexts and the selected context.
-- `[log]` and `[local_logs]`: tracing and local server-log storage.
+- `[log]` controls tracing. Older `[local_logs]` entries have no effect.
 - `[mcp]`: default transport (`stdio`, `http`, or `unix_socket`), HTTP/TCP bind
   host/port, Unix-socket path/mode/ownership and optional Linux peer-credential
   allowlists, allowed hosts, and the
