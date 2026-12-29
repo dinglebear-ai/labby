@@ -127,6 +127,11 @@ function AppView({ name, app, canInspect }: { name: string; app: LoadoutApp; can
     () => gatewayApi.previewLoadout(new Blob([JSON.stringify({ name, app })])), { shouldRetryOnError: false })
   const { data: gateways } = useGatewaySnapshots(Boolean(plan?.local.length))
   return <div className="grid gap-4 p-4">
+    <div className="flex flex-wrap gap-3 text-sm">
+      <span>Skills · {app.skills.join(' · ') || 'None'}</span>
+      <span>Agents · {app.agents.join(' · ') || 'None'}</span>
+      <span>Theme · {app.theme}{!['light', 'dark'].includes(app.theme) && ' (using console theme)'}</span>
+    </div>
     {app.servers.length > 0 && <div className="flex flex-wrap gap-3">
       {plan && !error ? app.servers.map(server => <ServerRequirement key={server.id} server={server} plan={plan}
         local={gateways?.find(g => g.name === server.id)} />)
@@ -143,7 +148,9 @@ export function LoadoutsPage() {
   const canManage = session.status === 'authenticated'
     && Boolean(session.authority?.capabilities.includes('scope.manage'))
   const canInspect = session.status === 'authenticated' && Boolean(session.authority?.capabilities.includes('platform.manage'))
-  const [activeName, setActiveName] = useState('')
+  // AuthBootstrap scopes this in-memory cache to the current workspace.
+  // Keep names only. Back always resolves against the latest permitted rows.
+  const { data: history = [], mutate: select } = useSWR<string[]>('active-loadouts', null)
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<GatewayLoadout | null>(null)
   const [deleting, setDeleting] = useState<GatewayLoadout | null>(null)
@@ -151,7 +158,7 @@ export function LoadoutsPage() {
   const [query, setQuery] = useState('')
   const [view, selectView] = useCollectionView('labby.loadouts.layout', 'cards')
   const { data: loadouts = [], isLoading, error, mutate: refreshLoadouts, isValidating } = useLoadouts()
-  // Gateway configuration is only needed to populate the add/edit dialog. A full
+  // Populate the editor only when needed. A full
   // gateway list can cold-connect many stdio upstreams, so do not hydrate the
   // fleet merely to render the Loadouts overview.
   const {
@@ -178,9 +185,11 @@ export function LoadoutsPage() {
     }
     return map
   }, [protectedRoutes])
-  const active = loadouts.find(row => row.name === activeName && row.pending_operation !== 'remove')
+  const available = history.filter(name => loadouts.some(row => row.name === name && row.app && row.pending_operation !== 'remove'))
+  const active = loadouts.find(row => row.name === available[0])
+  const switchTo = (name: string) => select([name, ...available.filter(previous => previous !== name)], false)
   const openButton = (row: GatewayLoadout) => <OrbitButton disabled={row.pending_operation === 'remove' || active === row}
-    onClick={() => setActiveName(row.name)}>Open {row.name}</OrbitButton>
+    onClick={() => void switchTo(row.name)}>{active === row ? 'Viewing' : 'Open'} {row.name}</OrbitButton>
   const pendingRestartCount = loadouts.filter((loadout) => loadout.restart_required).length
   const visibleLoadouts = useMemo(() => filterLoadouts(loadouts, query), [loadouts, query])
   const routeStateUnavailable = !canManage || protectedRoutesLoading || Boolean(protectedRoutesError)
@@ -201,14 +210,20 @@ export function LoadoutsPage() {
         badge={loadouts.length ? { tone: 'success', label: loadouts.length + ' configured' } : undefined}
         actions={canManage ? <>
           {canInspect && !isLoading && !error &&
-            <OpenLoadout loadouts={loadouts} onSave={addLoadout} />}
+            <OpenLoadout loadouts={loadouts} onSave={async draft => {
+              const saved = await addLoadout(draft)
+              await switchTo(saved.name)
+            }} />}
           <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton>
         </> : null}
       />
       {protectedRoutesError ? <OrbitBanner title="Could not verify protected route mounts.">Editing and removal are disabled to prevent applying the wrong update mode. {getErrorMessage(protectedRoutesError, 'Protected routes failed to load')}</OrbitBanner> : null}
       {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Running protected routes still use their startup projections.</OrbitBanner> : null}
-      {active?.app && !error && <OrbitCard title={active.name} actions={<OrbitButton onClick={() => setActiveName('')}>Back to Labby</OrbitButton>}>
-        <AppView name={active.name} app={active.app} canInspect={canInspect} />
+      {active?.app && !error && <OrbitCard
+        className={cn('text-aurora-text-primary', ['light', 'dark'].includes(active.app.theme) && active.app.theme)}
+        title={active.name}
+        actions={<OrbitButton onClick={() => void select(available.slice(1), false)}>Back to {available[1] ?? 'Labby'}</OrbitButton>}>
+        <AppView key={active.name} name={active.name} app={active.app} canInspect={canInspect} />
       </OrbitCard>}
       <OrbitToolbar search={query} onSearch={setQuery} placeholder="Filter loadouts">
         <OrbitButton tone="ghost" icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} aria-label="Refresh loadouts" title="Refresh loadouts" disabled={isValidating} onClick={() => void refreshLoadouts()} />
@@ -240,7 +255,7 @@ export function LoadoutsPage() {
           {loadout.app ? openButton(loadout) : <p className="gw-meta">{loadout.upstreams.length ? loadout.upstreams.join(' · ') : 'No MCP servers'}{loadout.services.length ? ` · plugins: ${loadout.services.join(' · ')}` : ''}</p>}
           <span className="gw-tile-foot">
             <span title={mounts.join(', ') || undefined}>{protectedRoutesLoading || protectedRoutesError ? 'Route state unavailable' : mounts.length ? `Route ${mounts.join(', ')}` : 'Not hosted'}</span>
-            <span>{loadout.upstreams.length} servers · {loadout.services.length} plugins</span>
+            <span>{loadout.app ? loadout.app.servers.length + ' required servers · ' + loadout.app.pages.length + ' pages' : loadout.upstreams.length + ' servers · ' + loadout.services.length + ' plugins'}</span>
           </span>
         </article>
       })}</div>
