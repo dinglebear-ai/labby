@@ -304,7 +304,7 @@ async fn a_folder_that_does_not_answer_holds_no_turn() {
     let folder = source().grant.folder;
     let (answer, disk) = std::sync::mpsc::channel::<()>();
     let ask = move || {
-        drop(disk.recv());
+        disk.recv().ok();
         Ok(())
     };
     let asked = changesets::patiently(&folder, Duration::from_millis(50), ask).await;

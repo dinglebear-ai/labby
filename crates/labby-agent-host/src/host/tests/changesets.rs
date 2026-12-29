@@ -546,7 +546,7 @@ async fn a_changeset_on_a_disk_that_hangs_shows_an_error_until_it_answers() {
     let mut desk = Desk::new().await;
     let (answer, disk) = std::sync::mpsc::channel::<()>();
     let ask = move || {
-        drop(disk.recv());
+        disk.recv().ok();
         Ok(())
     };
     let asked = patiently(&desk.top, Duration::from_millis(50), ask).await;
