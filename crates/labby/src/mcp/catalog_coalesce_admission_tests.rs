@@ -107,3 +107,33 @@ async fn open_catalog_admission_is_owned_before_task_poll_and_canceled_work_with
     assert!(source.unknown.load(Ordering::SeqCst));
     assert_eq!(source.active.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn catalog_shutdown_cannot_certify_a_parked_batch_and_refuses_late_emission() {
+    let _catalog_lock = crate::test_support::CATALOG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reset_for_test();
+    let peers = PeerRegistry::default();
+    let source = Arc::new(Source::default());
+    source.closed.store(true, Ordering::SeqCst);
+    peers.set_catalog_drain(Some(source.clone()));
+    schedule_catalog_notification(
+        &peers,
+        CatalogNotificationChanges::new(true, false, false),
+        "fixture",
+    );
+    assert!(!peers.shutdown_catalog_flush(Duration::from_secs(1)).await);
+    assert!(peers.catalog_flush_tasks.is_empty());
+    assert!(source.unknown.load(Ordering::SeqCst));
+    assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    source.closed.store(false, Ordering::SeqCst);
+    schedule_catalog_notification(
+        &peers,
+        CatalogNotificationChanges::new(false, true, false),
+        "fixture",
+    );
+    assert!(peers.catalog_flush_tasks.is_empty());
+    assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    reset_for_test();
+}

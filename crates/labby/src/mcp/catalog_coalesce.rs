@@ -115,6 +115,16 @@ pub(crate) fn schedule_catalog_notification(
         return;
     }
 
+    let closed = peers
+        .catalog_flush_closed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *closed {
+        if let Some(source) = peers.catalog_drain() {
+            source.mark_unknown();
+        }
+        return;
+    }
     let start_flush = {
         let mut pending = pending();
         pending.changes = Some(match pending.changes.take() {
@@ -136,10 +146,17 @@ pub(crate) fn schedule_catalog_notification(
         // closed, keep the pending batch with no peer I/O until reopening.
         let mut work = FlushWork::new(peers.catalog_drain());
         let owned_peers = Arc::clone(peers);
+        let cancel = peers.catalog_flush_cancel.clone();
         drop(peers.catalog_flush_tasks.spawn(async move {
-            work.wait_for_admission().await;
-            flush_when_settled(owned_peers).await;
-            work.complete();
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                () = async {
+                    work.wait_for_admission().await;
+                    flush_when_settled(owned_peers).await;
+                    work.complete();
+                } => {}
+            }
         }));
     }
 }
