@@ -10,6 +10,15 @@ async fn side(
     log: &Log,
     answer: impl Fn(&str) -> Option<Result<Value, i64>> + Send + 'static,
 ) -> Side {
+    side_told(name, log, move |step, _| answer(step)).await
+}
+
+/// [`side`] whose `answer` also sees the parameters.
+async fn side_told(
+    name: &'static str,
+    log: &Log,
+    answer: impl Fn(&str, &Value) -> Option<Result<Value, i64>> + Send + 'static,
+) -> Side {
     let (inbound, mut asked) = mpsc::channel::<String>(4);
     let (tell, outbound) = mpsc::channel(4);
     let log = Arc::clone(log);
@@ -18,11 +27,15 @@ async fn side(
             let message: Value = serde_json::from_str(&text).unwrap();
             let method = message["method"].as_str().unwrap();
             let step = method.rsplit('/').next().unwrap();
-            if step != "initialize" {
+            if step == "unsubscribe" {
+                assert!(message.get("id").is_none(), "{message}");
+                continue;
+            }
+            if !["initialize", "subscribe", "resolveSessionConfig"].contains(&step) {
                 log.lock().unwrap().push(format!("{name} {step}"));
             }
             let mut reply = json!({"jsonrpc": "2.0", "id": message["id"]});
-            match answer(step) {
+            match answer(step, &message["params"]) {
                 None => return,
                 Some(Ok(result)) => reply["result"] = result,
                 Some(Err(code)) => reply["error"] = json!({"code": code, "message": "no"}),
@@ -42,13 +55,27 @@ fn progress() -> Progress {
 fn plain(step: &str) -> Option<Result<Value, i64>> {
     Some(Ok(match step {
         "offer" => json!({
-            "manifest": {"move": "m", "chats": [{"agentSession": "a"}], "files": [{"size": 0}]},
-            "extras": [{}], "skipped": 0,
+            "manifest": {"move": "m", "chats": [{"provider": "claude", "agentSession": "a"}], "files": [{"size": 0}]},
+            "extras": [{}], "skipped": 0, "accounts": ["work"],
         }),
+        "subscribe" => runs_on("work"),
+        "resolveSessionConfig" => offers(&[("home", "Home"), ("work", "Work")]),
         "read" => json!({"data": ""}),
         "receive" => json!({"workingDirectories": ["file:///x"]}),
         _ => Value::Null,
     }))
+}
+
+/// What a host says of a Claude session that runs on ACCOUNT.
+fn runs_on(account: &str) -> Value {
+    json!({"snapshot": {"state": {"provider": "claude", "_meta": {"account": account}}}})
+}
+
+/// The accounts of a host, by id and name. The first is the default.
+fn offers(accounts: &[(&str, &str)]) -> Value {
+    let (ids, names): (Vec<_>, Vec<_>) = accounts.iter().copied().unzip();
+    let account = json!({"default": ids.first(), "enum": ids, "enumLabels": names});
+    json!({"schema": {"properties": {"account": account}}})
 }
 
 /// Move with one step answered otherwise. Returns the steps after the copy
@@ -62,7 +89,14 @@ async fn run(
     let mut from = side("from", &log, respond).await;
     let mut to = side("to", &log, respond).await;
     let progress = progress();
-    let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
+    let moved = carry(
+        "ahp-session:/s",
+        Wanted::default(),
+        &mut from,
+        &mut to,
+        &progress,
+    )
+    .await;
     let log = log.lock().unwrap();
     let after = log.iter().position(|step| step == "to check");
     (log[after.map_or(0, |at| at + 1)..].to_vec(), moved)
@@ -109,7 +143,14 @@ async fn a_move_that_was_given_up_is_only_finished() {
     })
     .await;
     let progress = progress();
-    let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
+    let moved = carry(
+        "ahp-session:/s",
+        Wanted::default(),
+        &mut from,
+        &mut to,
+        &progress,
+    )
+    .await;
     assert_eq!(moved.unwrap_err().kind(), "agent_host_move_unfinished");
 }
 
@@ -195,7 +236,14 @@ async fn a_session_that_is_offered_again_is_not_unfinished() {
         message: "no".into(),
     })));
     let progress = start();
-    let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
+    let moved = carry(
+        "ahp-session:/s",
+        Wanted::default(),
+        &mut from,
+        &mut to,
+        &progress,
+    )
+    .await;
     progress.end(&moved);
     assert_eq!(list(&owner, &json!({})).unwrap()[0]["state"], "failed");
 }
@@ -206,7 +254,7 @@ async fn what_is_copied_is_counted() {
     let respond = |step: &str| match step {
         "offer" => Some(Ok(json!({
             "manifest": {
-                "move": "m", "chats": [{"agentSession": "a", "title": "Mine"}],
+                "move": "m", "chats": [{"provider": "claude", "agentSession": "a", "title": "Mine"}],
                 "files": [{"size": 0}, {"size": MOVE_PART_BYTES + 5}],
             },
         }))),
@@ -216,7 +264,14 @@ async fn what_is_copied_is_counted() {
     let mut to = side("to", &log, respond).await;
     let owner = OwnerId::new("counted");
     let progress = Progress::start(&owner, "ahp-session:/s", "mac", false).unwrap();
-    let moved = carry("ahp-session:/s", json!({}), &mut from, &mut to, &progress).await;
+    let moved = carry(
+        "ahp-session:/s",
+        Wanted::default(),
+        &mut from,
+        &mut to,
+        &progress,
+    )
+    .await;
     progress.end(&moved);
     let shown = &list(&owner, &json!({})).unwrap()[0];
     assert_eq!(shown["total_bytes"], MOVE_PART_BYTES + 5);
@@ -303,4 +358,172 @@ fn only_this_user_reads_the_noted_moves() {
     assert_eq!(mode & 0o077, 0);
     std::fs::write(&file, "{").unwrap();
     read_notes(&file).unwrap_err();
+}
+
+/// Move a session that runs on `account` to a Labby that has `there`. Returns
+/// the steps, what the other Labby was told to receive, and the outcome.
+async fn between(
+    account: &'static str,
+    there: &'static [(&'static str, &'static str)],
+    chats: &'static [(&'static str, &'static str)],
+    wanted: Wanted,
+    is_old: bool,
+) -> (Vec<String>, Value, Result<Value, ToolError>) {
+    let log = Log::default();
+    let mut from = side("from", &log, move |step| match step {
+        "subscribe" => Some(Ok(runs_on(account))),
+        "resolveSessionConfig" => Some(Ok(offers(&[(account, "Mine")]))),
+        "offer" => {
+            let (agents, accounts): (Vec<_>, Vec<_>) = chats.iter().copied().unzip();
+            let chat = |agent| json!({"provider": agent, "agentSession": agent});
+            let mut offer = json!({"manifest": {
+                "move": "m", "files": [], "chats": agents.into_iter().map(chat).collect::<Vec<_>>(),
+            }});
+            if !is_old {
+                offer["accounts"] = json!(accounts);
+            }
+            Some(Ok(offer))
+        }
+        step => plain(step),
+    })
+    .await;
+    let told = Arc::new(Mutex::new(Value::Null));
+    let hears = Arc::clone(&told);
+    let mut to = side_told("to", &log, move |step, params| match step {
+        "resolveSessionConfig" if params["provider"] == "claude" => Some(Ok(offers(there))),
+        "resolveSessionConfig" => Some(Ok(offers(&[("codex-here", "Codex here")]))),
+        "receive" => {
+            let accounts = &params["accounts"];
+            *hears.lock().unwrap() = json!({"account": params["account"], "accounts": accounts});
+            let echo = if is_old { &Value::Null } else { accounts };
+            Some(Ok(json!({"workingDirectories": [], "accounts": echo})))
+        }
+        step => plain(step),
+    })
+    .await;
+    let moved = carry("ahp-session:/s", wanted, &mut from, &mut to, &progress()).await;
+    let (log, told) = (log.lock().unwrap().clone(), told.lock().unwrap().clone());
+    (log, told, moved)
+}
+
+const CLAUDE_CHAT: &[(&str, &str)] = &[("claude", "work")];
+
+#[tokio::test]
+async fn a_session_keeps_its_account_where_the_other_labby_has_it() {
+    let there = &[("home", "Home"), ("work", "Work there")];
+    for is_old in [false, true] {
+        let (_, told, moved) = between("work", there, CLAUDE_CHAT, Wanted::default(), is_old).await;
+        // Not the default there. A Labby from before this reads `account`.
+        assert_eq!(told, json!({"account": "work", "accounts": ["work"]}));
+        assert_eq!(moved.unwrap()["account"], "work");
+    }
+}
+
+#[tokio::test]
+async fn a_session_whose_account_is_not_there_stays_until_its_owner_picks_one() {
+    let there = &[("home", "Home"), ("spare", "Spare")];
+    let (steps, _, moved) = between("work", there, CLAUDE_CHAT, Wanted::default(), false).await;
+    // Its agent was not even stopped.
+    assert_eq!(steps, [""; 0]);
+    let error = moved.unwrap_err();
+    assert_eq!(error.kind(), "agent_host_move_account");
+    let said = error.user_message();
+    assert!(
+        said.contains("`Mine`") && said.contains("`Home`, `Spare`"),
+        "{said}"
+    );
+    let more = error.extra_fields();
+    assert_eq!(more["account"], json!({"id": "work", "label": "Mine"}));
+    assert_eq!(more["provider"], "claude");
+    assert_eq!(more["choices"][1], json!({"id": "spare", "label": "Spare"}));
+
+    let picks = Wanted {
+        account: Some("spare".into()),
+        ..Wanted::default()
+    };
+    let (_, told, moved) = between("work", there, CLAUDE_CHAT, picks, false).await;
+    assert_eq!(told, json!({"account": "spare", "accounts": ["spare"]}));
+    assert_eq!(moved.unwrap()["account"], "spare");
+}
+
+/// Two machines can each have a `Mine`, and a list with that name alone would
+/// read as if the session could keep its account.
+#[tokio::test]
+async fn an_account_of_the_same_name_is_not_said_to_be_the_same() {
+    let there = &[("other", "Mine")];
+    let (_, _, moved) = between("work", there, CLAUDE_CHAT, Wanted::default(), false).await;
+    let error = moved.unwrap_err();
+    let said = error.user_message();
+    assert!(said.contains("`Mine`, which to does not have; the `Mine` there was added on its own and can be another login."), "{said}");
+}
+
+/// The id says which folder it is in, and that can be the same on two machines
+/// that are signed in to different accounts.
+#[tokio::test]
+async fn a_machines_own_login_is_not_taken_for_that_of_another_machine() {
+    let there = &[("home", "Home"), ("machine-x", "Its login")];
+    let chats = &[("claude", "machine-x")];
+    let (_, _, moved) = between("machine-x", there, chats, Wanted::default(), false).await;
+    assert_eq!(moved.unwrap_err().kind(), "agent_host_move_account");
+    // Picked by its name, it is that one.
+    let picks = Wanted {
+        account: Some("machine-x".into()),
+        ..Wanted::default()
+    };
+    let (_, told, _) = between("machine-x", there, chats, picks, false).await;
+    assert_eq!(told["accounts"], json!(["machine-x"]));
+}
+
+#[tokio::test]
+async fn the_chat_of_another_agent_keeps_its_account_too() {
+    let there = &[("work", "Work")];
+    let chats = &[("claude", "work"), ("codex", "codex-there")];
+    let (steps, _, moved) = between("work", there, chats, Wanted::default(), false).await;
+    assert_eq!(steps, ["from offer", "to cancel", "from cancel"]);
+    let error = moved.unwrap_err();
+    assert_eq!(error.kind(), "agent_host_move_account");
+    assert_eq!(error.extra_fields()["provider"], "codex");
+    let picks = || Wanted {
+        accounts: HashMap::from([("codex".into(), "codex-here".into())]),
+        ..Wanted::default()
+    };
+    let (_, told, moved) = between("work", there, chats, picks(), false).await;
+    assert_eq!(told["accounts"], json!(["work", "codex-here"]));
+    moved.unwrap();
+    // One from before this would put it on its default without a word.
+    let (steps, _, moved) = between("work", there, chats, picks(), true).await;
+    assert_eq!(steps.last().unwrap(), "from cancel");
+    assert!(
+        moved
+            .unwrap_err()
+            .user_message()
+            .contains("update it first")
+    );
+}
+
+#[tokio::test]
+async fn a_session_whose_account_nobody_knows_stays() {
+    let log = Log::default();
+    let quiet = |step: &str| match step {
+        "subscribe" => Some(Ok(json!({"snapshot": {"state": {"provider": "claude"}}}))),
+        "offer" => {
+            let mut offer = plain(step).unwrap().unwrap();
+            offer["accounts"] = Value::Null;
+            Some(Ok(offer))
+        }
+        step => plain(step),
+    };
+    let mut from = side("from", &log, quiet).await;
+    let mut to = side("to", &log, plain).await;
+    let progress = progress();
+    let moved = carry(
+        "ahp-session:/s",
+        Wanted::default(),
+        &mut from,
+        &mut to,
+        &progress,
+    )
+    .await;
+    assert_eq!(moved.unwrap_err().kind(), "agent_host_move_account");
+    assert_eq!(log.lock().unwrap()[1..], ["to cancel", "from cancel"]);
 }

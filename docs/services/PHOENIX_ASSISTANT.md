@@ -19,6 +19,11 @@ with a new client id and fresh snapshots, not AHP reconnect replay. A turn goes 
 the host while the connection is down, so Phoenix looks for it by its id on the next one
 (see [When the connection drops](#when-the-connection-drops)).
 
+A page of the web UI whose address has `chat=<session URI>` opens Phoenix with that chat,
+and `machine=<name>` names the linked machine that it runs on, as in
+`/?chat=ahp-session%3A%2F<id>&machine=attic`. The parameters leave the address once they
+are read. Another AHP client can use this to link to the session that it shows.
+
 The approval card shows all of the input that the host sends with the call: a
 command, a path, the old and new text of an edit, each field in full. Long input
 scrolls inside the card, which then gives its length, and the answers stay below

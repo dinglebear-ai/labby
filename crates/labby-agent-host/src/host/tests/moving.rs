@@ -1480,6 +1480,29 @@ async fn a_named_account_is_for_the_sessions_own_agent() {
     }
 }
 
+/// Each chat says what it runs on, and arrives under what it is given there.
+#[tokio::test]
+async fn every_chat_can_have_an_account_of_its_own() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, ..) = several(&den).await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let count = offer["manifest"]["chats"].as_array().unwrap().len();
+    assert_eq!(offer["accounts"], json!(vec!["default"; count]));
+    // The accounts are of this host alone, so the other one may not know them.
+    assert!(!offer["manifest"].to_string().contains("default"));
+    let mut params = json!({
+        "manifest": offer["manifest"], "extras": offer["extras"], "account": "work",
+        "workingDirectories": [mac.uri_of()], "accounts": ["one"],
+    });
+    let why = step(&mut there, "receive", params.clone()).await;
+    assert!(why.unwrap_err().contains("one account for each chat"));
+    let named: Vec<_> = (0..count).map(|at| format!("account-{at}")).collect();
+    params["accounts"] = json!(named);
+    let received = step(&mut there, "receive", params).await.unwrap();
+    assert_eq!(received["accounts"], json!(named));
+}
+
 #[tokio::test]
 async fn a_chat_that_another_session_took_meanwhile_is_not_put_in_place() {
     let (den, mac) = (Machine::new(), Machine::new());
