@@ -21,6 +21,10 @@ reports the problem on the page. Resolve it and request another backup.
 
 The same operations are available through the `setup` actions `backups.list`,
 `backups.prepare`, `backups.request`, `backups.cancel` and `backups.check`.
+MCP callers can list, request, cancel and check backups. To prepare the
+destination, use the operator CLI or sign in to the console as the configured
+administrator.
+
 From the command line, run the first two commands now and the last two after
 the next start, substituting the name reported by the list.
 

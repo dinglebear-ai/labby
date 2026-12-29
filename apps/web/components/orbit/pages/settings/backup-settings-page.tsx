@@ -32,7 +32,8 @@ export function BackupSettingsPage(): React.ReactElement {
   const [checked, setChecked] = useState<Awaited<ReturnType<typeof setupApi.checkBackup>>>()
   const choices = useSWR(data && !data.requested_at ? ['backup.folder', epoch] : null,
     () => setupApi.suggest('backup.folder'), { shouldRetryOnError: false })
-  const location = folder ?? data?.folder ?? choices.data?.choices.find(item => item.recommended)?.detail
+  const suggested = choices.data?.choices.find(item => item.recommended)?.value
+  const location = folder ?? data?.folder ?? (typeof suggested === 'string' ? suggested : undefined)
   const folders = useSWR(browse ? ['settings-folders', epoch, folder] : null,
     () => setupApi.folders(folder), { shouldRetryOnError: false })
   const verdict = useSWR(location && location !== data?.folder ? ['check-folder', epoch, location] : null,
@@ -80,6 +81,7 @@ export function BackupSettingsPage(): React.ReactElement {
                 <OrbitButton disabled={busy} onClick={() => { setBrowse(!browse); setFolder(undefined) }}>{browse ? 'Close folders' : 'Browse folders'}</OrbitButton>
                 {browse && folders.data && <div className="max-h-52 overflow-auto">
                   <p>{folders.data.problem ?? folders.data.path}</p>
+                  {!folders.data.problem && <OrbitButton disabled={busy || folder === folders.data.path} onClick={() => setFolder(folders.data?.path)}>Use this folder</OrbitButton>}
                   {folders.data.parent && <OrbitButton onClick={() => setFolder(folders.data?.parent ?? undefined)}>Up one level</OrbitButton>}
                   {folders.data.folders.map(item => <OrbitButton key={item.path} onClick={() => setFolder(item.path)}>{item.name}</OrbitButton>)}
                   {folders.data.more && <p>Only the first folders are shown.</p>}
@@ -104,7 +106,11 @@ export function BackupSettingsPage(): React.ReactElement {
                 <span>{item.complete ? item.files + ' files' : 'Incomplete'}</span>
                 <OrbitButton disabled={busy || !data.ready} onClick={() => void change(() => setupApi.checkBackup(item.name))}>Check backup</OrbitButton>
                 {checked?.name === item.name && <p role={checked.ok ? 'status' : 'alert'}>{checked.says}</p>}
-                {item.complete && <details><summary>Restore offline</summary><Steps steps={item.restore} /></details>}
+                {item.complete && <details>
+                  <summary>Restore offline</summary>
+                  <p>Before verifying or restoring, set <code>LABBY_RECOVERY_KEY_PATH</code> in your shell to the recovery key file’s absolute path.</p>
+                  <Steps steps={item.restore} />
+                </details>}
               </>} />
           ))}
           {data.more && <p>Showing the 50 newest backups.</p>}
