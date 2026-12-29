@@ -46,3 +46,76 @@ fn an_unreadable_number_falls_to_the_file() {
         vec![("LABBY_MCP_HTTP_PORT", "9000".to_owned())]
     );
 }
+
+#[tokio::test]
+async fn legacy_google_dotenv_keeps_the_issuer_callback_and_access_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = dir.path().join(".env");
+    let random = crate::dispatch::setup::generate_mcp_token;
+    std::fs::write(&env, format!(
+        "LABBY_PUBLIC_URL=https://app.example.test\nLABBY_AUTH_MODE=oauth\nLABBY_GOOGLE_CLIENT_ID=client\nLABBY_GOOGLE_CLIENT_SECRET={}\nLABBY_TOKEN_ENCRYPTION_KEY={}\nLABBY_AUTH_ADMIN_EMAIL=owner@example.test\nLABBY_AUTH_ALLOWED_EMAIL_DOMAINS=example.test\n",
+        random(), random()
+    )).unwrap();
+    let mut vars = dotenvy::from_path_iter(env)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    vars.push(("LABBY_HOME".into(), dir.path().display().to_string()));
+    let cfg = LabConfig::default();
+    let settled = work_out(&json!({}), |name| {
+        vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    });
+    vars.extend(
+        settled
+            .variables
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v)),
+    );
+    let auth = crate::config::resolve_auth_for_config_with_env(&cfg, vars).unwrap();
+    assert!(auth.is_admin_email("owner@example.test"));
+    assert!(!auth.is_admin_email("other@example.test"));
+    assert_eq!(auth.allowed_email_domains, ["example.test"]);
+    let state = labby_auth::state::AuthState::new(auth).await.unwrap();
+    assert_eq!(
+        state.config.public_url.as_ref().unwrap().as_str(),
+        "https://app.example.test/"
+    );
+    assert_eq!(
+        state.google().redirect_uri.as_str(),
+        "https://app.example.test/auth/google/callback"
+    );
+}
+
+#[test]
+fn defaults_and_both_ends_of_every_numeric_range_fit_lab_config() {
+    let defaults = serde_json::to_value(LabConfig::default()).unwrap();
+    let mut failures = Vec::new();
+    for row in SETTINGS {
+        let default: Value = serde_json::from_str(row.default).unwrap();
+        if let Some(actual) = value_at(&defaults, row.key)
+            && actual != &default
+        {
+            failures.push(format!("{} default differs", row.key));
+        }
+        let mut cases = vec![("default", default)];
+        if let Kind::Number { min, max, .. } = row.kind {
+            cases.extend([("min", json!(min)), ("max", json!(max))]);
+        }
+        for (case, value) in cases {
+            let mut file = json!({});
+            if !value.is_null() && row.key != "auth.provider" {
+                let mut leaf = &mut file;
+                for part in row.key.split('.') {
+                    leaf = &mut leaf[part];
+                }
+                *leaf = value;
+            }
+            let valid =
+                serde_json::from_value::<LabConfig>(file).is_ok_and(|cfg| cfg.validate().is_ok());
+            if !valid {
+                failures.push(format!("{} {case} rejected", row.key));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
