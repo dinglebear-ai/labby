@@ -35,4 +35,5 @@ pub(crate) fn oauth_upstream_subject_for_request<'a>(
 }
 
 #[cfg(test)]
+#[path = "oauth_subject_tests.rs"]
 mod tests;
