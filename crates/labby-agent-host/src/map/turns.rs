@@ -143,6 +143,8 @@ struct Call {
     raw_output: Option<Value>,
     terminal_output: Option<String>,
     terminal_id: Option<String>,
+    /// How its command ended, when it did not end well.
+    exit: Option<String>,
 }
 
 impl Call {
@@ -1711,6 +1713,13 @@ impl ChatMapper {
             let room = (MAX_OUTPUT_CHARS + 1).saturating_sub(previous.chars().count());
             call.terminal_output = Some(previous + &chunk.chars().take(room).collect::<String>());
         }
+        let exit = field(meta, "terminal_exit");
+        let exit = (text(exit, "terminal_id") == Some(own_terminal)).then(|| {
+            let code = field(exit, "exit_code").as_i64();
+            exit_note(text(exit, "signal"), code)
+        });
+        let exited = exit.as_ref().is_some_and(|exit| call.exit != *exit);
+        call.exit = exit.unwrap_or_else(|| call.exit.take());
         if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
             call.raw_output = Some(raw.clone());
         }
@@ -1733,8 +1742,8 @@ impl ChatMapper {
             actions.push(tool_complete(&turn_id, call, raw.as_ref()));
         } else if call.readied
             && call.client.is_none()
-            && !call_content(call).is_empty()
-            && (!blocks.is_empty() || chunk.is_some() || readied)
+            && !call_content(call, None).is_empty()
+            && (!blocks.is_empty() || chunk.is_some() || exited || readied)
         {
             actions.push(tool_content(&turn_id, call));
         }
@@ -2263,7 +2272,7 @@ fn tool_content(turn_id: &str, call: &Call) -> Value {
         "type": "chat/toolCallContentChanged",
         "turnId": turn_id,
         "toolCallId": call.id,
-        "content": call_content(call),
+        "content": call_content(call, None),
     });
     extend(&mut action, call_meta(call));
     action
@@ -2271,14 +2280,7 @@ fn tool_content(turn_id: &str, call: &Call) -> Value {
 
 fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> Value {
     let success = call.status.as_deref() == Some("completed");
-    let mut content = call_content(call);
-    if content
-        .iter()
-        .all(|block| text(block, "type") == Some("subagent") || proposed::is_note(block))
-        && let Some(output) = raw_output.and_then(output_text)
-    {
-        content.insert(0, json!({"type": "text", "text": output}));
-    }
+    let content = call_content(call, raw_output);
     let message = content_text(&content);
     call.finished = true;
     let mut result = json!({"success": success, "pastTenseMessage": call.display_name});
@@ -2487,24 +2489,59 @@ fn content_text(blocks: &[Value]) -> String {
         .join("\n")
 }
 
-fn call_content(call: &Call) -> Vec<Value> {
-    let output = call
-        .terminal_output
-        .as_deref()
-        .filter(|output| !output.trim().is_empty())
-        .map(truncate);
-    match output {
-        Some(output)
-            if !call
-                .content
-                .iter()
-                .any(|block| text(block, "type") == Some("text") && !proposed::is_note(block)) =>
-        {
-            let mut content = call.content.clone();
-            content.push(json!({"type": "text", "text": output}));
-            content
+/// What a call shows. `raw_output` is for one that is over, and stands in when
+/// the call has nothing else to show.
+fn call_content(call: &Call, raw_output: Option<&Value>) -> Vec<Value> {
+    let is_text = |block: &Value| text(block, "type") == Some("text") && !proposed::is_note(block);
+    let mut content = call.content.clone();
+    let output = call.terminal_output.as_deref();
+    if let Some(output) = output.filter(|output| !output.trim().is_empty())
+        && !content.iter().any(is_text)
+    {
+        content.push(json!({"type": "text", "text": truncate(output)}));
+    }
+    if content
+        .iter()
+        .all(|block| text(block, "type") == Some("subagent") || proposed::is_note(block))
+        && let Some(output) = raw_output.and_then(output_text)
+    {
+        content.insert(0, json!({"type": "text", "text": output}));
+    }
+    if let Some(exit) = &call.exit {
+        match content.iter_mut().rfind(|block| is_text(block)) {
+            Some(last) => {
+                let shown = with_exit(text(last, "text").unwrap_or_default(), exit);
+                last["text"] = json!(shown);
+            }
+            None => content.push(json!({"type": "text", "text": exit})),
         }
-        _ => call.content.clone(),
+    }
+    content
+}
+
+/// How a command ended that did not end well, as the last line of its output.
+pub(crate) fn exit_note(signal: Option<&str>, code: Option<i64>) -> Option<String> {
+    match (signal.filter(|signal| !signal.is_empty()), code) {
+        (Some(signal), _) => Some(format!("[stopped by {signal}]")),
+        (None, Some(code)) if code != 0 => Some(format!("[exit code {code}]")),
+        _ => None,
+    }
+}
+
+/// A command's output with the note on how it ended, once.
+fn with_exit(output: &str, exit: &str) -> String {
+    // Claude's adapter says 1 whatever the code was, and Claude tells the real
+    // one in the first line.
+    let told = output.lines().next().and_then(|first| {
+        let code = first.strip_prefix("Exit code ")?.trim().parse().ok()?;
+        exit_note(None, Some(code)).filter(|_| exit == "[exit code 1]")
+    });
+    let exit = told.as_deref().unwrap_or(exit);
+    let output = output.trim_end_matches('\n');
+    if output.ends_with(exit) {
+        output.to_owned()
+    } else {
+        format!("{output}\n{exit}")
     }
 }
 

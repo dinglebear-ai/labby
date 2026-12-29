@@ -70,8 +70,8 @@ pub(crate) use prompt::needs_option;
 pub use rewind::REWIND_RESULT_METHOD;
 use rewind::{REWIND_DUE_METHOD, REWIND_TIMEOUT, Rewinding};
 use subagents::{Child, Children, close_lost};
-pub(crate) use turns::TOKEN_COUNTS;
 use turns::{ChatMapper, Shown, field, now_ms, text};
+pub(crate) use turns::{TOKEN_COUNTS, exit_note};
 
 /// The answer to a prompt the mapper sent, which it delivers to itself
 /// through the provider event channel.
