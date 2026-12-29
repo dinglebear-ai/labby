@@ -49,7 +49,7 @@ enum CleanupJoin {
 
 struct CleanupTask {
     stop: tokio::sync::watch::Sender<bool>,
-    join: Arc<tokio::sync::Mutex<CleanupJoin>>,
+    join: Arc<Mutex<CleanupJoin>>,
 }
 
 impl Drop for CleanupTask {
@@ -257,7 +257,7 @@ fn spawn_expired_record_cleanup_mode(
     });
     CleanupTask {
         stop,
-        join: Arc::new(tokio::sync::Mutex::new(CleanupJoin::Running(task))),
+        join: Arc::new(Mutex::new(CleanupJoin::Running(task))),
     }
 }
 

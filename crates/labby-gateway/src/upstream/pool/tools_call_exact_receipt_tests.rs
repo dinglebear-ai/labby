@@ -74,7 +74,7 @@ async fn fixture(pending: bool) -> (Arc<UpstreamPool>, Arc<Source>, Arc<Notify>)
         },
     )
     .await;
-    super::tests::set_tool(&pool, "fixture", false).await;
+    tests::set_tool(&pool, "fixture", false).await;
     let source = Arc::new(Source::default());
     let pool = Arc::new((*pool).clone().with_rolling_source(Some(source.clone())));
     (pool, source, started)
