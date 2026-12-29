@@ -379,6 +379,8 @@ Qualification order:
    manager start invalidates a single-manager terminal claim. Skill get/read
    (detached usage), configured upstreams, Code Mode executions and parked
    inline continuations still need their own actual terminal receipts.
+   Local deterministic snippet/artifact operations that do not build a
+   manager also require their own installation-wide store ownership census.
    Those uncertain paths keep ordinary functionality but defer rolling;
    this does not establish complete Code Mode or upstream source proof.
    The private gate now verifies exclusive admission on the actual private
