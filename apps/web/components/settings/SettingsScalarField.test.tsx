@@ -110,3 +110,14 @@ test('numeric presets keep the configured step and unit', () => {
   assert.match(html, /5 minutes/)
   assert.match(html, /aria-pressed="true"/)
 })
+
+test('a list offers each missing default separately without inserting a JSON array as one entry', () => {
+  const scopes = ['openid', 'email', 'profile']
+  const html = renderToStaticMarkup(
+    <SettingsScalarField field={{ ...field, key: 'auth.google_scopes', control: 'string_list', default: scopes, example: JSON.stringify(scopes) }}
+      value={['openid']} state={state} onChange={() => undefined} />,
+  )
+  assert.match(html, /Add email/)
+  assert.match(html, /Add profile/)
+  assert.doesNotMatch(html, /Add openid|Use example/)
+})

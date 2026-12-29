@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { setupApi, type SettingsFieldSpec, type SettingsState } from '@/lib/api/setup-client'
+import { getSessionAuthority } from '@/lib/auth/session-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -100,7 +101,9 @@ export function SettingsScalarField({
 
   const list = field.control === 'string_list'
   const items = Array.isArray(value) ? value : []
-  const suggestions = choices?.choices?.filter(choice => !(list && items.includes(choice.value))) ?? []
+  const suggestions = field.key === 'auth.viewer_project_id'
+    ? getSessionAuthority()?.projects.map(project => ({ value: project.id, label: project.name ?? project.id, detail: project.id })) ?? []
+    : choices?.choices?.filter(choice => !(list && items.includes(choice.value))) ?? []
   function choose(next: string | number | null) {
     if (list) {
       setTypedList(null)
@@ -129,8 +132,8 @@ export function SettingsScalarField({
       {choices?.problem && <span role="status">{choices.problem}</span>}
       {choices?.more && <span>Type more to narrow the list.</span>}
       {list && Array.isArray(field.default) && field.default.filter(item => !items.includes(item)).map(item =>
-        <Button key={item} variant="outline" size="sm" onClick={() => choose(item)}>Add {item}</Button>)}
-      {!field.suggests && field.example && !['[]', 'null'].includes(field.example) && ['url', 'text', 'string_list'].includes(field.control) &&
+        <Button key={item} type="button" variant="outline" size="sm" onClick={() => choose(item)}>Add {item}</Button>)}
+      {!field.suggests && !suggestions.length && field.example && !field.example.startsWith('[') && ['url', 'text', 'string_list'].includes(field.control) &&
         <Button type="button" variant="outline" size="sm" onClick={() => choose(field.example)}>Use example · {field.example}</Button>}
     </div>
   )
