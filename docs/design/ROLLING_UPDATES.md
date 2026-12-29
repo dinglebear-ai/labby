@@ -371,19 +371,21 @@ Qualification order:
    listings, local detached usage writes, subscription reconciliation and
    local connection closure retain their owner through actual completion;
    timeout, detachment or forced cleanup never becomes a clean receipt.
-   The configured upstream generation still cannot be accounted for as a
-   whole: `upstream/pool/connection.rs` and `incarnation.rs` expose raw RMCP
-   peer clones; native tasks, Events, relay custom requests, subject/OAuth
-   connections, input continuations, catalog pagination and unsolicited
-   notification refreshes use independent paths. The remaining refactor is
-   a generation-bound, owner-typed peer facade around the existing call and
-   publication abstractions, so every actual dispatch has one admission and
-   terminal outcome owner and asynchronous continuations cannot escape
-   their lease. Preserve existing authorization, route and task semantics;
-   answered synchronous RPCs certify only local replies, and uncertain
-   remote outcomes defer. Until this API boundary and actual current/
-   retired owner settlement are established, no aggregate upstream mark
-   is made.
+   Shared HTTP peers now use a private generation-owned transport boundary,
+   so internal raw peer clones share the same wire receipt without changing
+   the typed manager APIs or the separate transparent stdio bridge.
+   Admission precedes SDK send construction (which registers local request
+   state before its future is polled). A send arriving during reversible
+   drain withdraws certainty and retains ownership so ordinary previously
+   admitted work can finish; committed fences refuse new dispatch. Bounded
+   metadata ties each known finite request ID to its expected typed answer
+   until a matching result or protocol error arrives. Unmatched, incompatible,
+   abandoned, task/continuation, callback or uncertain transport work does not
+   establish a terminal receipt. These receipts certify local wire answers
+   only, not caller-side publication, remote application completion or
+   outstanding async work. Current and retired owners, independent local
+   producers and alternate transports still need authoritative settlement;
+   until those are established no aggregate upstream mark is made.
    Independent local CLI gateway/snippet/skill managers now register their
    exact owner in a separate bounded, serialized durable receipt journal
    before opening shared stores. A same-installation CLI can still run
