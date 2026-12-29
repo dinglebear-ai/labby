@@ -4,7 +4,7 @@ use tokio::sync::oneshot;
 #[tokio::test]
 async fn held_callback_cannot_start_after_owner_drop() {
     let called = Arc::new(AtomicBool::new(false));
-    let owner = StorageWatchOwner::new();
+    let owner = OwnedBackgroundWorker::new();
     let launch = owner.launcher_with({
         let called = called.clone();
         move |_| async move {
@@ -19,7 +19,7 @@ async fn held_callback_cannot_start_after_owner_drop() {
 
 #[tokio::test]
 async fn timeout_retains_worker_and_late_launch_is_closed() {
-    let owner = StorageWatchOwner::new();
+    let owner = OwnedBackgroundWorker::new();
     let (began, started) = oneshot::channel();
     let (release, held) = oneshot::channel();
     owner.launcher_with(move |cancel| async move {

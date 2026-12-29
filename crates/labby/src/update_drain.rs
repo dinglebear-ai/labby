@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) mod external_local;
 #[cfg(unix)]
 pub(crate) mod generation;
+pub(crate) mod owned_worker;
 pub(crate) mod startup_effects;
 pub(crate) mod watch_admission;
 
