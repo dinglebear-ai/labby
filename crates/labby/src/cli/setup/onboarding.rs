@@ -19,8 +19,8 @@ use crate::output::{OutputFormat, print};
 
 #[cfg(target_os = "linux")]
 const SERVER_ENV: &str = "/home/labby/.labby/.env";
-const DEFAULT_HOST: &str = "127.0.0.1";
-const DEFAULT_PORT: u16 = 8765;
+pub(super) const DEFAULT_HOST: &str = "127.0.0.1";
+pub(super) const DEFAULT_PORT: u16 = 8765;
 #[cfg(target_os = "macos")]
 const MACOS_SERVICE_INSTALLER: &str =
     include_str!("../../../../../scripts/install-macos-service.sh");
@@ -64,6 +64,9 @@ struct SetupPlan {
     client_bearer_token: Option<String>,
     #[serde(default)]
     selected_clients: Vec<crate::dispatch::setup::client_registration::ExternalClient>,
+    /// Accepted in the interactive setup; `public_url` is its address.
+    #[serde(default)]
+    tailnet: Option<super::tailscale::Offer>,
     no_browser: bool,
     invoking_home: PathBuf,
     invoking_user: Option<String>,
@@ -125,6 +128,7 @@ pub(super) async fn run_standard(
     if interactive {
         print_banner();
     }
+    args.tailnet = super::tailscale::offer(&args, interactive).await;
     if args.config_only {
         let outcome = configure_only(&args, interactive).await?;
         print(&outcome, format)?;
@@ -180,7 +184,7 @@ pub(super) async fn configure_only(
     outcome["service_installed"] = json!(false);
     outcome["dry_run"] = json!(args.dry_run);
     if !args.dry_run {
-        configure_server_env(&paths.root().join(".env"), &plan)?;
+        configure_published_server(&paths.root().join(".env"), &plan).await?;
         if token_only {
             bootstrap_static_owner_at(paths.root())
                 .await
@@ -604,10 +608,20 @@ fn collect_server_plan(
         },
     };
 
+    let tailnet = match args.tailnet.as_ref() {
+        Some(offer) if super::tailscale::reaches(&host) && offer.accepted(theme)? => {
+            Some(offer.clone())
+        }
+        _ => None,
+    };
+    let chosen_url = match tailnet.as_ref() {
+        Some(offer) => Some(offer.url()?),
+        None => args.public_url.clone(),
+    };
+
     let (public_url, oauth) = match provider {
         SetupOauthArg::None => {
-            let public_url = args
-                .public_url
+            let public_url = chosen_url
                 .as_deref()
                 .map(|raw| normalize_public_url(raw, false))
                 .transpose()?;
@@ -615,7 +629,7 @@ fn collect_server_plan(
         }
         SetupOauthArg::Google => {
             let public_url = required_public_url(
-                args.public_url.as_deref(),
+                chosen_url.as_deref(),
                 interactive,
                 theme,
                 host.as_str(),
@@ -658,7 +672,7 @@ fn collect_server_plan(
         }
         SetupOauthArg::Authelia => {
             let public_url = required_public_url(
-                args.public_url.as_deref(),
+                chosen_url.as_deref(),
                 interactive,
                 theme,
                 host.as_str(),
@@ -709,7 +723,7 @@ fn collect_server_plan(
             host: !advanced && args.host.is_none(),
             port: !advanced && args.port.is_none(),
             auth: !advanced && args.auth.is_none() && args.oauth.is_none(),
-            public_url: args.public_url.is_none(),
+            public_url: chosen_url.is_none(),
         },
         role: SetupRoleArg::Server,
         deployment: Some(deployment),
@@ -726,6 +740,7 @@ fn collect_server_plan(
         } else {
             collect_selected_clients(args, interactive, theme)?
         },
+        tailnet,
         no_browser: args.no_browser,
         invoking_home,
         invoking_user,
@@ -815,6 +830,7 @@ fn collect_client_plan(
         client_auth: Some(client_auth),
         client_bearer_token,
         selected_clients: collect_selected_clients(args, interactive, theme)?,
+        tailnet: None,
         no_browser: args.no_browser,
         invoking_home,
         invoking_user,
@@ -1131,6 +1147,9 @@ async fn native_browser_handoff(plan: &SetupPlan) -> &'static str {
     if !matches!(plan.role, SetupRoleArg::Server)
         || !matches!(plan.deployment, Some(SetupDeploymentArg::Native))
         || plan.no_browser
+        // The handoff opens the direct local address, which is not this
+        // server's address any more.
+        || plan.tailnet.is_some()
     {
         return "not_requested";
     }
@@ -1180,7 +1199,7 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
             .await
             .map_err(|e| anyhow::anyhow!("create Labby service account: {}", e.user_message()))?;
         let env_path = Path::new(SERVER_ENV);
-        let token = configure_server_env(env_path, plan)?;
+        let token = configure_published_server(env_path, plan).await?;
         chown_tree(Path::new("/home/labby/.labby"), "labby")?;
         let executable = std::env::current_exe().context("resolve current Labby executable")?;
         let outcome = crate::dispatch::setup::host_service::install_self_transaction(&executable)
@@ -1229,7 +1248,7 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
     #[cfg(target_os = "macos")]
     {
         let home_env = invoking_installation_root(plan)?.join(".env");
-        let token = configure_server_env(&home_env, plan)?;
+        let token = configure_published_server(&home_env, plan).await?;
         if matches!(resolved_server_auth(plan), SetupAuthArg::Bearer) {
             bootstrap_static_owner_at(
                 home_env
@@ -1374,12 +1393,12 @@ fn resolved_server_auth(plan: &SetupPlan) -> SetupAuthArg {
 }
 
 /// The settings that a server root holds, before the process environment.
-struct SavedServer {
-    env: std::collections::BTreeMap<String, String>,
-    config: crate::config::LabConfig,
+pub(super) struct SavedServer {
+    pub(super) env: std::collections::BTreeMap<String, String>,
+    pub(super) config: crate::config::LabConfig,
 }
 
-fn read_saved_server(root: &Path) -> Result<SavedServer> {
+pub(super) fn read_saved_server(root: &Path) -> Result<SavedServer> {
     let raw = crate::config::host_write::read_config_snapshot(&root.join(".env"))
         .map_err(|_| anyhow::anyhow!("cannot safely read existing server environment"))?;
     let mut env = std::collections::BTreeMap::new();
@@ -1399,9 +1418,25 @@ fn read_saved_server(root: &Path) -> Result<SavedServer> {
 }
 
 impl SavedServer {
+    /// Whether these settings run a server, rather than only connect to one.
+    #[cfg(all(feature = "gateway", target_os = "linux"))]
+    fn is_a_server(&self) -> bool {
+        [
+            "LABBY_MCP_TRANSPORT",
+            "LABBY_MCP_HTTP_HOST",
+            "LABBY_MCP_HTTP_PORT",
+            "LABBY_AUTH_MODE",
+            "LABBY_PUBLIC_URL",
+        ]
+        .iter()
+        .any(|key| self.env.contains_key(*key))
+            || self.config.mcp.host.is_some()
+            || self.config.mcp.port.is_some()
+    }
+
     /// The saved listener. The default replaces a missing value, and one that
     /// setup would refuse.
-    fn listener(&self) -> (String, u16) {
+    pub(super) fn listener(&self) -> (String, u16) {
         let host = self.host().ok().flatten();
         let port = self.port().ok().flatten();
         (
@@ -1410,7 +1445,7 @@ impl SavedServer {
         )
     }
 
-    fn host(&self) -> Result<Option<String>> {
+    pub(super) fn host(&self) -> Result<Option<String>> {
         let saved = self.env.get("LABBY_MCP_HTTP_HOST");
         saved
             .or(self.config.mcp.host.as_ref())
@@ -1422,7 +1457,7 @@ impl SavedServer {
             .transpose()
     }
 
-    fn port(&self) -> Result<Option<u16>> {
+    pub(super) fn port(&self) -> Result<Option<u16>> {
         let saved = self.env.get("LABBY_MCP_HTTP_PORT").cloned();
         saved
             .or(self.config.mcp.port.map(|port| port.to_string()))
@@ -1554,6 +1589,77 @@ fn resolve_existing_native_defaults(plan: &mut SetupPlan, root: &Path) -> Result
     Ok(())
 }
 
+/// The folder of the Linux system service, when that is the gateway on this
+/// computer and the operator's own folder holds no server of its own. Only an
+/// administrator can change its settings.
+#[cfg(feature = "gateway")]
+pub(super) fn system_service_root(own: &Path) -> Result<Option<PathBuf>> {
+    #[cfg(target_os = "linux")]
+    {
+        let root = Path::new(SERVER_ENV)
+            .parent()
+            .context("server environment has no parent")?;
+        let chosen = std::env::var_os("LABBY_HOME").is_some_and(|value| !value.is_empty());
+        if chosen
+            || own == root
+            || system_service_is_absent()
+            || read_saved_server(own).is_ok_and(|saved| saved.is_a_server())
+        {
+            return Ok(None);
+        }
+        if !is_unix_root() {
+            bail!(
+                "Labby runs as a system service on this computer. Run `sudo labby setup tailscale`"
+            );
+        }
+        Ok(Some(root.to_path_buf()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = own;
+        Ok(None)
+    }
+}
+
+/// An ordinary user may not look into the service account's home, so only a
+/// plain "not there" counts.
+#[cfg(all(feature = "gateway", target_os = "linux"))]
+fn system_service_is_absent() -> bool {
+    matches!(Path::new(SERVER_ENV).try_exists(), Ok(false))
+}
+
+/// The settings file of the account that ran `sudo`.
+#[cfg(feature = "gateway")]
+pub(super) fn sudo_operator_env() -> Result<Option<PathBuf>> {
+    #[cfg(unix)]
+    {
+        let (user, home) = sudo_invoking_identity(
+            std::env::var("SUDO_UID").ok().as_deref(),
+            std::env::var("SUDO_USER").ok().as_deref(),
+            dirs::home_dir(),
+        )?;
+        let env = home.join(".labby/.env");
+        Ok((user.is_some() && env.is_file()).then_some(env))
+    }
+    #[cfg(not(unix))]
+    Ok(None)
+}
+
+/// Whether setup is free to choose the address of the server that it is about
+/// to set up. An existing system service keeps its address.
+#[cfg(feature = "gateway")]
+pub(super) fn has_no_public_address(config_only: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    if !config_only {
+        return system_service_is_absent();
+    }
+    let _ = config_only;
+    crate::installation::InstallationPaths::resolve()
+        .ok()
+        .and_then(|paths| read_saved_server(paths.root()).ok())
+        .is_some_and(|saved| super::tailscale::has_room(&saved))
+}
+
 fn server_address(plan: &SetupPlan) -> ServerAddress {
     ServerAddress {
         host: Some(plan.host.clone()),
@@ -1619,10 +1725,24 @@ fn names_variable(value: &toml::Value, key: &str) -> bool {
     }
 }
 
-fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>> {
-    // The access store requires an owner-only state directory. Environment
-    // merges protect individual files but create new parents with the umask.
+/// Write the server's settings, after publishing the address they will name.
+/// When either step fails, the address is taken down again.
+async fn configure_published_server(path: &Path, plan: &SetupPlan) -> Result<Option<String>> {
+    let Some(offer) = plan.tailnet.as_ref() else {
+        return configure_server_env(path, plan);
+    };
     let root = path.parent().context("server environment has no parent")?;
+    create_private_root(root)?;
+    let published = super::tailscale::publish_offer(root, offer, &plan.host, plan.port).await?;
+    match configure_server_env(path, plan) {
+        Ok(token) => Ok(token),
+        Err(error) => Err(published.undo(error).await),
+    }
+}
+
+/// The access store requires an owner-only state directory. Environment merges
+/// protect individual files but create new parents with the umask.
+fn create_private_root(root: &Path) -> Result<crate::installation::InstallationPaths> {
     let paths = crate::installation::InstallationPaths::from_root(root)?;
     std::fs::create_dir_all(paths.root())?;
     #[cfg(unix)]
@@ -1630,6 +1750,12 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(paths.root(), std::fs::Permissions::from_mode(0o700))?;
     }
+    Ok(paths)
+}
+
+fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>> {
+    let root = path.parent().context("server environment has no parent")?;
+    let paths = create_private_root(root)?;
     // Do not run the generic bearer bootstrap here. This function already
     // owns the complete server environment plan, and OAuth-only setup must
     // never mint a throwaway static credential just to clear it immediately.
@@ -1759,7 +1885,7 @@ fn installation_root(
         .to_path_buf())
 }
 
-fn merge_env(path: &Path, entries: Vec<EnvEntry>) -> Result<()> {
+pub(super) fn merge_env(path: &Path, entries: Vec<EnvEntry>) -> Result<()> {
     merge_env_since(path, env_merge::snapshot_mtime(path), entries)
 }
 
@@ -1781,7 +1907,7 @@ fn merge_env_since(
     Ok(())
 }
 
-fn read_env(path: &Path, key: &str) -> Option<String> {
+pub(super) fn read_env(path: &Path, key: &str) -> Option<String> {
     let raw = crate::config::host_write::read_config_snapshot(path).ok()?;
     let entries = dotenvy::from_read_iter(raw.as_bytes())
         .collect::<std::result::Result<std::collections::BTreeMap<_, _>, _>>()
@@ -1897,6 +2023,7 @@ mod tests {
             client_auth: None,
             client_bearer_token: None,
             selected_clients: Vec::new(),
+            tailnet: None,
             no_browser: true,
             invoking_home: home,
             invoking_user: Some("operator".into()),
@@ -2029,6 +2156,7 @@ mod tests {
             client_auth: Some(ClientAuth::Bearer),
             client_bearer_token: Some("client-token".into()),
             selected_clients: Vec::new(),
+            tailnet: None,
             no_browser: true,
             invoking_home: home.path().to_path_buf(),
             invoking_user: None,
@@ -2610,6 +2738,7 @@ mod tests {
             client_auth: None,
             client_bearer_token: None,
             selected_clients: Vec::new(),
+            tailnet: None,
             no_browser: false,
             invoking_home: PathBuf::from("/tmp/user"),
             invoking_user: Some("user".into()),

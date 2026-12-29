@@ -340,6 +340,10 @@ labby serve --host 127.0.0.1 --port 8765
 Open `http://127.0.0.1:8765/`. Release binaries and normal source builds already
 include the operator UI; no separate web-assets step is needed.
 
+On a computer that runs Tailscale, `labby setup tailscale` gives Labby an https
+address that your other devices can use, and `--off` takes it down again. See
+[Tailscale Serve](./docs/runtime/REVERSE_PROXY.md#tailscale-serve).
+
 ### Self-Host The Gateway
 
 Run the gateway on a dedicated amd64 Ubuntu 26.04 host or VM. Labby does not

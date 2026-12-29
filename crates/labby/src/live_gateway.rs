@@ -710,6 +710,16 @@ async fn read_action_catalog_body(response: reqwest::Response) -> Result<Vec<u8>
     Ok(body)
 }
 
+/// Whether the server at this address says that it is a Labby gateway. It needs
+/// no credential, and nothing is sent but the request for its public document.
+#[cfg(feature = "gateway")]
+pub(crate) async fn labby_answers_at(base_url: &Url) -> bool {
+    match probe_client() {
+        Ok(client) => labby_discovery_identifies_daemon(&client, base_url).await,
+        Err(_) => false,
+    }
+}
+
 async fn labby_discovery_identifies_daemon(client: &reqwest::Client, base_url: &Url) -> bool {
     let Ok(response) = client
         .get(

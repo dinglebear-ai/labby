@@ -1,7 +1,7 @@
 ---
 title: "Reverse Proxy Deployment"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # Reverse Proxy Deployment
@@ -199,6 +199,44 @@ ingress:
 Do not place an Access policy in front of the MCP route unless it is compatible
 with MCP OAuth clients. Labby needs to return its own OAuth metadata and bearer
 challenge.
+
+## Tailscale Serve
+
+On a computer that runs Tailscale, setup can give Labby an https address that
+only devices on your tailnet can open:
+
+```bash
+labby setup tailscale            # shows what changes, then asks once
+labby setup tailscale --dry-run  # only shows it
+labby setup tailscale --off      # takes the address down again
+```
+
+It runs `tailscale serve` for `http://127.0.0.1:<port>` on port 8443, or the
+next free one of a short list, and sets `LABBY_PUBLIC_URL`. `LABBY_SERVER_URL`
+follows when it named the same Labby by its local address. Choose the port with
+`--port`, and pass `--yes` where nobody can answer the question. The address
+stays after a restart of the computer. The first interactive server setup makes
+the same offer when Tailscale is ready.
+
+Afterwards, restart Labby. With a login that keeps a list of allowed addresses,
+such as Google or Authelia, first allow the callback that the command prints.
+The OAuth issuer changes with the address, so clients may have to sign in again.
+
+Setup never uses Funnel here and never takes a port that is in use. It records
+its one mapping in `$LABBY_HOME/tailscale-serve.json`; `--off` removes that
+mapping only while it is still exactly what setup made, and restores the earlier
+address unless you have set another one since. Setup refuses, and changes
+nothing, when:
+
+- Labby already has an address of its own, or `LABBY_PUBLIC_URL` is set outside
+  Labby's `.env`
+- neither a token nor a sign-in protects this Labby
+- no Labby answers at the local address, or it listens on another one only
+- HTTPS certificates are off for the tailnet
+
+For the Linux system service, run it with `sudo`. If Tailscale denies an
+ordinary user, either use `sudo` or make that user its operator with
+`sudo tailscale set --operator=$USER`.
 
 ## Tailscale Funnel
 

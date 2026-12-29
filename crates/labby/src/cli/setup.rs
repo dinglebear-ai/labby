@@ -28,6 +28,11 @@ mod browser_handoff;
 mod chatgpt;
 mod client_registration;
 mod onboarding;
+#[cfg(feature = "gateway")]
+mod tailscale;
+#[cfg(not(feature = "gateway"))]
+#[path = "setup/tailscale_absent.rs"]
+mod tailscale;
 
 #[derive(Debug, Args, Default)]
 pub struct SetupArgs {
@@ -116,6 +121,10 @@ pub struct SetupArgs {
     #[arg(long, hide = true)]
     pub no_browser: bool,
 
+    /// The Tailscale address that interactive setup can offer here.
+    #[arg(skip)]
+    pub(crate) tailnet: Option<tailscale::Offer>,
+
     #[command(subcommand)]
     pub command: Option<SetupCommand>,
 }
@@ -176,6 +185,9 @@ pub enum SetupCommand {
     Check,
     /// Repair missing local setup prerequisites without contacting external services.
     Repair,
+    /// Give this computer's Labby an https address on your tailnet with Tailscale, or take it down.
+    #[cfg(feature = "gateway")]
+    Tailscale(tailscale::TailscaleArgs),
     /// Configure defaults for the ephemeral stdio MCP proxy.
     #[command(skip)]
     Proxy(SetupProxyArgs),
@@ -620,6 +632,10 @@ async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<Exit
         SetupCommand::Repair => {
             let value = crate::dispatch::setup::dispatch("repair", json!({})).await?;
             print(&value, format)?;
+        }
+        #[cfg(feature = "gateway")]
+        SetupCommand::Tailscale(args) => {
+            return tailscale::run(args, format).await;
         }
         SetupCommand::Proxy(args) => {
             run_setup_proxy(args, format).await?;

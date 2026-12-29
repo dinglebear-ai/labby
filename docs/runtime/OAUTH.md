@@ -504,6 +504,8 @@ loopback address or `localhost` is taken, and nothing is sent if `localhost`
 resolves to another computer. Use the address that `LABBY_PUBLIC_URL` names. On
 plain http nothing proves who listens on the port, so on a computer that other
 people have accounts on, use https.
+[`labby setup tailscale`](REVERSE_PROXY.md#tailscale-serve) sets that up on a
+computer with Tailscale.
 
 Login does not create an identity grant or bypass
 platform authorization: the authenticated account must already have authority

@@ -22,6 +22,18 @@ pub struct TailscaleStatus {
     backend_state: String,
     #[serde(rename = "Self")]
     self_node: TailscaleSelf,
+    /// The names this node can get a certificate for. Tailscale reports null
+    /// while HTTPS is off for the tailnet; `None` here means it said nothing.
+    #[serde(default, deserialize_with = "reported_names")]
+    cert_domains: Option<Vec<String>>,
+}
+
+fn reported_names<'de, D: serde::Deserializer<'de>>(
+    names: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    Ok(Some(
+        Option::<Vec<String>>::deserialize(names)?.unwrap_or_default(),
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -80,6 +92,12 @@ impl TailscaleStatus {
     #[must_use]
     pub fn dns_name(&self) -> &str {
         &self.self_node.dns_name
+    }
+
+    /// Whether Tailscale says that this node cannot get an HTTPS certificate.
+    #[must_use]
+    pub fn https_is_off(&self) -> bool {
+        self.cert_domains.as_ref().is_some_and(Vec::is_empty)
     }
 }
 
@@ -154,6 +172,17 @@ impl ServeStatus {
                 .values()
                 .find_map(|config| backend_from_web(&config.web, &authority))
         })
+    }
+
+    /// Whether other paths share this address, so that turning the port off
+    /// would take them down as well.
+    #[must_use]
+    pub fn has_other_paths(&self, dns_name: &str, port: u16) -> bool {
+        let authority = format!("{dns_name}:{port}");
+        std::iter::once(&self.web)
+            .chain(self.foreground.values().map(|config| &config.web))
+            .filter_map(|web| web.get(&authority))
+            .any(|site| site.handlers.keys().any(|path| path != "/"))
     }
 
     #[must_use]
@@ -647,30 +676,43 @@ impl TailscaleServe {
             }
         }
 
-        run_checked(
+        turn_off_exact_port(
             &self.executable,
-            [
-                OsString::from(if self.exposure == ProxyExposure::Funnel {
-                    "funnel"
-                } else {
-                    "serve"
-                }),
-                OsString::from("--yes"),
-                OsString::from(format!("--https={}", self.external_port)),
-                OsString::from("off"),
-            ],
+            self.exposure,
+            &self.dns_name,
+            self.external_port,
         )
         .await
-        .context("exact-port Tailscale publication cleanup failed")?;
-        let status = read_serve_status(&self.executable).await?;
-        if status
-            .backend_for(&self.dns_name, self.external_port)
-            .is_some()
-        {
-            bail!("exact-port Tailscale publication cleanup did not remove the owned mapping");
-        }
-        Ok(())
     }
+}
+
+/// Remove the one mapping that the caller has just verified as its own.
+async fn turn_off_exact_port(
+    executable: &PathBuf,
+    exposure: ProxyExposure,
+    dns_name: &str,
+    external_port: u16,
+) -> Result<()> {
+    run_checked(
+        executable,
+        [
+            OsString::from(if exposure == ProxyExposure::Funnel {
+                "funnel"
+            } else {
+                "serve"
+            }),
+            OsString::from("--yes"),
+            OsString::from(format!("--https={external_port}")),
+            OsString::from("off"),
+        ],
+    )
+    .await
+    .context("exact-port Tailscale publication cleanup failed")?;
+    let status = read_serve_status(executable).await?;
+    if status.backend_for(dns_name, external_port).is_some() {
+        bail!("exact-port Tailscale publication cleanup did not remove the owned mapping");
+    }
+    Ok(())
 }
 
 impl Drop for TailscaleServe {
@@ -684,6 +726,91 @@ impl Drop for TailscaleServe {
         if let Some(task) = self.stderr_task.take() {
             task.abort();
         }
+    }
+}
+
+/// One private Serve mapping that Tailscale keeps by itself, also after a
+/// restart. It is never a Funnel. The holder records that it is its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundServe {
+    pub executable: PathBuf,
+    pub dns_name: String,
+    pub external_port: u16,
+    pub backend: String,
+}
+
+/// What Tailscale has at the address of a [`BackgroundServe`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MappingState {
+    /// Nothing uses the port.
+    Free,
+    /// Exactly this mapping, private and with nothing beside it.
+    Exact,
+    /// Something else, or this mapping changed by someone else.
+    Different,
+}
+
+impl BackgroundServe {
+    #[must_use]
+    pub fn state_in(&self, status: &ServeStatus) -> MappingState {
+        if !status.occupied_ports().contains(&self.external_port) {
+            return MappingState::Free;
+        }
+        let exact = status.backend_for(&self.dns_name, self.external_port)
+            == Some(self.backend.as_str())
+            && !status.is_funnel(&self.dns_name, self.external_port)
+            && !status.has_other_paths(&self.dns_name, self.external_port);
+        if exact {
+            MappingState::Exact
+        } else {
+            MappingState::Different
+        }
+    }
+
+    pub async fn state(&self) -> Result<MappingState> {
+        Ok(self.state_in(&read_serve_status(&self.executable).await?))
+    }
+
+    /// Create the mapping on a free port, and confirm that it is there.
+    pub async fn publish(&self) -> Result<()> {
+        if self.state().await? != MappingState::Free {
+            bail!(
+                "Tailscale already uses port {} on this computer",
+                self.external_port
+            );
+        }
+        run_checked(
+            &self.executable,
+            [
+                OsString::from("serve"),
+                OsString::from("--yes"),
+                OsString::from("--bg"),
+                OsString::from(format!("--https={}", self.external_port)),
+                OsString::from(&self.backend),
+            ],
+        )
+        .await
+        .context("Tailscale did not accept the new address")?;
+        if self.state().await? != MappingState::Exact {
+            bail!("Tailscale did not report the new address after accepting it");
+        }
+        Ok(())
+    }
+
+    /// Remove the mapping when it is still exactly this one, and leave
+    /// anything else alone. Returns what was found.
+    pub async fn withdraw(&self) -> Result<MappingState> {
+        let found = self.state().await?;
+        if found == MappingState::Exact {
+            turn_off_exact_port(
+                &self.executable,
+                ProxyExposure::Tailscale,
+                &self.dns_name,
+                self.external_port,
+            )
+            .await?;
+        }
+        Ok(found)
     }
 }
 
@@ -823,7 +950,7 @@ where
     String::from_utf8(stdout).context("Tailscale CLI emitted non-UTF-8 JSON")
 }
 
-async fn read_serve_status(executable: &PathBuf) -> Result<ServeStatus> {
+pub(crate) async fn read_serve_status(executable: &PathBuf) -> Result<ServeStatus> {
     ServeStatus::parse(&run_checked(executable, ["serve", "status", "--json"]).await?)
 }
 
