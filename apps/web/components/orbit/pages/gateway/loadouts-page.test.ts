@@ -57,3 +57,24 @@ test('stored app pages show static components in tree order and list required to
   }}))
   assert.match(html, /issues.*First.*Second.*tracker::queue/)
 })
+
+test('unsupported pages fail visibly without rendering their payload or hiding a static sibling', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { LoadoutPages } = await import('./loadouts-page.tsx')
+  const pages = [
+    { component: 'Text', id: 'root', text: 'Hello, reader!' },
+    { component: 'Button', id: 'root', text: 'Hidden' },
+    { component: 'Text', id: 'root', text: 'Hidden', action: {} },
+    { component: 'Stack', id: 'root', children: ['root'] },
+  ].map((node, index) => ({ tools: [], a2ui: [{ version: '1.0', createSurface: {
+    surfaceId: 'page' + index, catalogId: 'urn:labby:desktop:v1', components: [node],
+  } }] }))
+  const html = renderToStaticMarkup(createElement(LoadoutPages, { app: {
+    theme: 'light', icon: 'book', skills: [], agents: [], servers: [],
+    pages: JSON.parse(JSON.stringify(pages)),
+  }}))
+  assert.match(html, /Hello, reader!/)
+  assert.doesNotMatch(html, /Hidden/)
+  assert.equal(html.match(/Unsupported page/g)?.length, 3)
+})

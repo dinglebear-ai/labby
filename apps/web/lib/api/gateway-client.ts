@@ -659,7 +659,7 @@ export const gatewayApi = {
     )
   },
 
-  async previewLoadout(file: File): Promise<LoadoutPreview> {
+  async previewLoadout(file: Blob): Promise<LoadoutPreview> {
     const response = await fetch(gatewayActionUrl() + '/loadouts/preview', {
       method: 'POST', credentials: 'include', headers: gatewayHeaders(), body: await file.text(),
     })

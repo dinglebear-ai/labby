@@ -81,6 +81,18 @@ fn label(value: &str) -> bool {
         && redact_secret_like_segments(value) == value
 }
 
+fn public_text(value: &str) -> bool {
+    // Keep dots inside host names and addresses out of shareable text.
+    (1..=128).contains(&value.len())
+        && redact_secret_like_segments(value) == value
+        && value.split(' ').all(|word| {
+            word.trim_end_matches('.')
+                .split(['!', '?', ',', '\''])
+                .filter(|part| !part.is_empty())
+                .all(label)
+        })
+}
+
 fn identifier(value: &str) -> bool {
     value.starts_with(|c: char| c.is_ascii_alphanumeric())
         && value.is_ascii()
@@ -158,7 +170,7 @@ impl Surface {
         let mut nodes = BTreeMap::new();
         for component in &self.components {
             let (id, children) = match component {
-                Component::Text { id, text } if label(text) => (id, &[][..]),
+                Component::Text { id, text } if public_text(text) => (id, &[][..]),
                 Component::Text { .. } => return false,
                 Component::Stack { id, children } | Component::Row { id, children } => {
                     (id, children.as_slice())

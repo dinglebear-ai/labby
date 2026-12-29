@@ -51,6 +51,13 @@ fn loadout_file_example_is_valid_and_round_trips() {
     let example = portable_file();
     let file: LoadoutFile = serde_json::from_value(example.clone()).unwrap();
     file.validate().unwrap();
+    let mut sentence = example.clone();
+    sentence["app"]["pages"][0]["a2ui"][0]["createSurface"]["components"][1]["text"] =
+        serde_json::json!("Good morning, reader! Two books left.");
+    serde_json::from_value::<LoadoutFile>(sentence)
+        .unwrap()
+        .validate()
+        .unwrap();
     assert_eq!(serde_json::to_value(&file).unwrap(), example);
     let saved = toml::to_string(&file).unwrap();
     assert_eq!(toml::from_str::<LoadoutFile>(&saved).unwrap(), file);
@@ -64,15 +71,15 @@ fn loadout_file_rejects_unsafe_content_and_invalid_references() {
         ("/app/icon", json!("../icon")),
         (
             "/app/servers/0",
-            json!({"id":"yarr","connect":"bearer","token":"invalid"}),
+            json!({"id":"library","connect":"bearer","token":"invalid"}),
         ),
         (
             "/app/servers/0",
-            json!({"id":"yarr","connect":"plugin","command":"run"}),
+            json!({"id":"library","connect":"plugin","command":"run"}),
         ),
-        ("/app/servers/0", json!({"id":"yarr","connect":"plugin"})),
+        ("/app/servers/0", json!({"id":"library","connect":"plugin"})),
         ("/app/pages/0/tools/0", json!("other::queue")),
-        ("/app/pages/0/tools/0", json!("yarr::*")),
+        ("/app/pages/0/tools/0", json!("library::*")),
         (
             "/app/pages/0/a2ui/0/createSurface/components/0/children/0",
             json!("root"),

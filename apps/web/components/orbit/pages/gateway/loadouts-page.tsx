@@ -2,6 +2,11 @@
 
 import { useMemo, useState, type ReactNode } from 'react'
 import Link from 'next/link'
+import useSWR from 'swr'
+import { z } from 'zod'
+import { gatewayApi } from '@/lib/api/gateway-client'
+import { gatewayDetailHref } from '@/lib/api/gateway-config'
+import { useUpstreamOauthStatus } from '@/lib/hooks/use-upstream-oauth'
 import { Boxes, Clipboard, Download, Layers, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useCollectionView } from '@/hooks/use-collection-view'
@@ -15,14 +20,14 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { AURORA_DENSE_META, AURORA_MUTED_LABEL } from '@/components/aurora/tokens'
 import { useGatewaySnapshots, useGatewayMutations, useLoadouts, useProtectedMcpRoutes, useSupportedServices } from '@/lib/hooks/use-gateways'
-import type { GatewayLoadout, LoadoutApp } from '@/lib/types/gateway'
+import type { Gateway, GatewayLoadout, LoadoutApp, LoadoutServer, LoadoutPreview } from '@/lib/types/gateway'
 import { cn, getErrorMessage } from '@/lib/utils'
 import { LOADOUT_CAPABILITIES, LoadoutFormDialog } from '@/components/loadouts/loadout-form-dialog'
 import { OpenLoadout } from '@/components/loadouts/open-loadout'
 import { LoadoutProfileLayout } from '@/components/loadouts/loadout-profile-row'
 import { portableLoadoutFilename, portableLoadoutSource, type LoadoutExportTarget } from '@/components/loadouts/loadout-portability'
 import { useMayOpenPage } from '@/components/auth/page-access'
-import { useBrowserSession } from '@/lib/auth/session'
+import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 
 export function filterLoadouts(loadouts: GatewayLoadout[], query: string): GatewayLoadout[] {
   const needle = query.trim().toLocaleLowerCase()
@@ -52,27 +57,84 @@ function downloadLoadout(loadout: GatewayLoadout, target: LoadoutExportTarget) {
   URL.revokeObjectURL(url)
 }
 
-/** The gateway validates a static component tree. Requirements are labels only. */
+// Newer clients may save components or bindings this static reader cannot show.
+const staticPage = z.strictObject({
+  tools: z.array(z.string()),
+  a2ui: z.tuple([z.strictObject({
+    version: z.literal('1.0'),
+    createSurface: z.strictObject({
+      surfaceId: z.string(), catalogId: z.literal('urn:labby:desktop:v1'),
+      components: z.array(z.union([
+        z.strictObject({ id: z.string(), component: z.literal('Text'), text: z.string() }),
+        z.strictObject({ id: z.string(), component: z.enum(['Row', 'Stack']), children: z.array(z.string()) }),
+      ])).max(256),
+    }),
+  })]),
+})
+
 export function LoadoutPages({ app }: { app: LoadoutApp }) {
-  return <>
-    <p className="gw-meta">Requires {app.servers.map(server => server.id).join(' · ') || 'no servers'}</p>
-    {app.pages.map(({ tools, a2ui }) => {
-      const { surfaceId, components } = a2ui[0].createSurface
-      const nodes = new Map(components.map(node => [node.id, node]))
-      function render(id: string): ReactNode {
-        const node = nodes.get(id)
-        if (!node) return null
-        if (node.component === 'Text') return <span key={id}>{node.text}</span>
-        return <div key={id} className={node.component === 'Row' ? 'flex flex-wrap gap-2' : 'grid gap-2'}>
-          {node.children.map(render)}
-        </div>
-      }
-      return <section className="grid gap-2" key={surfaceId} aria-label={surfaceId}>
-        {render('root')}
-        {tools.length > 0 && <p className="gw-meta">Tools · {tools.join(' · ')}</p>}
-      </section>
-    })}
-  </>
+  return app.pages.map((page, index) => {
+    const unsupported = <p role="alert" key={index}>Unsupported page {index + 1}. Only static Text, Row and Stack are supported.</p>
+    const parsed = staticPage.safeParse(page)
+    if (!parsed.success) return unsupported
+    const { tools, a2ui } = parsed.data
+    const { surfaceId, components } = a2ui[0].createSurface
+    const nodes = new Map(components.map(node => [node.id, node]))
+    function render(id: string): ReactNode {
+      const node = nodes.get(id)
+      if (!node) return null
+      nodes.delete(id)
+      if (node.component === 'Text') return <span key={id}>{node.text}</span>
+      const children = node.children.map(render)
+      if (children.includes(null)) return null
+      return <div key={id} className={node.component === 'Row' ? 'flex flex-wrap gap-2' : 'grid gap-2'}>{children}</div>
+    }
+    if (nodes.size !== components.length) return unsupported
+    const root = render('root')
+    if (!root || nodes.size) return unsupported
+    return <section className="grid gap-2" key={surfaceId} aria-label={surfaceId}>
+      {root}
+      {tools.length > 0 && <p className="gw-meta">Tools · {tools.join(' · ')}</p>}
+    </section>
+  })
+}
+
+function ServerRequirement({ server, plan, local }: {
+  server: LoadoutServer; plan: LoadoutPreview; local?: Gateway
+}) {
+  const { id, connect } = server
+  const oauth = connect === 'oauth' && plan.local.includes(id)
+  const status = useUpstreamOauthStatus(oauth ? id : null)
+  const mayOpen = useMayOpenPage()
+  const missing = plan.missing.includes(id)
+  const signedOut = status.data?.authenticated === false ||
+    local?.warnings.some(w => w.code === 'auth_failed' || w.code === 'auth_required')
+  const href = missing ? (connect === 'plugin' ? '/plugins/' : '/gateways/')
+    : signedOut ? gatewayDetailHref(local?.id ?? id) : null
+  const state = missing ? 'Missing' : signedOut ? 'Signed out'
+    : Object.hasOwn(plan.linked, id) ? 'Linked'
+    : status.error || !local ? 'Status unavailable' : status.isLoading ? 'Checking…' : 'Configured'
+  return <div className="flex flex-wrap items-center gap-2">
+    <OrbitBadge tone={href ? 'warn' : 'neutral'}>{id} · {state}</OrbitBadge>
+    {href && mayOpen(href) && <Link prefetch={false} className="underline" href={href}>
+      {missing ? (connect === 'plugin' ? 'Open plugins' : 'Open servers') : 'Review sign-in for ' + id}
+    </Link>}
+  </div>
+}
+
+function AppView({ name, app, canInspect }: { name: string; app: LoadoutApp; canInspect: boolean }) {
+  const { data: plan, error } = useSWR(canInspect ? ['loadout-preview', getBrowserSessionContextIdentity(), name, app] : null,
+    () => gatewayApi.previewLoadout(new Blob([JSON.stringify({ name, app })])), { shouldRetryOnError: false })
+  const { data: gateways } = useGatewaySnapshots(Boolean(plan?.local.length))
+  return <div className="grid gap-4 p-4">
+    {app.servers.length > 0 && <div className="flex flex-wrap gap-3">
+      {plan && !error ? app.servers.map(server => <ServerRequirement key={server.id} server={server} plan={plan}
+        local={gateways?.find(g => g.name === server.id)} />)
+        : <p className="gw-meta">Requires {app.servers.map(s => s.id).join(' · ')}
+          {canInspect && (error ? ' · Status unavailable' : ' · Checking…')}</p>}
+    </div>}
+    <LoadoutPages app={app} />
+  </div>
 }
 
 export function LoadoutsPage() {
@@ -80,6 +142,8 @@ export function LoadoutsPage() {
   const mayOpen = useMayOpenPage()
   const canManage = session.status === 'authenticated'
     && Boolean(session.authority?.capabilities.includes('scope.manage'))
+  const canInspect = session.status === 'authenticated' && Boolean(session.authority?.capabilities.includes('platform.manage'))
+  const [activeName, setActiveName] = useState('')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<GatewayLoadout | null>(null)
   const [deleting, setDeleting] = useState<GatewayLoadout | null>(null)
@@ -114,6 +178,9 @@ export function LoadoutsPage() {
     }
     return map
   }, [protectedRoutes])
+  const active = loadouts.find(row => row.name === activeName && row.pending_operation !== 'remove')
+  const openButton = (row: GatewayLoadout) => <OrbitButton disabled={row.pending_operation === 'remove' || active === row}
+    onClick={() => setActiveName(row.name)}>Open {row.name}</OrbitButton>
   const pendingRestartCount = loadouts.filter((loadout) => loadout.restart_required).length
   const visibleLoadouts = useMemo(() => filterLoadouts(loadouts, query), [loadouts, query])
   const routeStateUnavailable = !canManage || protectedRoutesLoading || Boolean(protectedRoutesError)
@@ -133,13 +200,16 @@ export function LoadoutsPage() {
         sub="Named tool sets you hand to a caller instead of everything. Export them to Claude Code, Codex, Gemini or APM."
         badge={loadouts.length ? { tone: 'success', label: loadouts.length + ' configured' } : undefined}
         actions={canManage ? <>
-          {session.authority?.capabilities.includes('platform.manage') && !isLoading && !error &&
+          {canInspect && !isLoading && !error &&
             <OpenLoadout loadouts={loadouts} onSave={addLoadout} />}
           <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton>
         </> : null}
       />
       {protectedRoutesError ? <OrbitBanner title="Could not verify protected route mounts.">Editing and removal are disabled to prevent applying the wrong update mode. {getErrorMessage(protectedRoutesError, 'Protected routes failed to load')}</OrbitBanner> : null}
       {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Running protected routes still use their startup projections.</OrbitBanner> : null}
+      {active?.app && !error && <OrbitCard title={active.name} actions={<OrbitButton onClick={() => setActiveName('')}>Back to Labby</OrbitButton>}>
+        <AppView name={active.name} app={active.app} canInspect={canInspect} />
+      </OrbitCard>}
       <OrbitToolbar search={query} onSearch={setQuery} placeholder="Filter loadouts">
         <OrbitButton tone="ghost" icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} aria-label="Refresh loadouts" title="Refresh loadouts" disabled={isValidating} onClick={() => void refreshLoadouts()} />
         <CollectionViewToggle value={view} onChange={selectView} ariaLabel="Loadout view" />
@@ -167,7 +237,7 @@ export function LoadoutsPage() {
           <h2 className="gw-tile-title">{loadout.name}</h2>
           {loadout.description ? <p>{loadout.description}</p> : null}
           {caps.length ? <div className="gw-tags">{caps.map(([key, label]) => <OrbitBadge key={key} tone="accent">{label}</OrbitBadge>)}</div> : null}
-          {loadout.app ? <LoadoutPages app={loadout.app} /> : <p className="gw-meta">{loadout.upstreams.length ? loadout.upstreams.join(' · ') : 'No MCP servers'}{loadout.services.length ? ` · plugins: ${loadout.services.join(' · ')}` : ''}</p>}
+          {loadout.app ? openButton(loadout) : <p className="gw-meta">{loadout.upstreams.length ? loadout.upstreams.join(' · ') : 'No MCP servers'}{loadout.services.length ? ` · plugins: ${loadout.services.join(' · ')}` : ''}</p>}
           <span className="gw-tile-foot">
             <span title={mounts.join(', ') || undefined}>{protectedRoutesLoading || protectedRoutesError ? 'Route state unavailable' : mounts.length ? `Route ${mounts.join(', ')}` : 'Not hosted'}</span>
             <span>{loadout.upstreams.length} servers · {loadout.services.length} plugins</span>
@@ -180,7 +250,7 @@ export function LoadoutsPage() {
         return <DashboardPanel variant={view === 'table' ? 'inline' : 'card'} key={loadout.name} title={loadout.name} icon={<Boxes className="size-4" />} meta={loadout.restart_required ? 'restart required' : `${loadout.upstreams.length + loadout.services.length} portable references`} action={loadoutActions(loadout)}>
           {loadout.description && <p className={cn(AURORA_DENSE_META, 'text-aurora-text-muted')}>{loadout.description}</p>}
           <div className="flex flex-wrap gap-2">{loadout.restart_required && <Badge variant="outline" className="border-aurora-warn/50 text-aurora-warn">Restart · {loadout.pending_operation ?? 'update'}</Badge>}{caps.map(([key, label, , Icon]) => <Badge key={key} variant="secondary" className="gap-1"><Icon className="size-3" />{label}</Badge>)}</div>
-          {loadout.app && <LoadoutPages app={loadout.app} />}
+          {loadout.app && openButton(loadout)}
           <div className="grid gap-3 sm:grid-cols-2"><div><p className={AURORA_MUTED_LABEL}>MCP servers and their tools</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.upstreams.length ? loadout.upstreams.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div><div><p className={AURORA_MUTED_LABEL}>Lab plugins</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.services.length ? loadout.services.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div></div>
           <div className="flex items-center justify-between gap-3 border-t border-aurora-border-subtle pt-2"><span className={AURORA_DENSE_META}>APM portable · Claude Code · Codex · Gemini CLI</span>{mounts.length > 0 ? <span className={AURORA_DENSE_META}>Also mounted on {mounts.length} route{mounts.length === 1 ? '' : 's'}</span> : null}</div>
         </DashboardPanel>

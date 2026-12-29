@@ -12,23 +12,23 @@ between clients. The gateway keeps its local upstream selection separately.
 
 ```json
 {
-  "name": "Arrs",
+  "name": "Reading Desk",
   "app": {
-    "icon": "clapperboard",
-    "theme": "ocean",
-    "servers": [{"id": "yarr", "connect": "bearer"}],
-    "skills": ["downloads"],
+    "icon": "book",
+    "theme": "light",
+    "servers": [{"id": "library", "connect": "bearer"}],
+    "skills": ["reading"],
     "agents": ["organizer"],
     "pages": [{
-      "tools": ["yarr::queue"],
+      "tools": ["library::list"],
       "a2ui": [{
         "version": "1.0",
         "createSurface": {
-          "surfaceId": "downloads",
+          "surfaceId": "reading",
           "catalogId": "urn:labby:desktop:v1",
           "components": [
             {"id": "root", "component": "Stack", "children": ["title"]},
-            {"id": "title", "component": "Text", "text": "Downloads"}
+            {"id": "title", "component": "Text", "text": "Reading list"}
           ]
         }
       }]
@@ -78,10 +78,39 @@ servers. They grant no permissions. Displaying a page never invokes a tool.
    protected routes access to those servers. Use existing Team bindings
    and the loadout editor to select upstreams for protected routes.
    Clients use authenticated `POST /v1/gateway` with
-   `{"action":"gateway.loadout.get","params":{"name":"Arrs"}}` and read
+   `{"action":"gateway.loadout.get","params":{"name":"Reading Desk"}}` and read
    `app.pages` in order. Each `a2ui` array is ready for the desktop renderer.
    The existing Team checks, loadout edits, staging and removal rules apply.
    Removing a loadout leaves its upstreams and plugins in place.
 
-Switching running sessions, applying the theme, sign-in repair controls and
-exporting the current screen are separate work.
+## Read-only client contract
+
+Send the normal authenticated action request to `POST /v1/gateway` with the
+selected workspace's `x-labby-team-id` and the session's normal CSRF header
+for browser requests. Use `gateway.loadout.list_state` with empty params for
+the ordered page arrays on saved loadouts, or `gateway.loadout.get` with
+`params.name` for one desired loadout. A missing `app` means a policy-only
+loadout. A pending removal is unavailable. Do not reuse cached data after a
+change of caller, gateway, Team or project. A refusal is not an empty result.
+
+For each entry in `app.pages`, serialize **only** its `a2ui` array as JSON
+and pass that text to the existing page reader. Each page has its own root.
+Keep the sibling `tools` array as metadata. A static Text uses `text`, Row
+and Stack use ordered child IDs. Reject unsupported versions, catalogs,
+components or bindings visibly on that page. Do not execute events, resolve
+paths, call tools or use a credential from the document. A read-only client
+needs no preview, server-list or login permission.
+
+## Workspace behavior
+
+The active app selects its own server, skill and agent references, pages
+and theme together in the Loadouts view. Back restores the preceding selection.
+These are local choices. They do not reconfigure chats, install plugins,
+change access, or modify the console theme. A manager can follow a repair
+link to the existing server or plugin controls. Navigation requires a click
+and never starts sign-in or a server mutation.
+
+Save a copy in the selected Team with a new public name. Export and clipboard
+sharing use just the validated file above. The recipient provides the endpoint
+and credentials. No link names, local policy, bindings or access grants travel
+with it. The recipient chooses whether and where to import the file.
