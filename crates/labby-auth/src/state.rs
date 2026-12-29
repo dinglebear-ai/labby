@@ -8,7 +8,6 @@ use tokio::sync::Mutex;
 #[cfg(feature = "http-axum")]
 use tokio::sync::Semaphore;
 use tracing::{debug, info, warn};
-use url::Url;
 
 #[cfg(feature = "http-axum")]
 use crate::authelia::AutheliaProvider;
@@ -470,7 +469,10 @@ impl AuthState {
         let inbound_provider = match selected_provider {
             InboundProvider::Google(google_config) => {
                 let redirect_uri = google_config.callback_url.clone().unwrap_or_else(|| {
-                    build_google_redirect_uri(&public_url, &google_config.callback_path)
+                    crate::config::provider_return_address(
+                        &public_url,
+                        &google_config.callback_path,
+                    )
                 });
                 let mut google = GoogleProvider::new(
                     google_config.client_id.clone(),
@@ -491,8 +493,10 @@ impl AuthState {
             InboundProvider::Linear(linear_config) => {
                 #[cfg(feature = "http-axum")]
                 {
-                    let redirect_uri =
-                        build_google_redirect_uri(&public_url, crate::config::LINEAR_CALLBACK_PATH);
+                    let redirect_uri = crate::config::provider_return_address(
+                        &public_url,
+                        crate::config::LINEAR_CALLBACK_PATH,
+                    );
                     #[cfg(feature = "upstream-oauth-rmcp")]
                     let mcp_key = match &linear_config.mcp {
                         Some(_) => std::env::var("LABBY_OAUTH_ENCRYPTION_KEY")
@@ -524,7 +528,7 @@ impl AuthState {
             InboundProvider::McpTeam(mcp_team) => {
                 #[cfg(all(feature = "http-axum", feature = "upstream-oauth-rmcp"))]
                 {
-                    let redirect_uri = build_google_redirect_uri(
+                    let redirect_uri = crate::config::provider_return_address(
                         &public_url,
                         crate::config::MCP_TEAM_CALLBACK_PATH,
                     );
@@ -550,8 +554,10 @@ impl AuthState {
             InboundProvider::Oidc(oidc_config) => {
                 #[cfg(feature = "http-axum")]
                 {
-                    let redirect_uri =
-                        build_google_redirect_uri(&public_url, crate::config::OIDC_CALLBACK_PATH);
+                    let redirect_uri = crate::config::provider_return_address(
+                        &public_url,
+                        crate::config::OIDC_CALLBACK_PATH,
+                    );
                     InboundProviderRuntime::Oidc(Box::new(crate::oidc_login::OidcProvider::new(
                         oidc_config,
                         redirect_uri,
@@ -568,7 +574,7 @@ impl AuthState {
             InboundProvider::Authelia(authelia_config) => {
                 #[cfg(feature = "http-axum")]
                 {
-                    let redirect_uri = build_google_redirect_uri(
+                    let redirect_uri = crate::config::provider_return_address(
                         &public_url,
                         crate::config::AUTHELIA_CALLBACK_PATH,
                     );
@@ -992,22 +998,6 @@ impl AuthState {
             remote_fetch_permits: Arc::new(Semaphore::new(REMOTE_FETCH_MAX_CONCURRENT)),
         }
     }
-}
-
-fn build_google_redirect_uri(public_url: &Url, callback_path: &str) -> Url {
-    let mut redirect_uri = public_url.clone();
-    let base_path = redirect_uri.path().trim_end_matches('/');
-    let callback_path = callback_path.trim_start_matches('/');
-    let next_path = if base_path.is_empty() {
-        format!("/{callback_path}")
-    } else {
-        format!("{base_path}/{callback_path}")
-    };
-
-    redirect_uri.set_path(&next_path);
-    redirect_uri.set_query(None);
-    redirect_uri.set_fragment(None);
-    redirect_uri
 }
 
 #[cfg(test)]

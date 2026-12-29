@@ -139,25 +139,34 @@ pub fn export_bundle(destination: &Path) -> Result<DurableStateExport> {
     let key = recovery_key(&paths, destination)?;
     let _locks = lock_for_recovery(&paths)?;
     let undid_interrupted_restore = recover_interrupted_restore(&paths)?;
-    let export = || {
-        create_new_bundle(destination)?;
-        let result = sync_parent(destination)
-            .and_then(|()| private_dir(&destination.join("payload")))
-            .and_then(|()| export_locked(&paths, destination))
-            .and_then(|manifest| {
-                write_bundle_authentication(destination, &key)?;
-                Ok(manifest)
-            });
-        if result.is_err() {
-            drop(fs::remove_dir_all(destination));
-        }
-        result
-    };
-    let manifest = mention_undone_restore(undid_interrupted_restore, export())?;
+    let manifest = mention_undone_restore(
+        undid_interrupted_restore,
+        write_bundle(&paths, destination, &key),
+    )?;
     Ok(DurableStateExport {
         manifest,
         undid_interrupted_restore,
     })
+}
+
+/// Write a complete bundle, or leave nothing. The caller holds both locks.
+fn write_bundle(
+    paths: &InstallationPaths,
+    destination: &Path,
+    key: &[u8],
+) -> Result<DurableStateManifest> {
+    create_new_bundle(destination)?;
+    let result = sync_parent(destination)
+        .and_then(|()| private_dir(&destination.join("payload")))
+        .and_then(|()| export_locked(paths, destination))
+        .and_then(|manifest| {
+            write_bundle_authentication(destination, key)?;
+            Ok(manifest)
+        });
+    if result.is_err() {
+        drop(fs::remove_dir_all(destination));
+    }
+    result
 }
 
 /// Export and restore undo an interrupted restore before their own work, so
@@ -1561,6 +1570,8 @@ fn sync_directory(directory: &Path) -> Result<()> {
     let _ = directory;
     Ok(())
 }
+
+pub(crate) mod requested;
 
 #[cfg(test)]
 mod tests;

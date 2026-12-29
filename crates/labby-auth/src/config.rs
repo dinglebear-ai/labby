@@ -12,7 +12,8 @@ use crate::oauth_provider::InboundProvider;
 pub use crate::config_providers::{
     AUTHELIA_CALLBACK_PATH, AutheliaConfig, GOOGLE_CALLBACK_PATH, InboundProviderKind,
     LINEAR_CALLBACK_PATH, LinearConfig, MCP_TEAM_CALLBACK_PATH, McpTeamConfig, OIDC_CALLBACK_PATH,
-    OidcConfig, TrustedIssuerOrigin, validate_mcp_team_namespace_transition,
+    OidcConfig, TrustedIssuerOrigin, provider_return_address,
+    validate_mcp_team_namespace_transition,
 };
 
 const DEFAULT_CALLBACK_PATH: &str = GOOGLE_CALLBACK_PATH;

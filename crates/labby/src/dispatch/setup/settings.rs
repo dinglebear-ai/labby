@@ -7,6 +7,9 @@ use std::sync::OnceLock;
 
 use crate::dispatch::error::ToolError;
 
+mod details;
+pub(super) mod suggest;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsBackend {
@@ -59,7 +62,32 @@ pub struct SettingsOption {
     pub label: &'static str,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+/// One sensible value of a setting, so nobody has to know the range by heart.
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsPreset {
+    pub value: Value,
+    pub label: &'static str,
+    /// What choosing it costs, where that is not plain from the label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
+}
+
+/// Where a setting that is only shown here is changed.
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct SettingsPlace {
+    /// One sentence on where to change it.
+    pub says: &'static str,
+    /// Settings page of the web console, such as `sign-in`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<&'static str>,
+    /// Action that changes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<&'static str>,
+}
+
+/// Everything an app needs to draw one setting: this schema is the one place
+/// where a setting is described.
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
 pub struct SettingsFieldSpec {
     pub key: &'static str,
     pub label: &'static str,
@@ -77,6 +105,31 @@ pub struct SettingsFieldSpec {
     pub max: Option<i64>,
     pub options: Vec<SettingsOption>,
     pub example: Option<&'static str>,
+    /// What to pick, where the control alone does not say: `host`, `port`,
+    /// `log_filter`, `web_address`, `host_names`, `web_origins`, `people`,
+    /// `email_domains`, `folder`, `file`, `user`, `group`, `program`, ...
+    pub picks: Option<&'static str>,
+    /// The value Labby uses when nothing is set. `null` when that depends on
+    /// the machine or the setting starts out empty.
+    pub default: Value,
+    /// What a number counts: `ms`, `bytes`, `tokens`, `entries`, ...
+    pub unit: Option<&'static str>,
+    /// How far one press of a stepper goes.
+    pub step: Option<i64>,
+    /// The few sensible values, smallest first.
+    pub presets: Vec<SettingsPreset>,
+    /// What changing it does, in one sentence.
+    pub effect: Option<&'static str>,
+    /// Whether `settings.suggest` has choices for it that depend on this
+    /// machine.
+    pub suggests: bool,
+    /// Whether a value outside the presets, options and suggestions is allowed.
+    pub custom: bool,
+    /// Whether `settings.check` tries a value beyond its form.
+    pub checks: bool,
+    /// Where to change a setting that is only shown.
+    #[serde(rename = "where")]
+    pub changed_at: Option<SettingsPlace>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
@@ -221,6 +274,16 @@ fn editable(
         max: None,
         options: Vec::new(),
         example,
+        picks: None,
+        default: Value::Null,
+        unit: None,
+        step: None,
+        presets: Vec::new(),
+        effect: None,
+        suggests: false,
+        custom: false,
+        checks: false,
+        changed_at: None,
     }
 }
 
@@ -274,6 +337,16 @@ fn readonly(
         max: None,
         options: Vec::new(),
         example: None,
+        picks: None,
+        default: Value::Null,
+        unit: None,
+        step: None,
+        presets: Vec::new(),
+        effect: None,
+        suggests: false,
+        custom: false,
+        checks: false,
+        changed_at: None,
     }
 }
 
@@ -404,9 +477,9 @@ pub fn schema_response() -> SettingsSchemaResponse {
                 advanced: false,
             },
             SettingsSectionSpec {
-                id: "services",
-                label: "Services",
-                description: "Connection details and credentials for external services Labby can use.",
+                id: "backup",
+                label: "Backup",
+                description: "Where backups of this Labby are kept.",
                 advanced: false,
             },
             SettingsSectionSpec {
@@ -440,7 +513,7 @@ fn admin_emails_field() -> SettingsFieldSpec {
     field
 }
 
-const ADMIN_EMAILS_KEY: &str = "LABBY_AUTH_ADMIN_EMAIL";
+pub(super) const ADMIN_EMAILS_KEY: &str = "LABBY_AUTH_ADMIN_EMAIL";
 
 pub fn settings_fields() -> Vec<SettingsFieldSpec> {
     let mut fields = vec![
@@ -693,17 +766,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             Some("false"),
         ),
         editable(
-            "services",
-            "services.tailscale.tailnet",
-            "Tailscale tailnet",
-            "Tailscale tailnet name used by Tailscale service integrations. TAILSCALE_TAILNET takes precedence when set by the service.",
-            SettingsBackend::ConfigToml,
-            SettingsControl::Text,
-            SettingsApplyMode::Restart,
-            Some("TAILSCALE_TAILNET"),
-            Some("-"),
-        ),
-        editable(
             "advanced",
             "setup.install_android_sdk",
             "Install android-sdk on provision",
@@ -733,46 +795,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             1,
             1_800_000,
             Some("300000"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.retention_days",
-            "Log retention days",
-            "Number of days Labby keeps local diagnostic logs before removing old records.",
-            SettingsApplyMode::Partial,
-            1,
-            3650,
-            Some("30"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.max_bytes",
-            "Max log bytes",
-            "Maximum total logical bytes of local diagnostic logs Labby retains before pruning older records.",
-            SettingsApplyMode::Partial,
-            1,
-            1_099_511_627_776,
-            Some("1073741824"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.queue_capacity",
-            "Log queue capacity",
-            "Maximum log records waiting to be written to the local log store. Restart Labby after changing it.",
-            SettingsApplyMode::Restart,
-            1,
-            1_000_000,
-            Some("4096"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.subscriber_capacity",
-            "Subscriber capacity",
-            "Maximum recent log records held for live log subscribers. Restart Labby after changing it.",
-            SettingsApplyMode::Restart,
-            1,
-            1_000_000,
-            Some("1024"),
         ),
     ];
     fields.extend([
@@ -861,6 +883,9 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         ),
     ]);
     fields.extend(readonly_fields());
+    for field in &mut fields {
+        details::describe(field);
+    }
     fields
 }
 
@@ -889,6 +914,14 @@ fn enum_env(
 
 fn readonly_fields() -> Vec<SettingsFieldSpec> {
     let mut fields = vec![
+        readonly(
+            "backup",
+            super::backups::FOLDER_KEY,
+            "Backup folder",
+            "Folder on the machine Labby runs on that holds one folder per backup. A backup holds every password and key Labby has.",
+            SettingsRisk::SecuritySensitive,
+            SettingsWritePolicy::DangerousFlowRequired,
+        ),
         readonly(
             "surfaces",
             "web.disable_auth",
@@ -1584,39 +1617,41 @@ pub fn env_entries_from_updates(
             });
         }
         require_previous(entry)?;
-        let value = match field.control {
-            SettingsControl::Number => {
-                let raw = entry
-                    .value
-                    .as_i64()
-                    .ok_or_else(|| invalid_field(field, "must be an integer"))?;
-                validate_number_field(field, raw)?;
-                raw.to_string()
-            }
-            SettingsControl::Bool => entry
-                .value
-                .as_bool()
-                .ok_or_else(|| invalid_field(field, "must be a boolean"))?
-                .to_string(),
-            SettingsControl::Enum | SettingsControl::Text | SettingsControl::Url => {
-                let raw = entry
-                    .value
-                    .as_str()
-                    .ok_or_else(|| invalid_field(field, "must be a string"))?
-                    .trim()
-                    .to_string();
-                validate_string_field(field, &raw)?;
-                raw
-            }
-            SettingsControl::StringList => env_string_list_value(field, &entry.value)?,
-            _ => return Err(invalid_field(field, "has unsupported env control")),
-        };
+        let value = env_value_for_field(field, &entry.value)?;
         out.push(crate::dispatch::setup::DraftEntry {
             key: entry.key.clone(),
             value,
         });
     }
     Ok(out)
+}
+
+/// `value` in the form `.env` keeps it, through the checks saving makes.
+fn env_value_for_field(field: &SettingsFieldSpec, value: &Value) -> Result<String, ToolError> {
+    Ok(match field.control {
+        SettingsControl::Number => {
+            let raw = value
+                .as_i64()
+                .ok_or_else(|| invalid_field(field, "must be an integer"))?;
+            validate_number_field(field, raw)?;
+            raw.to_string()
+        }
+        SettingsControl::Bool => value
+            .as_bool()
+            .ok_or_else(|| invalid_field(field, "must be a boolean"))?
+            .to_string(),
+        SettingsControl::Enum | SettingsControl::Text | SettingsControl::Url => {
+            let raw = value
+                .as_str()
+                .ok_or_else(|| invalid_field(field, "must be a string"))?
+                .trim()
+                .to_string();
+            validate_string_field(field, &raw)?;
+            raw
+        }
+        SettingsControl::StringList => env_string_list_value(field, value)?,
+        _ => return Err(invalid_field(field, "has unsupported env control")),
+    })
 }
 
 /// Serialize a list setting to its comma-separated `.env` form. The
@@ -1768,7 +1803,10 @@ fn env_file_value(
     Ok(Some(json!(raw)))
 }
 
-fn env_file_value_by_name(path: &std::path::Path, name: &str) -> Result<Option<String>, ToolError> {
+pub(super) fn env_file_value_by_name(
+    path: &std::path::Path,
+    name: &str,
+) -> Result<Option<String>, ToolError> {
     let iter = match dotenvy::from_path_iter(path) {
         Ok(iter) => iter,
         Err(error) if error.not_found() => return Ok(None),

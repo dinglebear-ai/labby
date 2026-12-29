@@ -20,6 +20,10 @@ mod google_successor_tests;
 mod identity_provider;
 mod migrations;
 mod oauth;
+mod overview;
+pub use overview::{
+    SignInOverview, StoredGoogleSignIn, StoredPerson, StoredUpstreamSignIn, sign_in_overview,
+};
 mod rows;
 mod tokens;
 #[cfg(test)]

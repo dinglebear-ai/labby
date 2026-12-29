@@ -367,6 +367,9 @@ pub struct LabConfig {
     /// Web UI preferences.
     #[serde(default)]
     pub web: WebPreferences,
+    /// Where requested backups are kept.
+    #[serde(default)]
+    pub backup: BackupPreferences,
     /// Principal-scoped durable File Stash storage.
     #[serde(default)]
     pub file_stash: FileStashPreferences,
@@ -1336,7 +1339,7 @@ pub struct AuthFileConfig {
     pub codex_issuer_compatibility: Option<bool>,
 }
 
-const DEFAULT_CLIENT_REDIRECT_URI_PATTERNS: &[&str] = &[
+pub(crate) const DEFAULT_CLIENT_REDIRECT_URI_PATTERNS: &[&str] = &[
     "https://antigravity.google/oauth-callback",
     "https://chatgpt.com/aip/plugin-callback",
     "https://chat.openai.com/aip/plugin-callback",
@@ -1961,6 +1964,16 @@ pub struct LocalLogsPreferences {
     /// Bounded live-subscriber ring size for the SSE stream hub.
     #[serde(default)]
     pub subscriber_capacity: Option<usize>,
+}
+
+/// `[backup]`: backups asked for while the gateway runs and made at its next
+/// start.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupPreferences {
+    /// Folder outside the installation that holds one folder per backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
 }
 
 /// HTTP API preferences.
@@ -3155,6 +3168,8 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
         }
         "services.tailscale.tailnet" => serde_json::json!(cfg.services.tailscale.tailnet),
         "admin.enabled" => serde_json::json!(cfg.admin.enabled),
+        "backup.folder" => serde_json::json!(cfg.backup.folder),
+        "setup.install_android_sdk" => serde_json::json!(cfg.setup.install_android_sdk),
         "code_mode.trace_params" => serde_json::json!(cfg.code_mode.trace_params),
         "code_mode.timeout_ms" => serde_json::json!(cfg.code_mode.timeout_ms),
         "code_mode.max_source_bytes" => serde_json::json!(cfg.code_mode.max_source_bytes),

@@ -39,6 +39,14 @@ pub(crate) fn log_dir() -> std::path::PathBuf {
     client::log_dir()
 }
 
+/// The log file written to last.
+pub(crate) fn newest_log_file() -> Option<std::path::PathBuf> {
+    client::log_files(&client::log_dir())
+        .ok()?
+        .pop()
+        .map(|file| file.path)
+}
+
 pub(crate) fn oversized_log_files_in(
     dir: &std::path::Path,
     threshold: u64,

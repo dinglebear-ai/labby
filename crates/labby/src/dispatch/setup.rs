@@ -7,6 +7,7 @@
 //! exception clause in `crates/labby/src/dispatch/CLAUDE.md`).
 
 pub(crate) mod access_bootstrap;
+mod backups;
 mod bootstrap;
 mod caller;
 mod catalog;
@@ -15,6 +16,7 @@ pub(crate) mod client_bridge;
 pub(crate) mod client_evidence;
 pub(crate) mod client_registration;
 mod constrained_yaml;
+mod credentials;
 mod dispatch;
 mod draft;
 pub(crate) mod host_service;
@@ -31,6 +33,7 @@ pub(crate) mod saved_token;
 mod secret_mask;
 use crate::installation::secure_file;
 mod settings;
+mod sign_in;
 mod state;
 mod token;
 mod types;

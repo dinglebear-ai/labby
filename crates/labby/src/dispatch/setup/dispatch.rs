@@ -119,6 +119,32 @@ async fn dispatch_inner(
         "draft.commit" => draft_commit_action(caller, params).await,
         "settings.schema" => to_json(super::settings::schema_response()),
         "settings.state" => blocking_params("settings.state", params, settings_state_action).await,
+        "settings.suggest" => {
+            let key = crate::dispatch::helpers::require_str(params, "key")?;
+            let query = crate::dispatch::helpers::optional_str(params, "query")?;
+            to_json(super::settings::suggest::suggest(&known()?, key, query).await?)
+        }
+        "settings.check" => {
+            let key = crate::dispatch::helpers::require_str(params, "key")?;
+            let value = params.get("value").unwrap_or(&Value::Null);
+            to_json(super::settings::suggest::check(&known()?, key, value).await?)
+        }
+        "settings.folders" => blocking_params("settings.folders", params, folders_action).await,
+        "sign_in.providers" => {
+            run_blocking_setup("sign_in.providers", sign_in_providers_action).await
+        }
+        "credentials.list" => run_blocking_setup("credentials.list", credentials_list_action).await,
+        "backups.list" | "backups.request" | "backups.cancel" | "backups.check" => {
+            let (action, params) = (action.to_owned(), params.clone());
+            run_blocking_setup("backups", move || backups_action(&action, &params)).await
+        }
+        "backups.prepare" => {
+            let params = params.clone();
+            run_blocking_setup("backups.prepare", move || {
+                backups_prepare_action(caller, &params)
+            })
+            .await
+        }
         "settings.update" => {
             blocking_params("settings.update", params, settings_update_action).await
         }
@@ -282,6 +308,135 @@ fn settings_state_action(params: &Value) -> Result<Value, ToolError> {
         env_path().display().to_string(),
         &section,
     )?)
+}
+
+fn installed_config() -> Result<crate::config::LabConfig, ToolError> {
+    let path = config_toml_path().map_err(|error| ToolError::Sdk {
+        sdk_kind: "internal_error".into(),
+        message: format!("cannot resolve config.toml path: {error}"),
+    })?;
+    load_settings_config(&path)
+}
+
+fn known() -> Result<super::settings::suggest::Known, ToolError> {
+    Ok(super::settings::suggest::Known {
+        config: installed_config()?,
+        env: next_env,
+    })
+}
+
+/// A setting as the next start sees it: the process environment wins over
+/// `.env`, unless it only holds what `.env` said at the last start.
+fn next_env(name: &str) -> Option<String> {
+    if crate::dispatch::helpers::env_set_outside_dotenv(name) {
+        return crate::dispatch::helpers::env_non_empty(name);
+    }
+    super::settings::env_file_value_by_name(&env_path(), name)
+        .ok()
+        .flatten()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| crate::dispatch::helpers::env_non_empty(name))
+}
+
+fn folders_action(params: &Value) -> Result<Value, ToolError> {
+    let path = crate::dispatch::helpers::optional_str(params, "path")?;
+    to_json(super::settings::suggest::folders(path.unwrap_or_default()))
+}
+
+fn sign_in_providers_action() -> Result<Value, ToolError> {
+    // What this Labby was started with, because that is what people meet.
+    let variables = std::env::vars().collect();
+    to_json(super::sign_in::providers(&installed_config()?, &variables))
+}
+
+fn credentials_list_action() -> Result<Value, ToolError> {
+    let config = installed_config()?;
+    let is_set = |name: &str| next_env(name).is_some();
+    let secrets: Vec<_> = super::settings::env_schema()?
+        .into_iter()
+        .filter(|spec| spec.secret)
+        .map(|spec| super::credentials::SecretSetting {
+            set: is_set(&spec.key),
+            name: spec.key,
+            description: spec.description,
+        })
+        .collect();
+    let sign_ins = super::credentials::sign_ins(&config);
+    to_json(super::credentials::list(
+        &config,
+        sign_ins,
+        &secrets,
+        &is_set,
+        jiff::Timestamp::now().as_second(),
+    ))
+}
+
+fn backups_place() -> Result<
+    (
+        crate::installation::InstallationPaths,
+        super::backups::Place,
+    ),
+    ToolError,
+> {
+    let paths =
+        crate::installation::InstallationPaths::resolve().map_err(|error| ToolError::Sdk {
+            sdk_kind: "internal_error".into(),
+            message: error.to_string(),
+        })?;
+    let place = super::backups::Place::of(&installed_config()?, &next_env);
+    Ok((paths, place))
+}
+
+fn backups_action(action: &str, params: &Value) -> Result<Value, ToolError> {
+    let (paths, place) = backups_place()?;
+    match action {
+        "backups.request" => to_json(super::backups::request(&paths, &place)?),
+        "backups.cancel" => to_json(super::backups::cancel(&paths, &place)?),
+        "backups.check" => {
+            let name = crate::dispatch::helpers::require_str(params, "name")?;
+            to_json(super::backups::check(&paths, &place, name)?)
+        }
+        _ => to_json(super::backups::list(&paths, &place)?),
+    }
+}
+
+fn backups_prepare_action(caller: SetupCaller, params: &Value) -> Result<Value, ToolError> {
+    if caller != SetupCaller::Operator {
+        return Err(ToolError::Forbidden {
+            message: "only the configured admin or the local operator may choose where backups go: they hold every password and key Labby has"
+                .into(),
+            required_scopes: Vec::new(),
+        });
+    }
+    let folder = crate::dispatch::helpers::optional_str(params, "folder")?;
+    let (paths, place) = backups_place()?;
+    let prepared = super::backups::prepare(&paths, &place, folder)?;
+    let config_path = paths.config_toml();
+    crate::config::patch_config_scalars(
+        &config_path,
+        &[crate::config::ConfigScalarPatch::new(
+            super::backups::FOLDER_KEY,
+            crate::config::ConfigScalarValue::String(prepared.folder.display().to_string()),
+        )],
+    )
+    .map_err(config_io_error)?;
+    if let Some(key) = prepared.new_key {
+        let env = env_path();
+        env_merge::merge(
+            &env,
+            MergeRequest {
+                entries: vec![EnvEntry::new(
+                    crate::durable_state::requested::KEY_SETTING,
+                    key.display().to_string(),
+                )],
+                force: true,
+                expected_mtime: snapshot_mtime(&env),
+            },
+        )
+        .map_err(map_merge_err)?;
+    }
+    let (paths, place) = backups_place()?;
+    to_json(super::backups::list(&paths, &place)?)
 }
 
 fn settings_advanced_state_action(params: &Value) -> Result<Value, ToolError> {

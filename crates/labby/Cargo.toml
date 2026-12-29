@@ -53,6 +53,7 @@ nix = { version = "0.31", default-features = false, features = [
   "process",
   "user",
   "fs",
+  "net",
 ] }
 futures.workspace = true
 reqwest = { workspace = true, features = ["query"] }

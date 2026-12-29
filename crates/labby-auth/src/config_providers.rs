@@ -123,6 +123,19 @@ pub const AUTHELIA_CALLBACK_PATH: &str = "/auth/oidc/callback";
 /// to `/login` there, so that is the return address Labby gives.
 pub const OIDC_CALLBACK_PATH: &str = "/login";
 
+/// Where a provider sends the browser back to: `callback_path` below Labby's
+/// public address, which may have a path of its own.
+#[must_use]
+pub fn provider_return_address(public_url: &Url, callback_path: &str) -> Url {
+    let mut address = public_url.clone();
+    let base_path = address.path().trim_end_matches('/');
+    let path = format!("{base_path}/{}", callback_path.trim_start_matches('/'));
+    address.set_path(&path);
+    address.set_query(None);
+    address.set_fragment(None);
+    address
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InboundProviderKind {

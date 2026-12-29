@@ -22,6 +22,43 @@ pub struct TailscaleStatus {
     backend_state: String,
     #[serde(rename = "Self")]
     self_node: TailscaleSelf,
+    #[serde(default)]
+    peer: BTreeMap<String, TailscalePeer>,
+}
+
+/// Another machine of the network.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TailscalePeer {
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default, rename = "DNSName")]
+    dns_name: String,
+    #[serde(default, rename = "OS")]
+    pub os: String,
+    #[serde(default, rename = "TailscaleIPs")]
+    addresses: Vec<std::net::IpAddr>,
+}
+
+impl TailscalePeer {
+    /// The first label of its DNS name.
+    #[must_use]
+    pub fn short_name(&self) -> Option<String> {
+        self.dns_name
+            .split('.')
+            .next()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Its IPv4 address, which every client can use.
+    #[must_use]
+    pub fn address(&self) -> Option<std::net::IpAddr> {
+        self.addresses
+            .iter()
+            .copied()
+            .find(std::net::IpAddr::is_ipv4)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -75,6 +112,12 @@ impl TailscaleStatus {
     #[must_use]
     pub fn online(&self) -> bool {
         self.self_node.online
+    }
+
+    /// The other machines, those that are online first.
+    pub fn peers(&self) -> impl Iterator<Item = &TailscalePeer> {
+        let online = self.peer.values().filter(|peer| peer.online);
+        online.chain(self.peer.values().filter(|peer| !peer.online))
     }
 
     #[must_use]

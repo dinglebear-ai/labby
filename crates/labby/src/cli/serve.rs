@@ -499,7 +499,7 @@ async fn run_server(
     // not contend with the daemon that owns this lock.
     let installation_paths = crate::installation::InstallationPaths::resolve()
         .context("resolve canonical Labby installation root")?;
-    let _installation_lifecycle =
+    let installation_lifecycle =
         crate::installation::InstallationLifecycleLock::acquire_daemon_as(
             &installation_paths,
             if stdio_mode { "labby mcp" } else { "labby serve" },
@@ -519,6 +519,10 @@ async fn run_server(
             }
         })?;
     remove_abandoned_temporary_files(installation_paths.root());
+    // The lock lives as long as this function, and nothing is open yet: the one
+    // moment at which a running gateway can be backed up.
+    let _installation_lifecycle =
+        make_requested_backup(installation_lifecycle, config.backup.folder.clone()).await?;
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
         .context("reconcile access-bootstrap prepare journal before serving")?;
@@ -1446,6 +1450,49 @@ fn resolve_trusted_host_verifier(
         anyhow::bail!("integrated trusted-host mode requires Unix socket support");
     }
     Ok(None)
+}
+
+/// Make the backup that was asked for while Labby last ran. How it went is
+/// recorded for the Backup page; it never stops the start.
+async fn make_requested_backup(
+    lock: crate::installation::InstallationLifecycleLock,
+    folder: Option<PathBuf>,
+) -> Result<crate::installation::InstallationLifecycleLock> {
+    use crate::durable_state::requested;
+    if requested::request(lock.paths()).is_none() {
+        return Ok(lock);
+    }
+    tracing::info!(
+        subsystem = "startup",
+        phase = "backup.requested",
+        "making the requested backup before starting"
+    );
+    let key = std::env::var_os(requested::KEY_SETTING).map(PathBuf::from);
+    let (lock, outcome) = tokio::task::spawn_blocking(move || {
+        let outcome = requested::make_requested(&lock, folder.as_deref(), key.as_deref());
+        (lock, outcome)
+    })
+    .await
+    .context("make the requested backup")?;
+    match outcome {
+        Some(requested::BackupOutcome {
+            problem: Some(problem),
+            ..
+        }) => tracing::warn!(
+            subsystem = "startup",
+            phase = "backup.failed",
+            detail = %problem,
+            "the requested backup was not made"
+        ),
+        Some(outcome) => tracing::info!(
+            subsystem = "startup",
+            phase = "backup.made",
+            name = outcome.name.as_deref(),
+            "the requested backup was made"
+        ),
+        None => {}
+    }
+    Ok(lock)
 }
 
 fn should_run_stdio(transport: Transport, command: Option<&ServeCommand>) -> bool {
