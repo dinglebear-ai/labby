@@ -98,7 +98,8 @@ own. The names and choices are the agent's; Phoenix lists none itself.
   the next message.
 
 **Threads** lists the chats of the host, each with its project, what it does now, and how
-many lines differ in its folders (see [The session list](AGENT_HOST.md#the-session-list)).
+many lines differ in its folders (see [The session list](AGENT_HOST.md#the-session-list)). A chat
+that starts while the list is open has them too, and after a dropped connection they are read again.
 In the conversation, a command that failed shows what it put out, and its exit code in the
 row of the call.
 
@@ -114,24 +115,33 @@ the host has not told of one yet.
 **Threads** also lets the operator pick a linked Labby or a [device](AGENT_HOST.md#devices),
 when there is one. Phoenix then shows the chats there and starts new ones there. Each machine
 has a connection, chats, drafts, agent settings and a working folder of its own. When a
-machine cannot be opened, the panel says why, and offers the sign-in for a linked Labby. The
-arrows at the top of a chat move it to another machine, and a button then opens it there. See
-[Linked Labbys](AGENT_HOST.md#linked-labbys).
+machine cannot be opened, the panel says why, and offers the sign-in for a linked Labby, also
+when it went away while the panel was closed. The arrows at the top of a chat move it to
+another machine, and a button then opens it there, without what was being written to another
+chat there. See [Linked Labbys](AGENT_HOST.md#linked-labbys).
 
 ## File changes
 
 A line over the composer counts the files that differ from the last commit in the folders of
 the open chat, whoever changed them. It opens the list of them, and each file shows its changed
 lines. **Discard changes** in an opened file puts that one file back, after a question that names
-it and its folder and says that a new file is deleted. Nothing brings the changes back. When
-the file changes while the question is open, Phoenix discards nothing and asks to look again.
+it and its folder and says that a new file is deleted. Nothing brings the changes back. The
+button works once the file shows as it is now, so not while a new version is read or when the
+file cannot be read. When the file changes while the question is open, Phoenix discards nothing and
+asks to look again. When the host refuses, the question says why. Without an answer from the
+host nobody knows whether the changes are gone: Phoenix says that, and asks for the list anew.
 See [Changesets](AGENT_HOST.md#changesets) for what counts and what the host refuses.
+
+A folder outside git is no error: the list says that there is nothing to compare its files with,
+and there is no line over the composer when no folder of the chat is in a repository.
 
 ## When the connection drops
 
 While a chat is open, idle or not, Phoenix opens a dropped connection again by itself
 and then shows the chat as the host has it: what was said, what still waits for an
-answer, and whether a turn runs. Until then the panel shows what it last had.
+answer, and whether a turn runs. Until then the panel shows what it last had. After a second
+it says that the connection is down, and the dot at the top shows Phoenix as unavailable.
+What needs the host meanwhile says that Phoenix could not connect to it.
 
 - It tries seven times, after waits that grow from half a second to 30 seconds, about a
   minute in all. A connection that drops again within 20 seconds goes on with the same
@@ -147,6 +157,8 @@ answer, and whether a turn runs. Until then the panel shows what it last had.
   cannot be reached nobody knows which, so the message keeps waiting for the next connection.
 - A message whose turn the agent fails is in the chat too. It stays in the transcript
   with the reason, and does not go back to the composer.
+- Guidance with a mention that the host refuses after another chat was opened comes back to
+  the composer, with the reason, once its own chat is open again.
 - An answer to an approval or a question is not sent again: the approval comes back with
   the reason, and goes again if the host turns out to have the answer.
 
@@ -158,8 +170,8 @@ answer above the composer. It has no commands, files or agents of its own to
 offer. The host answers a `/` that starts the message with the open chat's agent's own
 commands. It answers an `@` with the files and folders where the chat works, and with the
 operator's other chats there (see [Mentions](AGENT_HOST.md#mentions)). There is no list for a
-new chat, or for a path later in the message. The composer names `@` only when the host
-announces it. Messages over 16,384 characters are not completed.
+new chat, or for a path later in the message. The composer names `@` only where the host
+announces it and there is a chat to complete it. Messages over 16,384 characters are not completed.
 
 What is picked after an `@` goes with the message as an attachment, and shows as a chip over
 the composer and at the message once it is sent.
@@ -169,10 +181,15 @@ the composer and at the message once it is sent.
   attaches nothing.
 - Phoenix puts a space after a file or a chat, unless one follows, and none after a
   folder: typing `/` goes on with what is in it. The space is no part of the name.
+- A name with spaces is in quotes, `@"release notes.md"`, and can be typed that way. After a
+  folder in quotes a `/` goes inside them.
+- Characters that draw nothing or change the direction of text show by their code in the list
+  and on the chip.
 - A message that the host refuses comes back to the composer with what it named.
 
 - Enter inserts the marked item, in place of the word at the cursor. The first item
-  that goes on from that word is marked; the up and down arrow keys mark another.
+  that goes on from that word is marked; the up and down arrow keys mark another. The name of
+  a file or a folder counts without its path and quotes, so `@main` takes `src/main.rs`.
 - The host also lists names that only contain the typed text. None of those is marked
   until an arrow key marks it, so Enter never swaps a word for a different one.
 - Once the word is a listed item in full, nothing is marked, and Enter sends the message.
@@ -203,7 +220,8 @@ Phoenix cannot start code reviews, read account diagnostics or show MCP Apps inl
 - The composer remains editable while a turn is running.
 - Submitting during an active turn steers that turn.
 - User guidance sent while a turn is active appears in the visible transcript.
-- A suggested prompt is sent at once and leaves the message being written in the composer.
+- A suggested prompt is sent at once and leaves the message being written in the composer, with what is attached to it.
+- Editing a message copies its text into a new chat. Phoenix says that earlier messages and attachments do not come along.
 - A new chat starts without the name of the chat before it. Escape while renaming keeps the old name.
 - Attachment-only turns are valid.
 - Pasting files into the composer adds them to the attachment tray.

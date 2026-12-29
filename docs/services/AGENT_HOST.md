@@ -1334,9 +1334,9 @@ folders of the open chat. It opens the list, and each file its changed lines, wh
 browser works out from the two contents. Files over 512 KiB and files that are no text show
 without their lines. Phoenix is subscribed while the chat is open in a page that is
 seen. **Discard changes** is offered in an opened file, for that file only. The question names
-the file and its folder, and Phoenix sends the `nonce` of the file as it was when
-the question came up. When the file changes meanwhile, or the host refuses, nothing is
-discarded and Phoenix asks to look again; it never tries again by itself.
+the file and its folder, and Phoenix sends the `nonce` of the version it shows, so what
+changed since is never discarded unseen. When the file changes meanwhile, or the host
+refuses, nothing is discarded and Phoenix says why; it never tries again by itself.
 
 Through a [linked Labby](#linked-labbys) you are the same owner as when you connect
 directly, so these rules hold there too: two people on one link do not reach each
