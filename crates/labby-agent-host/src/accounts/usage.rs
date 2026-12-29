@@ -316,7 +316,16 @@ pub(super) async fn codex(
     if !home.join(super::codex::LOGIN_FILE).is_file() {
         return Err("not signed in; sign in to it again, then ask again");
     }
-    match ask_codex(program, home).await {
+    let params = json!({"excludeResetCreditDetails": true});
+    match ask_codex(
+        program,
+        home,
+        "account/rateLimits/read",
+        params,
+        MAX_OUTPUT_BYTES,
+    )
+    .await
+    {
         Ok(Ok(answer)) => Ok(codex_reading(&answer)),
         Ok(Err(error)) => {
             // Its text is the provider's, so only the code is logged.
@@ -336,8 +345,14 @@ pub(super) async fn codex(
     }
 }
 
-/// The result of `account/rateLimits/read`, or the error Codex answered with.
-async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value, Value>> {
+/// One read-only request in this login's app server.
+pub(crate) async fn ask_codex(
+    program: &Path,
+    home: &Path,
+    method: &str,
+    params: Value,
+    max_bytes: u64,
+) -> std::io::Result<Result<Value, Value>> {
     let mut command = super::codex::command(program, home);
     command
         .arg("app-server")
@@ -347,18 +362,14 @@ async fn ask_codex(program: &Path, home: &Path) -> std::io::Result<Result<Value,
     let closed = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
     let mut stdin = codex.0.stdin.take().ok_or_else(closed)?;
     let stdout = codex.0.stdout.take().ok_or_else(closed)?;
-    let mut lines = BufReader::new(stdout.take(MAX_OUTPUT_BYTES)).split(b'\n');
+    let mut lines = BufReader::new(stdout.take(max_bytes)).split(b'\n');
 
     let question = async {
         let client = json!({ "name": "labby", "version": env!("CARGO_PKG_VERSION") });
         for message in [
             json!({ "id": 1, "method": "initialize", "params": { "clientInfo": client } }),
             json!({ "method": "initialized" }),
-            json!({
-                "id": 2,
-                "method": "account/rateLimits/read",
-                "params": { "excludeResetCreditDetails": true },
-            }),
+            json!({"id": 2, "method": method, "params": params}),
         ] {
             stdin.write_all(format!("{message}\n").as_bytes()).await?;
         }

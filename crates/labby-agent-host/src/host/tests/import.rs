@@ -609,3 +609,26 @@ async fn importing_a_read_only_chat_preserves_the_restriction() {
     let saved = store.list_sessions(&OwnerId::new("alice")).await.unwrap();
     assert!(saved[0].read_only);
 }
+
+#[tokio::test]
+async fn discovery_leaves_out_both_my_sessions_and_other_owners_sessions() {
+    let (host, _, provider, _) = host(Limits::default());
+    has(
+        &provider,
+        vec![chat("a", false), chat("b", false), chat("c", false)],
+    );
+    import(&host, "alice", &["a"]).await.unwrap();
+    import(&host, "bob", &["b"]).await.unwrap();
+    let page = host
+        .outside_chats(
+            &OwnerId::new("alice"),
+            CLAUDE,
+            &AccountId::new("machine-1"),
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.chats.len(), 1);
+    assert_eq!(page.chats[0].id, "c");
+}

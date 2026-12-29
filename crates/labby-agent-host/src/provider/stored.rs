@@ -40,6 +40,13 @@ pub enum StoredChatQuery<'a> {
         /// The most to give.
         limit: usize,
     },
+    /// A page for the live session list, without starting an ACP adapter.
+    Outside {
+        /// From the previous page.
+        cursor: Option<&'a str>,
+        /// Maximum rows.
+        limit: usize,
+    },
     /// Those with these ids. One that the agent does not have is left out.
     Ids(&'a [String]),
 }
@@ -177,15 +184,10 @@ impl AcpProviderRuntime {
         account: &AccountLaunch,
         query: StoredChatQuery<'_>,
     ) -> Result<StoredChats> {
-        let lease = self.lister(provider, account).await?;
-        let process = lease.process();
-        if !(offers(process, "sessionIndex") && offers(process, "sessionBatchGet")) {
-            return Err(AgentHostError::Unavailable(format!(
-                "the {} adapter on this machine cannot list its archived chats; update it and try again",
-                provider.as_str()
-            )));
-        }
         let (method, params) = match query {
+            StoredChatQuery::Outside { cursor, limit } => {
+                return self.outside(provider, account, cursor, limit).await;
+            }
             StoredChatQuery::Page { cursor, limit } => {
                 let list = json!({"limit": limit, "archived": "all"});
                 let mut params = json!({"_meta": {"jetbrains": {"air": {"list": list}}}});
@@ -196,6 +198,14 @@ impl AcpProviderRuntime {
             }
             StoredChatQuery::Ids(ids) => ("_session/batch_get", json!({"sessionIds": ids})),
         };
+        let lease = self.lister(provider, account).await?;
+        let process = lease.process();
+        if !(offers(process, "sessionIndex") && offers(process, "sessionBatchGet")) {
+            return Err(AgentHostError::Unavailable(format!(
+                "the {} adapter on this machine cannot list its archived chats; update it and try again",
+                provider.as_str()
+            )));
+        }
         let asked = process.request(method, params, Follow::Nothing);
         let answer = tokio::time::timeout(ANSWER_TIMEOUT, asked)
             .await

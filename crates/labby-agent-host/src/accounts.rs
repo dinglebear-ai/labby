@@ -32,6 +32,7 @@ pub(crate) use codex::LOGIN_FILE;
 mod sign_in;
 mod store;
 mod usage;
+pub(crate) use usage::ask_codex;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -186,7 +187,7 @@ pub struct AccountHealth {
 pub struct Accounts {
     connection: Arc<Mutex<rusqlite::Connection>>,
     codex_root: PathBuf,
-    codex_program: PathBuf,
+    pub(crate) codex_program: PathBuf,
     claude_program: PathBuf,
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,

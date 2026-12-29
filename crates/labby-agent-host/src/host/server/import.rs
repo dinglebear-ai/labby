@@ -128,6 +128,44 @@ where
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<ChatPage> {
+        self.chats(
+            owner,
+            provider,
+            account,
+            StoredChatQuery::Page { cursor, limit },
+            limit,
+        )
+        .await
+    }
+
+    /// Machine sessions for the combined list. Exclude chats already represented
+    /// by a Labby session, including further chats in the same session.
+    pub async fn outside_chats(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<ChatPage> {
+        self.chats(
+            owner,
+            provider,
+            account,
+            StoredChatQuery::Outside { cursor, limit },
+            limit,
+        )
+        .await
+    }
+
+    async fn chats(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        query: StoredChatQuery<'_>,
+        limit: usize,
+    ) -> Result<ChatPage> {
         if !(1..=MAX_CHATS).contains(&limit) {
             return Err(AgentHostError::InvalidRequest(format!(
                 "limit must be from 1 to {MAX_CHATS}"
@@ -135,7 +173,7 @@ where
         }
         let inner = &self.inner;
         let account = machine_account(inner, owner, provider, account).await?;
-        let query = StoredChatQuery::Page { cursor, limit };
+        let outside = matches!(query, StoredChatQuery::Outside { .. });
         let stored = inner
             .provider
             .stored_chats(provider, &account, query)
@@ -146,6 +184,7 @@ where
         for chat in stored.chats {
             let session = match held(inner, owner, provider, &chat.id).await? {
                 Held::Free if unnamed.iter().any(|one| one.can_be(chat.updated_at)) => continue,
+                Held::Own(_) | Held::Leaving if outside => continue,
                 Held::Free | Held::Leaving => None,
                 Held::Own(session) => Some(session),
                 Held::Other => continue,

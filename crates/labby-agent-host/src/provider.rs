@@ -58,6 +58,7 @@ mod client_tools;
 mod detached;
 mod process;
 pub(crate) use process::inherited_env;
+mod outside;
 mod redact;
 mod rpc;
 mod stored;
@@ -1670,7 +1671,15 @@ impl ProviderRuntime for AcpProviderRuntime {
                 .env
                 .get(name)
                 .map(|value| value.expose().to_owned())
-                .or_else(|| spec.env.get(name).cloned())
+                .or_else(|| {
+                    // Match launch: a configured adapter cannot redirect the machine login.
+                    if crate::accounts::is_machine_login(&account.account_id)
+                        && crate::accounts::OTHER_LOGIN_ENV.contains(&name)
+                    {
+                        return None;
+                    }
+                    spec.env.get(name).cloned()
+                })
                 .or_else(|| {
                     inherited_env(std::env::vars())
                         .into_iter()
