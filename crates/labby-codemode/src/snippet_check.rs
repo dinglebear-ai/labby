@@ -544,6 +544,7 @@ mod tests {
         };
         let mut checks = Checks {
             running: 0,
+            terminal_closed: false,
             idle: None,
             known_good: VecDeque::new(),
         };
