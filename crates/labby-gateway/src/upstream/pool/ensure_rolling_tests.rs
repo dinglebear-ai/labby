@@ -110,11 +110,13 @@ async fn detached_warmup_holds_owner_after_waiter_is_cancelled() {
         .await
         .expect("detached cold connection reaches fixture")
         .unwrap();
-    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    // One owner covers the detached cold connect and one covers the
+    // actual SDK request awaiting its matching wire reply.
+    assert_eq!(source.active.load(Ordering::SeqCst), 2);
     source.open.store(false, Ordering::SeqCst);
     warm.abort();
     assert!(warm.await.unwrap_err().is_cancelled());
-    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    assert_eq!(source.active.load(Ordering::SeqCst), 2);
     // Configuration replacement explicitly supersedes the bounded connect;
     // the owner remains counted until that local detached task exits.
     let _reconcile = pool
