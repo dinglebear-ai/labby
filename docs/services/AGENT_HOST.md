@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-28"
+updated: "2026-12-29"
 ---
 
 # Agent host
@@ -758,6 +758,9 @@ code:
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
+| Mentions in one answer | 40 files and folders, 10 chats | the best matches are listed; typing more narrows them |
+| Files looked through for mentions, where git does not list them | 100,000 names, 5 seconds for a folder | the rest cannot be found by name |
+| [Attached chats](#attached-chats) of a message | the newest 100,000 characters of all of them; 8 MiB kept for each while the message waits | the agent is told that more was left out |
 | Moving session | 2 GiB and 10,000 files | the move is refused before anything is copied |
 | Quiet move | 2 minutes without a request | a move that is not committed ends, and the session goes on where it was |
 
@@ -837,6 +840,8 @@ chat of a session:
 - The message that an agent is started for is written down first. What changes
   while it starts is written down once it has, and a kill before that loses the
   change. A Labby that is stopped waits up to 5 seconds for it.
+- What was said in a waiting message's [attached chats](#attached-chats) is kept
+  with it, also when such a chat is gone by then.
 - A draft is written down about a second after it changed, so a kill can lose
   the last words of it.
 - The message of an [automation](#automations)'s run is not kept, as such a run
@@ -1293,6 +1298,9 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
 | `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
+| `model` of a message | `session/set_config_option` first, see [The model of a message](#the-model-of-a-message) |
+| a `chat` attachment of a message | text ahead of the message, see [Attached chats](#attached-chats) |
+| the `completions` command, at an `@` | nothing: the host's own, see [Mentions](#mentions) |
 | the `completions` command, for a message that starts with `/` | `available_commands_update`; each item inserts the command and carries it whole under its attachment's `_meta.acpCommand`. The list is kept across an idle stop, and the update still reaches clients under `_meta.acp` |
 | `session/metaChanged` `_meta.acpSuggestions` | `prompt_suggestions_update` (the host advertises `session.promptSuggestions`): up to 8 suggestions of up to 8 KiB each, kept until the agent replaces them or starts again |
 | `session/isArchivedChanged` from a client, or `chat/isArchivedChanged` on the default chat | `session/archive` or `session/unarchive`, when the agent advertises `sessionCapabilities.archive`. ACP's archive ends a session's work, so one that still runs is archived when it stops: by the idle stop, or after its agent exits or fails to start. Starting the session again sends `session/unarchive` first. The host keeps the flag itself, across restarts, for every agent, with whether the agent has been told, and tells it after a restart if not. A refusal reaches clients under `_meta.acp`, and setting the flag again tries again. A message or a resumed turn from a client takes the session out of the archive, which AHP leaves open; work that the agent starts by itself does not |
@@ -1502,6 +1510,52 @@ runs; one known not to fork is refused at once.
   order, with [what waited](#messages-that-wait) in each. This is kept in the sealed `agent_session_extras`; where those cannot be
   read, each chat comes back as a session of its own.
 
+### Mentions
+
+An `@` at the start of a message or after a space completes to a file or folder
+where the chat works, or to another chat of the same owner. Each item of the
+`completions` answer replaces the word from its `@` on with `insertText`, and has
+the `attachment` to send with the message. The channel is a chat, or a session,
+which stands for its working directories.
+
+- **A name with spaces** is in quotes, in the item and while it is typed:
+  `@"release notes.md"`.
+- **Order.** Files and folders first, then chats. A name that starts with what
+  was typed comes before a match elsewhere in the path. Case does not matter.
+- **Files** are those git tracks or would add, so nothing it ignores, and never
+  `.git`. Repositories in the folder that it does not track are listed the same
+  way; of a submodule only the folder shows. Without git or a repository Labby
+  walks the folder, up to [a limit](#files-and-limits). Only what
+  [a client can read](#session-files) is offered: nothing behind a link that leads
+  out, and nothing of Labby's own. A name with a quote or a line break in it is
+  left out. A list is used again for some seconds, longer where it took long to
+  make, so a new file can take that long to show.
+- **Several working directories.** A name in another than the first starts with
+  the name of its folder.
+- **Chats** are found by title.
+- **On Windows** only chats are offered.
+
+### Attached chats
+
+A message can carry any chat of its owner as a `chat` attachment. The agent gets
+what was said there as text ahead of the message, marked as an earlier
+conversation that is there for context. It is written down as for a side chat:
+text only, and of an attachment or a tool call, just the name. So a chat
+attached to a message in it is only named. Several chats share the 100,000
+characters.
+
+- **Up to where.** The host sets `endTurn` to the last turn that has ended when it
+  takes the message, unless the client named one. Clients see it in the state. A
+  message that waits keeps what was said up to then, whatever happens to that
+  chat later. A chat where no turn has ended is attached as an empty one.
+- **Refused, with the reason:** a chat that does not exist or is another
+  owner's, which reads the same, and an `endTurn` that is not an ended turn of
+  it. An [automation](#automations) cannot attach chats.
+- **A chat Labby has not read since it started** is read from its agent first. The
+  message waits for that up to 10 seconds, and is then refused.
+- **After a restart** an agent that reads its history out gives the text back.
+  Clients see the attachment in its place, without `endTurn`.
+
 ## ACP v2
 
 The host offers the draft ACP v2 first by default. To use only ACP v1, set
@@ -1575,6 +1629,29 @@ can offer others: starting values go in `createSession`'s
 `config` unchanged, `resolveSessionConfig` echoes them, and the new session's
 own config and `_meta.refusedConfig` say what took.
 
+### The model of a message
+
+A message can name its `model`, by the id the agent's model setting has for it.
+The host sets that on the chat, clients see the usual `chat/configChanged` or
+`session/configChanged`, and the message goes to the agent once it has confirmed.
+The chat stays on that model. Keys of `model.config` that are settings of the
+agent are set the same way.
+
+- **It never goes to another model.** A model or key the agent does not offer is
+  refused. If the agent refuses the change, answers with another model or
+  exits, or a client chooses another model meanwhile, the turn ends with a
+  `chat/error` that says so.
+- **Queued messages** switch when their turn comes, not before.
+- **Steering messages** go into the turn that runs, whose model cannot change. One
+  that names another is refused.
+- **Before the agent runs**, as after a restart, the host may not know what it
+  offers. The message is then checked once it runs, and ends with the `errorType`
+  `modelChanged` if the agent does not have the model. A steering message stays
+  pending with the reason under `_meta.acp`.
+- **In the state** every turn's message says the model it went to. Where the client
+  named none, the host adds it, with `recordedModel` under `_meta.labby`. Such a
+  turn goes to the chat's current model when it is resumed.
+
 ### What an agent offers
 
 Labby asks an agent what a new session would offer, in the background and before
@@ -1593,6 +1670,11 @@ it without a session: no chat, no message to a model, no MCP server and no hook.
   30 seconds, or at once when a client asks for its settings. Someone who is not
   connected is asked for only while they may still use Labby, by the same rule as
   their [automations](#automations).
+- **As models too.** `models` of each agent in the root state lists what the
+  agent's model setting offers under all of the owner's accounts, each once. It
+  has only what the agent says: the id, the name and, under `_meta`, the
+  `description`. `root/agentsChanged` follows a change, to its owner only, and a
+  reconnect that replays brings the latest list.
 - **Beside sessions.** One agent at a time, in a process of its own that stops
   after its answer, so a session never waits for it. After a failure the next try
   waits 1 minute, and twice as long each time, up to 6 hours. A new sign-in is
@@ -2242,7 +2324,8 @@ with `flowControl`.
   | --- | --- |
   | tools in `session/activeClientSet` or `createSession`'s `activeClient`, once an agent of that kind has shown that it takes [none](#what-clients-lend-a-session) | offer them as an MCP server in `_meta.acp.mcpServers` |
   | `session/customizationToggled` for an MCP server | [start or stop](#folders-and-mcp-servers) it |
-  | a message whose `model` is not the one the agent is set to, or that names an `agent` | set the model with `session/configChanged` first |
+  | a message whose `model` the agent does not offer, or that names an `agent` | [a model it lists](#the-model-of-a-message) |
+  | a steering message for another `model` than that of the running turn | queue it |
   | `chat/inputCompleted` with `accept` that leaves a required question without an answer, or an answer that does not fit its question | the answer the reason describes; the question stays open |
   | `editedToolInput` or `userSuggestion` in `chat/toolCallConfirmed`, or a `selectedOptionId` that the question does not offer for that answer | deny the call, and send a message |
   | an approval without `selectedOptionId` where the call has `_meta.labby.needsOption` | pick one of the call's options |
@@ -2250,11 +2333,6 @@ with `flowControl`.
   A steering message that the agent already has cannot be taken back; removing
   it says so under `_meta.acp`.
 
-  A message's `model` is checked again when the message goes out, and only
-  then when no agent has run since Labby started and which setting is the model
-  is not known. If it is another one by then, its turn ends with a `chat/error` of the
-  `errorType` `modelChanged`, and a steering message stays pending with the
-  reason under `_meta.acp`.
 
   The `reasonMessage` of a denied tool call is shown to people, but ACP has no
   place for it: the agent only learns that the call was denied. The host takes
@@ -2325,7 +2403,8 @@ with `flowControl`.
   [takes it from the main one](#share-accounts-with-your-other-machines). It is every owner's. The rest
   stays in Labby's configuration: its [limits](#files-and-limits) protect every
   owner, accounts have [actions of their own](#accounts), and models and modes
-  belong to a session, where `session/configChanged` sets them.
+  belong to a session, where `session/configChanged` or
+  [a message](#the-model-of-a-message) sets them.
 - **Settings that differ from those the agent named before.** A session that is
   still starting shows [what its agent offers](#what-an-agent-offers). It can turn
   out to have others: a project's own, ones that changed since the agent was last
