@@ -190,9 +190,7 @@ pub async fn run(
             params,
             yes,
             format,
-            |action, params| async move {
-                crate::dispatch::snippets::dispatch(&action, params).await
-            },
+            |action, params| async move { dispatch_direct_store(&action, params, None).await },
         )
         .await;
     }
@@ -206,16 +204,12 @@ pub async fn run(
         params,
         format,
         |action, params| async move {
-            let report = if action == "snippets.test" {
-                crate::dispatch::snippets::dispatch::dispatch_with_source_limit(
-                    &action,
-                    params,
-                    source_limit,
-                )
-                .await?
-            } else {
-                crate::dispatch::snippets::dispatch(&action, params).await?
-            };
+            let report = dispatch_direct_store(
+                &action,
+                params,
+                (action == "snippets.test").then_some(source_limit),
+            )
+            .await?;
             if action == "snippets.test" {
                 failed_flag.set(report["passed"] != true);
             }
@@ -228,6 +222,89 @@ pub async fn run(
     } else {
         exit
     })
+}
+
+/// Direct local store dispatch is a distinct process owner from a local
+/// gateway manager. Register only after remote selection, dry run and any
+/// destructive confirmation; leave execution/fixture/cancellation unresolved.
+async fn dispatch_direct_store(
+    action: &str,
+    params: Value,
+    source_limit: Option<usize>,
+) -> Result<Value, crate::dispatch::error::ToolError> {
+    #[cfg(target_os = "linux")]
+    let local_owner = if crate::dispatch::gateway::current_gateway_manager().is_none() {
+        let paths = crate::installation::InstallationPaths::resolve().map_err(|_| {
+            crate::dispatch::error::ToolError::internal_message(
+                "local snippet installation unavailable; operation not started",
+            )
+        })?;
+        crate::update_drain::external_local::ensure_owner(&paths).map_err(|error| {
+            tracing::warn!(%error, "local snippet operation deferred");
+            crate::dispatch::error::ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "local snippet ownership unavailable; operation not started".into(),
+            }
+        })?;
+        Some(paths)
+    } else {
+        // The direct local manager builder already registered its lifetime.
+        None
+    };
+    let result = if let Some(source_limit) = source_limit {
+        crate::dispatch::snippets::dispatch::dispatch_with_source_limit(
+            action,
+            params,
+            source_limit,
+        )
+        .await
+    } else {
+        crate::dispatch::snippets::dispatch(action, params).await
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(paths) = local_owner
+        && let Ok(report) = &result
+        && direct_metadata_completed(action, report)
+        && crate::dispatch::gateway::current_gateway_manager().is_none()
+    {
+        // The actual scoped filesystem worker returned. Some metadata
+        // operations also compile (never execute) a snippet in a retained
+        // parser child. Reap and join that exact local owner before retiring
+        // this ledger receipt. A cancelled waiter leaves it unresolved.
+        let closed = tokio::task::spawn_blocking(labby_codemode::finish_local_snippet_checks)
+            .await
+            .is_ok_and(|closed| closed);
+        if !closed {
+            tracing::warn!(
+                reason = "local_snippet_checker_shutdown_unverified",
+                "local snippet receipt remains unsettled; result unchanged"
+            );
+        } else if crate::update_drain::external_local::settle_local_owner(&paths).is_err() {
+            tracing::warn!(
+                reason = "local_snippet_terminal_receipt_unavailable",
+                "local snippet receipt remains unsettled; result unchanged"
+            );
+        }
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn direct_metadata_completed(action: &str, report: &Value) -> bool {
+    match action {
+        "snippets.get" | "snippets.create" => report["name"].is_string(),
+        "snippets.remove" => report["removed"] == true,
+        "snippets.validate" => report["valid"] == true,
+        "snippets.list" => {
+            // The public list omits its private incomplete reason. Any
+            // skipped file/diagnostic may hide a checker timeout or I/O
+            // failure, so do not use such a result as terminal proof.
+            report["snippets"].is_array()
+                && report["diagnostics"].as_array().is_some_and(Vec::is_empty)
+                && report["diagnostics_omitted"] == 0
+        }
+        _ => false,
+    }
 }
 
 /// Maps a snippet subcommand to its action, params, confirmation and dry-run
@@ -475,7 +552,7 @@ async fn generate_fixture(
             crate::dispatch::snippets::dispatch("snippets.fixture", params).await?
         }
     } else {
-        crate::dispatch::snippets::dispatch("snippets.fixture", params).await?
+        dispatch_direct_store("snippets.fixture", params, None).await?
     };
     if report["ready"] == true
         && let Some(path) = args.output
@@ -746,3 +823,7 @@ fn read_snippet_body(code: Option<String>, file: Option<PathBuf>) -> Result<Stri
         _ => anyhow::bail!("provide exactly one of --code or --file"),
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "snippets_local_receipt_tests.rs"]
+mod local_receipt_tests;

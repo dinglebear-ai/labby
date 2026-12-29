@@ -546,7 +546,12 @@ pub async fn run() -> ExitCode {
         return exit_code;
     }
     #[cfg(feature = "gateway")]
-    labby_codemode::check_snippets_in_runner();
+    {
+        labby_codemode::check_snippets_in_runner();
+        labby_codemode::set_snippet_checker_start_observer(
+            crate::update_drain::owned_worker::withdraw_for_actual_unowned_work,
+        );
+    }
     // Must happen before any TLS connection is possible (reqwest is built with
     // "rustls-no-provider" specifically so this call site controls the crypto
     // backend instead of reqwest silently defaulting to aws-lc-rs). `ring` is
