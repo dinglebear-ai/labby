@@ -542,10 +542,13 @@ fn value_for_field(
         ));
     }
     let override_source = env_override_source(env_path, field)?;
-    let mut value = override_source.as_ref().map_or_else(
-        || crate::config::config_json_value_for_path(cfg, field.key),
-        |(_, value)| value.clone(),
-    );
+    let mut value = override_source
+        .as_ref()
+        .filter(|(_, value)| !value.is_null())
+        .map_or_else(
+            || crate::config::config_json_value_for_path(cfg, field.key),
+            |(_, value)| value.clone(),
+        );
     if field.key == "auth.provider"
         && let Ok(auth) = crate::config::resolve_auth_for_config(cfg)
     {
@@ -717,14 +720,15 @@ fn env_override_source(
             None => return Ok(None),
         },
     };
+    if external.is_none() && value.is_null() {
+        return Ok(None);
+    }
     Ok(Some((external, value)))
 }
 
 fn env_override_value(field: &SettingsFieldSpec, value: &str) -> Value {
     match field.control {
-        SettingsControl::Number => value
-            .parse::<i64>()
-            .map_or_else(|_| json!(value), |parsed| json!(parsed)),
+        SettingsControl::Number => json!(value.trim().parse::<u64>().ok()),
         SettingsControl::StringList => Value::Array(
             value
                 .split(',')
@@ -755,7 +759,7 @@ pub fn redact_value(value: Value) -> Value {
                         || lower.contains("token")
                         || lower.contains("password")
                         || lower.contains("api_key")
-                        || lower.contains("client_secret");
+                        || crate::dispatch::redact::is_sensitive_key(&key);
                     if looks_secret {
                         (key, json!({ "has_value": !value.is_null() }))
                     } else {
@@ -1836,16 +1840,29 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_number_shows_the_file_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "LABBY_MCP_HTTP_PORT=invalid\n").unwrap();
+        let cfg = toml::from_str("[mcp]\nport = 8800").unwrap();
+        let fields = settings_fields_by_key();
+        let (value, _) =
+            value_for_field(&cfg, &fields["mcp.port"], &BTreeSet::new(), &env).unwrap();
+        assert_eq!(value, json!(8800));
+    }
+
+    #[test]
     fn redaction_removes_nested_secret_values() {
         let raw = json!({
             "oauth": { "client_secret": "super-secret" },
-            "nested": [{ "api_key": "abc123" }],
+            "nested": [{ "api_key": "abc123", "Authorization": "test-header" }],
             "safe": "visible"
         });
         let redacted = redact_value(raw);
         let serialized = serde_json::to_string(&redacted).unwrap();
         assert!(!serialized.contains("super-secret"));
         assert!(!serialized.contains("abc123"));
+        assert!(!serialized.contains("test-header"));
         assert!(serialized.contains("visible"));
     }
 
