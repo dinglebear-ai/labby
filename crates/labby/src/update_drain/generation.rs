@@ -120,7 +120,8 @@ pub(crate) fn fresh_installation(
                 | ".env.lock"
                 | "lifecycle.lock"
                 | "bridge-admission.lock"
-                | "bridge-store.lock",
+                | "bridge-store.lock"
+                | "rolling-local-cli.lock",
             ) if kind.is_file() => {}
             Some("logs") if kind.is_dir() => {}
             Some("rolling-update.sock") => {
@@ -176,7 +177,19 @@ impl GenerationOwner {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let known = image.as_deref().is_some_and(valid_digest)
+        #[cfg(target_os = "linux")]
+        let external_clean = if candidate.is_some() {
+            super::external_local::clean(paths.root(), installation)
+        } else {
+            // Only a genuinely fresh baseline may initialize the first
+            // clean external-owner journal. Existing missing history stays
+            // unknown, including installations from an older binary.
+            super::external_local::initialize(paths, installation, fresh && previous.is_none())?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let external_clean = true;
+        let known = external_clean
+            && image.as_deref().is_some_and(valid_digest)
             && match (&previous, candidate) {
                 (None, None) => fresh,
                 (Some(prior), Some(next)) => match &prior.phase {
@@ -224,6 +237,11 @@ impl GenerationOwner {
         self.path
             .parent()
             .expect("generation journal has installation parent")
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn external_local_clear(&self) -> bool {
+        super::external_local::clean(self.root(), &self.record.installation)
     }
 
     pub(super) fn baseline_known(&self) -> bool {
@@ -366,6 +384,13 @@ pub(crate) fn verify_stopped_generation(
                     maintenance: false,
                 }),
         "stopped generation settlement receipt unverified"
+    );
+    ensure!(
+        super::external_local::valid_clean_bytes(
+            &read(super::external_local::RECORD_FILE)?,
+            installation,
+        ),
+        "stopped generation local CLI ownership unsettled"
     );
     Ok(())
 }

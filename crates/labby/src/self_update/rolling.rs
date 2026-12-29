@@ -28,6 +28,8 @@ pub(crate) struct Observation {
     #[serde(default)]
     pub bridge_excluded: Option<bool>,
     #[serde(default)]
+    pub external_local_clear: Option<bool>,
+    #[serde(default)]
     pub accounted_sources: Vec<crate::update_drain::DrainSource>,
     #[serde(default)]
     pub unaccounted_sources: Vec<crate::update_drain::DrainSource>,

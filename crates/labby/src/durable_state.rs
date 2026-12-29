@@ -1693,6 +1693,7 @@ fn rolling_control_path(relative: &Path) -> bool {
         || relative == Path::new("rolling-update-quarantine.json")
         || relative == Path::new(crate::installation::bridge_lock::ADMISSION_FILE)
         || relative == Path::new(crate::installation::bridge_lock::STORE_FILE)
+        || relative == Path::new(crate::installation::bridge_lock::LOCAL_CLI_FILE)
 }
 
 /// Folders whose content is not durable state: agents' working files, logs, and

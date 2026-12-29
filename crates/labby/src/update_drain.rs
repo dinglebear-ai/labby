@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod external_local;
 #[cfg(unix)]
 pub(crate) mod generation;
 pub(crate) mod startup_effects;
@@ -148,6 +150,7 @@ struct Observation {
     active_work: ActiveWork,
     baseline_known: bool,
     bridge_excluded: bool,
+    external_local_clear: bool,
     accounted_sources: Vec<DrainSource>,
     unaccounted_sources: Vec<DrainSource>,
     application_ready: bool,
@@ -506,7 +509,19 @@ impl DrainGate {
             (owner.owners_live()
                 && owner.storage_verified()
                 && owner
-                    .covers_existing_file(&lifecycle.paths().root().join(generation::RECORD_FILE)))
+                    .covers_existing_file(&lifecycle.paths().root().join(generation::RECORD_FILE))
+                && {
+                    #[cfg(target_os = "linux")]
+                    {
+                        owner.covers_existing_file(
+                            &lifecycle.paths().root().join(external_local::RECORD_FILE),
+                        )
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        true
+                    }
+                })
             .then_some(generation::CandidateGeneration {
                 transaction: &marker.id,
                 image: &marker.expected_sha256,
@@ -657,6 +672,7 @@ impl DrainGate {
         if !transaction.committed
             || !transaction.fence_recorded
             || !Self::bridge_excluded(&inner)
+            || !Self::external_local_clear(&inner)
             || Self::busy(&inner)
             || !self.required_sources.iter().all(|source| {
                 inner
@@ -698,6 +714,25 @@ impl DrainGate {
         }
     }
 
+    fn external_local_clear(inner: &Inner) -> bool {
+        #[cfg(test)]
+        if inner.synthetic_generation {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            inner
+                .generation
+                .as_ref()
+                .is_some_and(generation::GenerationOwner::external_local_clear)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = inner;
+            false
+        }
+    }
+
     fn local_sources_proven(&self, inner: &Inner) -> bool {
         Self::generation_known(inner)
             && self.required_sources.iter().all(|source| {
@@ -728,6 +763,7 @@ impl DrainGate {
     fn work_proven(&self, inner: &Inner) -> bool {
         self.local_sources_proven(inner)
             && Self::bridge_excluded(inner)
+            && Self::external_local_clear(inner)
             && self.event_receipts_proven(inner)
     }
 
@@ -783,6 +819,7 @@ impl DrainGate {
             active_work: ActiveWork::Unknown,
             baseline_known: false,
             bridge_excluded: false,
+            external_local_clear: false,
             accounted_sources: Vec::new(),
             unaccounted_sources: self.required_sources.to_vec(),
             application_ready: false,
@@ -808,6 +845,7 @@ impl DrainGate {
         Self::expire(&mut inner);
         result.baseline_known = Self::generation_known(&inner);
         result.bridge_excluded = Self::bridge_excluded(&inner);
+        result.external_local_clear = Self::external_local_clear(&inner);
         (result.accounted_sources, result.unaccounted_sources) =
             self.required_sources.iter().copied().partition(|source| {
                 inner
@@ -910,6 +948,9 @@ impl DrainGate {
         // Cancel remains available even after an owner withdraws evidence.
         // A committed fence never expires; recovery explicitly cancels it.
         if (!proven || !inner.application_ready) && !matches!(command, Command::Cancel { .. }) {
+            if result.bridge_excluded && !result.external_local_clear {
+                result.reason = Some("local_cli_ownership_unsettled");
+            }
             if let Some(transaction) = &inner.transaction {
                 result.candidate_sha256 = Some(transaction.candidate_sha256.clone());
             }

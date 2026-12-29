@@ -21,6 +21,7 @@ use super::{
 
 pub(crate) const ADMISSION_FILE: &str = "bridge-admission.lock";
 pub(crate) const STORE_FILE: &str = "bridge-store.lock";
+pub(crate) const LOCAL_CLI_FILE: &str = "rolling-local-cli.lock";
 
 #[derive(Debug)]
 struct OwnedLock {
@@ -70,7 +71,30 @@ pub(crate) fn prepare(paths: &InstallationPaths) -> Result<()> {
     for name in [ADMISSION_FILE, STORE_FILE] {
         drop(open_current_user(paths, name)?);
     }
+    #[cfg(target_os = "linux")]
+    drop(open_current_user(paths, LOCAL_CLI_FILE)?);
     Ok(())
+}
+
+/// Short, serialized durable local-CLI receipt updates. The caller holds
+/// its shared transition exclusion separately for the actual work lifetime.
+/// A bounded wait does not hold a second exclusive lifecycle lock.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_local_cli_journal<T>(
+    paths: &InstallationPaths,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let mut lock = fd_lock::RwLock::new(open_current_user(paths, LOCAL_CLI_FILE)?);
+    for _ in 0..100 {
+        match lock.try_write() {
+            Ok(_guard) => return operation(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("local CLI ownership journal is busy; no local operation was started")
 }
 
 /// Shared lifetime of a local inbox bridge. Store clones and actual blocking
