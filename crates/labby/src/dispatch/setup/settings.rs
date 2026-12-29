@@ -498,18 +498,23 @@ fn value_for_field(
     let override_source = env_override_source(env_path, field)?;
     let mut value = override_source.as_ref().map_or_else(
         || crate::config::config_json_value_for_path(cfg, field.key),
-        |(_, value)| env_override_value(field, value),
+        |(_, value)| value.clone(),
     );
     if field.control == SettingsControl::ReadOnly {
         value = redact_value(value);
         value = cap_readonly_value(value, 0);
     }
-    let source = if let Some((name, _)) = override_source.clone() {
+    let source = if let Some((name, _)) = override_source {
         SettingsValueSource {
             source: SettingsSourceKind::Env,
-            overridden_by_env: Some(name.to_string()),
+            overridden_by_env: name.map(str::to_owned),
         }
-    } else if !explicit_config_paths.contains(field.key) {
+    } else if !explicit_config_paths.contains(field.key)
+        && !field
+            .old_names
+            .iter()
+            .any(|key| explicit_config_paths.contains(*key))
+    {
         SettingsValueSource {
             source: SettingsSourceKind::Default,
             overridden_by_env: None,
@@ -620,13 +625,40 @@ fn env_current_value(
 fn env_override_source(
     path: &std::path::Path,
     field: &SettingsFieldSpec,
-) -> Result<Option<(&'static str, String)>, ToolError> {
-    let Some(name) = field.env_override else {
+) -> Result<Option<(Option<&'static str>, Value)>, ToolError> {
+    let Some(row) = names::setting(field.key) else {
         return Ok(None);
     };
-    Ok(env_file_value_by_name(path, name)?
-        .or_else(|| crate::dispatch::helpers::env_non_empty(name))
-        .map(|value| (name, value)))
+    let mut values = Vec::new();
+    let mut external = None;
+    for &name in row.variables {
+        let file = env_file_value_by_name(path, name)?;
+        let process = crate::dispatch::helpers::env_non_empty(name).filter(|v| {
+            crate::dispatch::helpers::env_set_outside_dotenv(name) && Some(v) != file.as_ref()
+        });
+        if process.is_some() {
+            external = Some(name);
+        }
+        values.push(process.or(file).filter(|value| !value.trim().is_empty()));
+    }
+    let first = values.first().and_then(Option::as_deref);
+    let value = match field.key {
+        "gateway.sandbox" if values.iter().any(Option::is_some) => {
+            if first == Some("1") {
+                json!(values[1].as_deref().unwrap_or("landlock"))
+            } else {
+                json!("off")
+            }
+        }
+        "auth.provider" if values[1].as_deref().is_some_and(|mode| mode != "oauth") => {
+            json!("token")
+        }
+        _ => match first {
+            Some(raw) => env_override_value(field, raw),
+            None => return Ok(None),
+        },
+    };
+    Ok(Some((external, value)))
 }
 
 fn env_override_value(field: &SettingsFieldSpec, value: &str) -> Value {
@@ -642,9 +674,13 @@ fn env_override_value(field: &SettingsFieldSpec, value: &str) -> Value {
                 .map(|entry| json!(entry))
                 .collect(),
         ),
-        SettingsControl::Bool => value
-            .parse::<bool>()
-            .map_or_else(|_| json!(value), |parsed| json!(parsed)),
+        SettingsControl::Bool => match field.env_override {
+            Some("LABBY_DEV_MODE" | "LABBY_ADMIN_ENABLED") => json!(value == "1"),
+            Some("LABBY_GATEWAY_USAGE_DISABLED" | "LABBY_CODE_MODE_JOURNAL_DISABLED") => {
+                json!(!names::switch(value).unwrap_or(false))
+            }
+            _ => json!(names::switch(value)),
+        },
         _ => json!(value),
     }
 }
@@ -746,11 +782,19 @@ fn truncate_utf8_preview(mut text: String, max_bytes: usize) -> String {
     text
 }
 
+#[derive(Debug, Default)]
+pub(super) struct ConfigChanges {
+    pub patches: Vec<crate::config::ConfigScalarPatch>,
+    pub expected: Vec<crate::config::ExpectedConfigScalar>,
+    pub remove: Vec<&'static str>,
+}
+
 pub fn config_patches_from_entries(
     entries: &[SettingsUpdateEntry],
-) -> Result<Vec<crate::config::ConfigScalarPatch>, ToolError> {
+) -> Result<ConfigChanges, ToolError> {
     let fields = settings_fields_by_key();
-    let mut patches = Vec::new();
+    let mut changes = ConfigChanges::default();
+    let env = super::client::env_path();
     for entry in entries {
         let Some(field) = fields.get(entry.key.as_str()) else {
             return Err(ToolError::InvalidParam {
@@ -775,37 +819,35 @@ pub fn config_patches_from_entries(
                 param: entry.key.clone(),
             });
         }
-        if let Some((name, _)) = env_override_source(&super::client::env_path(), field)? {
-            return Err(ToolError::InvalidParam {
-                message: format!(
-                    "setting `{}` is overridden by env var `{name}` and cannot be edited here",
-                    entry.key
-                ),
-                param: entry.key.clone(),
-            });
+        require_previous(entry)?;
+        let row = names::setting(field.key).expect("editable config setting");
+        match env_override_source(&env, field)? {
+            Some((Some(_), _)) => return Err(invalid_field(field, "is set outside .env")),
+            Some((None, value)) if value != entry.previous => {
+                return Err(invalid_field(field, "changed since it was loaded"));
+            }
+            Some(_) => {}
+            None => changes
+                .expected
+                .push(crate::config::ExpectedConfigScalar::new(
+                    field.key,
+                    entry.previous.clone(),
+                )),
         }
-        require_previous(entry)?;
-        patches.push(config_patch_for_field(field, entry)?);
+        for &name in row.variables {
+            if env_file_value_by_name(&env, name)?.is_some() {
+                changes.remove.push(name);
+            }
+        }
+        changes.patches.push(config_patch_for_field(field, entry)?);
+        for &old in row.old_keys {
+            changes.patches.push(crate::config::ConfigScalarPatch::new(
+                old,
+                crate::config::ConfigScalarValue::UnsetOptional,
+            ));
+        }
     }
-    Ok(patches)
-}
-
-pub fn expected_config_scalars(
-    entries: &[SettingsUpdateEntry],
-) -> Result<Vec<crate::config::ExpectedConfigScalar>, ToolError> {
-    let fields = settings_fields_by_key();
-    let mut expected = Vec::new();
-    for entry in entries {
-        let Some(field) = fields.get(entry.key.as_str()) else {
-            continue;
-        };
-        require_previous(entry)?;
-        expected.push(crate::config::ExpectedConfigScalar::new(
-            field.key,
-            entry.previous.clone(),
-        ));
-    }
-    Ok(expected)
+    Ok(changes)
 }
 
 fn config_patch_for_field(

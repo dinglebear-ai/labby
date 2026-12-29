@@ -357,19 +357,16 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
 
 fn settings_config_update_action(params: &Value) -> Result<Value, ToolError> {
     let entries = parse_update_entries(params)?;
-    let patches = super::settings::config_patches_from_entries(&entries)?;
+    let changes = super::settings::config_patches_from_entries(&entries)?;
     let path = config_toml_path().map_err(|error| ToolError::Sdk {
         sdk_kind: "internal_error".into(),
         message: format!("cannot resolve config.toml path: {error}"),
     })?;
-    let expected = super::settings::expected_config_scalars(&entries)?;
-    let outcome = crate::config::patch_config_scalars_checked(&path, &patches, &expected)
-        .map_err(config_io_error)?;
-    if patches
-        .iter()
-        .any(|patch| patch.path == "services.built_in_upstream_apis_enabled")
-    {
-        refresh_built_in_upstream_registry(outcome.config.services.built_in_upstream_apis_enabled);
+    let outcome =
+        crate::config::patch_config_scalars_checked(&path, &changes.patches, &changes.expected)
+            .map_err(config_io_error)?;
+    for name in changes.remove {
+        env_merge::remove_key(&env_path(), name).map_err(map_merge_err)?;
     }
     to_json(super::settings::SettingsMutationOutcome {
         state: super::settings::state_response(
@@ -991,6 +988,7 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+    mod settings_saves;
 
     fn audit_report(severities: &[Severity]) -> Value {
         serde_json::to_value(Report {
