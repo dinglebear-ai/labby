@@ -2692,14 +2692,20 @@ pub(crate) fn build_http_router(
         state
     };
 
-    Ok(crate::api::router::build_router_with_external_auth(
+    let config_hosts = (bearer_token.is_some() || auth_state.is_some())
+        .then(|| crate::api::host_validation::ConfigHosts::from_config(&state.config));
+    let router = crate::api::router::build_router_with_external_auth(
         state,
         bearer_token,
         auth_state,
         mcp_router,
         config_cors_origins,
         external_auth_configured,
-    ))
+    );
+    Ok(match config_hosts {
+        Some(hosts) => router.layer(axum::Extension(hosts)),
+        None => router,
+    })
 }
 
 #[cfg(feature = "gateway")]

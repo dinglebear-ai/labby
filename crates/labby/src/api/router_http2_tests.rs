@@ -137,3 +137,58 @@ async fn a_host_header_that_was_sent_is_kept() {
         assert_eq!(host.map(|host| host.to_str().unwrap()), expected, "{uri}");
     }
 }
+
+#[tokio::test]
+async fn configured_hosts_require_bearer_or_oauth() {
+    use tower::ServiceExt as _;
+
+    let config: crate::config::LabConfig = toml::from_str(
+        r#"
+        [public_urls]
+        app = "https://app.example.com"
+        [auth]
+        public_url = "https://login.example.com"
+        [mcp]
+        allowed_hosts = ["extra.example.com:443", "*"]
+        "#,
+    )
+    .unwrap();
+    for (token, oauth) in [
+        (None, None),
+        (Some("static-token".to_owned()), None),
+        (None, Some(test_lab_auth_state().await)),
+    ] {
+        let authenticated = token.is_some() || oauth.is_some();
+        let app = crate::cli::serve::build_http_router(
+            AppState::new().with_config(config.clone()),
+            token,
+            oauth,
+            &config.mcp,
+            &[],
+            Default::default(),
+            false,
+            false,
+        )
+        .unwrap();
+        for host in [
+            "app.example.com",
+            "login.example.com",
+            "extra.example.com",
+            "foreign.example.com",
+        ] {
+            let request = Request::builder()
+                .uri("/browser/socket")
+                .header(header::HOST, host)
+                .body(Body::empty())
+                .unwrap();
+            let status = app.clone().oneshot(request).await.unwrap().status();
+            // An admitted host reaches the WebSocket extractor without an upgrade.
+            let expected = if authenticated && host != "foreign.example.com" {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::MISDIRECTED_REQUEST
+            };
+            assert_eq!(status, expected, "{host}, authenticated={authenticated}");
+        }
+    }
+}

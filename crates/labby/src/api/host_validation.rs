@@ -75,6 +75,29 @@ pub fn has_forwarding_headers(headers: &HeaderMap) -> bool {
         .any(|name| headers.contains_key(*name))
 }
 
+/// Extra hosts attached to a router with bearer or OAuth authentication.
+#[derive(Clone)]
+pub(crate) struct ConfigHosts(std::sync::Arc<[String]>);
+
+impl ConfigHosts {
+    pub(crate) fn from_config(config: &crate::config::LabConfig) -> Self {
+        let app = config
+            .public_urls
+            .as_ref()
+            .and_then(|urls| urls.app.as_deref());
+        let auth = config
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.public_url.as_deref());
+        let mut hosts = configured_allowed_hosts(app, None);
+        hosts.extend(configured_allowed_hosts(auth, None));
+        for host in config.mcp.allowed_hosts.iter().flatten() {
+            hosts.extend(configured_allowed_hosts(None, Some(host)));
+        }
+        Self(hosts.into())
+    }
+}
+
 fn configured_allowed_hosts(public_url: Option<&str>, extra_hosts: Option<&str>) -> Vec<String> {
     let mut hosts = Vec::new();
     if let Some(public_url) = public_url
@@ -155,7 +178,12 @@ pub async fn host_validation_layer(
     let public_url = std::env::var("LABBY_PUBLIC_URL").ok();
     let extra_hosts = std::env::var("LABBY_MCP_ALLOWED_HOSTS").ok();
     let allowed_hosts = configured_allowed_hosts(public_url.as_deref(), extra_hosts.as_deref());
-    if !is_allowed_host_value(host, &allowed_hosts) {
+    if !is_allowed_host_value(host, &allowed_hosts)
+        && !req
+            .extensions()
+            .get::<ConfigHosts>()
+            .is_some_and(|hosts| is_allowed_host_value(host, &hosts.0))
+    {
         tracing::warn!(
             surface = "api",
             kind = "host_validation_failed",
