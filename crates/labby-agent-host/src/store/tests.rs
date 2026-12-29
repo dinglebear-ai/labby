@@ -259,6 +259,9 @@ fn extras() -> SessionExtras {
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
         archived: true,
+        own_names: serde_json::from_value(serde_json::json!({"model": {"choices": ["large"],
+            "names": {"large": {"value": "large-2026", "stale": false}}}}))
+        .unwrap(),
         agent_archived: true,
         replaced_title: Some("Its own".into()),
         conversation: Some("c".into()),

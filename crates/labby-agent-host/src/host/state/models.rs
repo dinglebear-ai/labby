@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use ahp_types::actions::StateAction;
-use ahp_types::state::{AgentInfo, SessionConfigPropertySchema, SessionModelInfo};
+use ahp_types::state::{AgentInfo, Message, SessionConfigPropertySchema, SessionModelInfo};
 use serde_json::{Map, Value, json};
 
 use super::{Core, Kind, kind_of, notification};
@@ -164,13 +164,35 @@ impl Core {
         if start.message.model.is_some() || start.turn_id.starts_with(crate::map::NOTICE_TURN) {
             return;
         }
+        if let Some(model) = self.model_now(channel) {
+            models::record(&mut start.message, &model);
+        }
+    }
+
+    /// The same for a turn that is resumed: a message that named no model goes to
+    /// the one the chat has now.
+    pub(super) fn record_resumed(&mut self, channel: &str, action: &StateAction) {
+        if !matches!(action, StateAction::ChatTurnResume(_)) {
+            return;
+        }
+        let model = self.model_now(channel);
+        let turn = self.chats.get_mut(channel);
+        let turn = turn.and_then(|chat| chat.state.active_turn.as_mut());
+        let message = turn.map(|turn| &mut turn.message);
+        let unnamed =
+            |message: &&mut Message| message.model.is_none() || models::is_recorded(message);
+        if let (Some(message), Some(model)) = (message.filter(unnamed), model) {
+            models::record(message, &model);
+        }
+    }
+
+    /// The model that the agent of a chat is set to, if that is known.
+    fn model_now(&self, channel: &str) -> Option<String> {
         let entry = self.session_of(channel);
         let entry = entry.and_then(|uri| self.sessions.get(&uri));
         // A subagent has a model of its own, which nothing says here.
         let own = entry.filter(|entry| entry.state.default_chat.as_deref() == Some(channel));
-        let Some(state) = own.map(|entry| &entry.state) else {
-            return;
-        };
+        let state = &own?.state;
         let offered = state.meta.as_ref().and_then(|meta| meta.get("acpSession"));
         let key = match offered {
             Some(offered) => crate::map::config::model_option(offered),
@@ -178,8 +200,6 @@ impl Core {
         };
         let values = state.config.as_ref().map(|config| &config.values);
         let model = key.zip(values).and_then(|(key, values)| values.get(key));
-        if let Some(model) = model.and_then(Value::as_str) {
-            models::record(&mut start.message, model);
-        }
+        model.and_then(Value::as_str).map(str::to_owned)
     }
 }

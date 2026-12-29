@@ -7,7 +7,7 @@
 use ahp_types::state::{Message, ModelSelection, SessionConfigState};
 use serde_json::{Map, Value, json};
 
-use super::config;
+use super::{OwnNames, config};
 
 /// The key under a message's `_meta.labby` that says that the host wrote its
 /// `model` down: what the agent was set to when the turn began, which nobody
@@ -109,10 +109,15 @@ pub(crate) fn refusal(
     })
 }
 
-/// Whether `config` has all that `model` asks for.
-pub(crate) fn has(result: &Value, config: &SessionConfigState, model: &ModelSelection) -> bool {
+/// Whether `config` has all that `model` asks for. `names` are the agent's own.
+pub(crate) fn has(
+    result: &Value,
+    config: &SessionConfigState,
+    names: &OwnNames,
+    model: &ModelSelection,
+) -> bool {
     let key = config::model_option(result).unwrap_or("model");
     let mut others = model.config.iter().flatten();
-    config.values.get(key).and_then(Value::as_str) == Some(model.id.as_str())
-        && others.all(|(name, value)| config.values.get(name) == Some(value))
+    names.same(key, &json!(model.id), config.values.get(key))
+        && others.all(|(name, value)| names.same(name, value, config.values.get(name)))
 }

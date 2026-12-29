@@ -3,7 +3,15 @@
 
 use serde_json::{Value, json};
 
-use super::conformance_tests::{CustomAgent, MOCK_AGENT, eventually};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::conformance_tests::{
+    CustomAgent, FlakySealer, MOCK_AGENT, connect_over, create_folderless, eventually, open_chat,
+    scripted_agent,
+};
+use crate::store::SqliteSessionStore;
+use crate::{SessionId, SessionStore as _};
 
 const SESSION: &str = CustomAgent::SESSION;
 
@@ -232,6 +240,95 @@ async fn an_agents_own_name_for_the_model_will_do() {
     ended(&agent, 1).await;
     assert_eq!(asked(&agent), ["model=large", "prompt"]);
     assert_eq!(agent.setting("model"), Some(json!("large-2026")));
+}
+
+/// The agent has a model under its own name: one that asks for it again gets it.
+#[tokio::test]
+async fn a_model_the_agent_has_under_its_own_name_can_be_asked_for_again() {
+    let mut profile = profile();
+    profile["settles_on"] = json!({"large": "large-2026"});
+    profile["hold_turn"] = json!(true);
+    let mut agent = start(profile).await;
+    let large = || json!({"id": "large"});
+    let ends = |id: &str| json!({"type": "chat/turnCancelled", "turnId": id, "duration": 1});
+    // One that names a setting too has both checked once the agent has them.
+    let hard = json!({"id": "large", "config": {"effort": "high"}});
+    assert_eq!(send(&mut agent, turn("t1", hard)).await, None);
+    eventually(|| agent.sent("session/prompt").len() == 1).await;
+    assert_eq!(send(&mut agent, ends("t1")).await, None);
+    ended(&agent, 1).await;
+    assert_eq!(send(&mut agent, turn("t2", large())).await, None);
+    eventually(|| agent.sent("session/prompt").len() == 2).await;
+    assert_eq!(send(&mut agent, ends("t2")).await, None);
+    ended(&agent, 2).await;
+    // Nor is that another model for a steer, also into a turn that named none.
+    assert_eq!(send(&mut agent, turn("t3", Value::Null)).await, None);
+    eventually(|| agent.sent("session/prompt").len() == 3).await;
+    let steer = pending("steering", "p1", large());
+    assert_eq!(send(&mut agent, steer).await, None);
+    eventually(|| agent.sent("_session/steering").len() == 1).await;
+    assert_eq!(
+        asked(&agent),
+        ["model=large", "effort=high", "prompt", "prompt", "prompt"]
+    );
+    // The person asks for it in the settings.
+    assert_eq!(agent.set(json!({"model": "large"})).await, None);
+    eventually(|| asked(&agent).len() == 6).await;
+    eventually(|| agent.setting("model") == Some(json!("large-2026"))).await;
+    let state = agent.dispatcher.session_state(SESSION).unwrap();
+    let told = serde_json::to_value(state.meta).unwrap()["acp"]["error"].clone();
+    assert_eq!(told, Value::Null);
+}
+
+/// Also once Labby and the agent have started again, which then has its first
+/// model and no such choice.
+#[tokio::test]
+async fn an_agents_own_name_for_a_model_outlives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(FlakySealer(Arc::default())));
+    let mut profile = profile();
+    profile["settles_on"] = json!({"large": "large-2026"});
+    profile["on"] = json!({"session/load": {"result": profile["session"]}});
+    let agent = || {
+        let (spec, _) = scripted_agent(dir.path(), MOCK_AGENT, &profile);
+        BTreeMap::from([("helper".to_owned(), spec)])
+    };
+    let mut first = connect_over(dir.path(), store.clone(), agent(), "helper").await;
+    create_folderless(&mut first, json!({})).await;
+    open_chat(&mut first).await;
+    let large = json!({"id": "large"});
+    assert_eq!(send(&mut first, turn("t1", large.clone())).await, None);
+    ended(&first, 1).await;
+    let id = SessionId::new("e2e");
+    for _ in 0..200 {
+        let kept = store.get_extras(&id).await.unwrap();
+        if kept.settings.get("model") == Some(&json!("large-2026"))
+            && kept.own_names != crate::OwnNames::default()
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    first.runtime.shutdown().await;
+
+    let mut again = connect_over(dir.path(), store.clone(), agent(), "helper").await;
+    open_chat(&mut again).await;
+    let before = serde_json::to_value(again.dispatcher.chat_state(&again.chat).unwrap()).unwrap();
+    let before = before["turns"].as_array().unwrap().len();
+    assert_eq!(send(&mut again, turn("t2", large)).await, None);
+    let turns = ended(&again, before + 1).await;
+    let last = turns.last().unwrap();
+    assert_eq!(last["state"], "complete", "{last}");
+    assert_eq!(again.setting("model"), Some(json!("large-2026")));
+    let asked = asked(&again);
+    let now = asked.iter().rposition(|one| one == "model=large");
+    assert_eq!(
+        asked[now.unwrap()..],
+        ["model=large", "prompt"],
+        "{asked:?}"
+    );
 }
 
 #[tokio::test]

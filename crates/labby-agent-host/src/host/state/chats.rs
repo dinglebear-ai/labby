@@ -232,6 +232,7 @@ impl Core {
         if provider == agent.provider {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
+            extras.own_names = agent.extras.own_names.clone();
         }
         if provider.as_str() == session.state.provider {
             // What a client asked for this session, not for the one that a

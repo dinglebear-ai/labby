@@ -2561,6 +2561,7 @@ impl Core {
                 cuts: agent.map(|entry| &entry.cuts),
                 reopen_refusal: self.reopen_refusal(channel, parsed),
                 no_client_tools: agent.is_some_and(|entry| self.lacks_client_tools(entry.provider)),
+                own_names: agent.map(|entry| &entry.extras.own_names),
             };
             dispatchable::validate(kind, &env, parsed)
                 .or_else(|| {
@@ -3190,6 +3191,7 @@ impl Core {
             ReduceOutcome::OutOfScope => return Err(format!("{action_type} is out of scope")),
             ReduceOutcome::Invalid(error) => return Err(error.to_string()),
         }
+        self.record_resumed(channel, &action);
         if action_type == "chat/error" {
             let error = &raw["part"]["error"];
             tracing::warn!(
@@ -4476,6 +4478,15 @@ impl Core {
                     entry.extras.settings.insert(key.clone(), value.clone());
                 }
             }
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
+    }
+
+    pub(super) fn keep_own_names(&mut self, uri: &str, names: crate::OwnNames) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && entry.extras.own_names != names
+        {
+            entry.extras.own_names = names;
             self.enqueue(uri, Job::PersistExtras(None));
         }
     }

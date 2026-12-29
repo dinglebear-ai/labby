@@ -750,6 +750,75 @@ async fn a_message_whose_agent_leaves_before_it_has_the_model_is_not_sent() {
     assert_eq!(f.setting("model"), "big");
 }
 
+/// The agent was slow to take a model, so clients see the one before. It can
+/// still take it, so a message for that one has the agent set back first.
+#[tokio::test]
+async fn a_message_goes_out_behind_a_model_change_that_was_given_up() {
+    for named in [Some("small"), None] {
+        let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+        f.mapper.config_timeout = Duration::from_millis(50);
+        f.pump();
+        f.adapter.hold_config(true);
+        let context = MapContext {
+            provider: &f.adapter,
+            dispatcher: &f.host.dispatcher(),
+            session: &f.session,
+        };
+        let big = serde_json::Map::from_iter([("model".to_owned(), json!("big"))]);
+        f.mapper.change_config(&context, &big).await;
+        f.eventually(|f| !f.mapper.lock()[&f.session].overdue.is_empty())
+            .await;
+        assert_eq!(f.setting("model"), "small");
+        let mut f = f;
+        f.mapper.config_timeout = Duration::from_secs(60);
+        let start = named.map_or_else(|| turn("t1"), |id| turn_with_model("t1", id));
+        let start = f.answer_in_chat(&start);
+        f.hear(&start).await;
+        asked(&f, 2).await;
+        assert_eq!(
+            f.adapter.calls("session/set_config_option")[1]["value"],
+            "small"
+        );
+        assert_eq!(f.adapter.calls("session/prompt").len(), 0, "{named:?}");
+        answer_next(&f, with_model("big", MODELS));
+        f.eventually(|f| f.mapper.lock()[&f.session].overdue.is_empty())
+            .await;
+        answer_next(&f, with_model("small", MODELS));
+        f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+            .await;
+        assert_eq!(f.setting("model"), "small");
+    }
+}
+
+/// A change that only a message asked for goes with that message: clients see
+/// the model before it, and a later message runs on that one.
+#[tokio::test]
+async fn a_message_s_model_does_not_come_back_with_the_next_agent() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "tiny"})))
+        .await;
+    asked(&f, 1).await;
+    f.dispatch(turn_with_model("t1", "big")).await;
+    f.eventually(|f| !f.mapper.lock()[&f.session].changes.is_empty())
+        .await;
+    f.mapper.stop(&f.host.dispatcher(), &f.session);
+    assert_eq!(f.setting("model"), "small");
+    // What the person changed is still theirs.
+    let owed = f.mapper.lock()[&f.session].lost.clone();
+    assert_eq!(Value::Object(owed), json!({"model": "tiny"}));
+
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch(turn_with_model("t1", "big")).await;
+    asked(&f, 1).await;
+    f.mapper.stop(&f.host.dispatcher(), &f.session);
+    assert_eq!(f.setting("model"), "small");
+    assert_eq!(f.mapper.lock()[&f.session].lost, serde_json::Map::new());
+}
+
 /// A turn that names no model says which it began with. Resumed, it goes to the
 /// one the person has chosen since.
 #[tokio::test]
@@ -787,6 +856,14 @@ async fn a_resumed_message_that_named_no_model_goes_to_the_one_chosen_since() {
         .await;
     assert_eq!(f.setting("model"), "big");
     assert_eq!(f.adapter.calls("session/set_config_option").len(), 1);
+    // And says so.
+    let chat = f.chat_state();
+    let turn = match chat.active_turn {
+        Some(turn) => turn.message,
+        None => chat.turns[0].message.clone(),
+    };
+    assert_eq!(turn.model.as_ref().unwrap().id, "big");
+    assert!(crate::map::models::is_recorded(&turn));
 }
 
 #[tokio::test]

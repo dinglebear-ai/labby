@@ -365,6 +365,8 @@ pub struct SessionExtras {
     /// Session settings that differ from what the agent started with, as it
     /// last confirmed them. A restarted agent is set back to them.
     pub settings: serde_json::Map<String, Value>,
+    /// What the agent calls the values it was asked for.
+    pub own_names: crate::OwnNames,
     /// The session config the agent last listed, so that a client sees what a
     /// restored session offers before its agent runs again.
     pub config: Option<ahp_types::state::SessionConfigState>,

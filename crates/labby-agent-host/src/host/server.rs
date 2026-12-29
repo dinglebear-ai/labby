@@ -381,6 +381,18 @@ impl Dispatcher {
         self.lock().keep_settings(uri, settings);
     }
 
+    /// What the session's agent calls the values it was asked for.
+    pub(crate) fn own_names(&self, uri: &str) -> crate::OwnNames {
+        let core = self.lock();
+        let entry = core.sessions.get(uri);
+        entry.map_or_else(Default::default, |entry| entry.extras.own_names.clone())
+    }
+
+    /// Keep them for this host's next start.
+    pub(crate) fn keep_own_names(&self, uri: &str, names: crate::OwnNames) {
+        self.lock().keep_own_names(uri, names);
+    }
+
     /// Stop keeping the settings `gone` picks.
     pub fn forget_settings(&self, uri: &str, gone: impl Fn(&str) -> bool) {
         self.lock().forget_settings(uri, gone);
@@ -1465,6 +1477,7 @@ where
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
         extras.context = source.extras.context;
+        extras.own_names = source.extras.own_names;
         extras.read_only = source.extras.read_only;
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;

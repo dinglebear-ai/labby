@@ -333,6 +333,8 @@ pub(super) struct Env<'a> {
     pub(super) reopen_refusal: Option<&'static str>,
     /// The session's agent takes no tools of a client, as its last start showed.
     pub(super) no_client_tools: bool,
+    /// What the session's agent calls the values it was asked for.
+    pub(super) own_names: Option<&'a crate::OwnNames>,
     /// The chat lacks history that its agent has.
     pub(super) partial: bool,
     pub(super) cuts: Option<&'a Cuts>,
@@ -663,20 +665,18 @@ pub(super) fn message_refusal(session: Option<&SessionState>, message: &Message)
 
 /// Why a steering message cannot go into the running `turn`, which has begun
 /// with its model.
-fn steer_refusal(
-    session: Option<&SessionState>,
-    turn: &Message,
-    message: &Message,
-) -> Option<String> {
+fn steer_refusal(env: &Env<'_>, turn: &Message, message: &Message) -> Option<String> {
     let model = message.model.as_ref()?;
-    let (result, config) = (agent_result(session)?, session?.config.as_ref()?);
+    let (result, config) = (agent_result(env.agent)?, env.agent?.config.as_ref()?);
+    let names = env.own_names?;
     // That one can still be on its way to the agent. If another one passes here
     // meanwhile, the mapper keeps it from the turn.
     let same = turn.model.as_ref().is_some_and(|own| {
         let settings = |of: &ModelSelection| of.config.clone().unwrap_or_default();
         own.id == model.id && settings(own) == settings(model)
     });
-    (!same && !models::has(result, config, model)).then(|| crate::map::STEERS_MODEL.to_owned())
+    (!same && !models::has(result, config, names, model))
+        .then(|| crate::map::STEERS_MODEL.to_owned())
 }
 
 /// Whether a turn can start at this time: an RFC 3339 timestamp that any turn's
@@ -831,7 +831,7 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatPendingMessageSet(set) => {
             let turn = active.filter(|_| set.kind == PendingMessageKind::Steering);
             message_refusal(env.agent, &set.message)
-                .or_else(|| steer_refusal(env.agent, &turn?.message, &set.message))
+                .or_else(|| steer_refusal(env, &turn?.message, &set.message))
         }
         StateAction::ChatPendingMessageRemoved(removed) => {
             pending(chat, &removed.id, Some(&removed.kind))
@@ -1200,6 +1200,7 @@ mod tests {
             rewinding: false,
             reopen_refusal: None,
             no_client_tools: false,
+            own_names: None,
             partial: false,
             cuts: None,
         };
@@ -1248,6 +1249,7 @@ mod tests {
             rewinding: false,
             reopen_refusal: None,
             no_client_tools: false,
+            own_names: None,
             partial: false,
             cuts: None,
         };
@@ -1301,6 +1303,7 @@ mod tests {
             rewinding: false,
             reopen_refusal: None,
             no_client_tools: false,
+            own_names: None,
             partial: false,
             cuts: None,
         };
