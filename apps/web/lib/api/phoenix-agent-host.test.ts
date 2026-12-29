@@ -244,6 +244,27 @@ test('a tool that completes without success reads as failed, with its error', ()
   assert.deepEqual(view.events[1], { method: 'error', params: { turnId: 't4', message: 'exit 1' }, received_at_ms: Date.parse(startedAt) + 2, sequence: 1 })
 })
 
+test('a command that failed shows its output and its code, each once', () => {
+  const shown = (texts: string[], message: string) => {
+    const content = texts.map((text) => ({ type: 'text', text }))
+    const view = projectAgentHostChat({
+      resource: 'ahp-chat:/c1',
+      turns: [{ id: 't4', startedAt, state: 'complete', message: { text: 'go' }, usage: undefined, responseParts: [
+        { kind: 'toolCall', toolCall: { toolCallId: 'call-3', toolName: 'execute', displayName: 'cargo test', status: 'completed', success: false, content, error: { message } } },
+      ] }],
+    })
+    const [call, ...errors] = view.events.map(({ params }) => params as { item?: { exitCode?: number }; message?: string })
+    return [call.item?.exitCode, ...errors.map((error) => error.message)]
+  }
+  assert.deepEqual(shown(['no such file\n[exit code 2]'], 'Exit code 2'), [2, 'no such file'])
+  assert.deepEqual(shown(['no such file\n[exit code 2]'], 'no such file\n[exit code 2]'), [2, 'no such file'], 'from an older host')
+  assert.deepEqual(shown(['Exit code 7\nboom\n[exit code 7]'], 'Exit code 7'), [7, 'boom'], 'as Claude says it')
+  assert.deepEqual(shown(['[exit code 1]'], 'Exit code 1'), [1], 'the call says that it failed, and how')
+  assert.deepEqual(shown(['one', 'two\n[exit code 1]'], 'Exit code 1'), [1, 'one\ntwo'])
+  assert.deepEqual(shown(['a\n[stopped by SIGKILL]'], 'Stopped by SIGKILL'), [undefined, 'a\n[stopped by SIGKILL]'])
+  assert.deepEqual(shown(['a'], 'It broke'), [undefined, 'It broke'], 'not a command')
+})
+
 test('the agent host counts as available only for agents the caller has an account for', async () => {
   const host = fakeHost()
   const none = new PhoenixAgentHost(async () => host.client, async () => [])

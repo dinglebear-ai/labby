@@ -2281,7 +2281,7 @@ fn tool_content(turn_id: &str, call: &Call) -> Value {
 fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> Value {
     let success = call.status.as_deref() == Some("completed");
     let content = call_content(call, raw_output);
-    let message = content_text(&content);
+    let message = ending(&content).unwrap_or_else(|| content_text(&content));
     call.finished = true;
     let mut result = json!({"success": success, "pastTenseMessage": call.display_name});
     if !content.is_empty() {
@@ -2526,6 +2526,21 @@ pub(crate) fn exit_note(signal: Option<&str>, code: Option<i64>) -> Option<Strin
         (None, Some(code)) if code != 0 => Some(format!("[exit code {code}]")),
         _ => None,
     }
+}
+
+/// How the command ended whose output is in `content`, by the [`exit_note`] at
+/// the end: that of ACP v2 is in the output already when it comes here.
+fn ending(content: &[Value]) -> Option<String> {
+    let own = content.iter().filter(|block| !proposed::is_note(block));
+    let last = own.filter_map(|block| text(block, "text")).next_back()?;
+    let last = last.lines().next_back()?;
+    let note = last.strip_prefix('[')?.strip_suffix(']')?;
+    if let Some(code) = note.strip_prefix("exit code ") {
+        let code: i64 = code.parse().ok()?;
+        return Some(format!("Exit code {code}"));
+    }
+    let signal = note.strip_prefix("stopped by ")?;
+    Some(format!("Stopped by {signal}"))
 }
 
 /// A command's output with the note on how it ended, once.

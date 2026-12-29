@@ -162,11 +162,19 @@ function errorText(part: Part): string {
   return text(error.message) ?? 'The agent reported an error'
 }
 
-/** What the program of a finished command ended with, which the agent host writes at the end of its output. */
-function exitCode({ content }: ToolCall): number | undefined {
-  const last = Array.isArray(content) ? (content as Array<{ type?: unknown; text?: unknown }>).findLast(({ type }) => type === 'text')?.text : undefined
-  const code = typeof last === 'string' ? /\[exit code (-?\d+)\]\s*$/.exec(last)?.[1] : undefined
-  return code === undefined ? undefined : Number(code)
+/**
+ * How the program of a finished command ended, which the agent host writes at
+ * the end of its output, and that output. The call itself shows a code, so the
+ * output then goes without: also without the first line in which Claude tells it.
+ */
+function commandEnd({ content }: ToolCall): { code?: number; output: string } | undefined {
+  const blocks = Array.isArray(content) ? content as Array<{ type?: unknown; text?: unknown }> : []
+  const output = blocks.flatMap(({ type, text }) => type === 'text' && typeof text === 'string' ? [text] : []).join('\n')
+  const end = /(?:^|\n)\[(?:exit code (-?\d+)|stopped by [^\]\n]+)\]\s*$/.exec(output)
+  if (!end) return undefined
+  if (end[1] === undefined) return { output }
+  const [first, ...rest] = output.slice(0, end.index).split('\n')
+  return { code: Number(end[1]), output: first === `Exit code ${end[1]}` ? rest.join('\n') : [first, ...rest].join('\n') }
 }
 
 const FINISHED = new Set(['completed', 'cancelled'])
@@ -284,7 +292,8 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
       const input = parseInput(call.toolInput)
       // A failed tool still completes in AHP, with success false and an error.
       const failed = call.status === 'completed' && call.success === false
-      const code = call.status === 'completed' ? exitCode(call) : undefined
+      const end = call.status === 'completed' ? commandEnd(call) : undefined
+      const code = end?.code
       push(FINISHED.has(call.status) ? 'item/completed' : 'item/started', {
         item: {
           type: 'dynamicToolCall',
@@ -297,7 +306,8 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
       })
       if (failed) {
         const error = call.error && typeof call.error === 'object' ? call.error as { message?: unknown } : {}
-        push('error', { message: text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
+        // Of a command the error is only how it ended, and what it said is in its output.
+        if (!code || end?.output.trim()) push('error', { message: text(end?.output) ?? text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
       }
       const approval = finished ? undefined : pendingApproval(turn.id, call)
       if (approval) view.approvals.push(approval)

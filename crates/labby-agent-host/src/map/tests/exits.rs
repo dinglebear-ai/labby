@@ -50,7 +50,8 @@ async fn a_failed_command_ends_its_output_with_the_code() {
     // Codex: all of the output, then the exit with the end of the call.
     let call = shown(vec![printed("no such file\n"), ended("failed", two())]).await;
     assert_eq!(texts(&call), ["no such file\n[exit code 2]"], "{call}");
-    assert_eq!(call["error"]["message"], "no such file\n[exit code 2]");
+    // The output is in the content, so the error is short.
+    assert_eq!(call["error"]["message"], "Exit code 2");
     // Ahead of the last output.
     let call = shown(vec![
         printed("a\n"),
@@ -86,6 +87,7 @@ async fn a_signal_is_named_and_a_good_end_is_not() {
     let killed = exit(Value::Null, json!("SIGKILL"));
     let call = shown(vec![printed("a\n"), ended("failed", killed)]).await;
     assert_eq!(texts(&call), ["a\n[stopped by SIGKILL]"], "{call}");
+    assert_eq!(call["error"]["message"], "Stopped by SIGKILL");
     let fine = exit(json!(0), Value::Null);
     let call = shown(vec![printed("a\n"), ended("completed", fine)]).await;
     assert_eq!(texts(&call), ["a\n"], "{call}");
@@ -111,6 +113,7 @@ async fn an_exit_that_is_told_already_is_not_told_twice() {
     let one = exit(json!(1), Value::Null);
     let call = shown(vec![printed("Exit code 7\nboom\n"), ended("failed", one)]).await;
     assert_eq!(texts(&call), ["Exit code 7\nboom\n[exit code 7]"], "{call}");
+    assert_eq!(call["error"]["message"], "Exit code 7");
     // What the call shows of itself is its output, wherever it came from.
     let mut own = ended("failed", two.clone());
     own["content"] = json!([{"type": "content", "content": {"type": "text", "text": "own"}}]);
@@ -129,4 +132,25 @@ async fn a_long_output_is_cut_and_keeps_its_exit() {
     let shown = texts(&call)[0];
     assert!(shown.ends_with("x\n[truncated]\n[exit code 2]"), "{call}");
     assert!(shown.len() < 21_000);
+}
+
+/// As `provider/v2.rs` passes on the terminal of a v2 agent.
+#[tokio::test]
+async fn an_exit_in_the_content_is_the_error_too() {
+    let block = |text: &str| json!({"type": "content", "content": {"type": "text", "text": text}});
+    for (shown, error) in [
+        ("boom\n[exit code -1]", "Exit code -1"),
+        ("boom\n[stopped by SIGTERM]", "Stopped by SIGTERM"),
+        (
+            "[exit code 3] is what it said",
+            "[exit code 3] is what it said",
+        ),
+        ("[exit code x]", "[exit code x]"),
+    ] {
+        let mut update = ended("failed", json!({}));
+        update["content"] = json!([block(shown)]);
+        let call = self::shown(vec![ended("in_progress", json!({})), update]).await;
+        assert_eq!(texts(&call), [shown], "{call}");
+        assert_eq!(call["error"]["message"], error);
+    }
 }
