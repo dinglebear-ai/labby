@@ -5,6 +5,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use dialoguer::Confirm;
 use serde::Serialize;
+use serde_json::json;
 
 use crate::cli::helpers::interactive_allowed;
 use crate::dispatch::error::ToolError;
@@ -19,6 +20,19 @@ pub struct StateArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum StateCommand {
+    /// List backups, their restore instructions and any pending request.
+    List,
+    /// Prepare a private backup folder and create a recovery key if needed.
+    Prepare {
+        #[arg(long)]
+        folder: Option<String>,
+    },
+    /// Make a backup at the next gateway start.
+    Request,
+    /// Withdraw a pending backup request.
+    Cancel,
+    /// Verify a named backup from the list.
+    Check { name: String },
     /// Migrate an existing AccessStore offline using LABBY_ACCESS_MIGRATION_EVIDENCE.
     #[command(skip)]
     MigrateAccess,
@@ -47,6 +61,19 @@ pub enum StateCommand {
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
+}
+
+impl StateCommand {
+    pub(crate) fn offline(&self) -> bool {
+        matches!(
+            self,
+            Self::MigrateAccess
+                | Self::Access(_)
+                | Self::Export { .. }
+                | Self::Verify { .. }
+                | Self::Restore { .. }
+        )
+    }
 }
 
 #[derive(Debug, Args)]
@@ -122,10 +149,28 @@ fn restore_effect(preview: &RestorePreview) -> String {
 }
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
-pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
+pub async fn run(
+    args: StateArgs,
+    config: &crate::config::LabConfig,
+    format: OutputFormat,
+) -> Result<ExitCode> {
+    let backups = |action, params| super::setup::settings(action, params, config, format);
     let mut entries_removed = None;
     let mut undid_interrupted_restore = false;
     let (operation, committed, manifest, maintenance_warning) = match args.command {
+        StateCommand::List => return backups("backups.list", json!({})).await,
+        StateCommand::Prepare { folder } => {
+            return backups(
+                "backups.prepare",
+                folder.map_or_else(|| json!({}), |folder| json!({"folder":folder})),
+            )
+            .await;
+        }
+        StateCommand::Request => return backups("backups.request", json!({})).await,
+        StateCommand::Cancel => return backups("backups.cancel", json!({})).await,
+        StateCommand::Check { name } => {
+            return backups("backups.check", json!({"name":name})).await;
+        }
         StateCommand::MigrateAccess
         | StateCommand::Access(StateAccessArgs {
             command: StateAccessCommand::Migrate,

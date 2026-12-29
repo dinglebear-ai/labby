@@ -522,6 +522,32 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
+pub(super) async fn settings(
+    action: &'static str,
+    params: serde_json::Value,
+    _config: &crate::config::LabConfig,
+    format: OutputFormat,
+) -> Result<ExitCode> {
+    use crate::dispatch::setup::{SetupCaller, dispatch_for_caller};
+
+    super::helpers::run_action_command(
+        "setup",
+        action.to_owned(),
+        params,
+        format,
+        |action, params| async move {
+            #[cfg(feature = "gateway")]
+            if let Some(live) = crate::live_gateway::detect(_config, "cli").await? {
+                return live
+                    .dispatch_surface_action_with("v1/setup", &action, params, true)
+                    .await;
+            }
+            dispatch_for_caller(SetupCaller::Operator, &action, params).await
+        },
+    )
+    .await
+}
+
 async fn run_command(command: SetupCommand, format: OutputFormat) -> Result<ExitCode> {
     match command {
         SetupCommand::Clients(args) => {

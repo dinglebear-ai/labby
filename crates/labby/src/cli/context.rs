@@ -87,12 +87,23 @@ fn supports_target(command: &super::Command) -> bool {
         super::Command::Skill(super::skill::SkillArgs {
             command: super::skill::SkillCommand::Source(_),
         }) => true,
+        #[cfg(feature = "gateway")]
+        super::Command::State(args) => !args.command.offline(),
+        #[cfg(feature = "gateway")]
+        super::Command::Config(args) => matches!(
+            args.command,
+            super::operator::ConfigCommand::Choices { .. }
+                | super::operator::ConfigCommand::Try { .. }
+                | super::operator::ConfigCommand::Folders { .. }
+        ),
         super::Command::Auth(args) => match &args.command {
             super::operator::AuthCommand::Login(_)
             | super::operator::AuthCommand::Status
             | super::operator::AuthCommand::Logout => true,
             #[cfg(feature = "gateway")]
-            super::operator::AuthCommand::Provider { .. }
+            super::operator::AuthCommand::Providers
+            | super::operator::AuthCommand::Credentials
+            | super::operator::AuthCommand::Provider { .. }
             | super::operator::AuthCommand::Account(_) => true,
             _ => false,
         },

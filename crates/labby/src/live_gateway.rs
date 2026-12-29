@@ -1270,7 +1270,7 @@ impl LiveGateway {
     /// Dispatch one surface action. With `structured_errors`, a JSON error
     /// envelope keeps its origin, recovery, side effects and extra fields
     /// instead of being reduced to a kind and a message.
-    async fn dispatch_surface_action_with(
+    pub(crate) async fn dispatch_surface_action_with(
         &self,
         endpoint: &str,
         action: &str,

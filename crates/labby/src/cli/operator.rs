@@ -2,6 +2,7 @@
 
 use super::{login, oauth, setup, update};
 use clap::{Args, Subcommand};
+use serde_json::json;
 
 fn setup_action(command: setup::SetupCommand) -> super::Command {
     super::Command::Setup(setup::SetupArgs {
@@ -19,6 +20,10 @@ pub struct AuthArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthCommand {
+    /// Show configured sign-in providers and callback warnings.
+    Providers,
+    /// List credential owners, uses and expiry without showing values.
+    Credentials,
     /// Sign in to an explicitly selected Labby server.
     Login(login::LoginArgs),
     /// Inspect the saved OAuth session without refreshing credentials or contacting the server.
@@ -87,6 +92,8 @@ pub enum GoogleCommand {
 impl AuthArgs {
     pub fn operation(self) -> super::Command {
         match self.command {
+            AuthCommand::Providers => super::Command::Settings("sign_in.providers", json!({})),
+            AuthCommand::Credentials => super::Command::Settings("credentials.list", json!({})),
             AuthCommand::Login(args) => super::Command::Login(args),
             AuthCommand::Status => super::Command::Session(super::session::Operation::Status),
             AuthCommand::Logout => super::Command::Session(super::session::Operation::Logout),
@@ -207,6 +214,12 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
+    /// List live choices for a setting, optionally narrowed by a query.
+    Choices { key: String, query: Option<String> },
+    /// Try a non-secret value without saving. Use JSON for numbers, lists, booleans or null.
+    Try { key: String, value: String },
+    /// Browse folders on the gateway host.
+    Folders { path: Option<String> },
     /// Show the redacted host configuration snapshot without applying environment overrides.
     Show,
     /// Validate the host configuration without changing files or starting services.
@@ -229,6 +242,29 @@ pub enum ProxyConfigCommand {
 impl ConfigArgs {
     pub fn operation(self) -> super::Command {
         setup_action(match self.command {
+            ConfigCommand::Choices { key, query } => {
+                return super::Command::Settings(
+                    "settings.suggest",
+                    query.map_or_else(
+                        || json!({"key":key}),
+                        |query| json!({"key":key,"query":query}),
+                    ),
+                );
+            }
+            ConfigCommand::Try { key, value } => {
+                let value =
+                    serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
+                return super::Command::Settings(
+                    "settings.check",
+                    json!({"key":key,"value":value}),
+                );
+            }
+            ConfigCommand::Folders { path } => {
+                return super::Command::Settings(
+                    "settings.folders",
+                    path.map_or_else(|| json!({}), |path| json!({"path":path})),
+                );
+            }
             ConfigCommand::Show => {
                 return super::Command::ConfigInspect(super::config_inspect::Operation::Show);
             }

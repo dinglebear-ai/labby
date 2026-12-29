@@ -157,7 +157,9 @@ pub enum Command {
     Host(operator::HostArgs),
     /// Inspect setup state and manage drafts or proxy defaults.
     Config(operator::ConfigArgs),
-    /// Migrate, export, verify, or restore durable installation state offline.
+    #[command(skip)]
+    Settings(&'static str, serde_json::Value),
+    /// Manage backups and offline installation recovery.
     State(state::StateArgs),
     /// Run the Labby HTTP runtime in the foreground.
     Serve(serve::ServeArgs),
@@ -275,7 +277,7 @@ impl Command {
             #[cfg(feature = "gateway")]
             Self::AgentAccounts(_) => "auth",
             Self::Logs(_) => "logs",
-            Self::Setup(_) => "setup",
+            Self::Setup(_) | Self::Settings(..) => "setup",
             Self::Update(_) => "update",
             Self::State(_) => "state",
             Self::Completions(_) => "completions",
@@ -383,7 +385,10 @@ fn dispatch_inner(mut cli: Cli, mut config: LabConfig) -> impl Future<Output = R
             Command::AgentAccounts(args) => agent_accounts::run(args, &config, format).await,
             Command::Setup(args) => setup::run(args, format).await,
             Command::Update(args) => update::run(args, format).await,
-            Command::State(args) => state::run(args, format).await,
+            Command::Settings(action, params) => {
+                setup::settings(action, params, &config, format).await
+            }
+            Command::State(args) => state::run(args, &config, format).await,
             Command::Completions(args) => {
                 completions::run(args, &config, server, context, team_id, format).await
             }

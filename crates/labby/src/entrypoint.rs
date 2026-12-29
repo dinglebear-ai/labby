@@ -597,11 +597,9 @@ pub async fn run() -> ExitCode {
     let command_label = command_path.as_str();
     let uses_default_config = matches!(
         cli.command,
-        cli::Command::Help(_)
-            | cli::Command::Context(_)
-            | cli::Command::Docs(_)
-            | cli::Command::State(_)
-    ) || matches!(&cli.command, cli::Command::Completions(args) if args.metadata_only())
+        cli::Command::Help(_) | cli::Command::Context(_) | cli::Command::Docs(_)
+    ) || matches!(&cli.command, cli::Command::State(args) if args.command.offline())
+        || matches!(&cli.command, cli::Command::Completions(args) if args.metadata_only())
         || matches!(&cli.command, cli::Command::Config(args) if matches!(args.command, cli::operator::ConfigCommand::Show | cli::operator::ConfigCommand::Check))
         || {
             #[cfg(feature = "gateway")]
