@@ -48,6 +48,51 @@ impl AcpProviderRuntime {
         }
     }
 
+    pub(crate) async fn outside_history(
+        &self,
+        history: AgentHistory,
+        id: &str,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let (mut items, next, status) = match history {
+            AgentHistory::Codex(home) => {
+                let params = json!({"threadId":id,"cursor":cursor,"limit":20,"sortDirection":"desc","itemsView":"full"});
+                let mut page = self.codex_read(&home, "thread/turns/list", params).await?;
+                let turns = page["data"]
+                    .as_array_mut()
+                    .ok_or_else(|| AgentHostError::Provider("Codex returned no turns".into()))?;
+                let status = if codex_busy(&home, id) {
+                    ChatStatus::Running
+                } else if cursor.is_some() {
+                    ChatStatus::Unknown
+                } else {
+                    last_turn(turns.first())
+                };
+                turns.reverse();
+                (page["data"].take(), page["nextCursor"].take(), status)
+            }
+            AgentHistory::Claude(config) => {
+                let id = id.to_owned();
+                let end = cursor
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(|_| bad_cursor())?;
+                tokio::task::spawn_blocking(move || claude_page(&config, &id, end))
+                    .await
+                    .map_err(std::io::Error::other)??
+            }
+        };
+        redact::redact_value(&mut items, &[]);
+        let reason = match status {
+            ChatStatus::Running | ChatStatus::Waiting => {
+                Some("Open in another process. Close it there before continuing here.")
+            }
+            ChatStatus::Unknown => Some("Labby cannot confirm the session has ended."),
+            _ => None,
+        };
+        Ok(json!({"items":items,"next_cursor":next,"status":status,"read_only_reason":reason}))
+    }
+
     async fn codex_read(&self, home: &Path, method: &str, params: Value) -> Result<Value> {
         let program = self
             .accounts
@@ -57,6 +102,72 @@ impl AcpProviderRuntime {
             .await?
             .map_err(|_| AgentHostError::Provider(format!("Codex refused {method}")))
     }
+}
+
+fn last_turn(turn: Option<&Value>) -> ChatStatus {
+    let Some(turn) = turn else {
+        return ChatStatus::Unknown;
+    };
+    match turn["status"].as_str() {
+        Some("inProgress") => ChatStatus::Running,
+        Some("completed") => ChatStatus::Done,
+        Some("failed") => ChatStatus::Failed,
+        Some("interrupted") if turn["completedAt"].is_number() => ChatStatus::Failed,
+        _ => ChatStatus::Unknown,
+    }
+}
+
+fn bad_cursor() -> AgentHostError {
+    AgentHostError::InvalidRequest("invalid history cursor".into())
+}
+
+// Read backwards from a record boundary. An append cannot shift earlier pages.
+fn claude_page(config: &Path, id: &str, end: Option<u64>) -> Result<(Value, Value, ChatStatus)> {
+    let files = claude_files(config, Some(id))?;
+    let [(_, _, path)] = files.as_slice() else {
+        return Err(AgentHostError::NotFound("chat".into()));
+    };
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let end = end.unwrap_or(len);
+    if end > len {
+        return Err(bad_cursor());
+    }
+    let start = end.saturating_sub(1 << 20);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    (&mut file).take(end - start).read_to_end(&mut bytes)?;
+    let skip = if start == 0 {
+        0
+    } else {
+        bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .filter(|i| *i + 1 < bytes.len())
+            .ok_or_else(|| AgentHostError::Provider("Claude record exceeds page size".into()))?
+            + 1
+    };
+    let next = (start > 0).then(|| (start + skip as u64).to_string());
+    let mut items = Vec::new();
+    for line in bytes[skip..].split(|b| *b == b'\n') {
+        let Ok(mut row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if row["sessionId"] == id
+            && matches!(
+                row["type"].as_str(),
+                Some("user" | "assistant" | "system" | "result")
+            )
+        {
+            items.push(json!({"id":row["uuid"],"type":row["type"],"timestamp":row["timestamp"],
+                "message":row["message"].take(),"content":row["content"].take(),"result":row["result"].take()}));
+        }
+    }
+    Ok((
+        items.into(),
+        next.into(),
+        claude_status(config, id, &mut file),
+    ))
 }
 
 fn title(text: &str) -> Option<String> {
@@ -105,14 +216,26 @@ fn thread(home: &Path, row: &Value) -> Option<StoredChat> {
     })
 }
 
-fn claude(config: &Path, skip: usize, limit: usize) -> Result<StoredChats> {
+fn claude_files(
+    config: &Path,
+    wanted: Option<&str>,
+) -> Result<Vec<(std::time::SystemTime, String, PathBuf)>> {
     let root = config.join("projects");
     if !root.try_exists()? || root.symlink_metadata()?.is_symlink() {
-        return Ok(StoredChats::default());
+        return Ok(Vec::new());
     }
     let mut files = Vec::new();
     for project in fs::read_dir(root)?.flatten() {
         if !project.file_type()?.is_dir() {
+            continue;
+        }
+        if let Some(id) = wanted {
+            let path = project.path().join(format!("{id}.jsonl"));
+            if let Ok(meta) = path.symlink_metadata()
+                && meta.is_file()
+            {
+                files.push((meta.modified()?, id.to_owned(), path));
+            }
             continue;
         }
         for file in fs::read_dir(project.path())?.flatten() {
@@ -131,6 +254,11 @@ fn claude(config: &Path, skip: usize, limit: usize) -> Result<StoredChats> {
             }
         }
     }
+    Ok(files)
+}
+
+fn claude(config: &Path, skip: usize, limit: usize) -> Result<StoredChats> {
+    let mut files = claude_files(config, None)?;
     files.sort_unstable_by(|a, b| b.cmp(a));
     let end = skip.saturating_add(limit);
     let next_cursor = (files.len() > end).then(|| end.to_string());

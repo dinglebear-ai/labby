@@ -657,6 +657,30 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.chats.history",
+        description: "Read an outside chat without resuming it. Read the newest page again to follow it live",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ACCOUNT_ID,
+            LABBY,
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "Provider session id from an outside row",
+            },
+            ParamSpec {
+                name: "cursor",
+                ty: "string",
+                required: false,
+                description: "next_cursor for older history",
+            },
+        ],
+        returns: "{ items, next_cursor, status, read_only_reason }",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.chats.import",
         description: "Add chats from agent_host.chats.list to Labby. No agent is started and the chats' own files stay as they are. Can be repeated: a chat that is in Labby already is skipped",
         destructive: false,
@@ -970,8 +994,10 @@ pub async fn dispatch(
 ) -> Result<Value, ToolError> {
     let accounts = &context.accounts;
     let owner = &context.owner;
-    if matches!(action, "agent_host.chats.list" | "agent_host.chats.import")
-        && let Some(name) = optional_str(&params, "labby")?
+    if matches!(
+        action,
+        "agent_host.chats.list" | "agent_host.chats.import" | "agent_host.chats.history"
+    ) && let Some(name) = optional_str(&params, "labby")?
     {
         if !context.caller.is_admin {
             return Err(activity::forbidden(
@@ -1001,6 +1027,14 @@ pub async fn dispatch(
             };
             let page = host.list_chats(owner, provider, &account, cursor, limit);
             to_json(page.await.map_err(tool_error)?)
+        }
+        "agent_host.chats.history" => {
+            let (host, provider, account) = chats_of(context, &params).await?;
+            let id = require_str(&params, "session")?;
+            let cursor = optional_str(&params, "cursor")?;
+            host.chat_history(owner, provider, &account, id, cursor)
+                .await
+                .map_err(tool_error)
         }
         "agent_host.chats.import" => {
             let ids = params.get("ids").cloned().unwrap_or_default();

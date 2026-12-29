@@ -239,6 +239,39 @@ where
     }
 }
 
+impl<S: SessionStore, A: AccountResolver, M>
+    Host<S, Arc<crate::provider::AcpProviderRuntime>, A, M>
+{
+    /// Read one machine history without opening a writable Labby session.
+    pub async fn chat_history(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        id: &str,
+        cursor: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let inner = &self.inner;
+        let account = machine_account(inner, owner, provider, account).await?;
+        let missing = || AgentHostError::NotFound("outside chat".into());
+        if !uuid::Uuid::try_parse(id).is_ok_and(|u| u.to_string() == id)
+            || !matches!(held(inner, owner, provider, id).await?, Held::Free)
+        {
+            return Err(missing());
+        }
+        let history = inner
+            .provider
+            .history(provider, &account)
+            .ok_or_else(missing)?;
+        let page = inner.provider.outside_history(history, id, cursor).await?;
+        let unnamed = inner.dispatcher.lock().unnamed_of_others(owner, provider);
+        if !unnamed.is_empty() || !matches!(held(inner, owner, provider, id).await?, Held::Free) {
+            return Err(missing());
+        }
+        Ok(page)
+    }
+}
+
 /// The account's login, if it is the machine's own and `owner` may use it. Only
 /// that one has chats from outside Labby.
 async fn machine_account<S, P, A: AccountResolver, M>(

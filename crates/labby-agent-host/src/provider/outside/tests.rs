@@ -48,3 +48,43 @@ fn a_new_or_partial_turn_cannot_inherit_an_earlier_success() {
     assert_eq!(status(&format!("{end}\n{{")), ChatStatus::Unknown);
     assert_eq!(status(&format!("{end}\n{failed}")), ChatStatus::Failed);
 }
+
+#[tokio::test]
+async fn reading_again_follows_appends_without_touching_the_transcript() {
+    use std::io::Write as _;
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/work");
+    fs::create_dir_all(&project).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = project.join(format!("{id}.jsonl"));
+    let user = json!({"sessionId":id,"type":"user","message":{"content":"blue jay"}});
+    fs::write(&path, format!("{user}\n")).unwrap();
+    let runtime = AcpProviderRuntime::new(Default::default(), tokio::sync::mpsc::channel(1).0);
+    let read = || runtime.outside_history(AgentHistory::Claude(home.path().to_owned()), &id, None);
+    let page = read().await.unwrap();
+    assert_eq!(page["items"][0]["message"]["content"], "blue jay");
+    assert!(page["read_only_reason"].is_string());
+    let reply = json!({"sessionId":id,"type":"assistant","message":{"content":"hello","stop_reason":"end_turn"}});
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&path).unwrap(),
+        "{reply}"
+    )
+    .unwrap();
+    let before = fs::metadata(&path).unwrap().modified().unwrap();
+    let page = read().await.unwrap();
+    assert_eq!(page["items"][1]["message"]["content"], "hello");
+    assert_eq!(page["status"], "done");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{user}\n{reply}\n")
+    );
+    assert_eq!(before, fs::metadata(&path).unwrap().modified().unwrap());
+}
+
+#[test]
+fn an_interruption_without_an_end_time_is_not_a_finished_turn() {
+    let mut turn = json!({"status":"interrupted","completedAt":null});
+    assert_eq!(last_turn(Some(&turn)), ChatStatus::Unknown);
+    turn["completedAt"] = 42.into();
+    assert_eq!(last_turn(Some(&turn)), ChatStatus::Failed);
+}
