@@ -11,6 +11,24 @@ Keep preferences in `config.toml` and passwords in `.env`. The
 [settings list](../generated/settings-fields.json) gives the choices, units,
 limits and old names for each field.
 
+The `setup` service exposes `settings.schema`, `settings.suggest`,
+`settings.check` and `settings.folders`. Administrators can list live choices
+and try a non-secret value before saving. A check writes nothing. Use plain
+text for names and addresses, and JSON for lists, numbers, booleans and
+`null`. For example, run
+
+```bash
+labby config choices mcp.host
+labby config choices mcp.port
+labby config try mcp.port 8766
+labby config folders
+```
+
+Use `labby config choices machines` to list known machines. The seven
+**Pages chats can open** switches are under **Advanced**. Choose
+`backup.folder` in [Backup and restore](DISASTER_RECOVERY.md#request-a-backup)
+so Labby checks its location and prepares the recovery key.
+
 A command-line flag wins over an environment variable, then Labby checks
 `config.toml`, then it uses its built-in value. Older names still work.
 When you save a setting that came from `.env`, Labby writes the new key to

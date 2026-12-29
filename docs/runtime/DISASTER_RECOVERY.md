@@ -1,10 +1,44 @@
 ---
 title: "Durable-State Disaster Recovery"
 created: "2026-09-04"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # Durable-State Disaster Recovery
+
+## Request a backup
+
+In **Settings › Backup and restore**, choose a private folder outside the
+installation and the web console's assets. **Prepare backup folder** creates
+a separate recovery key if needed. Only the configured administrator or local
+operator can prepare backups. Keep the key file somewhere safe, separately
+from the bundles. Its location is shown on the page.
+
+Choose **Request backup**. The next time Labby starts, it writes the bundle
+before opening the databases. A request does not restart Labby. Cancel it
+before startup to withdraw it. If the backup fails, Labby still starts and
+reports the problem on the page. Resolve it and request another backup.
+
+The same operations are available through the `setup` actions `backups.list`,
+`backups.prepare`, `backups.request`, `backups.cancel` and `backups.check`.
+From the command line, run the first two commands now and the last two after
+the next start, substituting the name reported by the list.
+
+```bash
+labby state prepare --folder /private/labby-backups
+labby state request
+labby state list
+labby state check NAME
+```
+
+Use `labby state cancel` to cancel a pending request. **Check backup** verifies
+a stored bundle while Labby runs. Bundles contain plaintext credentials.
+There is no browser download. Follow the encryption and copy instructions
+on the page before moving a bundle. On the recovery host, set
+`LABBY_RECOVERY_KEY_PATH` in the shell to the private key file's absolute path
+before running the offline commands.
+
+## Offline export, verification and restore
 
 Labby owns an offline disaster-recovery workflow for the complete selected
 installation root and configured external authentication files. Stop the Labby

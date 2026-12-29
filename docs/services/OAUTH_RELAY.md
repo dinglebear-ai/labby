@@ -50,6 +50,12 @@ a query or fragment is cut off.
 
 ## Targets
 
+Select a machine under **Settings › OAuth relay** to fill in its name and
+Tailscale address. Review the name before saving because it becomes part of
+the callback path. The picker uses the `setup` action `settings.suggest` with
+key `oauth_relay.target`. Use `labby config choices oauth_relay.target` for
+the same list. Public relay targets require port 38935.
+
 `target` takes the machine's Tailscale IP, and Labby makes
 `http://<ip>:38935/callback/<machine_id>` of it. It also takes that URL in full.
 Both pass the registry's validation, which accepts nothing outside

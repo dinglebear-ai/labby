@@ -31,6 +31,20 @@ This document covers mode selection, startup behavior, registration and token fl
 For the complete generated route/auth matrix, see
 [generated/api-routes.md](../generated/api-routes.md).
 
+## Inspect sign-in and credentials
+
+**Settings › Sign-in providers** and `labby auth providers` show provider
+readiness, missing settings and return addresses. When a callback returns to
+a different origin, follow the provider's correction steps. Register the
+expected address with the provider before changing Labby's callback setting.
+A browser session created on a different origin can leave you signed out.
+
+**Settings › Credentials** and `labby auth credentials` list owners, uses,
+expiry and renewal information without credential values. The page asks
+before starting sign-in or removing access. Actions depend on the entry and
+the caller. The corresponding admin actions in `setup` are `sign_in.providers`
+and `credentials.list`.
+
 ## Configuration
 
 OAuth mode is configured through env vars and/or `config.toml`. Env vars take precedence over config file values.
