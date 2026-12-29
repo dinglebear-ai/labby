@@ -27,6 +27,8 @@ export interface PhoenixMessage {
   /** The time to show, when the message needs another `created_at_ms` to keep its place. */
   sent_at_ms?: number
   turn_id?: string | null
+  /** What went with the message, when its text does not list it already. */
+  attachments?: Array<{ name: string; kind: string }>
 }
 
 export interface PhoenixSession {

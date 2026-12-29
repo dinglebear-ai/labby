@@ -1,0 +1,107 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { scriptedAgentHost } from '../testing/agent-host-script.ts'
+import { PhoenixAgentHost, agentHostAttachments } from './phoenix-agent-host.ts'
+import { canComplete, phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
+import { NO_MESSAGE, completedMessage, editedMessage, messageAhead, messageWithout, trimmedMessage, type MarkedMessage } from './phoenix-mentions.ts'
+import { projectAgentHostChat } from './phoenix-agent-host-projection.ts'
+
+const file = (path: string) => ({ type: 'resource', uri: `file:///work/${path}`, label: path, displayKind: 'document' })
+const item = (path: string, start: number, end: number): PhoenixCompletion => ({ label: path, detail: '', kind: 'document', insert: `@${path} `, start, end, attachment: file(path) as never })
+const names = (message: MarkedMessage) => message.mentions.map(({ text, start }) => [text, start])
+
+/** “look at @a.rs and @b/c.rs ”, picked from the menu. */
+const two = () => completedMessage(editedMessage(completedMessage(editedMessage(NO_MESSAGE, 'look at @a'), item('a.rs', 8, 10)), 'look at @a.rs and @b'), item('b/c.rs', 18, 20))
+
+test('a picked file goes with the message for as long as its name stands in it', () => {
+  const message = two()
+  assert.equal(message.text, 'look at @a.rs and @b/c.rs ')
+  assert.deepEqual(names(message), [['@a.rs', 8], ['@b/c.rs', 18]])
+  assert.deepEqual(names(editedMessage(message, 'please look at @a.rs and @b/c.rs ')), [['@a.rs', 15], ['@b/c.rs', 25]])
+  assert.deepEqual(names(editedMessage(message, 'look at @a.rs and @b/c.rs, now.')), [['@a.rs', 8], ['@b/c.rs', 18]])
+  assert.deepEqual(names(editedMessage(message, 'look at and @b/c.rs ')), [['@b/c.rs', 12]])
+  assert.deepEqual(names(editedMessage(message, 'look at @a.r and @b/c.rs ')), [['@b/c.rs', 17]])
+  assert.deepEqual(names(editedMessage(message, 'look at @a.rs and @b/c.rs.bak ')), [['@a.rs', 8]], 'a longer name is another file')
+  assert.deepEqual(names(editedMessage(message, 'look at@a.rs and @b/c.rs ')), [['@b/c.rs', 17]])
+  assert.deepEqual(names(editedMessage(message, '')), [])
+})
+
+test('a name that comes back by typing brings nothing back, and picking it does', () => {
+  const gone = editedMessage(editedMessage(two(), 'look at '), 'look at @a.rs')
+  assert.deepEqual(names(gone), [])
+  assert.deepEqual(names(completedMessage(gone, item('a.rs', 8, 13))), [['@a.rs', 8]])
+})
+
+test('a file that is named twice is attached once, and one picked over another replaces it', () => {
+  const message = two()
+  const again = completedMessage(editedMessage(message, message.text + '@a'), item('a.rs', 26, 28))
+  assert.deepEqual([again.text, names(again)], ['look at @a.rs and @b/c.rs @a.rs ', [['@a.rs', 8], ['@b/c.rs', 18]]])
+  assert.deepEqual(names(completedMessage(message, item('d.rs', 8, 13))), [['@d.rs', 8], ['@b/c.rs', 18]])
+})
+
+test('taking a chip away takes the name out of the text', () => {
+  const message = two()
+  const without = messageWithout(message, message.mentions[0])
+  assert.deepEqual([without.text, names(without)], ['look at and @b/c.rs ', [['@b/c.rs', 12]]])
+  const last = editedMessage(without, 'look at and @b/c.rs')
+  assert.deepEqual(messageWithout(last, last.mentions[0]), { text: 'look at and', mentions: [] })
+})
+
+test('a message keeps what it names when it is trimmed, or comes back in front of a newer one', () => {
+  const message = trimmedMessage(editedMessage(two(), '  ' + two().text))
+  assert.deepEqual([message.text, names(message)], ['look at @a.rs and @b/c.rs', [['@a.rs', 8], ['@b/c.rs', 18]]])
+  const both = messageAhead(message, completedMessage(NO_MESSAGE, item('new.rs', 0, 0)))
+  assert.deepEqual([both.text, names(both)], ['look at @a.rs and @b/c.rs\n@new.rs ', [['@a.rs', 8], ['@b/c.rs', 18], ['@new.rs', 26]]])
+  assert.equal(messageAhead(NO_MESSAGE, message), message)
+  assert.equal(messageAhead(message, NO_MESSAGE), message)
+})
+
+test('an attachment goes back to the host as it was offered', () => {
+  const chat = { type: 'chat', resource: 'ahp-chat:/x', label: 'Earlier', _meta: { labby: { any: 1 } } }
+  const [offered] = phoenixCompletions([{ insertText: '@Earlier ', rangeStart: 0, rangeEnd: 1, attachment: chat } as never], 1)
+  assert.deepEqual([offered.kind, offered.attachment], ['chat', chat])
+  assert.deepEqual(agentHostAttachments(completedMessage(NO_MESSAGE, offered).mentions), [chat])
+  const [command] = phoenixCompletions([{ insertText: '/web ', attachment: { type: 'simple', label: '/web', displayKind: 'command' } } as never], 1)
+  assert.equal('attachment' in command, false, 'a command is all in its text')
+})
+
+test('only the characters that the host announces are asked about', () => {
+  const typed = (text: string) => ({ text, offset: text.length })
+  assert.deepEqual([canComplete(typed('@a'), ['/']), canComplete(typed('/a'), ['/']), canComplete(typed('see #1'), ['#']), canComplete(typed('a'), [])], [false, true, true, false])
+})
+
+async function openHost(t: TestContext, hello: object) {
+  const host = scriptedAgentHost()
+  host.hello = { ...hello }
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  t.after(() => phoenix.shutdown())
+  await phoenix.read('ahp-session:/s1')
+  return { host, phoenix }
+}
+
+test('a host that announces nothing completes commands', async (t) => {
+  assert.deepEqual((await openHost(t, {})).phoenix.completionTriggers(), ['/'])
+  assert.deepEqual((await openHost(t, { completionTriggerCharacters: ['/', '@'] })).phoenix.completionTriggers(), ['/', '@'])
+})
+
+test('guidance with a chat that the host refuses is not lost without a word', async (t) => {
+  const { host, phoenix } = await openHost(t, {})
+  const { mentions } = completedMessage(NO_MESSAGE, item('a.rs', 0, 0))
+  const send = async (reason?: string) => {
+    const steering = phoenix.steer('ahp-session:/s1', '@a.rs', mentions).then(({ status }) => status, (reason: Error) => reason.message)
+    const { length } = host.dispatched
+    await t.waitFor(() => assert.ok(host.dispatched.length > length))
+    host.take(reason)
+    return steering
+  }
+  assert.equal(await send(), 'steered')
+  assert.deepEqual((host.dispatched[0].action.message as { attachments: unknown }).attachments, [file('a.rs')])
+  assert.match(await send('that chat is not yours'), /refused this message: that chat is not yours/)
+})
+
+test('a sent message lists what went with it, once', () => {
+  const message = (text: string) => projectAgentHostChat({ resource: 'c', turns: [{ id: 't', message: { text, attachments: [file('a.rs'), { type: 'chat', label: 'Earlier' }] as never }, responseParts: [] }] }).messages[0]
+  assert.deepEqual(message('see @a.rs').attachments, [{ name: 'a.rs', kind: 'document' }, { name: 'Earlier', kind: 'chat' }])
+  assert.deepEqual([message('').text, message('').attachments], ['Attached: a.rs, Earlier', undefined])
+})

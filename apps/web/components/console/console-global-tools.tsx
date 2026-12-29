@@ -10,13 +10,14 @@ import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
 import { AGENT_HOST_LOST, PhoenixMachineAwayError, PhoenixTurnFailed, agentHostWorkingFolder, closePhoenixAgentHost, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
+import { NO_MESSAGE, completedMessage, editedMessage, messageAhead, messageWithout, trimmedMessage, type MarkedMessage, type PhoenixMention } from '@/lib/api/phoenix-mentions'
 import type { PhoenixAnswers, PhoenixApprovalOption, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeline'
 import { accessMode, PhoenixAgentPicker, useAgentChoices, type KeptPicks } from './phoenix-agent-settings'
 import { PhoenixAgentQuestion } from './phoenix-agent-question'
-import { PhoenixCompletionMenu, usePhoenixCompletions } from './phoenix-completions'
+import { CompletionIcon, PhoenixCompletionMenu, usePhoenixCompletions } from './phoenix-completions'
 import { PhoenixApprovalCard } from './phoenix-approval-card'
 import { PhoenixChanges } from './phoenix-changes'
 import { PhoenixConversation } from './phoenix-conversation'
@@ -37,7 +38,7 @@ const REDRAW_MS = 100
 const askId = (sessionId: string | undefined, ask: PhoenixPendingApproval | PhoenixPendingInput) => [sessionId, ask.asker?.chat, 'toolCallId' in ask ? ask.toolCallId : ask.requestId, 'result' in ask ? 'result' : ''].join(' ')
 
 /** What Phoenix keeps of one machine while it shows the chats of another. */
-interface KeptPanel extends KeptPicks { sessionId?: string; title?: string; model?: string; input?: string; attachments?: PhoenixAttachment[] }
+interface KeptPanel extends KeptPicks { sessionId?: string; title?: string; model?: string; draft?: MarkedMessage; attachments?: PhoenixAttachment[] }
 
 /** Phoenix, on this machine or on a linked one. */
 export function PhoenixAvailability() {
@@ -87,7 +88,12 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
   const [models, setModels] = useState<PhoenixModel[]>([])
   const [model, setModel] = useState(kept.model ?? '')
   const [attachments, setAttachments] = useState(kept.attachments ?? [])
-  const [input, setInput] = useState(kept.input ?? '')
+  const [input, setInput] = useState(kept.draft?.text ?? '')
+  // What the message names. It follows the text, however that changes.
+  const [marked, setMarked] = useState(kept.draft ?? NO_MESSAGE)
+  const draft = useMemo(() => editedMessage(marked, input), [marked, input])
+  useEffect(() => { setMarked(draft) }, [draft])
+  const write = (message: MarkedMessage) => { setInput(message.text); setMarked(message) }
   const [error, setError] = useState<string>()
   const [sending, setSending] = useState(false)
   const [interrupting, setInterrupting] = useState(false)
@@ -96,7 +102,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
   const [copiedIndex, setCopiedIndex] = useState<number>()
   const [newThreadOnSend, setNewThreadOnSend] = useState(false)
   const [title, setTitle] = useState(kept.title ?? 'Phoenix')
-  useEffect(() => { Object.assign(kept, { sessionId, title, model, input, attachments }) })
+  useEffect(() => { Object.assign(kept, { sessionId, title, model, draft, attachments }) })
   const [editingTitle, setEditingTitle] = useState(false)
   const titleRef = useRef(title)
   // The title to go back to while it is edited.
@@ -111,7 +117,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
   const agentHost = useMemo(() => phoenixAgentHost(String(identity ?? ''), machine), [identity, machine])
   const composerRef = useRef<HTMLFormElement>(null)
   const agentChoices = useAgentChoices(open ? agentHost : undefined, model, newThreadOnSend ? undefined : sessionId, kept)
-  const completions = usePhoenixCompletions(open ? agentHost : undefined, newThreadOnSend ? undefined : sessionId, input, setInput)
+  const completions = usePhoenixCompletions(open ? agentHost : undefined, newThreadOnSend ? undefined : sessionId, input, draft.mentions, (item) => write(completedMessage(draft, item)))
   const [listed, setListed] = useState<PhoenixPendingApproval[]>([])
   // An approval goes from the panel while its answer is on the way, and comes back if the host does not take it.
   const [answering, setAnswering] = useState<string[]>([])
@@ -430,8 +436,16 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     return () => { controller.abort(); window.clearInterval(timer) }
   }, [agentHost, follow, letGo, open, sending, sessionId])
 
-  const sendTurn = async (draft: string, forceNewThread = false) => {
-    const text = draft.trim()
+  /** Puts a message that the host did not take back into the composer. */
+  const giveBack = (message: MarkedMessage) => {
+    setInput((current) => current ? [message.text, current].filter(Boolean).join('\n') : message.text)
+    setMarked((current) => messageAhead(message, current))
+  }
+
+  const sendTurn = async (prompt: string, forceNewThread = false) => {
+    const text = prompt.trim()
+    // A suggested prompt names nothing of what is being written.
+    const outgoing = prompt === input ? trimmedMessage(draft) : { text, mentions: [] }
     const outgoingAttachments = attachments
     if ((!text && outgoingAttachments.length === 0) || sending) return
     const displayText = text || `Attached: ${outgoingAttachments.map((attachment) => attachment.name).join(', ')}`
@@ -441,9 +455,9 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     setInterrupting(false)
     setError(undefined)
     // A suggested prompt is sent past the message being written.
-    setInput((current) => current === draft ? '' : current)
+    setInput((current) => current === prompt ? '' : current)
     setAttachments([])
-    setMessages((current) => [...current, { role: 'user', text: displayText }])
+    setMessages((current) => [...current, { role: 'user', text: displayText, ...(outgoing.mentions.length ? { attachments: outgoing.mentions.map(({ name, kind }) => ({ name, kind })) } : {}) }])
     let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
     const pending = { generation: requestGeneration, sessionId, starting: !activeSessionId }
     pendingSendRef.current = pending
@@ -482,7 +496,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
       }
       Object.assign(pending, { sessionId: activeSessionId, starting: false })
       // The panel reports connection loss separately. Only restore the draft once the host can check the turn.
-      const updated = await agentHost.send(activeSessionId, text, outgoingAttachments, true)
+      const updated = await agentHost.send(activeSessionId, text, [...outgoingAttachments, ...outgoing.mentions], true)
       if (requestGeneration !== requestGenerationRef.current) return
       showSession(updated)
     } catch (reason) {
@@ -491,7 +505,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
         // The message is in the chat, from where it can be edited or tried again.
         showSession(reason.session)
       } else {
-        setInput((current) => current ? [text, current].filter(Boolean).join('\n') : text)
+        giveBack(outgoing)
         setAttachments((current) => [...outgoingAttachments, ...current].slice(0, 4))
         setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
       }
@@ -512,6 +526,11 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     }
   }
 
+  const dropMention = (mention: PhoenixMention) => {
+    write(messageWithout(draft, mention))
+    composerRef.current?.querySelector('textarea')?.focus()
+  }
+
   const submit = (event: FormEvent) => {
     event.preventDefault()
     // Guidance goes to the turn that runs; a message for a new chat waits for its end.
@@ -520,7 +539,8 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
   }
 
   const steerTurn = async () => {
-    const text = input.trim()
+    const outgoing = trimmedMessage(draft)
+    const { text } = outgoing
     const outgoingAttachments = attachments
     if (!sessionId || (!text && outgoingAttachments.length === 0) || steering) return
     const displayText = text || `Attached: ${outgoingAttachments.map((attachment) => attachment.name).join(', ')}`
@@ -530,9 +550,9 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     setError(undefined)
     setInput('')
     setAttachments([])
-    setMessages((current) => [...current, { role: 'user', text: displayText }])
+    setMessages((current) => [...current, { role: 'user', text: displayText, ...(outgoing.mentions.length ? { attachments: outgoing.mentions.map(({ name, kind }) => ({ name, kind })) } : {}) }])
     try {
-      const updated = await agentHost.steer(sessionId, text, outgoingAttachments)
+      const updated = await agentHost.steer(sessionId, text, [...outgoingAttachments, ...outgoing.mentions])
       if (!isCurrent()) return
       const refreshed = await agentHost.read(sessionId).catch(() => undefined)
       if (!isCurrent()) return
@@ -540,7 +560,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
       setWorkflowNotice(updated.status === 'steered' ? 'Guidance added to the active turn' : undefined)
     } catch (reason) {
       if (!isCurrent()) return
-      setInput((current) => current ? [text, current].filter(Boolean).join('\n') : text)
+      giveBack(outgoing)
       setAttachments((current) => [...outgoingAttachments, ...current].slice(0, 4))
       setMessages((current) => current.filter((message, index) => index !== current.length - 1 || message.role !== 'user' || message.text !== displayText))
       setError(reason instanceof Error ? reason.message : 'Phoenix could not steer the active turn')
@@ -737,6 +757,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
       setNewThreadOnSend(false)
       if (thread.provider) setModel(thread.provider)
       setAttachments([])
+      setMarked((current) => ({ ...current, mentions: [] }))
       setTitle(threadHistory.find((item) => item.session_id === id)?.title || 'Phoenix')
       // A title half typed for the chat that is left is not one for this chat.
       setEditingTitle(false)
@@ -866,8 +887,8 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
         {error && <p role="alert" className="text-xs text-aurora-status-error">{error}</p>}
         {agentChoices.live && agentChoices.error && !modelMenuOpen && <p role="alert" className="text-xs text-aurora-status-error">{agentChoices.error}</p>}
         <PhoenixCompletionMenu completions={completions}/>
-        {attachments.length > 0 && <div aria-label="Phoenix attachments" className="flex gap-1 overflow-x-auto">{attachments.map((attachment, index) => <button type="button" title="Remove attachment" key={`${attachment.name}-${index}`} onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="max-w-[150px] truncate rounded-md border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.07] px-2 py-1 text-[9.5px] text-aurora-text-primary">{attachment.name} ×</button>)}</div>}
-        <Textarea aria-label="Message Phoenix" value={input} onChange={(event) => { setInput(event.target.value); completions.edited(event.target) }} onSelect={(event) => completions.moved(event.currentTarget)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addAttachments(event.clipboardData.files) } }} aria-controls={completions.items.length ? completions.menuId : undefined} aria-activedescendant={completions.chosen && completions.optionId(completions.items.indexOf(completions.chosen))} onKeyDown={(event) => { if (isComposing(event)) return; if (completions.onKey(event)) event.preventDefault(); else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} placeholder={sending ? 'Message Phoenix while it works…' : 'Ask a follow-up, / for commands, @ for a server'}/>
+        {attachments.length + draft.mentions.length > 0 && <div aria-label="Phoenix attachments" className="flex gap-1 overflow-x-auto">{draft.mentions.map((mention) => <button type="button" title={`Remove ${mention.name}`} aria-label={`Remove ${mention.name} from this message`} key={`@${mention.start}`} onClick={() => dropMention(mention)} className="phoenix-mention"><CompletionIcon kind={mention.kind} size={12}/><span>{mention.name}</span><X aria-hidden size={11}/></button>)}{attachments.map((attachment, index) => <button type="button" title="Remove attachment" key={`${attachment.name}-${index}`} onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="max-w-[150px] truncate rounded-md border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.07] px-2 py-1 text-[9.5px] text-aurora-text-primary">{attachment.name} ×</button>)}</div>}
+        <Textarea aria-label="Message Phoenix" value={input} onChange={(event) => { setInput(event.target.value); completions.edited(event.target) }} onSelect={(event) => completions.moved(event.currentTarget)} onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); void addAttachments(event.clipboardData.files) } }} aria-controls={completions.items.length ? completions.menuId : undefined} aria-activedescendant={completions.chosen && completions.optionId(completions.items.indexOf(completions.chosen))} onKeyDown={(event) => { if (isComposing(event)) return; if (completions.onKey(event)) event.preventDefault(); else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} placeholder={sending ? 'Message Phoenix while it works…' : agentHost.completionTriggers().includes('@') ? 'Ask a follow-up, / for commands, @ for files and chats' : 'Ask a follow-up, / for commands'}/>
         <div className="phoenix-composer-bar">
           <label title="Attach image or file" className="orbit-icon-btn"><Paperclip size={14}/><input aria-label="Attach image or file" type="file" accept="image/png,image/jpeg,image/webp,audio/mpeg,audio/wav,audio/mp4,audio/webm,text/*,application/json,application/javascript,application/xml,application/yaml,.md,.jsonl,.toml,.yaml,.yml,.ts,.tsx,.js,.jsx,.rs,.py,.go,.java,.kt,.sh,.sql,.graphql" multiple className="sr-only" onChange={(event) => { void addAttachments(event.target.files); event.currentTarget.value = '' }}/></label>
           <span className="phoenix-meta">{newThreadOnSend ? 'New chat on send' : machine || 'Agent host'}</span>

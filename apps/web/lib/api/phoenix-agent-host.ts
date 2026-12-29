@@ -11,6 +11,7 @@ import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
 import { phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
+import type { PhoenixMention } from './phoenix-mentions.ts'
 import { MOST_READ, PhoenixDiscardError, contentOf, type PhoenixContent, type PhoenixFolderChanges } from './phoenix-changes.ts'
 import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixApprovalOption, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
@@ -38,6 +39,8 @@ export function recoveryWaitResult(connected: boolean, opening: boolean, recover
 }
 // How long each try to open a dropped connection waits, about a minute in all.
 const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
+// An answer to guidance takes no longer on a connection that works.
+const STEER_ANSWER_MS = 5_000
 // A connection that lasts this long ends a row of tries.
 const STEADY_MS = 20_000
 
@@ -107,9 +110,13 @@ function decodeBase64Text(dataUrl: string): string {
   return new TextDecoder().decode(bytes)
 }
 
+/** What can go with a message: a file from this browser, or something of the host's that the message names. */
+export type PhoenixSent = PhoenixAttachment | PhoenixMention
+
 /** Phoenix attachments as AHP message attachments the host turns into ACP prompt blocks. */
-export function agentHostAttachments(attachments: PhoenixAttachment[]) {
+export function agentHostAttachments(attachments: PhoenixSent[]) {
   return attachments.map((attachment) => {
+    if (attachment.type === 'mention') return attachment.attachment
     if (attachment.type === 'text') {
       return { type: 'simple', label: attachment.name, modelRepresentation: `File ${attachment.name}:\n${decodeBase64Text(attachment.url)}` }
     }
@@ -151,7 +158,7 @@ export const AGENT_HOST_MESSAGE_LIMIT = 4 << 20
 // Room for the JSON-RPC envelope around the message.
 const ENVELOPE_ALLOWANCE = 16 << 10
 
-export function userMessage(text: string, attachments: PhoenixAttachment[]) {
+export function userMessage(text: string, attachments: PhoenixSent[]) {
   const items = agentHostAttachments(attachments)
   const message = { text, origin: { kind: 'user' }, ...(items.length ? { attachments: items } : {}) }
   const size = new TextEncoder().encode(JSON.stringify(message)).length
@@ -199,6 +206,9 @@ export class PhoenixAgentHost {
   private shutdowns = 0
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
+  /** Guidance whose answer from the host is waited for, by its id. */
+  private readonly steered = new Map<string, (rejectionReason?: string) => void>()
+  private triggers = ['/']
   // Sessions another client closed, or closed the first chat of: nothing more is said on them.
   private readonly removed = new Set<string>()
   // Sessions the host no longer has. It says nothing to what is asked of them.
@@ -335,6 +345,7 @@ export class PhoenixAgentHost {
     checkWanted()
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
+    this.triggers = result.completionTriggerCharacters ?? ['/']
     this.client = client
     this.openedAt = Date.now()
     // A channel that fails here stays unsubscribed, so the next read of it subscribes again.
@@ -357,7 +368,8 @@ export class PhoenixAgentHost {
   }
 
   private applyAction(envelope: ActionEnvelope) {
-    const action = envelope.action as StateAction & { turnId?: string; requestId?: string; toolCallId?: string; chat?: string }
+    const action = envelope.action as StateAction & { id?: string; turnId?: string; requestId?: string; toolCallId?: string; chat?: string }
+    if (action.type === 'chat/pendingMessageSet' && action.id) this.steered.get(action.id)?.(envelope.rejectionReason)
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
       if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(`${envelope.channel} ${action.requestId}`, envelope.rejectionReason)
@@ -697,7 +709,7 @@ export class PhoenixAgentHost {
    * connection drops, so the wait goes on too, over the next connection, and
    * ends when retries run out unless the caller can wait for the chat to reopen.
    */
-  async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = [], waitForReopen = false): Promise<PhoenixSession> {
+  async send(sessionId: string, input: string, attachments: PhoenixSent[] = [], waitForReopen = false): Promise<PhoenixSession> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
     this.checkOpen(sessionId)
@@ -738,11 +750,21 @@ export class PhoenixAgentHost {
     return session
   }
 
-  async steer(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixTurnControl> {
+  async steer(sessionId: string, input: string, attachments: PhoenixSent[] = []): Promise<PhoenixTurnControl> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
     this.checkOpen(sessionId)
-    client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id: uuid(), message: userMessage(input, attachments) } as unknown as StateAction)
+    const id = uuid()
+    // The host refuses a chat that is gone or not the caller's, and says so only in its answer.
+    const answered = attachments.some(({ type }) => type === 'mention')
+      ? new Promise<string | undefined>((resolve) => {
+        const timer = setTimeout(resolve, STEER_ANSWER_MS)
+        this.steered.set(id, (reason) => { clearTimeout(timer); resolve(reason) })
+      }).finally(() => this.steered.delete(id))
+      : undefined
+    client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id, message: userMessage(input, attachments) } as unknown as StateAction)
+    const refused = await answered
+    if (refused) throw new Error(`The agent host refused this message: ${refused}`)
     return { session_id: sessionId, status: 'steered' }
   }
 
@@ -753,6 +775,11 @@ export class PhoenixAgentHost {
     const active = this.chats.get(chat)?.activeTurn
     if (active) client.dispatch(chat, cancelled(active))
     return { session_id: sessionId, status: 'interrupting', turn_id: active?.id }
+  }
+
+  /** What a word starts with that the host completes. */
+  completionTriggers(): string[] {
+    return this.triggers
   }
 
   /** What the host offers for a message being typed, with the cursor at `offset`. */
@@ -964,7 +991,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'completionTriggers' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
 
 let shared: { identity: string; hosts: Map<string, PhoenixAgentHost> } | undefined
 let testHost: PhoenixHost | ((machine: string) => PhoenixHost) | undefined

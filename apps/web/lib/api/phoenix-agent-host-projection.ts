@@ -24,7 +24,7 @@ type TurnLike = {
   id: string
   startedAt?: string
   duration?: number
-  message: { text?: string; attachments?: Array<{ label?: string }> }
+  message: { text?: string; attachments?: Array<{ label?: string; type?: string; displayKind?: string }> }
   responseParts: Part[]
   usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; _meta?: Record<string, unknown> } | undefined
   state?: string
@@ -170,6 +170,12 @@ function userText(turn: TurnLike): string {
   return labels.length ? `Attached: ${labels.join(', ')}` : ''
 }
 
+/** What went with a message. One without a text of its own already reads as this list. */
+function sentWith({ message }: TurnLike): Pick<PhoenixMessage, 'attachments'> {
+  const attachments = (message.attachments ?? []).flatMap(({ label, type, displayKind }) => label ? [{ name: label, kind: displayKind ?? type ?? '' }] : [])
+  return message.text?.trim() && attachments.length ? { attachments } : {}
+}
+
 const TEXT_URI = 'data:text/plain;charset=utf-8;base64,'
 
 /** Puts the text in place of a content reference whose address holds it. */
@@ -254,7 +260,7 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
   // One millisecond per part keeps the order within the turn.
   let tick = 0
   const at = () => base + ++tick
-  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id })
+  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id, ...sentWith(turn) })
   const answer: string[] = []
   const push = (method: string, params: Record<string, unknown>) => {
     view.events.push({ method, params: { turnId: turn.id, ...params }, received_at_ms: at(), sequence: view.events.length })

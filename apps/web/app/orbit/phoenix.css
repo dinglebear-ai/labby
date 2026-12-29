@@ -605,3 +605,28 @@
   .phoenix-change-path { flex-basis: calc(100% - 24px); }
   .phoenix-change-kind { margin-left: 22px; }
 }
+
+/* A file, folder or chat that a message names, in the composer and once it is sent. */
+.phoenix-mention, .phoenix-sent-with li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 200px;
+  padding: 3px 7px;
+  border: 1px solid color-mix(in srgb, var(--aurora-accent-primary) var(--aurora-tint-medium), transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--aurora-accent-primary) var(--aurora-tint-subtle), transparent);
+  color: var(--aurora-text-primary);
+  font: 500 11px/1.4 var(--font-sans);
+}
+.phoenix-mention { flex: none; cursor: pointer; }
+.phoenix-mention:hover { border-color: var(--aurora-accent-primary); }
+.phoenix-mention:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: -2px; }
+:is(.phoenix-mention, .phoenix-sent-with li) > svg { flex: none; color: var(--aurora-text-muted); }
+:is(.phoenix-mention, .phoenix-sent-with li) > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.phoenix-sent-with { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 85%; margin: 2px 0 0; padding: 0; list-style: none; }
+
+@media (pointer: coarse) {
+  .phoenix-mention { min-height: 44px; }
+}

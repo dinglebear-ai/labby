@@ -393,7 +393,7 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     assert.ok(panel.querySelector('[aria-label^="Context usage"]') === null, 'no meter before the session reports usage')
     assert.match(panel.textContent ?? '', /Connected to this Labby's agent host/)
     assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent host/)
-    assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands, @ for a server')
+    assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands, @ for files and chats')
     assert.equal(panel.querySelectorAll('button').length >= 5, true)
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
     assert.ok(panel.querySelector('button[aria-label="Phoenix settings"]'))
@@ -929,6 +929,8 @@ for (const transition of ['logout', 'account status failure', 'workspace list fa
       const { action } = JSON.parse(String(init?.body)) as { action: string }
       if (action === 'phoenix.status') return replaced && transition === 'account status failure' ? response({ message: 'Status unavailable for B' }, 503) : response({ available: true })
       if (action === 'phoenix.models.list') return response({ models: [] })
+      if (action === 'agent_host.devices.list') return response({ devices: [] })
+      if (action === 'gateway.status') return response([])
       if (action === 'phoenix.session.list') return replaced ? response({ message: 'History unavailable for B' }, 503) : response({ sessions: [{ session_id: 'private-A', title: 'Private conversation A' }] })
       return response({ session_id: 'private-A', messages: [] })
     }) as typeof fetch

@@ -2,8 +2,9 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { Bot, File, Folder, Terminal } from 'lucide-react'
+import { Bot, File, Folder, MessageSquareText, Terminal } from 'lucide-react'
 import type { PhoenixHost } from '@/lib/api/phoenix-agent-host'
+import type { PhoenixMention } from '@/lib/api/phoenix-mentions'
 import { canComplete, continuesWord, isWholeWord, stillFitting, type PhoenixCompletion, type TypedMessage } from '@/lib/api/phoenix-completions'
 
 const NOTHING: PhoenixCompletion[] = []
@@ -28,7 +29,7 @@ export interface PhoenixCompletions {
 }
 
 /** What the agent host offers for the word at the cursor of `message`, in the chat `sessionId`. */
-export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: string | undefined, message: string, setMessage: (message: string) => void): PhoenixCompletions {
+export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: string | undefined, message: string, mentions: PhoenixMention[], onInsert: (item: PhoenixCompletion) => void): PhoenixCompletions {
   const field = useRef<HTMLTextAreaElement>(null)
   const [typed, setTyped] = useState<TypedMessage>()
   const [answer, setAnswer] = useState<{ host: PhoenixHost; sessionId: string; asked: TypedMessage; items: PhoenixCompletion[] }>()
@@ -36,7 +37,7 @@ export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: 
   const [marked, setMarked] = useState<{ word: TypedMessage; insert: string }>()
   const menuId = useId()
   // A message that Phoenix put into the composer, such as one to try again, was not typed.
-  const now = !dismissed && typed?.text === message && canComplete(typed) ? typed : undefined
+  const now = !dismissed && typed?.text === message && canComplete(typed, host?.completionTriggers()) ? typed : undefined
 
   useEffect(() => {
     if (!host || !sessionId || !now) return
@@ -49,7 +50,9 @@ export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: 
 
   const items = now && answer && answer.host === host && answer.sessionId === sessionId ? stillFitting(answer.items, answer.asked, now) : NOTHING
   const picked = marked && marked.word === now ? items.find((item) => item.insert === marked.insert) : undefined
-  const finished = items.some((item) => isWholeWord(item, message))
+  // A name that was only typed attaches nothing yet, so Enter still picks it.
+  const isAttached = (item: PhoenixCompletion) => !item.attachment || mentions.some((mention) => mention.text === item.insert.trimEnd())
+  const finished = items.some((item) => isWholeWord(item, message) && isAttached(item))
   const chosen = picked ?? (finished ? undefined : items.find((item) => continuesWord(item, message)))
 
   const moved = (element: HTMLTextAreaElement) => {
@@ -59,7 +62,7 @@ export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: 
     setTyped((known) => offset !== selectionEnd ? undefined : known?.text === text && known.offset === offset ? known : { text, offset })
   }
   const insert = (item: PhoenixCompletion) => {
-    flushSync(() => setMessage(message.slice(0, item.start) + item.insert + message.slice(item.end)))
+    flushSync(() => onInsert(item))
     const cursor = item.start + item.insert.length
     field.current?.focus()
     field.current?.setSelectionRange(cursor, cursor)
@@ -93,12 +96,15 @@ export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: 
   }
 }
 
-function CompletionIcon({ kind }: { kind: string }) {
-  if (kind === 'command') return <Terminal size={14}/>
-  if (kind === 'directory') return <Folder size={14}/>
-  if (kind === 'document') return <File size={14}/>
-  return <Bot size={14}/>
+export function CompletionIcon({ kind, size = 14 }: { kind: string; size?: number }) {
+  if (kind === 'command') return <Terminal aria-hidden size={size}/>
+  if (kind === 'directory') return <Folder aria-hidden size={size}/>
+  if (kind === 'document') return <File aria-hidden size={size}/>
+  if (kind === 'chat') return <MessageSquareText aria-hidden size={size}/>
+  return <Bot aria-hidden size={size}/>
 }
+
+const KIND_NAMES: Record<string, string> = { document: 'file', directory: 'folder' }
 
 /** The `/` and `@` menu over the composer. */
 export function PhoenixCompletionMenu({ completions: { items, chosen, insert, dismiss, menuId, optionId } }: { completions: PhoenixCompletions }) {
@@ -112,7 +118,7 @@ export function PhoenixCompletionMenu({ completions: { items, chosen, insert, di
     {items.map((item, index) => <button type="button" role="option" id={optionId(index)} aria-selected={item === chosen} key={index} onClick={() => insert(item)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-aurora-hover-bg aria-[selected=true]:bg-aurora-accent-primary/10">
       <span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-accent-primary/40 text-aurora-accent-strong"><CompletionIcon kind={item.kind}/></span>
       <span className="min-w-0 flex-1"><strong className="block truncate text-[12.5px]">{item.label}</strong>{item.detail ? <small className="block truncate text-[11px] text-aurora-text-muted">{item.detail}</small> : null}</span>
-      {item.kind ? <span className="rounded-md border border-aurora-border-default px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-aurora-text-muted">{item.kind}</span> : null}
+      {item.kind ? <span className="rounded-md border border-aurora-border-default px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-aurora-text-muted">{KIND_NAMES[item.kind] ?? item.kind}</span> : null}
     </button>)}
   </div>
 }
