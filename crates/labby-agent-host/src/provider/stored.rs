@@ -205,7 +205,7 @@ impl AcpProviderRuntime {
     ) -> Result<StoredChats> {
         let (method, params) = match query {
             StoredChatQuery::Outside { cursor, limit } => {
-                return self.outside(provider, account, cursor, limit).await;
+                return self.outside(provider, account, cursor, limit, None).await;
             }
             StoredChatQuery::Page { cursor, limit } => {
                 let list = json!({"limit": limit, "archived": "all"});

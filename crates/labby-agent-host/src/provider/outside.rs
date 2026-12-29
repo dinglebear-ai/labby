@@ -9,17 +9,18 @@ use super::{AcpProviderRuntime, ChatStatus, StoredChat, StoredChats, redact, wri
 use crate::{AccountLaunch, AgentHistory, AgentHostError, ProviderKind, ProviderRuntime, Result};
 
 impl AcpProviderRuntime {
-    pub(super) async fn outside(
+    pub(crate) async fn outside(
         &self,
         provider: ProviderKind,
         account: &AccountLaunch,
         cursor: Option<&str>,
         limit: usize,
+        id: Option<&str>,
     ) -> Result<StoredChats> {
         match self.history(provider, account) {
             Some(AgentHistory::Codex(home)) => {
                 let params = json!({
-                    "cursor": cursor, "limit": limit, "sortKey": "updated_at",
+                    "includedThreadIds": id.map(|id|[id]), "cursor": cursor, "limit": limit, "sortKey": "updated_at",
                     "modelProviders": [], "useStateDbOnly": true,
                     "sourceKinds": ["cli","vscode","exec","appServer","subAgent","subAgentReview",
                         "subAgentCompact","subAgentThreadSpawn","subAgentOther","unknown"]
@@ -38,7 +39,8 @@ impl AcpProviderRuntime {
                     .unwrap_or("0")
                     .parse()
                     .map_err(|_| AgentHostError::InvalidRequest("invalid Claude cursor".into()))?;
-                tokio::task::spawn_blocking(move || claude(&config, skip, limit))
+                let id = id.map(str::to_owned);
+                tokio::task::spawn_blocking(move || claude(&config, skip, limit, id.as_deref()))
                     .await
                     .map_err(std::io::Error::other)?
             }
@@ -178,12 +180,16 @@ fn title(text: &str) -> Option<String> {
 // A separate app server can report notLoaded even while exec writes.
 // Codex creates this marker for the duration of its own exclusive writer.
 pub(super) fn codex_busy(home: &Path, id: &str) -> bool {
-    uuid::Uuid::try_parse(id).is_err()
-        || home
-            .join("thread-writer-locks")
-            .join(format!("{id}.lock"))
-            .try_exists()
-            .unwrap_or(true)
+    if uuid::Uuid::try_parse(id).is_err() {
+        return true;
+    }
+    let path = home.join("thread-writer-locks").join(format!("{id}.lock"));
+    match File::open(path) {
+        // A killed process may leave a file behind. Probe the existing
+        // writer lock without waiting, creating a file or keeping it open.
+        Ok(file) => file.try_lock_shared().is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 fn thread(home: &Path, row: &Value) -> Option<StoredChat> {
@@ -257,8 +263,8 @@ fn claude_files(
     Ok(files)
 }
 
-fn claude(config: &Path, skip: usize, limit: usize) -> Result<StoredChats> {
-    let mut files = claude_files(config, None)?;
+fn claude(config: &Path, skip: usize, limit: usize, id: Option<&str>) -> Result<StoredChats> {
+    let mut files = claude_files(config, id)?;
     files.sort_unstable_by(|a, b| b.cmp(a));
     let end = skip.saturating_add(limit);
     let next_cursor = (files.len() > end).then(|| end.to_string());

@@ -1223,3 +1223,58 @@ async fn a_session_runs_under_the_account_it_names_or_the_default() {
         None
     );
 }
+
+#[tokio::test]
+async fn continue_here_keeps_the_id_and_excludes_unfinished_chats() {
+    use crate::{
+        SessionStore as _, host::Host, map::AcpMapper, provider::AcpProviderRuntime,
+        store::SqliteSessionStore,
+    };
+    let (dir, mut accounts) = on_a_machine();
+    let config = dir.path().join("home/.claude");
+    accounts.machine.claude_config = Some(config.clone());
+    let project = config.join("projects/work");
+    std::fs::create_dir_all(&project).unwrap();
+    let me = owner("user-jake");
+    let provider = ProviderKind::Claude;
+    let login = accounts
+        .add_machine_login(&me, provider, "here")
+        .await
+        .unwrap()
+        .id;
+    let (events, _rx) = tokio::sync::mpsc::channel(8);
+    let runtime = Arc::new(AcpProviderRuntime::new(Default::default(), events.clone()));
+    let store = SqliteSessionStore::memory().unwrap();
+    let host = Host::new(
+        Default::default(),
+        store.clone(),
+        runtime,
+        Arc::new(accounts),
+        AcpMapper::new(events),
+    );
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = project.join(format!("{id}.jsonl"));
+    let user = serde_json::json!({"type":"user","sessionId":id,"cwd":dir.path(),"message":{"content":"blue jay"}});
+    std::fs::write(&path, user.to_string()).unwrap();
+    let forbidden = host
+        .chat_history(&owner("other"), provider, &login, &id, None)
+        .await;
+    assert!(forbidden.is_err());
+    let resume = || host.continue_chat(&me, provider, &login, &id);
+    assert!(matches!(resume().await, Err(AgentHostError::Conflict(_))));
+    assert!(store.list_sessions(&me).await.unwrap().is_empty());
+    let end = serde_json::json!({"type":"assistant","sessionId":id,"message":{"stop_reason":"end_turn","content":"hello"}});
+    let contents = format!("{user}\n{end}\n");
+    std::fs::write(&path, &contents).unwrap();
+    let added = resume().await.unwrap();
+    assert!(added[0].session.is_some());
+    let records = store.list_sessions(&me).await.unwrap();
+    assert_eq!(records[0].provider_session_id.as_ref(), Some(&id));
+    assert_eq!(records[0].working_directories, [dir.path()]);
+    let outside = host
+        .outside_chats(&me, provider, &login, None, 10)
+        .await
+        .unwrap();
+    assert!(outside.chats.is_empty());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+}

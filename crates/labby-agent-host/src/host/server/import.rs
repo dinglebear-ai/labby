@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::{Host, Inner, Unnamed, run_session};
 use crate::host::{Mapper, dispatchable};
-use crate::provider::{StoredChat, StoredChatQuery};
+use crate::provider::{AcpProviderRuntime, ChatStatus, StoredChat, StoredChatQuery, StoredChats};
 use crate::{
     AccountId, AccountLaunch, AccountResolver, AgentHostError, OwnerId, ProviderKind,
     ProviderRuntime, Result, SessionExtras, SessionId, SessionRecord, SessionStore,
@@ -229,19 +229,68 @@ where
                 "ids must be 1 to {MAX_CHATS} different chat ids"
             )));
         }
+        let launch = machine_account(&self.inner, owner, provider, account).await?;
+        let stored = self
+            .inner
+            .provider
+            .stored_chats(provider, &launch, StoredChatQuery::Ids(&ids))
+            .await?;
+        self.add_chats(owner, provider, account, ids, stored).await
+    }
+
+    async fn add_chats(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        ids: Vec<String>,
+        stored: StoredChats,
+    ) -> Result<Vec<ImportedChat>> {
         let (inner, owner, account) = (Arc::clone(&self.inner), owner.clone(), account.clone());
         // Also to its end when the caller goes away: rows without their
         // sessions, or claims on chats, would be left.
-        let import = async move { import(&inner, &owner, provider, &account, ids).await };
+        let import = async move { import(&inner, &owner, provider, &account, ids, stored).await };
         tokio::spawn(import)
             .await
             .map_err(|_| std::io::Error::other("the import broke off"))?
     }
 }
 
-impl<S: SessionStore, A: AccountResolver, M>
-    Host<S, Arc<crate::provider::AcpProviderRuntime>, A, M>
+impl<S: SessionStore + 'static, A: AccountResolver + 'static, M: Mapper<Arc<AcpProviderRuntime>>>
+    Host<S, Arc<AcpProviderRuntime>, A, M>
 {
+    /// Continue one finished session using its original agent id and folder.
+    pub async fn continue_chat(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+        id: &str,
+    ) -> Result<Vec<ImportedChat>> {
+        let page = self
+            .chat_history(owner, provider, account, id, None)
+            .await?;
+        if let Some(reason) = page["read_only_reason"].as_str() {
+            return Err(AgentHostError::Conflict(reason.into()));
+        }
+        let launch = machine_account(&self.inner, owner, provider, account).await?;
+        let stored = self
+            .inner
+            .provider
+            .outside(provider, &launch, None, 1, Some(id))
+            .await?;
+        let [chat] = stored.chats.as_slice() else {
+            return Err(AgentHostError::NotFound("outside chat".into()));
+        };
+        if chat.id != id || matches!(chat.status, ChatStatus::Running | ChatStatus::Waiting) {
+            return Err(AgentHostError::Conflict(
+                "This chat is in use elsewhere".into(),
+            ));
+        }
+        self.add_chats(owner, provider, account, vec![id.into()], stored)
+            .await
+    }
+
     /// Read one machine history without opening a writable Labby session.
     pub async fn chat_history(
         &self,
@@ -332,6 +381,7 @@ async fn import<S, P, A, M>(
     provider: ProviderKind,
     account: &AccountId,
     ids: Vec<String>,
+    stored: StoredChats,
 ) -> Result<Vec<ImportedChat>>
 where
     S: SessionStore + 'static,
@@ -340,12 +390,6 @@ where
     M: Mapper<P>,
 {
     let began = std::time::Instant::now();
-    let launch = machine_account(inner, owner, provider, account).await?;
-    let query = StoredChatQuery::Ids(&ids);
-    let stored = inner
-        .provider
-        .stored_chats(provider, &launch, query)
-        .await?;
     // One at a time: a chat that another import claims can still turn out not
     // to be written.
     let _writing = inner.importing.lock().await;

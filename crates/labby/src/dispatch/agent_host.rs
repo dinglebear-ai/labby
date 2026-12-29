@@ -689,6 +689,12 @@ pub const ACTIONS: &[ActionSpec] = &[
             ACCOUNT_ID,
             LABBY,
             ParamSpec {
+                name: "continue_here",
+                ty: "boolean",
+                required: false,
+                description: "Continue one outside session after verifying its writer has finished",
+            },
+            ParamSpec {
                 name: "ids",
                 ty: "string[]",
                 required: true,
@@ -1044,8 +1050,18 @@ pub async fn dispatch(
                     param: "ids".into(),
                 })?;
             let (host, provider, account) = chats_of(context, &params).await?;
-            let results = host.import_chats(owner, provider, &account, ids);
-            Ok(json!({ "results": results.await.map_err(tool_error)? }))
+            let results = if optional_bool(&params, "continue_here")?.unwrap_or(false) {
+                let [id] = ids.as_slice() else {
+                    return Err(ToolError::InvalidParam {
+                        param: "ids".into(),
+                        message: "Continue one session at a time".into(),
+                    });
+                };
+                host.continue_chat(owner, provider, &account, id).await
+            } else {
+                host.import_chats(owner, provider, &account, ids).await
+            };
+            Ok(json!({ "results": results.map_err(tool_error)? }))
         }
         "agent_host.accounts.sign_in" => {
             let wanted = sign_in_for(&params)?;

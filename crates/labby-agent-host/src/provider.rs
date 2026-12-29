@@ -1110,6 +1110,18 @@ impl AcpProviderRuntime {
                 process.provider().as_str()
             )));
         };
+        // Recheck after import, before unarchiving or resuming. Codex itself
+        // enforces exclusive access if a writer starts after this check.
+        if request.provider == ProviderKind::Codex
+            && crate::accounts::is_machine_login(&request.account.account_id)
+            && let Some(AgentHistory::Codex(home)) =
+                self.history(request.provider, &request.account)
+            && outside::codex_busy(&home, provider_session_id)
+        {
+            return Err(AgentHostError::Conflict(
+                "This chat is open in another Codex process".into(),
+            ));
+        }
         if process.is_held_elsewhere(provider_session_id).await {
             return Err(AgentHostError::HeldElsewhere);
         }

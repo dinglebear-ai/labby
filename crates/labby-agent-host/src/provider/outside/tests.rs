@@ -10,13 +10,14 @@ fn claude_reads_only_top_level_transcripts_and_skips_partial_records() {
     let path = project.join(format!("{id}.jsonl"));
     fs::write(&path, format!("{{}}\n{row}\n{{")).unwrap();
     fs::copy(&path, project.join("child").join(format!("{id}.jsonl"))).unwrap();
-    let page = claude(home.path(), 0, 10).unwrap();
+    let page = claude(home.path(), 0, 10, None).unwrap();
     assert_eq!(page.chats.len(), 1);
     assert_eq!(page.chats[0].id, id);
     assert_eq!(page.chats[0].title.as_deref(), Some("hello"));
     assert_eq!(page.chats[0].folder, Path::new("/work"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_writer_overrides_the_status_seen_by_a_different_server() {
     let home = tempfile::tempdir().unwrap();
@@ -26,7 +27,9 @@ fn a_writer_overrides_the_status_seen_by_a_different_server() {
     assert_eq!(state(&row), ChatStatus::Unknown);
     let locks = home.path().join("thread-writer-locks");
     fs::create_dir(&locks).unwrap();
-    fs::write(locks.join(format!("{id}.lock")), "").unwrap();
+    let marker = File::create(locks.join(format!("{id}.lock"))).unwrap();
+    assert_eq!(state(&row), ChatStatus::Unknown);
+    marker.lock().unwrap();
     assert_eq!(state(&row), ChatStatus::Running);
     row["status"] = json!({"type":"active","activeFlags":["waitingOnApproval"]});
     assert_eq!(state(&row), ChatStatus::Waiting);
