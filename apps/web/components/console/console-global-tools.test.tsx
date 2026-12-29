@@ -393,7 +393,7 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     assert.ok(panel.querySelector('[aria-label^="Context usage"]') === null, 'no meter before the session reports usage')
     assert.match(panel.textContent ?? '', /Connected to this Labby's agent host/)
     assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent host/)
-    assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands, @ for files and chats')
+    assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands', 'nothing completes “@” before there is a chat')
     assert.equal(panel.querySelectorAll('button').length >= 5, true)
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
     assert.ok(panel.querySelector('button[aria-label="Phoenix settings"]'))

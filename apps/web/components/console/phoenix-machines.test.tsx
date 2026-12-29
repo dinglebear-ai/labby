@@ -14,7 +14,7 @@ const done = (text: string) => ({ id: text, startedAt: '2026-12-19T10:00:00.000Z
 const account = { schema: { type: 'object', properties: { account: { type: 'string', title: 'Account', enum: ['a'], enumLabels: ['work'] } } }, values: {} }
 
 /** Phoenix on this machine, with `machines` linked to it. Every one has a chat “Same id” with the same id. */
-async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () => {} }: { machines?: string[]; prepare?: (name: string, host: ScriptedAgentHost) => void } = {}) {
+async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () => {}, retries = [5] }: { machines?: string[]; prepare?: (name: string, host: ScriptedAgentHost) => void; retries?: number[] } = {}) {
   const stored = new Map([['labby.phoenix.agentHostFolder', '/here']])
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key) } })
   const hosts: Record<string, ScriptedAgentHost> = {}
@@ -25,7 +25,7 @@ async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () 
     host.answers.resolveSessionConfig = () => account
     host.chat['ahp-chat:/s1'] = { turns: [done(`said on ${name || 'this machine'}`)] }
     prepare(name, host)
-    phoenixes[name] = new PhoenixAgentHost(host.open, async () => ['claude'], [5], name)
+    phoenixes[name] = new PhoenixAgentHost(host.open, async () => ['claude'], retries, name)
   }
   __setPhoenixHostForTests((name) => phoenixes[name])
   const server = { calls: [] as Array<{ url: string; action: string; params: Record<string, unknown> }>, answers: {} as Record<string, (params: Record<string, unknown>, url: string) => Response | Promise<Response>> }
@@ -75,6 +75,9 @@ async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () 
     machines: () => [...document.querySelectorAll('[aria-label="Machine"] [role=radio]')].map((choice) => [choice.textContent, choice.getAttribute('aria-checked')]),
     messages: () => [...document.querySelectorAll('.phoenix-msg-user')].map((message) => message.textContent),
     go: async (name: string) => { await press('Switch Phoenix thread'); await press(name) },
+    toggle: async () => { await act(async () => { window.dispatchEvent(new window.Event(OPEN_PHOENIX_EVENT)) }); await settle() },
+    alert: () => document.querySelector('.phoenix-composer [role=alert]')?.textContent ?? '',
+    chips: () => [...document.querySelectorAll('.phoenix-mention')].map((chip) => chip.textContent),
     write: async (text: string) => {
       await act(async () => {
         Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(composer(), text)
@@ -199,6 +202,97 @@ test('a chat that moved is opened on its new machine, and can come back from the
   await panel.when(() => panel.messages().join() === 'said on this machine')
 })
 
+/** Lets a word that starts with “@” complete to one file. */
+const offerFile = (_name: string, host: ScriptedAgentHost) => {
+  host.hello = { completionTriggerCharacters: ['/', '@'] }
+  host.answers.completions = (params) => {
+    const { text, offset } = params as unknown as { text: string; offset: number }
+    return { items: [{ insertText: '@a.rs', rangeStart: text.lastIndexOf('@', offset - 1), rangeEnd: offset, attachment: { type: 'resource', uri: 'file:///there/a.rs', label: 'a.rs', displayKind: 'document' } }] }
+  }
+}
+
+test('a chat that is opened where it moved to comes without what was put to another chat there', async (t) => {
+  for (const sameChat of [true, false]) {
+    await t.test(sameChat ? 'its own text stays' : 'nothing of another draft stays', async (t) => {
+      const panel = await openPhoenix(t, { prepare: offerFile })
+      panel.server.answers['agent_host.sessions.move'] = () => Response.json({})
+      await panel.go('attic')
+      await panel.go('Same id')
+      await panel.write('see @a')
+      await panel.settle()
+      await act(async () => document.querySelector<HTMLElement>('[role=option]')!.click())
+      assert.deepEqual([panel.composer()!.value, panel.chips()], ['see @a.rs ', ['a.rs']])
+      if (!sameChat) {
+        // The draft is one for a new chat now.
+        await panel.press('Edit message')
+        await panel.press('Switch Phoenix thread')
+        await panel.press('+New')
+        await panel.write('for a new chat')
+      }
+      await panel.go('This machine')
+      await panel.go('Same id')
+      await panel.press('Move chat to another machine')
+      await panel.press('Move to attic')
+      await panel.when(() => /now runs on attic\./.test(panel.text()))
+      await panel.press('Open it on attic')
+      await panel.when(() => panel.messages().join() === 'said on attic')
+      assert.deepEqual([panel.composer()!.value, panel.chips()], [sameChat ? 'see @a.rs ' : '', []])
+      assert.doesNotMatch(panel.text(), /New chat on send/)
+    })
+  }
+})
+
+test('a message that is to start a new chat still does after a look at another machine', async (t) => {
+  const panel = await openPhoenix(t)
+  await panel.go('Same id')
+  await panel.press('Edit message')
+  assert.match(panel.text(), /New chat on send/)
+  await panel.go('attic')
+  await panel.go('This machine')
+  await panel.when(() => panel.composer()?.value === 'said on this machine')
+  assert.match(panel.text(), /New chat on send/)
+  await panel.press('Send message')
+  await panel.when(() => panel.hosts[''].requests.some(({ method }) => method === 'createSession'))
+  assert.equal(panel.hosts[''].dispatched.some(({ channel }) => channel === 'ahp-chat:/s1'), false)
+})
+
+test('Phoenix that is opened again on a machine that went away says why, and offers the sign-in', async (t) => {
+  const panel = await openPhoenix(t)
+  panel.server.answers['agent_host.accounts.list'] = () => new Response(JSON.stringify({ kind: 'unknown_instance', message: 'you have no device named `attic`' }), { status: 400 })
+  await panel.go('attic')
+  await panel.when(() => panel.composer() !== null)
+  await panel.toggle()
+  panel.hosts.attic.away = true
+  panel.hosts.attic.drop()
+  await panel.toggle()
+  await panel.when(() => /attic is not available/.test(panel.text()))
+  assert.ok(panel.find('Sign in to attic'))
+  const again = panel.find('Try again')!
+  await act(async () => { again.focus(); again.click() })
+  assert.equal(document.activeElement?.hasAttribute('data-phoenix-panel'), true, 'the button is gone, and the keyboard goes on from the panel')
+})
+
+test('an open chat says that its machine is away, and what is asked of it says so in plain words', async (t) => {
+  const panel = await openPhoenix(t, { retries: [2_000] })
+  await panel.go('attic')
+  await panel.go('Same id')
+  const dot = () => document.querySelector('.phoenix-status-dot')?.getAttribute('aria-label')
+  assert.equal(dot(), 'Phoenix available')
+  panel.hosts.attic.away = true
+  panel.hosts.attic.drop()
+  await panel.when(() => /The connection to attic is down/.test(panel.text()))
+  assert.equal(dot(), 'Phoenix unavailable')
+  await panel.when(() => /lost its connection/.test(panel.alert()))
+  await panel.write('hello')
+  await panel.press('Send message')
+  await panel.when(() => /^Phoenix could not connect to attic\./.test(panel.alert()))
+  assert.equal(panel.composer()!.value, 'hello')
+  panel.hosts.attic.away = false
+  await panel.press('Send message')
+  await panel.when(() => panel.hosts.attic.dispatched.length === 1)
+  await panel.when(() => !/connection to attic is down/.test(panel.text()) && dot() === 'Phoenix available')
+})
+
 test('a chat that is still starting keeps Phoenix on its machine', async (t) => {
   const panel = await openPhoenix(t, { prepare: (_name, host) => { host.answers.createSession = () => new Promise(() => undefined) } })
   await panel.write('hello')
@@ -206,6 +300,27 @@ test('a chat that is still starting keeps Phoenix on its machine', async (t) => 
   await panel.go('attic')
   assert.equal(panel.where(), undefined)
   assert.match(panel.text(), /Your message is still on its way/)
+})
+
+test('guidance that a linked machine has yet to answer keeps Phoenix there', async (t) => {
+  const panel = await openPhoenix(t, { prepare: (name, host) => {
+    offerFile(name, host)
+    host.chat['ahp-chat:/s1'] = { activeTurn: { ...done('said on attic'), responseParts: [] } }
+  } })
+  await panel.go('attic')
+  await panel.go('Same id')
+  await panel.write('see @a')
+  await panel.settle()
+  await act(async () => document.querySelector<HTMLElement>('[role=option]')!.click())
+  await panel.press('Steer Phoenix')
+  await panel.go('This machine')
+  assert.equal(panel.where(), 'On attic')
+  assert.match(panel.text(), /Your message is still on its way/)
+  panel.hosts.attic.take('no such file')
+  await panel.when(() => /refused this message: no such file/.test(panel.alert()))
+  assert.equal(panel.composer()!.value, 'see @a.rs')
+  await panel.press('This machine')
+  await panel.when(() => panel.where() === undefined)
 })
 
 test('a message that waits for a dropped connection keeps Phoenix on its machine', async (t) => {
