@@ -183,6 +183,77 @@ async fn startup_files_can_be_read_again() {
     }
 }
 
+/// Tools put a hook of theirs before all others, but only Labby's first one knows
+/// how a command ended. No hook of the person's is left out or runs twice.
+#[tokio::test]
+async fn hooks_that_are_put_first_leave_exit_codes_true() {
+    let own = format!("{NONE}PROMPT_COMMAND='hooks=$((${{hooks-0}}+1))'\n");
+    for more in [
+        "PROMPT_COMMAND=('more=$((${more-0}+1))' \"${PROMPT_COMMAND[@]}\")",
+        "PROMPT_COMMAND=\"more=\\$((\\${more-0}+1)); $PROMPT_COMMAND\"",
+        "PROMPT_COMMAND=(\"$PROMPT_COMMAND\" 'more=$((${more-0}+1))')",
+    ] {
+        for line in [". ~/.later", more] {
+            let files = [(".bash_profile", own.as_str()), (".later", more)];
+            let Some(mut alice) = Person::new("bash", &files).await else {
+                return;
+            };
+            alice.run(line).await;
+            for hooks in ["2 1", "4 3"] {
+                let run = alice.run("echo \"$hooks $more\"").await;
+                assert_eq!(printed(&run), format!("{hooks}\r\n"), "{line}: {more}");
+                let end = alice.run("(exit 3)").await.pop().unwrap();
+                assert_eq!(end["exitCode"], 3, "{line}: {more}: {end}");
+            }
+            alice.in_step().await;
+        }
+    }
+}
+
+/// A file that was read last time already has its hook once, however often it is
+/// read again.
+#[tokio::test]
+async fn a_hook_that_is_put_first_again_and_again_is_there_once() {
+    let files = [
+        (".bash_profile", "unset PROMPT_COMMAND PS0\n. ~/.bashrc\n"),
+        (
+            ".bashrc",
+            "PROMPT_COMMAND='hooks=$((${hooks-0}+1))'\nPROMPT_COMMAND=('more=$((${more-0}+1))' \"${PROMPT_COMMAND[@]}\")\n",
+        ),
+    ];
+    let Some(mut alice) = Person::new("bash", &files).await else {
+        return;
+    };
+    for hooks in ["2 2", "4 4", "6 6"] {
+        alice.run(". ~/.bashrc").await;
+        let run = alice.run("echo \"$hooks $more\"").await;
+        assert_eq!(printed(&run), format!("{hooks}\r\n"));
+    }
+}
+
+/// Without the hooks and `$PS0` nothing is left that could tell of an end.
+#[tokio::test]
+async fn startup_files_that_clear_all_hooks_leave_no_command_open() {
+    let again = format!("{NONE}PROMPT_COMMAND='hooks=$((${{hooks-0}}+1))'\n");
+    let files = [
+        (".bash_profile", ". ~/.bashrc\n"),
+        (".bashrc", again.as_str()),
+        (".clears", NONE),
+    ];
+    let Some(mut alice) = Person::new("bash", &files).await else {
+        return;
+    };
+    for (file, hooks) in [(".bashrc", "2"), (".clears", "3")] {
+        let end = alice.run(&format!(". ~/{file}; (exit 4)")).await;
+        assert_eq!(end.last().unwrap()["exitCode"], 4, "{end:?}");
+        let run = alice.run("echo $hooks").await;
+        assert_eq!(printed(&run), format!("{hooks}\r\n"), "{file}");
+    }
+    let end = alice.run("(exit 3)").await.pop().unwrap();
+    assert_eq!(end["exitCode"], 3, "{end}");
+    alice.in_step().await;
+}
+
 /// Without the hook that tells of its end, a command must not stay open.
 #[tokio::test]
 async fn hooks_that_are_taken_away_leave_a_plain_shell() {

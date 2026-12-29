@@ -917,12 +917,19 @@ a command is in a `command` part of its own, in the snapshot too.
   It also stays plain when the startup files start another shell in its place,
   export or lock `PROMPT_COMMAND` or `PS0`, or set zsh's `precmd_functions` anew
   instead of adding to it.
-- **Startup files that are read again**, as with `. ~/.bashrc`, can set
-  `PROMPT_COMMAND` anew. From bash 5.1 on, Labby's hook puts itself back when they
-  set it to one text, unless bash-preexec was there first. Otherwise the shell is
-  plain from then on: the command that took the hook away ends, without an exit
-  code, when the next one starts, and has what was printed until then as its
-  output.
+- **Startup files that are read again**, as with `. ~/.bashrc`, and tools that are set
+  up later can set `PROMPT_COMMAND` anew, clear it or put a hook of theirs first. But
+  only the first hook knows how a command ended, so Labby's goes back there, and
+  the person's stay behind it in their order. That happens as soon as such a file
+  was read, by a trap of `RETURN` (none is set where the person has one), and else
+  at the next prompt, from bash 5.1 on also after `PROMPT_COMMAND` was set to one
+  text. The command that changed it can then end without an exit code. From bash 5.1
+  on, a hook that is added again is there once.
+- **Where nothing is left of Labby's hook**, as after `PROMPT_COMMAND=(…)` at the prompt,
+  the shell is plain until a file is read with `.` again: the command that took the
+  hook away ends, without an exit code, when the next one starts, and has what was
+  printed until then as its output. With `PS0` gone too, it only ends with the
+  terminal, or once a file is read.
 - **What the person's hooks can notice.** A trap of `DEBUG` runs for Labby's hook
   too, as for any in `PROMPT_COMMAND`; bash-preexec, which atuin and others need,
   leaves it out. Before bash 5.1, a hook of the person's has the `$?` of the command
