@@ -410,6 +410,9 @@ async fn a_client_sends_large_actions_in_frames() {
         while sent - credit >= 1 << 20 {
             let text = raw(&mut alice).await.expect("credit");
             let message: Value = serde_json::from_str(&text).unwrap();
+            if message["method"] == "root/sessionSummaryChanged" {
+                continue; // the session's project, found meanwhile
+            }
             assert_eq!(message["method"], "channel/credit", "{message}");
             credit = message["params"]["consumedBytes"].as_u64().unwrap();
             assert!(credit <= sent);
