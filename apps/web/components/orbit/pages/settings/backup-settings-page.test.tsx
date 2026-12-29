@@ -10,8 +10,8 @@ test('backup requests can be cancelled and existing bundles checked without a do
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
   const { BackupSettingsPage } = await import('./backup-settings-page')
   const calls: string[] = []
-  t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    const { action, params } = JSON.parse(init.body)
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const { action, params } = JSON.parse(String(init.body))
     calls.push(action)
     if (action === 'settings.suggest') return Response.json({ choices: [] })
     if (action === 'backups.check') {
@@ -40,8 +40,8 @@ test('credentials render only metadata and require confirmation before removal',
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
   const { CredentialsSettingsPage } = await import('./credentials-settings-page')
   const calls: string[] = []
-  t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    calls.push(JSON.parse(init.body).action)
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)).action)
     return Response.json({ credentials: [{
       id: 'one', name: 'Calendar', owner: 'Alex', state: 'ok', used_by: ['Planner'], value: 'must never render',
       remove: { service: 'gateway', action: 'gateway.oauth.clear', params: { upstream: 'Planner' }, says: 'Planner will need a new sign-in' },
