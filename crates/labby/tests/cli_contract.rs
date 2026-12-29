@@ -868,6 +868,11 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "host service uninstall" => {
             LeafPlan::Exempt("inspects or mutates the host installation or service manager")
         }
+        "auth providers" | "auth credentials" | "config choices" | "config try"
+        | "config folders" | "state list" | "state prepare" | "state request" | "state cancel"
+        | "state check" => LeafPlan::Exempt(
+            "uses installation logs and backup state; exercised in settings_commands_use_an_isolated_installation",
+        ),
         "config draft discard"
         | "config proxy set"
         | "state access migrate"
@@ -976,6 +981,34 @@ fn every_leaf_has_an_executable_scenario_or_a_reviewed_environment_exemption() {
         leaf_count - executed,
         "every non-executed leaf needs a reviewed exemption"
     );
+}
+
+#[test]
+fn settings_commands_use_an_isolated_installation() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let output = runtime_command(home.path(), args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    assert!(run(&["auth", "providers"])["providers"].is_array());
+    assert!(run(&["auth", "credentials"])["credentials"].is_array());
+    assert!(run(&["config", "choices", "mcp.host"])["choices"].is_array());
+    assert_eq!(run(&["config", "try", "mcp.host", "127.0.0.1"])["ok"], true);
+    assert!(run(&["config", "folders"])["folders"].is_array());
+    assert_eq!(run(&["state", "prepare"])["ready"], true);
+    assert!(run(&["state", "request"])["requested_at"].is_string());
+    assert!(run(&["state", "list"])["requested_at"].is_string());
+    assert!(run(&["state", "cancel"])["requested_at"].is_null());
+    let missing = runtime_command(home.path(), &["state", "check", "missing-backup", "--json"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "not_found");
 }
 
 #[test]
