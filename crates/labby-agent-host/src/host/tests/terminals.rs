@@ -674,7 +674,7 @@ struct Person {
 }
 
 impl Person {
-    /// `None` when this machine has no such shell.
+    /// `None` when this machine has no such shell, which CI must have.
     async fn new(name: &str, files: &[(&str, &str)]) -> Option<Self> {
         let paths = std::env::var_os("PATH").unwrap_or_default();
         let mut folders: Vec<_> = std::env::split_paths(&paths).collect();
@@ -684,6 +684,9 @@ impl Person {
             cfg!(target_os = "macos") && program == std::path::Path::new("/bin/bash")
         };
         let Some(program) = programs.find(|program| program.is_file() && !apples(program)) else {
+            // A test run that others rely on must not leave these out.
+            let excused = std::env::var_os("CI").is_none() || cfg!(target_os = "macos");
+            assert!(excused, "these tests need {name}");
             eprintln!("skipped: no {name} here");
             return None;
         };

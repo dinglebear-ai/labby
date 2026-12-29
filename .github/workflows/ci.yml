@@ -1666,6 +1666,18 @@ jobs:
         env:
           NEXTEST_ARCHIVE: ${{ runner.temp }}/nextest-archive/nextest-archive.tar.zst
         run: scripts/ci/run-test-shard.sh migrations archive
+      # The terminal tests of labby-agent-host run real shells, and fail in CI
+      # when one is missing. Ubuntu's own zshrc would stop to ask about folders
+      # of the image that others can write to, unless it is told not to look.
+      - name: Install zsh for the terminal tests
+        if: startsWith(matrix.shard, 'crates-unit-')
+        run: |
+          set -euo pipefail
+          if ! command -v zsh >/dev/null; then
+            sudo apt-get update || echo "::warning::apt-get update reported a failing index; continuing to install."
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zsh
+          fi
+          echo skip_global_compinit=1 | sudo tee -a /etc/zsh/zshenv >/dev/null
       - name: Run workspace tests
         env:
           NEXTEST_ARCHIVE: ${{ runner.temp }}/nextest-archive/nextest-archive.tar.zst
