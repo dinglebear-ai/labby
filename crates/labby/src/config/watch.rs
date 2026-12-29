@@ -151,8 +151,18 @@ pub(crate) async fn run_owned(
     let _ = initial.try_send(());
     // The hosted owner retains the actual native watcher and task until its
     // cooperative stop. Never cancel a reload after it owns admission.
-    let _watcher = watcher;
-    run(manager, config_path, env_path, rx, state, drain, cancel).await;
+    drop(initial);
+    run(
+        manager,
+        config_path,
+        env_path,
+        rx,
+        state,
+        drain,
+        cancel,
+        watcher,
+    )
+    .await;
 }
 
 struct WatchState {
@@ -200,16 +210,12 @@ async fn run(
     mut state: WatchState,
     drain: Option<Arc<dyn RuntimeDrainSource>>,
     cancel: CancellationToken,
+    watcher: notify::RecommendedWatcher,
 ) {
     loop {
         let event = tokio::select! {
             biased;
-            () = cancel.cancelled() => {
-                if rx.try_recv().is_ok() && let Some(source) = &drain {
-                    source.mark_unknown();
-                }
-                break;
-            }
+            () = cancel.cancelled() => break,
             event = rx.recv() => event,
         };
         if event.is_none() {
@@ -279,6 +285,14 @@ async fn run(
                     source.mark_unknown();
                 }
             }
+        }
+    }
+    // Drop the actual native callback owner before observing its last queued
+    // events. A sender that has not stopped keeps this future unjoined.
+    drop(watcher);
+    while rx.recv().await.is_some() {
+        if let Some(source) = &drain {
+            source.mark_unknown();
         }
     }
 }

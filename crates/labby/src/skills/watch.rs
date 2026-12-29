@@ -236,12 +236,7 @@ mod imp {
         loop {
             let event = tokio::select! {
                 biased;
-                () = cancel.cancelled() => {
-                    if rx.try_recv().is_ok() && let Some(source) = &drain {
-                        source.mark_unknown();
-                    }
-                    break;
-                }
+                () = cancel.cancelled() => break,
                 event = rx.recv() => event,
             };
             if event.is_none() {
@@ -258,6 +253,14 @@ mod imp {
             };
             root_watched = attach_root(&mut watcher, root_watched, &root);
             on_burst(lease).await;
+        }
+        // Stop callbacks before checking any last queued change. A native
+        // watcher that has not actually released its sender cannot settle.
+        drop(watcher);
+        while rx.recv().await.is_some() {
+            if let Some(source) = &drain {
+                source.mark_unknown();
+            }
         }
     }
 
