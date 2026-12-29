@@ -171,8 +171,14 @@ Relay owns local startup retry, account watcher, link workers and detached
 tunnel tasks; link publication shares the close admission mutex. Its bounded
 join does not force or certify a remote loan outcome. The configured initial
 pool and every replacement share upstream admission, with leases held
-through direct cold discovery and detached resource warmup. The remaining
-remote and detached work is still unaccounted.
+through direct cold discovery and detached resource connection warmup. Cold
+prompt and resource snapshot warmups now acquire before spawning and retain
+the same local owner through single-flight queues, bounded listing, and
+snapshot publication or failure recording even after a caller stops waiting.
+An abnormal owner exit withdraws certainty before releasing the lease;
+admission refusal before dispatch is not a failed upstream listing.
+This does not certify separately scheduled subscription reconciliation, remote
+application completion or settlement of the remaining detached work.
 Early candidate quarantine remains unchanged.
 
 The Linux disposable real-process fixture

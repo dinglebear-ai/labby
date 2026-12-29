@@ -8,7 +8,6 @@
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-#[cfg(test)]
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -66,9 +65,20 @@ impl UpstreamPool {
         allowed: Option<&BTreeSet<String>>,
         deadline_at: tokio::time::Instant,
     ) -> (Vec<ListedUpstreamPrompt>, HashMap<String, String>) {
-        let Ok(_rolling) = self.enter_rolling() else {
+        let Ok(rolling) = self.enter_rolling() else {
             return (Vec::new(), HashMap::new());
         };
+        self.collect_upstream_prompts_owned(builtin_names, allowed, deadline_at, rolling)
+            .await
+    }
+
+    pub(super) async fn collect_upstream_prompts_owned(
+        &self,
+        builtin_names: &[&str],
+        allowed: Option<&BTreeSet<String>>,
+        deadline_at: tokio::time::Instant,
+        _rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    ) -> (Vec<ListedUpstreamPrompt>, HashMap<String, String>) {
         let observed_peers = self.observe_routable_prompt_connections(allowed).await;
 
         // Deliberate bulkhead exception: this is a fan-out aggregation pass

@@ -188,3 +188,108 @@ async fn typed_resource_and_prompt_fanout_honors_admission() {
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
     assert!(!source.unknown.load(Ordering::SeqCst));
 }
+
+async fn cold_snapshot_fixture() -> (
+    Arc<UpstreamPool>,
+    Arc<Source>,
+    super::super::testsupport::StaticCatalogServer,
+) {
+    use super::super::testsupport::{StaticCatalogServer, static_catalog_pool_with_server};
+
+    let server = StaticCatalogServer::default();
+    let source = Arc::new(Source::default());
+    let pool = Arc::try_unwrap(static_catalog_pool_with_server("fixture", server.clone()).await)
+        .ok()
+        .expect("fixture owned")
+        .with_rolling_source(Some(source.clone()));
+    (Arc::new(pool), source, server)
+}
+
+async fn wait_for_snapshot_owner_count(source: &Source, count: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while source.active.load(Ordering::SeqCst) != count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("bounded local snapshot owner observation");
+}
+
+#[tokio::test]
+async fn detached_prompt_warmup_retains_owner_and_publishes_without_readmission() {
+    let (pool, source, server) = cold_snapshot_fixture().await;
+    // Refused admission must not create a failure backoff or a request.
+    pool.ensure_prompt_snapshots_allowed(None).await;
+    assert_eq!(server.list_prompts_count.load(Ordering::SeqCst), 0);
+    assert!(pool.cached_prompt_routes_allowed(None).await.is_empty());
+    assert!(!source.unknown.load(Ordering::SeqCst));
+
+    let flight = pool.prompt_snapshot_warmup.acquire("fixture").await;
+    let guard = flight.lock().await;
+    source.open.store(true, Ordering::SeqCst);
+    let waiter = {
+        let pool = Arc::clone(&pool);
+        tokio::spawn(async move { pool.ensure_prompt_snapshots_allowed(None).await })
+    };
+    wait_for_snapshot_owner_count(&source, 1).await;
+    source.open.store(false, Ordering::SeqCst);
+    waiter.abort();
+    drop(waiter.await);
+    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    assert_eq!(server.list_prompts_count.load(Ordering::SeqCst), 0);
+    drop(guard);
+    wait_for_snapshot_owner_count(&source, 0).await;
+    assert_eq!(server.list_prompts_count.load(Ordering::SeqCst), 1);
+    assert!(!pool.cached_prompt_routes_allowed(None).await.is_empty());
+    assert!(!source.unknown.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn detached_resource_warmup_retains_owner_and_publishes_without_readmission() {
+    let (pool, source, server) = cold_snapshot_fixture().await;
+    let refused = pool.spawn_resource_snapshot_warmup(None).await;
+    assert!(refused.task.is_none());
+    assert_eq!(server.list_resources_count.load(Ordering::SeqCst), 0);
+    assert!(!source.unknown.load(Ordering::SeqCst));
+
+    let flight = pool.resource_snapshot_warmup.acquire("fixture").await;
+    let guard = flight.lock().await;
+    source.open.store(true, Ordering::SeqCst);
+    let warmup = pool.spawn_resource_snapshot_warmup(None).await;
+    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    assert!(warmup.task.is_some());
+    source.open.store(false, Ordering::SeqCst);
+    drop(warmup.task);
+    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    assert_eq!(server.list_resources_count.load(Ordering::SeqCst), 0);
+    drop(guard);
+    wait_for_snapshot_owner_count(&source, 0).await;
+    assert_eq!(server.list_resources_count.load(Ordering::SeqCst), 1);
+    assert!(
+        !pool
+            .cached_upstream_resources_with_provenance_allowed(None)
+            .await
+            .is_empty()
+    );
+    // A downstream subscription reconciliation may separately withdraw
+    // proof; only the local snapshot publication is qualified here.
+}
+
+#[tokio::test]
+async fn aborted_resource_warmup_withdraws_unsettled_publication() {
+    let (pool, source, server) = cold_snapshot_fixture().await;
+    let flight = pool.resource_snapshot_warmup.acquire("fixture").await;
+    let _guard = flight.lock().await;
+    source.open.store(true, Ordering::SeqCst);
+    let task = pool
+        .spawn_resource_snapshot_warmup(None)
+        .await
+        .task
+        .unwrap();
+    assert_eq!(source.active.load(Ordering::SeqCst), 1);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    assert!(source.unknown.load(Ordering::SeqCst));
+    assert_eq!(server.list_resources_count.load(Ordering::SeqCst), 0);
+}

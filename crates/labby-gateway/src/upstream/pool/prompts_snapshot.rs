@@ -86,7 +86,12 @@ impl UpstreamPool {
     /// List cold upstreams once each; overlapping callers share one flight and
     /// recheck after acquiring it. A listing that leaves the upstream cold is
     /// recorded so later runs skip it until the retry window passes.
-    async fn warm_cold_prompt_snapshots(&self, names: BTreeSet<String>) {
+    async fn warm_cold_prompt_snapshots(
+        &self,
+        names: BTreeSet<String>,
+        rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    ) {
+        let rolling = &rolling;
         let mut work = futures::stream::iter(names)
             .map(|name| async move {
                 let flight = self.prompt_snapshot_warmup.acquire(&name).await;
@@ -98,7 +103,7 @@ impl UpstreamPool {
                 let deadline_at =
                     tokio::time::Instant::now() + catalog_listing_timeout(self.request_timeout);
                 drop(
-                    self.list_upstream_prompts_allowed_until(&[], Some(&names), deadline_at)
+                    self.collect_upstream_prompts_owned(&[], Some(&names), deadline_at, rolling.clone())
                         .await,
                 );
                 let still_cold = self.cold_prompt_snapshots(Some(&names)).await;
@@ -138,9 +143,17 @@ impl UpstreamPool {
         if cold.is_empty() {
             return;
         }
+        let Ok(receipt) = self.enter_snapshot_warmup() else {
+            // Admission refusal is not a failed upstream listing/backoff.
+            return;
+        };
         let pool = Arc::clone(self);
         let names = cold.into_keys().collect();
-        let task = tokio::spawn(async move { pool.warm_cold_prompt_snapshots(names).await });
+        let task = tokio::spawn(async move {
+            pool.warm_cold_prompt_snapshots(names, receipt.lease.clone())
+                .await;
+            receipt.settled();
+        });
         if let Ok(Err(error)) =
             tokio::time::timeout(self.request_timeout.min(COLD_SNAPSHOT_WAIT), task).await
         {

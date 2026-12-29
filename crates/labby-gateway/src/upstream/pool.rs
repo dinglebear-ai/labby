@@ -364,6 +364,31 @@ pub(super) struct UpstreamCallPermit {
     _rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
 }
 
+/// A warm-up accepted before spawn owns its local publication, including
+/// queued work after the caller stops waiting. An abnormal task exit cannot
+/// establish clean publication or clear uncertainty.
+struct SnapshotWarmupReceipt {
+    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    complete: bool,
+}
+
+impl SnapshotWarmupReceipt {
+    fn settled(mut self) {
+        self.complete = true;
+    }
+}
+
+impl Drop for SnapshotWarmupReceipt {
+    fn drop(&mut self) {
+        if !self.complete
+            && let Some(source) = &self.source
+        {
+            source.mark_unknown();
+        }
+    }
+}
+
 /// Acquired bulkhead permit plus authoritative admission-path observation.
 pub(super) struct AcquiredUpstreamCallPermit {
     pub(super) permit: UpstreamCallPermit,
@@ -961,8 +986,25 @@ impl UpstreamPool {
             .transpose()
     }
 
+    fn enter_snapshot_warmup(&self) -> Result<SnapshotWarmupReceipt, String> {
+        Ok(SnapshotWarmupReceipt {
+            source: self.rolling_source.clone(),
+            lease: self.enter_rolling()?,
+            complete: false,
+        })
+    }
+
     pub(super) async fn acquire_catalog_fanout_permit(&self) -> Result<UpstreamCallPermit, String> {
         let rolling = self.enter_rolling()?;
+        self.acquire_catalog_fanout_permit_owned(rolling).await
+    }
+
+    // The outer fan-out already owns its local operation. Keep the same
+    // admission through the per-peer queue, rather than re-admitting it.
+    async fn acquire_catalog_fanout_permit_owned(
+        &self,
+        rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    ) -> Result<UpstreamCallPermit, String> {
         Arc::clone(&self.catalog_fanout_semaphore)
             .acquire_owned()
             .await
