@@ -73,10 +73,11 @@ async fn count(files: &crate::host::resources::Files, owner: &OwnerId, folder: &
     use crate::host::resources::changesets;
 
     loop {
-        let started = Instant::now();
+        let mut took = Duration::ZERO;
         let source = files.dispatcher.lock().source_of_folder(owner, folder);
         if let Some(source) = source {
-            let changes = changesets::count(files, &source).await;
+            let changes;
+            (changes, took) = changesets::count(files, &source).await;
             let mut core = files.dispatcher.lock();
             core.changes_counted(owner, folder, changes);
         }
@@ -87,7 +88,7 @@ async fn count(files: &crate::host::resources::Files, owner: &OwnerId, folder: &
             find_project(&dispatcher, &of, &named, private.as_deref());
         });
         drop(project.await);
-        tokio::time::sleep(changesets::pause(started.elapsed())).await;
+        tokio::time::sleep(changesets::pause(took)).await;
         if !files.dispatcher.lock().count_again(owner, folder) {
             return;
         }
@@ -102,13 +103,17 @@ const RECENT: usize = 8;
 /// neither is any other that no session has: `resourceList` refuses those, and
 /// a session started in a folder around Labby's own could change what Labby
 /// runs, so a client must not be led to one.
+///
+/// An owner's look waits for the one before. When a disk hangs, that stays the
+/// only thread it holds up, however often they connect.
 pub(super) async fn default_directory<S, P, A, M>(
     inner: &Inner<S, P, A, M>,
     owner: &OwnerId,
 ) -> Option<String> {
     let recent = inner.dispatcher.lock().recent_folders(owner, RECENT);
     let private = inner.private.get().cloned();
-    let find = tokio::task::spawn_blocking(move || {
+    let turn = inner.start_look(owner);
+    let look = move || {
         let private = private.map(|own| std::fs::canonicalize(&own).unwrap_or(own));
         recent.into_iter().find(|folder| {
             let real = dispatchable::uri_path(folder).and_then(|at| std::fs::canonicalize(at).ok());
@@ -117,8 +122,16 @@ pub(super) async fn default_directory<S, P, A, M>(
                 real.is_dir() && private.as_ref().is_none_or(apart)
             })
         })
-    });
+    };
+    let find = async {
+        let turn = turn.lock_owned().await;
+        let look = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            look()
+        });
+        look.await.ok().flatten()
+    };
     // It is only a suggestion, and a disk can hang.
     let found = tokio::time::timeout(Duration::from_secs(1), find).await;
-    found.ok()?.ok()?
+    found.ok().flatten()
 }

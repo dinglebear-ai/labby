@@ -8,6 +8,7 @@ use std::path::Path;
 use super::*;
 use crate::host::dispatchable::file_uri;
 use crate::host::resources::changesets::git::tests::{git, repository};
+use crate::host::resources::{Files, changesets};
 
 /// A host with a folder of its own, and Alice.
 async fn desk() -> (TestHost, Client, tempfile::TempDir) {
@@ -231,4 +232,87 @@ async fn a_client_is_told_paths_and_where_to_start() {
     assert_eq!(start("alice").await, file_uri(&first));
     // Only what is one's own.
     assert_eq!(start("bob").await, Value::Null);
+}
+
+/// A disk that hangs keeps one thread of each owner, and not one more for each
+/// time that they connect.
+#[tokio::test]
+async fn a_look_for_where_to_start_waits_for_the_one_before() {
+    let (host, mut alice, _labby) = desk().await;
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().canonicalize().unwrap();
+    session(&mut alice, "ahp-session:/s1", &[&folder]).await;
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c1").await;
+    session(&mut bob, "ahp-session:/b1", &[&folder]).await;
+    let start = async |owner: &str| {
+        let hello = Client::new(&host, owner).initialize("again").await;
+        hello["result"]["defaultDirectory"].clone()
+    };
+    let hangs = host.start_look(&OwnerId::new("alice")).lock_owned().await;
+    assert_eq!(start("alice").await, Value::Null);
+    assert_eq!(start("bob").await, file_uri(&folder));
+    drop(hangs);
+    assert_eq!(start("alice").await, file_uri(&folder));
+}
+
+/// Alice's session in a repository, for looks at it.
+async fn counted() -> (
+    Arc<Files>,
+    impl Fn() -> crate::host::state::ChangesetSource,
+    impl Sized,
+) {
+    let (keep, top) = repository();
+    let (host, mut alice, labby) = desk().await;
+    session(&mut alice, "ahp-session:/s1", &[&top]).await;
+    let files = Arc::new(Files {
+        dispatcher: host.dispatcher().clone(),
+        workspaces: None,
+        private: Some(labby.path().canonicalize().unwrap()),
+        writes: Arc::default(),
+        lists: Arc::default(),
+    });
+    let (desk, folder) = (Arc::clone(&files), file_uri(&top));
+    let source = move || {
+        let core = desk.dispatcher.lock();
+        core.source_of_folder(&OwnerId::new("alice"), &folder)
+            .unwrap()
+    };
+    (files, source, (keep, host, alice, labby))
+}
+
+/// The pause until the next look is for a slow disk, not for a busy host.
+#[tokio::test]
+async fn the_wait_for_its_turn_does_not_make_a_look_slow() {
+    let (files, source, _keep) = counted().await;
+    let wait = Duration::from_secs(2);
+    let all = changesets::LOOKS.acquire_many(8).await.unwrap();
+    let release = async {
+        tokio::time::sleep(wait).await;
+        drop(all);
+    };
+    let source = source();
+    let ((changes, took), ()) = tokio::join!(changesets::count(&files, &source), release);
+    assert!(changes.is_some());
+    assert!(took < wait, "{took:?}");
+}
+
+/// However many folders wait to be counted, a changeset that somebody watches
+/// gets its turn.
+#[tokio::test]
+async fn counts_leave_room_for_watched_changesets() {
+    let (files, source, _keep) = counted().await;
+    let mut all = changesets::LOOKS.acquire_many(8).await.unwrap();
+    for _ in 0..12 {
+        let (files, source) = (Arc::clone(&files), source());
+        tokio::spawn(async move { changesets::count(&files, &source).await });
+    }
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    let mut watched = std::pin::pin!(changesets::LOOKS.acquire());
+    let mut now = async || tokio::time::timeout(Duration::ZERO, &mut watched).await;
+    assert!(now().await.is_err());
+    drop(all.split(5));
+    assert!(now().await.is_ok(), "the counts took every turn");
 }

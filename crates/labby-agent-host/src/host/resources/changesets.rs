@@ -38,7 +38,10 @@ use crate::host::state::{Changes, ChangesetSource as Source, ConnId, REVERT, Rpc
 const PAUSE: Duration = Duration::from_secs(2);
 
 /// Folders looked at at once, for the whole host.
-static LOOKS: Semaphore = Semaphore::const_new(8);
+pub(in crate::host) static LOOKS: Semaphore = Semaphore::const_new(8);
+/// Those of them that can be at folders nobody watches, so that some are left
+/// for the changesets that somebody does.
+static UNWATCHED: Semaphore = Semaphore::const_new(4);
 
 /// How long one slow client can hold up a changeset.
 const SLOWEST: Duration = Duration::from_secs(30);
@@ -262,12 +265,15 @@ fn counted(looked: &Result<Look, Value>) -> Option<Changes> {
     })
 }
 
-/// Look at a folder that nobody watches, for the list of sessions.
-pub(in crate::host) async fn count(files: &Files, source: &Source) -> Option<Changes> {
-    let turn = LOOKS.acquire().await.ok()?;
+/// Look at a folder that nobody watches, for the list of sessions. Also returns
+/// how long that took, without the wait for its turn.
+pub(in crate::host) async fn count(files: &Files, source: &Source) -> (Option<Changes>, Duration) {
+    let turns = (UNWATCHED.acquire().await, LOOKS.acquire().await);
+    let started = Instant::now();
     let looked = look(files, source).await;
-    drop(turn);
-    counted(&looked)
+    let took = started.elapsed();
+    drop(turns);
+    (counted(&looked), took)
 }
 
 /// How long a folder is left alone after a look that took this long.

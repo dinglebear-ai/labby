@@ -448,6 +448,9 @@ pub(super) struct Inner<S, P, A, M> {
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
     file_writes: Mutex<HashMap<OwnerId, Arc<Mutex<()>>>>,
+    /// For each owner, held by the look for their
+    /// [folder to start in](upkeep::default_directory).
+    start_looks: Mutex<HashMap<OwnerId, Arc<tokio::sync::Mutex<()>>>>,
     /// The files that a message can name.
     #[cfg(unix)]
     file_lists: Arc<super::resources::mentions::Lists>,
@@ -462,6 +465,14 @@ impl<S, P, A, M> Inner<S, P, A, M> {
             tokens.revoke(session);
         }
     }
+
+    fn start_look(&self, owner: &OwnerId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut looks = self
+            .start_looks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(looks.entry(owner.clone()).or_default())
+    }
 }
 
 /// The AHP host. Cheap to clone; every clone serves the same state.
@@ -474,6 +485,13 @@ impl<S, P, A, M> Clone for Host<S, P, A, M> {
         Self {
             inner: Arc::clone(&self.inner),
         }
+    }
+}
+
+#[cfg(test)]
+impl<S, P, A, M> Host<S, P, A, M> {
+    pub(super) fn start_look(&self, owner: &OwnerId) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner.start_look(owner)
     }
 }
 
@@ -570,6 +588,7 @@ where
                 file_writes: Mutex::default(),
                 #[cfg(unix)]
                 file_lists: Arc::default(),
+                start_looks: Mutex::default(),
                 moves: super::moving::Moves::default(),
             }),
         }
