@@ -322,6 +322,11 @@ impl Repo {
         .await
     }
 
+    /// The folder whose changes are asked for, free of links.
+    pub(super) fn folder(&self) -> PathBuf {
+        self.top.join(&self.scope)
+    }
+
     /// The folder's changed files, by path. Other repositories in it have
     /// changes of their own and are left out.
     pub(super) async fn changes(&self) -> Result<Vec<Change>, Failure> {

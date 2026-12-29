@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 pub(super) mod automations;
 mod import;
 mod looks;
+mod upkeep;
 
 pub use import::{ChatPage, ImportedChat, ListedChat, MAX_CHATS, Skipped};
 
@@ -673,6 +674,7 @@ where
             Arc::clone(&dropped),
         );
         self.inner.dispatcher.lock().name_actor(conn, actor);
+        upkeep::start(&self.inner);
         self.inner.look_soon.notify_one();
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
         Connection {
@@ -1094,11 +1096,21 @@ where
                 .to_owned();
             let owner = inner.dispatcher.lock().owner_of(conn);
             // It works without: what is not known is only left out.
-            drop(restore(inner, owner).await);
+            drop(restore(inner, owner.clone()).await);
+            let start = match &owner {
+                Some(owner) => upkeep::default_directory(inner, owner).await,
+                None => None,
+            };
             let initial = p.initial_subscriptions.unwrap_or_default();
             let mut core = inner.dispatcher.lock();
             core.hold_for_answer(conn);
-            core.initialize(conn, &p.client_id, &version, &initial)
+            let mut answer = core.initialize(conn, &p.client_id, &version, &initial)?;
+            let paths = if cfg!(windows) { "windows" } else { "posix" };
+            answer["environment"] = json!({"pathStyle": paths});
+            if let Some(start) = start {
+                answer["defaultDirectory"] = json!(start);
+            }
+            Ok(answer)
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;

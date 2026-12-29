@@ -31,7 +31,7 @@ use super::place::{Fence, Last, Place, failed};
 use super::{Files, WAITING, etag, invalid, mkdir, open_file};
 use crate::host::dispatchable::file_uri;
 use crate::host::server::params;
-use crate::host::state::{ChangesetSource as Source, ConnId, REVERT, RpcError, rpc_error};
+use crate::host::state::{Changes, ChangesetSource as Source, ConnId, REVERT, RpcError, rpc_error};
 
 /// The shortest time between two looks at a folder. A slow look is followed by
 /// a pause ten times as long.
@@ -232,6 +232,45 @@ fn count_lines(place: &Place, uri: &str) -> Option<i64> {
     i64::try_from(String::from_utf8(data).ok()?.lines().count()).ok()
 }
 
+/// What a look says of the whole folder. `None` when it failed, as with too many
+/// changed files.
+fn counted(looked: &Result<Look, Value>) -> Option<Changes> {
+    let look = match looked {
+        Ok(look) => look,
+        Err(error) if error["errorType"] == Failure::NotARepository.kind() => {
+            return Some(Changes::NoRepository);
+        }
+        Err(_) => return None,
+    };
+    let (mut additions, mut deletions) = (0, 0);
+    for found in &look.found {
+        let lines = found.change.lines;
+        let (added, removed) = lines.unwrap_or_else(|| (found.added.unwrap_or(0), 0));
+        additions += added;
+        deletions += removed;
+    }
+    Some(Changes::Counted {
+        folder: look.repo.folder(),
+        top: look.repo.top.clone(),
+        files: i64::try_from(look.found.len()).unwrap_or(i64::MAX),
+        additions,
+        deletions,
+    })
+}
+
+/// Look at a folder that nobody watches, for the list of sessions.
+pub(in crate::host) async fn count(files: &Files, source: &Source) -> Option<Changes> {
+    let turn = LOOKS.acquire().await.ok()?;
+    let looked = look(files, source).await;
+    drop(turn);
+    counted(&looked)
+}
+
+/// How long a folder is left alone after a look that took this long.
+pub(in crate::host) fn pause(took: Duration) -> Duration {
+    PAUSE.max(took * 10)
+}
+
 /// Keep every changeset that has a watcher, and no task yet, up to date.
 /// Called after each message that can subscribe to one.
 pub(in crate::host) fn follow(files: &Files) {
@@ -246,15 +285,20 @@ pub(in crate::host) fn follow(files: &Files) {
                     return;
                 };
                 let started = Instant::now();
-                let outcome = look(&files, &source).await.map(|look| {
+                let looked = look(&files, &source).await;
+                let changes = counted(&looked);
+                let outcome = looked.map(|look| {
                     let to_file = |found: &Found| found.to_file(&source.uri);
                     look.found.iter().map(to_file).collect::<Vec<_>>()
                 });
                 drop(turn);
-                files.dispatcher.lock().changeset_looked(&source, outcome);
-                let pause = PAUSE.max(started.elapsed() * 10);
+                {
+                    let mut core = files.dispatcher.lock();
+                    core.changeset_looked(&source, outcome);
+                    core.changeset_counted(&source, changes);
+                }
                 tokio::select! {
-                    () = tokio::time::sleep(pause) => {}
+                    () = tokio::time::sleep(pause(started.elapsed())) => {}
                     () = source.look.notified() => {}
                 }
             }

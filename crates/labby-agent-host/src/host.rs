@@ -25,6 +25,7 @@ mod dispatchable;
 mod mentions;
 mod moving;
 mod owners;
+mod project;
 mod replay;
 #[cfg(unix)]
 mod resources;
@@ -129,6 +130,17 @@ enum Job {
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// Work beside the sessions' queues, done by `server/upkeep.rs`.
+#[derive(Debug)]
+enum Chore {
+    /// Show what a chat does now, a moment after its last such line.
+    Activity(String),
+    /// Look up which projects these folders of an owner belong to.
+    Projects(crate::OwnerId, Vec<String>),
+    /// Count what is changed in a folder of an owner.
+    Count(crate::OwnerId, String),
 }
 
 /// A client's change of a session's folders or MCP servers.

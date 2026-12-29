@@ -23,8 +23,9 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, ChatSummary, MessageKind,
-    ResponsePart, RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
+    AgentInfo, AutomationRunState, ChatInteractivity, ChatOrigin, ChatState, ChatSummary,
+    MessageKind, ResponsePart, RootState, SessionChatSummary, SessionLifecycle, SessionState,
+    SessionSummary, ToolCallState, Turn,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
@@ -46,7 +47,7 @@ use super::dispatchable::{
 };
 use super::replay::{DedupeWindow, ReplayRing};
 use super::window::{Incoming, Out, Windows};
-use super::{GoBack, Job, Limits, Reopen, Rewind, Unset};
+use super::{Chore, GoBack, Job, Limits, Reopen, Rewind, Unset};
 use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
@@ -54,6 +55,8 @@ mod activity;
 mod annotations;
 mod attached;
 pub(crate) mod canvases;
+mod doing;
+mod folders;
 pub(super) mod looks;
 mod models;
 mod past_use;
@@ -66,6 +69,9 @@ mod waiting;
 mod windows;
 
 pub use activity::{AloneAgent, Live, LiveSession, SessionPhase};
+pub(super) use doing::PACE as ACTIVITY_PACE;
+#[cfg(unix)]
+pub(super) use folders::Changes;
 #[cfg(test)]
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
@@ -306,6 +312,7 @@ struct ChatEntry {
     taken: Vec<String>,
     /// What telemetry needs of the turn in it.
     told: telemetry::Told,
+    doing: doing::Told,
     /// The last turn a client started here and when that reached the host.
     /// Its `startedAt` is of the client's clock. `None` once it is resumed: it
     /// then lasts from its first start.
@@ -477,6 +484,10 @@ pub(super) struct Core {
     watches: HashMap<String, watches::Watch>,
     changesets: HashMap<String, ChangesetEntry>,
     canvases: HashMap<String, canvases::CanvasEntry>,
+    folders: folders::Folders,
+    chores: mpsc::UnboundedSender<Chore>,
+    /// What they are read from, until something does them.
+    chores_waiting: Option<mpsc::UnboundedReceiver<Chore>>,
     terminals: HashMap<String, TerminalEntry>,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
@@ -562,6 +573,7 @@ fn action(value: Value) -> StateAction {
 impl Core {
     pub(super) fn new(limits: Limits, agents: Vec<AgentInfo>) -> Self {
         let ring = ReplayRing::new(limits.replay_actions, limits.replay_bytes);
+        let (chores, waiting) = mpsc::unbounded_channel();
         Self {
             limits,
             seq: 0,
@@ -585,6 +597,9 @@ impl Core {
             watches: HashMap::new(),
             changesets: HashMap::new(),
             canvases: HashMap::new(),
+            folders: HashMap::new(),
+            chores,
+            chores_waiting: Some(waiting),
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
             sessions_changed: HashMap::new(),
@@ -615,6 +630,18 @@ impl Core {
             tcp_waits: Waits::default(),
             tcp_open: HashMap::new(),
         }
+    }
+
+    fn chore(&self, chore: Chore) {
+        // Only fails when the host is going.
+        drop(self.chores.send(chore));
+    }
+
+    /// The chores to do from now on, for the first that asks.
+    pub(super) fn take_chores(&mut self) -> Option<mpsc::UnboundedReceiver<Chore>> {
+        let chores = self.chores_waiting.take()?;
+        self.show_activities();
+        Some(chores)
     }
 
     // ── Connections ────────────────────────────────────────────────────
@@ -1538,6 +1565,7 @@ impl Core {
                     held: false,
                     taken: Vec::new(),
                     told: telemetry::Told::default(),
+                    doing: doing::Told::default(),
                     arrived: None,
                     changed: None,
                 },
@@ -2296,6 +2324,7 @@ impl Core {
             }
             if entry.parent.is_none() {
                 self.publish_session_count(&entry.owner);
+                self.forget_folders(&entry.owner);
             }
         }
         self.release_watches(None);
@@ -3228,12 +3257,17 @@ impl Core {
     fn stamp(&mut self, key: &str, channel: &str, action: Value, origin: Option<Value>) -> Value {
         self.seq += 1;
         let seq = self.seq;
+        let slot = replaced_by_next(channel, &action);
         let mut envelope = json!({"channel": channel, "action": action, "serverSeq": seq});
         if let Some(origin) = origin {
             envelope["origin"] = origin;
         }
         if !matches!(kind_of(channel), Some(Kind::Terminal | Kind::Changeset)) {
-            self.ring.push(seq, key, envelope.to_string());
+            let encoded = envelope.to_string();
+            match slot {
+                Some(slot) => self.ring.push_latest(seq, key, encoded, slot),
+                None => self.ring.push(seq, key, encoded),
+            }
         }
         envelope
     }
@@ -3471,6 +3505,14 @@ impl Core {
                 }
                 self.keep_reply(channel, action);
                 self.sync_chat(channel);
+                if matches!(
+                    action,
+                    StateAction::ChatTurnComplete(_)
+                        | StateAction::ChatTurnCancelled(_)
+                        | StateAction::ChatError(_)
+                ) {
+                    self.count_changes(channel);
+                }
             }
         }
     }
@@ -3668,6 +3710,7 @@ impl Core {
     /// Publish chat changes to the owning session: its catalog entry and its
     /// outstanding input requests.
     fn sync_chat(&mut self, chat_uri: &str) {
+        self.show_activity(chat_uri);
         let Some(chat) = self.chats.get(chat_uri) else {
             return;
         };
@@ -3739,11 +3782,7 @@ impl Core {
         let mut chats = Vec::new();
         let mut contributor: Option<(bool, &str, u32, Option<&String>)> = None;
         for chat in &state.chats {
-            chats.push(json!({
-                "resource": chat.resource,
-                "title": chat.title,
-                "status": chat.status,
-            }));
+            chats.push(listed_chat(chat));
             let is_default = state.default_chat.as_deref() == Some(chat.resource.as_str());
             let newer = contributor.is_none_or(|(default, at, _, _)| {
                 !default && (is_default || chat.modified_at.as_str() > at)
@@ -3758,7 +3797,7 @@ impl Core {
             }
         }
         let (mut activity, mut activity_text) = contributor.map_or(
-            (state.status & ACTIVITY_MASK, state.activity.as_ref()),
+            (state.status & ACTIVITY_MASK, None),
             |(_, _, status, text)| (status & ACTIVITY_MASK, text),
         );
         for wanted in [STATUS_ERROR, STATUS_INPUT_NEEDED] {
@@ -3797,21 +3836,46 @@ impl Core {
         if let Some(origin) = &state.origin {
             summary["origin"] = to_value(origin);
         }
+        if let Some(project) = self.project_in(entry) {
+            summary["project"] = to_value(project);
+        }
+        if let Some(changes) = self.changes_in(entry) {
+            summary["changes"] = changes;
+        }
         // Validate the shape against the protocol type.
         serde_json::from_value::<SessionSummary>(summary.clone()).map_or(summary, |s| to_value(&s))
     }
 
+    /// Bring a session's own activity in line with that of its chats, and tell
+    /// the list of what changed.
     fn publish_summary(&mut self, uri: &str) {
         let now = self.session_summary(uri);
         let Some(entry) = self.sessions.get_mut(uri) else {
             return;
         };
+        let line = now.get("activity").and_then(Value::as_str);
+        // As for a chat's, not before somebody has connected.
+        if line != entry.state.activity.as_deref()
+            && entry.parent.is_none()
+            && self.chores_waiting.is_none()
+        {
+            let mut news = json!({"type": "session/activityChanged"});
+            if let Some(line) = line {
+                news["activity"] = json!(line);
+            }
+            // Which comes back here for the rest.
+            self.commit_internal(uri, action(news));
+            return;
+        }
         if entry.published == now {
             return;
         }
         let (mut changes, _) = diff(&entry.published, &now);
-        if entry.published.get("activity").is_some() && now.get("activity").is_none() {
-            changes.insert("activity".to_owned(), json!(""));
+        // An update can say that something is empty, but not that it is gone.
+        for (gone, empty) in [("activity", json!("")), ("changes", json!({}))] {
+            if entry.published.get(gone).is_some() && now.get(gone).is_none() {
+                changes.insert(gone.to_owned(), empty);
+            }
         }
         entry.published = now;
         if changes.is_empty() {
@@ -4208,6 +4272,7 @@ impl Core {
                 held: false,
                 taken: Vec::new(),
                 told: telemetry::Told::default(),
+                doing: doing::Told::default(),
                 arrived: None,
                 changed: None,
             };
@@ -5009,6 +5074,40 @@ fn empty_chat(uri: &str, at: &str) -> ChatState {
         "turns": [],
     }))
     .expect("chat state literal")
+}
+
+/// Why the replay ring can drop an earlier action once it has this one: the slot
+/// that both fill. For what changes often and leaves nothing behind.
+fn replaced_by_next(channel: &str, action: &Value) -> Option<String> {
+    let kind = action["type"].as_str()?;
+    match kind {
+        "chat/activityChanged" | "session/activityChanged" => Some(format!("{kind} {channel}")),
+        "session/chatUpdated" => {
+            let changes = action["changes"].as_object()?;
+            let only = changes.len() == 1 && changes.contains_key("activity");
+            only.then(|| format!("{kind} {channel} {}", action["chat"]))
+        }
+        _ => None,
+    }
+}
+
+/// A chat's entry in the list of sessions.
+fn listed_chat(chat: &ChatSummary) -> Value {
+    let mut origin = chat.origin.clone();
+    if let Some(ChatOrigin::SideChat { selection, .. }) = &mut origin {
+        // It can be long, and every change of the session sends this again.
+        *selection = None;
+    }
+    to_value(&SessionChatSummary {
+        resource: chat.resource.clone(),
+        title: chat.title.clone(),
+        origin,
+        interactivity: chat.interactivity,
+        // Only one that is not the session's, as in the chat itself.
+        provider: chat.provider.clone(),
+        status: Some(chat.status),
+        changes: None,
+    })
 }
 
 /// A chat's catalog entry in its session. It is made after every action on the

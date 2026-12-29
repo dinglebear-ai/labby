@@ -744,7 +744,7 @@ code:
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
 | Unwatched terminal | 30 minutes, checked as often as the idle stop | a terminal that a client holds and nobody is subscribed to is closed |
 | Changed files in a changeset | 3,000, or 8 MiB of what `git` prints | the changeset shows the error; add generated files to `.gitignore` |
-| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command | the changeset shows the error and is tried again |
+| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command. After turns, for the [session list](#the-session-list), as often at most | the changeset shows the error and is tried again |
 | Folders looked at at once | 8 | the others wait their turn |
 | Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
 | Index of a repository | 128 MiB | the changeset shows an error |
@@ -1266,6 +1266,27 @@ directly, so these rules hold there too: two people on one link do not reach eac
 other's files, changesets, watches or terminals. Callers with this Labby's static token share the
 link token's one identity, and the files of all sessions started with it.
 
+### The session list
+
+An entry of `listSessions` and `root/sessionSummaryChanged` also has:
+
+| Field | What it says |
+| --- | --- |
+| `activity` | what the chat that gives the entry its status does now, in one line of up to 100 characters: the tool that started last, such as `Running cargo test` or `Read src/main.rs`, or else `Thinking` or `Writing`. There is none without a running turn, nor while all of it waits for a person. The chat (`chat/activityChanged`) and the session (`session/activityChanged`) have the same line. It changes at most twice a second and goes at once when the turn ends, however that is. An update of the list says `""` for one that is gone |
+| `project` | the `git` repository around the session's first folder, by its top folder, or that first folder when there is none. A linked worktree counts as its repository, so that the sessions of one project belong together; `workingDirectories` says which worktree it is. A submodule is a project of its own. Labby finds it from the names `git` leaves on the disk, without running `git`, just after the entry first shows |
+| `changes` | how many files in the session's folders differ from the last commit, and the lines added and deleted. Labby counts them when a turn ends and while somebody watches a [changeset](#changesets) of the folder, for all of the owner's sessions there. So edits made otherwise show later, and after a restart nothing shows before the first turn. It is missing when no folder is in a repository or one of them could not be counted. An update of the list says `{}` for counts that are gone |
+| `chats` | each chat's `status`, `origin` (for a side chat without the selected text), `interactivity`, and `provider` when it is not the session's |
+
+### What `initialize` says of the machine
+
+`environment.pathStyle` is `posix`, or `windows` when Labby runs there.
+`defaultDirectory` is where a client's file browser can start: the first folder of
+the session that its owner used last, if that is still there. Labby never names
+the home folder: `resourceList` opens only the folders of sessions, and a session
+started in a folder around Labby's own could change what Labby runs. For the same
+reason it passes over a session's folder that has Labby's in it. Someone with no
+session gets none.
+
 ## Mapping
 
 `map::AcpMapper` is ported from [hydra-ahp](https://github.com/smagnuso/hydra-ahp)'s
@@ -1281,6 +1302,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update`. The path of a changed file that is not absolute is made so, from the folder the agent or subagent runs in. In place of a diff that lacks its path or its new text, the content has a note that says so, beside what the tool gave |
+| a last line `[exit code N]` or `[stopped by SIGNAL]` in a command's output | `_meta.terminal_exit` of its tool call, for a command that failed; from an ACP v2 agent, the terminal's `exitStatus`. It comes once, also when the output ends with it already. Claude's adapter says 1 for every failure, so the code in the first line of Claude's output (`Exit code N`) counts instead |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |

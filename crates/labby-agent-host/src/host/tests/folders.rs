@@ -1,0 +1,201 @@
+//! What the list of sessions says of their folders: the project, and how much
+//! is changed there. These run the real `git`.
+
+use std::path::Path;
+
+use super::*;
+use crate::host::dispatchable::file_uri;
+use crate::host::resources::changesets::git::tests::{git, repository};
+
+/// A host with a folder of its own, and Alice.
+async fn desk() -> (TestHost, Client, tempfile::TempDir) {
+    let (host, ..) = host(Limits::default());
+    let labby = tempfile::tempdir().unwrap();
+    host.set_private_folder(labby.path().canonicalize().unwrap());
+    let mut alice = Client::new(&host, "alice");
+    alice.initialize("c1").await;
+    (host, alice, labby)
+}
+
+/// A session in these folders, and its chat.
+async fn session(client: &mut Client, uri: &str, folders: &[&Path]) -> String {
+    let folders: Vec<String> = folders.iter().map(|folder| file_uri(folder)).collect();
+    let params = json!({"channel": uri, "provider": "claude", "workingDirectories": folders});
+    let created = client.call("createSession", params).await;
+    assert!(created.get("error").is_none(), "{created}");
+    let snapshot = client.call("subscribe", json!({"channel": uri})).await;
+    let state = &snapshot["result"]["snapshot"]["state"];
+    if state["lifecycle"] != "ready" {
+        let ready = |m: &Value| action_of(m, "session/ready") && m["params"]["channel"] == uri;
+        client.wait(ready).await;
+    }
+    state["defaultChat"].as_str().unwrap().to_owned()
+}
+
+/// The entry of a session in the list, once it is as `wanted` says.
+async fn listed(client: &mut Client, uri: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+    let mut entry = Value::Null;
+    for _ in 0..300 {
+        let list = client.call("listSessions", json!({"channel": "ahp-root://"}));
+        let list = list.await;
+        let items = list["result"]["items"].as_array().unwrap();
+        entry = items.iter().find(|i| i["resource"] == uri).unwrap().clone();
+        if wanted(&entry) {
+            return entry;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the list never got there: {entry}");
+}
+
+fn counts(files: i64, additions: i64, deletions: i64) -> Value {
+    json!({"files": files, "additions": additions, "deletions": deletions})
+}
+
+#[tokio::test]
+async fn a_turns_end_counts_what_is_changed() {
+    let (_keep, top) = repository();
+    let (host, mut alice, _labby) = desk().await;
+    let chat = session(&mut alice, "ahp-session:/s1", &[&top]).await;
+    session(&mut alice, "ahp-session:/s2", &[&top.join("sub"), &top]).await;
+    let mut bob = Client::new(&host, "bob");
+    bob.initialize("c1").await;
+    session(&mut bob, "ahp-session:/b1", &[&top]).await;
+    std::fs::write(top.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    std::fs::write(top.join("sub/new.txt"), "1\n2\n3\n").unwrap();
+    // Nobody has looked yet, so nothing is said.
+    let named = |entry: &Value| entry["project"].is_object();
+    let entry = listed(&mut alice, "ahp-session:/s1", named).await;
+    assert_eq!(entry["project"]["uri"], file_uri(&top));
+    let name = top.file_name().unwrap().to_str().unwrap();
+    assert_eq!(entry["project"]["displayName"], name);
+    assert!(entry.get("changes").is_none(), "{entry}");
+
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    let told = alice
+        .wait(|m| {
+            m["method"] == "root/sessionSummaryChanged"
+                && m["params"]["session"] == "ahp-session:/s1"
+                && m["params"]["changes"]["changes"].is_object()
+        })
+        .await;
+    assert_eq!(told["params"]["changes"]["changes"], counts(2, 5, 1));
+    // The other session has that folder too, and one more in it, whose own look
+    // is still to come.
+    let entry = listed(&mut alice, "ahp-session:/s2", named).await;
+    assert!(entry.get("changes").is_none(), "{entry}");
+    let state = host.dispatcher().session_state("ahp-session:/s2").unwrap();
+    let second = state.default_chat.unwrap();
+    alice.dispatch(&second, 2, turn("t2")).await;
+    let known = |entry: &Value| entry["changes"].is_object();
+    let entry = listed(&mut alice, "ahp-session:/s2", known).await;
+    assert_eq!(entry["changes"], counts(2, 5, 1), "{entry}");
+    // Bob's session is of the same folder, and what others do shows nothing.
+    let entry = listed(&mut bob, "ahp-session:/b1", named).await;
+    assert!(entry.get("changes").is_none(), "{entry}");
+
+    // A commit leaves nothing, which is not the same as not knowing.
+    git(&top, &["add", "."]);
+    git(&top, &["commit", "-qm", "more"]);
+    alice.dispatch(&chat, 3, turn("t3")).await;
+    let none = |entry: &Value| entry["changes"] == counts(0, 0, 0);
+    listed(&mut alice, "ahp-session:/s1", none).await;
+}
+
+#[tokio::test]
+async fn a_watched_changeset_keeps_the_list_up_to_date() {
+    let (_keep, top) = repository();
+    let (_host, mut alice, _labby) = desk().await;
+    session(&mut alice, "ahp-session:/s1", &[&top]).await;
+    let snapshot = alice
+        .call("subscribe", json!({"channel": "ahp-session:/s1"}))
+        .await;
+    let listed_in = &snapshot["result"]["snapshot"]["state"]["changesets"];
+    let changeset = listed_in[0]["uriTemplate"].clone();
+    alice.call("subscribe", json!({"channel": changeset})).await;
+    let has = |counts: Value| move |entry: &Value| entry["changes"] == counts;
+    listed(&mut alice, "ahp-session:/s1", has(counts(0, 0, 0))).await;
+    std::fs::remove_file(top.join("sub/b.txt")).unwrap();
+    listed(&mut alice, "ahp-session:/s1", has(counts(1, 0, 1))).await;
+}
+
+#[tokio::test]
+async fn a_worktree_belongs_to_its_repository_and_a_plain_folder_to_itself() {
+    let (_keep, top) = repository();
+    let away = tempfile::tempdir().unwrap();
+    let away = away.path().canonicalize().unwrap();
+    let tree = away.join("fix");
+    git(
+        &top,
+        &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "fix"],
+    );
+    let (_host, mut alice, _labby) = desk().await;
+    let chat = session(&mut alice, "ahp-session:/s1", &[&tree]).await;
+    let named = |entry: &Value| entry["project"].is_object();
+    let entry = listed(&mut alice, "ahp-session:/s1", named).await;
+    assert_eq!(entry["project"]["uri"], file_uri(&top), "{entry}");
+    assert_eq!(entry["workingDirectories"], json!([file_uri(&tree)]));
+    std::fs::write(tree.join("a.txt"), "one\n").unwrap();
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    let known = |entry: &Value| entry["changes"].is_object();
+    let entry = listed(&mut alice, "ahp-session:/s1", known).await;
+    assert_eq!(entry["changes"], counts(1, 0, 1), "{entry}");
+
+    let plain = away.join("notes");
+    std::fs::create_dir(&plain).unwrap();
+    let chat = session(&mut alice, "ahp-session:/s2", &[&plain]).await;
+    let entry = listed(&mut alice, "ahp-session:/s2", named).await;
+    assert_eq!(entry["project"]["displayName"], "notes");
+    alice.dispatch(&chat, 2, turn("t2")).await;
+    // Until its agent makes it a repository.
+    git(&plain, &["init", "-q"]);
+    std::fs::write(plain.join("new.txt"), "1\n").unwrap();
+    alice.dispatch(&chat, 3, turn("t3")).await;
+    let made = |entry: &Value| entry["changes"] == counts(1, 1, 0);
+    listed(&mut alice, "ahp-session:/s2", made).await;
+}
+
+#[tokio::test]
+async fn a_client_is_told_paths_and_where_to_start() {
+    let (host, mut alice, labby) = desk().await;
+    let folders = tempfile::tempdir().unwrap();
+    let folders = folders.path().canonicalize().unwrap();
+    let (first, second) = (folders.join("first"), folders.join("second"));
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let mut bob = Client::new(&host, "bob");
+    let hello = bob.initialize("c1").await;
+    assert_eq!(
+        hello["result"]["environment"],
+        json!({"pathStyle": "posix"})
+    );
+    assert!(hello["result"].get("defaultDirectory").is_none());
+
+    let chat = session(&mut alice, "ahp-session:/s1", &[&first]).await;
+    session(&mut alice, "ahp-session:/s2", &[&second]).await;
+    // One around Labby's own folder, and one that is not there.
+    let around = labby.path().canonicalize().unwrap();
+    let around = around.parent().unwrap();
+    session(&mut alice, "ahp-session:/s3", &[around]).await;
+    session(&mut alice, "ahp-session:/s4", &[&folders.join("gone")]).await;
+    let start = async |owner: &str| {
+        let mut client = Client::new(&host, owner);
+        let hello = client.initialize("again").await;
+        let start = hello["result"]["defaultDirectory"].clone();
+        if start.is_string() {
+            // A client can list it.
+            let params = json!({"channel": "ahp-root://", "uri": start});
+            let there = client.call("resourceList", params).await;
+            assert!(there.get("error").is_none(), "{there}");
+        }
+        start
+    };
+    assert_eq!(start("alice").await, file_uri(&second));
+    alice.dispatch(&chat, 1, turn("t1")).await;
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let list = |entry: &Value| entry["modifiedAt"].as_str() > entry["createdAt"].as_str();
+    listed(&mut alice, "ahp-session:/s1", list).await;
+    assert_eq!(start("alice").await, file_uri(&first));
+    // Only what is one's own.
+    assert_eq!(start("bob").await, Value::Null);
+}

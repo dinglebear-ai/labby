@@ -3450,6 +3450,9 @@ mod automations;
 mod changesets;
 mod chats;
 mod clock;
+mod doing;
+#[cfg(unix)]
+mod folders;
 mod going_back;
 mod import;
 mod lending;
