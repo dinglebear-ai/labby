@@ -8154,6 +8154,16 @@
               "draft.discard",
               "draft.commit",
               "settings.state",
+              "settings.suggest",
+              "settings.check",
+              "settings.folders",
+              "sign_in.providers",
+              "credentials.list",
+              "backups.list",
+              "backups.prepare",
+              "backups.request",
+              "backups.cancel",
+              "backups.check",
               "settings.schema",
               "settings.env_schema",
               "settings.advanced_state",
@@ -8168,6 +8178,25 @@
           },
           "params": {
             "type": "object"
+          }
+        }
+      },
+      "SetupBackupsCheckParams": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SetupBackupsPrepareParams": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string"
           }
         }
       },
@@ -8296,6 +8325,21 @@
         ],
         "properties": {
           "action": {
+            "type": "string"
+          }
+        }
+      },
+      "SetupSettingsCheckParams": {
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
             "type": "string"
           }
         }
@@ -8454,10 +8498,32 @@
           }
         }
       },
+      "SetupSettingsFoldersParams": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
       "SetupSettingsStateParams": {
         "type": "object",
         "properties": {
           "section": {
+            "type": "string"
+          }
+        }
+      },
+      "SetupSettingsSuggestParams": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "query": {
             "type": "string"
           }
         }

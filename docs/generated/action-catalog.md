@@ -106,13 +106,13 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.mcp.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name: string` | `GatewayMcpRuntimeView[]` | cli, mcp, api, web |
 | `gateway` | `gateway.mcp.restart` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string`<br>`aggressive: boolean`<br>`wait_ms: integer` | `GatewayView + cleanup result` | cli, mcp, api, web |
 | `gateway` | `gateway.oauth.authorize` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `upstream*: string`<br>`return_to: string` | `BeginAuthorization` | mcp, api |
-| `gateway` | `gateway.oauth.clear` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string` | `ok` | cli, mcp, api |
-| `gateway` | `gateway.oauth.google_revoke` | false | true | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string`<br>`confirm*: boolean` | `GoogleProviderInvalidation` | cli, mcp, api |
+| `gateway` | `gateway.oauth.clear` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string` | `ok` | cli, mcp, api, web |
+| `gateway` | `gateway.oauth.google_revoke` | false | true | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string`<br>`confirm*: boolean` | `GoogleProviderInvalidation` | cli, mcp, api, web |
 | `gateway` | `gateway.oauth.probe` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `url*: string` | `ProbeResult` | mcp, api |
 | `gateway` | `gateway.oauth.resource_lease.create` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `resource*: string`<br>`scopes*: string[]`<br>`ttl_secs*: integer`<br>`owner*: string` | `ResourceLease` | mcp, api |
 | `gateway` | `gateway.oauth.resource_lease.release` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string` | `ResourceLeaseReleaseView` | mcp, api |
 | `gateway` | `gateway.oauth.resource_lease.renew` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `id*: string`<br>`ttl_secs*: integer` | `ResourceLease` | mcp, api |
-| `gateway` | `gateway.oauth.start` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string` | `BeginAuthorization` | cli, mcp, api |
+| `gateway` | `gateway.oauth.start` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string` | `BeginAuthorization` | cli, mcp, api, web |
 | `gateway` | `gateway.oauth.status` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string` | `UpstreamOauthStatusView` | cli, mcp, api |
 | `gateway` | `gateway.oauth.wait` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `upstream*: string`<br>`timeout_secs: integer` | `{authenticated: bool, timed_out: bool}` | cli, mcp, api |
 | `gateway` | `gateway.protected_route.add` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `route*: json` | `ProtectedMcpRouteConfig` | cli, mcp, api, web |
@@ -159,10 +159,16 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `server_logs` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `server_logs` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `server_logs` | `server_logs.query` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `limit: integer`<br>`level: string`<br>`levels: string[]`<br>`target: string`<br>`service: string`<br>`action: string`<br>`kind: string`<br>`query: string`<br>`file: string`<br>`max_scan_bytes: integer`<br>`stop_after_limit: boolean`<br>`correlated_only: boolean` | `ServerLogsQueryResult` | cli, mcp, api |
+| `setup` | `backups.cancel` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `Backups` | cli, mcp, api, web |
+| `setup` | `backups.check` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string` | `BackupCheck` | cli, mcp, api, web |
+| `setup` | `backups.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `Backups` | cli, mcp, api, web |
+| `setup` | `backups.prepare` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `folder: string` | `Backups` | cli, mcp, api, web |
+| `setup` | `backups.request` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `Backups` | cli, mcp, api, web |
 | `setup` | `bootstrap` | false | true | true | lab:admin | `transport_admin` | `-` | `-` |  | `BootstrapOutcome` | mcp, api |
 | `setup` | `check` | false | false | false |  | `transport` | `-` | `-` |  | `SetupReport` | cli, mcp, api |
 | `setup` | `clients.session.revoke` | false | false | false |  | `transport` | `-` | `-` |  | `ClientObservationRevocation` | api |
 | `setup` | `clients.session.start` | false | false | false |  | `transport` | `-` | `-` | `clients*: array` | `ClientObservationSessions` | api |
+| `setup` | `credentials.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `Credentials` | cli, mcp, api, web |
 | `setup` | `draft.commit` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `force: boolean` | `CommitOutcome` | mcp, api, web |
 | `setup` | `draft.discard` | false | true | true | lab:admin | `transport_admin` | `-` | `-` |  | `DraftDiscardOutcome` | cli, mcp, api, web |
 | `setup` | `draft.get` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `DraftEntry[]` | mcp, api, web |
@@ -178,12 +184,16 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `setup` | `schema.get` | false | false | false |  | `transport` | `-` | `-` | `services: string[]` | `ServiceSchemaMap` | mcp, api, web |
 | `setup` | `settings.advanced_state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SettingsState` | mcp, api |
+| `setup` | `settings.check` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `key*: string`<br>`value*: json` | `SettingsVerdict` | cli, mcp, api, web |
 | `setup` | `settings.config.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `entries*: SettingsUpdateEntry[]` | `SettingsMutationOutcome` | mcp, api, web |
 | `setup` | `settings.env.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `entries*: SettingsUpdateEntry[]` | `SettingsState` | mcp, api, web |
 | `setup` | `settings.env_schema` | false | false | false |  | `transport` | `-` | `-` |  | `EnvSettingSpec[]` | mcp, api, web |
+| `setup` | `settings.folders` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `path: string` | `SettingsFolders` | cli, mcp, api, web |
 | `setup` | `settings.schema` | false | false | false |  | `transport` | `-` | `-` |  | `SettingsSchema` | mcp, api, web |
 | `setup` | `settings.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `section: string` | `SettingsState` | mcp, api, web |
+| `setup` | `settings.suggest` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `key*: string`<br>`query: string` | `SettingsSuggestions` | cli, mcp, api, web |
 | `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api, web |
+| `setup` | `sign_in.providers` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SignInProviders` | cli, mcp, api, web |
 | `setup` | `state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupSnapshot` | cli, mcp, api, web |
 | `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |

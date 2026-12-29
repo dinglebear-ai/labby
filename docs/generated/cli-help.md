@@ -25,7 +25,7 @@ Commands:
   setup        Guide onboarding, check prerequisites, or explicitly repair local setup
   host         Install, update, or operate the host service
   config       Inspect setup state and manage drafts or proxy defaults
-  state        Migrate, export, verify, or restore durable installation state offline
+  state        Manage backups and offline installation recovery
   serve        Run the Labby HTTP runtime in the foreground
   mcp          Run the Labby stdio MCP transport. stdout contains protocol bytes only
   cli          Serve explicitly configured CLI tools over standard MCP stdio
@@ -478,15 +478,95 @@ Authenticate to Labby and manage credential bootstrap or OAuth relays
 Usage: labby auth [OPTIONS] <COMMAND>
 
 Commands:
-  login      Sign in to an explicitly selected Labby server
-  status     Inspect the saved OAuth session without refreshing credentials or contacting the server
-  logout     Remove only the local OAuth session for the selected destination
-  bootstrap  Prepare, consume, or recover the existing credential bootstrap workflow
-  owner      Approve an existing owner identity link while the gateway is stopped
-  identity   Move people to another login while the gateway is stopped
-  relay      Operate OAuth callback relays and their registry
-  account    Manage your Claude and Codex accounts for agent sessions on the selected server
-  provider   Manage credentials shared across upstreams and dependent grants
+  providers    Show configured sign-in providers and callback warnings
+  credentials  List credential owners, uses and expiry without showing values
+  login        Sign in to an explicitly selected Labby server
+  status       Inspect the saved OAuth session without refreshing credentials or contacting the server
+  logout       Remove only the local OAuth session for the selected destination
+  bootstrap    Prepare, consume, or recover the existing credential bootstrap workflow
+  owner        Approve an existing owner identity link while the gateway is stopped
+  identity     Move people to another login while the gateway is stopped
+  relay        Operate OAuth callback relays and their registry
+  account      Manage your Claude and Codex accounts for agent sessions on the selected server
+  provider     Manage credentials shared across upstreams and dependent grants
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth providers`
+
+```text
+Show configured sign-in providers and callback warnings
+
+Usage: labby auth providers [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby auth credentials`
+
+```text
+List credential owners, uses and expiry without showing values
+
+Usage: labby auth credentials [OPTIONS]
 
 Options:
       --json
@@ -8691,10 +8771,148 @@ Inspect setup state and manage drafts or proxy defaults
 Usage: labby config [OPTIONS] <COMMAND>
 
 Commands:
-  show   Show the redacted host configuration snapshot without applying environment overrides
-  check  Validate the host configuration without changing files or starting services
-  draft  Manage the local setup draft
-  proxy  Configure defaults for the ephemeral MCP proxy
+  choices  List live choices for a setting, optionally narrowed by a query
+  try      Try a non-secret value without saving. Use JSON for numbers, lists, booleans or null
+  folders  Browse folders on the gateway host
+  show     Show the redacted host configuration snapshot without applying environment overrides
+  check    Validate the host configuration without changing files or starting services
+  draft    Manage the local setup draft
+  proxy    Configure defaults for the ephemeral MCP proxy
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby config choices`
+
+```text
+List live choices for a setting, optionally narrowed by a query
+
+Usage: labby config choices [OPTIONS] <KEY> [QUERY]
+
+Arguments:
+  <KEY>
+
+
+  [QUERY]
+
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby config try`
+
+```text
+Try a non-secret value without saving. Use JSON for numbers, lists, booleans or null
+
+Usage: labby config try [OPTIONS] <KEY> <VALUE>
+
+Arguments:
+  <KEY>
+
+
+  <VALUE>
+
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby config folders`
+
+```text
+Browse folders on the gateway host
+
+Usage: labby config folders [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]
+
 
 Options:
       --json
@@ -9020,15 +9238,222 @@ Options:
 ## `labby state`
 
 ```text
-Migrate, export, verify, or restore durable installation state offline
+Manage backups and offline installation recovery
 
 Usage: labby state [OPTIONS] <COMMAND>
 
 Commands:
+  list     List backups, their restore instructions and any pending request
+  prepare  Prepare a private backup folder and create a recovery key if needed
+  request  Make a backup at the next gateway start
+  cancel   Withdraw a pending backup request
+  check    Verify a named backup from the list
   access   Manage offline access-store migrations
   export   Export an authenticated disaster-recovery bundle using LABBY_RECOVERY_KEY_PATH
   verify   Verify a bundle's HMAC, schema, compatibility, paths, sizes, and digests
   restore  Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby state list`
+
+```text
+List backups, their restore instructions and any pending request
+
+Usage: labby state list [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby state prepare`
+
+```text
+Prepare a private backup folder and create a recovery key if needed
+
+Usage: labby state prepare [OPTIONS]
+
+Options:
+      --folder <FOLDER>
+
+
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby state request`
+
+```text
+Make a backup at the next gateway start
+
+Usage: labby state request [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby state cancel`
+
+```text
+Withdraw a pending backup request
+
+Usage: labby state cancel [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby state check`
+
+```text
+Verify a named backup from the list
+
+Usage: labby state check [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+
 
 Options:
       --json

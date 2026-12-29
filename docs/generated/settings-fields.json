@@ -1,5 +1,9 @@
 [
   {
+    "picks": "host",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": "127.0.0.1",
     "unit": null,
     "step": null,
@@ -39,6 +43,10 @@
     "example": "127.0.0.1"
   },
   {
+    "picks": "port",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": 8765,
     "unit": "port",
     "step": 1,
@@ -82,6 +90,10 @@
     "example": "8765"
   },
   {
+    "picks": "web_address",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
@@ -113,11 +125,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": "token",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "How people sign in.",
     "custom": false,
     "group": "Sign-in",
     "advanced": false,
@@ -145,6 +163,10 @@
     "example": "token"
   },
   {
+    "picks": "people",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
@@ -175,6 +197,10 @@
     "example": "owner@example.com"
   },
   {
+    "picks": "email_domains",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": [],
     "unit": null,
     "step": null,
@@ -205,11 +231,15 @@
     "example": "[]"
   },
   {
+    "picks": "name",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "What your other machines call this Labby.",
     "custom": false,
     "group": "Agents",
     "advanced": false,
@@ -233,6 +263,10 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 100,
     "unit": "agents",
     "step": 10,
@@ -258,7 +292,7 @@
         "label": "250 agents"
       }
     ],
-    "effect": "",
+    "effect": "Agents that may run at once.",
     "custom": false,
     "group": "Agents",
     "advanced": false,
@@ -282,6 +316,10 @@
     "example": "100"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 30,
     "unit": "minutes",
     "step": 5,
@@ -307,7 +345,7 @@
         "label": "240 minutes"
       }
     ],
-    "effect": "",
+    "effect": "Stops an agent nobody has used for this long.",
     "custom": false,
     "group": "Agents",
     "advanced": false,
@@ -331,11 +369,15 @@
     "example": "30"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "search",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "How Claude chats find Labby's skills.",
     "custom": false,
     "group": "How chats find skills",
     "advanced": false,
@@ -372,14 +414,18 @@
     "example": "search"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Page to switch the other pages on.",
     "custom": false,
     "group": "Pages chats can open",
-    "advanced": false,
+    "advanced": true,
     "old_names": [],
     "operator_only": false,
     "key": "mcp_apps.manager",
@@ -400,14 +446,18 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Skill library page.",
     "custom": false,
     "group": "Pages chats can open",
-    "advanced": false,
+    "advanced": true,
     "old_names": [],
     "operator_only": false,
     "key": "mcp_apps.skill_library",
@@ -428,14 +478,18 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Add a server page.",
     "custom": false,
     "group": "Pages chats can open",
-    "advanced": false,
+    "advanced": true,
     "old_names": [],
     "operator_only": false,
     "key": "mcp_apps.add_server",
@@ -456,14 +510,18 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Logs page.",
     "custom": false,
     "group": "Pages chats can open",
-    "advanced": false,
+    "advanced": true,
     "old_names": [],
     "operator_only": false,
     "key": "mcp_apps.server_logs",
@@ -484,14 +542,18 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Status page.",
     "custom": false,
     "group": "Pages chats can open",
-    "advanced": false,
+    "advanced": true,
     "old_names": [],
     "operator_only": false,
     "key": "mcp_apps.gateway_status",
@@ -512,14 +574,18 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Settings page.",
     "custom": false,
     "group": "Pages chats can open",
-    "advanced": false,
+    "advanced": true,
     "old_names": [],
     "operator_only": false,
     "key": "mcp_apps.settings",
@@ -540,14 +606,18 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Shows the page that inspects Code Mode runs in chats.",
     "custom": false,
     "group": "Pages chats can open",
-    "advanced": false,
+    "advanced": true,
     "old_names": [],
     "operator_only": false,
     "key": "code_mode.mcp_ui_enabled",
@@ -568,6 +638,10 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1073741824,
     "unit": "bytes",
     "step": 268435456,
@@ -585,7 +659,7 @@
         "label": "10 GB"
       }
     ],
-    "effect": "",
+    "effect": "Space for each person's files.",
     "custom": false,
     "group": "Files",
     "advanced": false,
@@ -609,6 +683,10 @@
     "example": "1073741824"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
@@ -637,6 +715,10 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
@@ -665,6 +747,10 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 30000,
     "unit": "ms",
     "step": 5000,
@@ -686,7 +772,7 @@
         "label": "5 minutes"
       }
     ],
-    "effect": "",
+    "effect": "How long to wait for a server's answer.",
     "custom": false,
     "group": "Servers",
     "advanced": false,
@@ -710,6 +796,10 @@
     "example": "30000"
   },
   {
+    "picks": "log_filter",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": "labby=info,rmcp=warn",
     "unit": null,
     "step": null,
@@ -753,11 +843,15 @@
     "example": "labby=info,rmcp=warn"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "human",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Commands answer in text or JSON.",
     "custom": false,
     "group": "Terminal",
     "advanced": true,
@@ -790,11 +884,15 @@
     "example": "human"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "unicode",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Plain letters instead of symbols in the terminal.",
     "custom": false,
     "group": "Terminal",
     "advanced": true,
@@ -829,11 +927,17 @@
     "example": "unicode"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "The Labby that commands on this computer talk to.",
     "custom": false,
     "group": "Terminal",
     "advanced": true,
@@ -859,11 +963,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "http",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Web server, terminal pipe or socket.",
     "custom": false,
     "group": "Reach",
     "advanced": true,
@@ -902,11 +1010,15 @@
     "example": "http"
   },
   {
+    "picks": "file",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Socket file to listen on.",
     "custom": false,
     "group": "Socket",
     "advanced": true,
@@ -932,11 +1044,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "0660",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Who may open the socket file.",
     "custom": true,
     "group": "Socket",
     "advanced": true,
@@ -975,11 +1091,15 @@
     "example": "0660"
   },
   {
+    "picks": "user",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": "user id",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Owner of the socket file.",
     "custom": false,
     "group": "Socket",
     "advanced": true,
@@ -1005,11 +1125,15 @@
     "example": null
   },
   {
+    "picks": "group",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": "group id",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Group of the socket file.",
     "custom": false,
     "group": "Socket",
     "advanced": true,
@@ -1035,11 +1159,15 @@
     "example": null
   },
   {
+    "picks": "user",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": "user id",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Only this user may connect.",
     "custom": false,
     "group": "Socket",
     "advanced": true,
@@ -1065,11 +1193,15 @@
     "example": null
   },
   {
+    "picks": "group",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": "group id",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Only this group may connect.",
     "custom": false,
     "group": "Socket",
     "advanced": true,
@@ -1095,11 +1227,15 @@
     "example": null
   },
   {
+    "picks": "host_names",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": [],
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Extra host names Labby answers to.",
     "custom": false,
     "group": "Reach",
     "advanced": true,
@@ -1125,6 +1261,10 @@
     "example": "[]"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 5000,
     "unit": "ms",
     "step": 1000,
@@ -1142,7 +1282,7 @@
         "label": "15 seconds"
       }
     ],
-    "effect": "",
+    "effect": "How long to wait while telling one client the tool list changed.",
     "custom": false,
     "group": "Tool list updates",
     "advanced": true,
@@ -1168,6 +1308,10 @@
     "example": "5000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 250,
     "unit": "ms",
     "step": 50,
@@ -1185,7 +1329,7 @@
         "label": "1 second"
       }
     ],
-    "effect": "",
+    "effect": "Waits this long to bundle tool list changes.",
     "custom": false,
     "group": "Tool list updates",
     "advanced": true,
@@ -1211,6 +1355,10 @@
     "example": "250"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 5000,
     "unit": "ms",
     "step": 1000,
@@ -1228,7 +1376,7 @@
         "label": "30 seconds"
       }
     ],
-    "effect": "",
+    "effect": "Longest a change is held back.",
     "custom": false,
     "group": "Tool list updates",
     "advanced": true,
@@ -1254,6 +1402,10 @@
     "example": "5000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 4,
     "unit": "changes",
     "step": 1,
@@ -1271,7 +1423,7 @@
         "label": "25 changes"
       }
     ],
-    "effect": "",
+    "effect": "Changes in the window before the log warns.",
     "custom": false,
     "group": "Tool list updates",
     "advanced": true,
@@ -1297,6 +1449,10 @@
     "example": "4"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 60,
     "unit": "seconds",
     "step": 10,
@@ -1314,7 +1470,7 @@
         "label": "5 minutes"
       }
     ],
-    "effect": "",
+    "effect": "Length of that window.",
     "custom": false,
     "group": "Tool list updates",
     "advanced": true,
@@ -1340,11 +1496,15 @@
     "example": "60"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "path_include_only",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Which file transfers go through Labby.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -1381,6 +1541,10 @@
     "example": "path_include_only"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 268435456,
     "unit": "bytes",
     "step": 67108864,
@@ -1398,7 +1562,7 @@
         "label": "1 GB"
       }
     ],
-    "effect": "",
+    "effect": "Largest file Labby passes on.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -1422,6 +1586,10 @@
     "example": "268435456"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1073741824,
     "unit": "bytes",
     "step": 268435456,
@@ -1439,7 +1607,7 @@
         "label": "5 GB"
       }
     ],
-    "effect": "",
+    "effect": "Largest total for one call.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -1463,6 +1631,10 @@
     "example": "1073741824"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
@@ -1491,11 +1663,15 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Lets another program on this machine sign people in for Labby.",
     "custom": false,
     "group": "Program that signs people in",
     "advanced": true,
@@ -1521,11 +1697,15 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Name of that program's key.",
     "custom": false,
     "group": "Program that signs people in",
     "advanced": true,
@@ -1548,14 +1728,18 @@
     "min": null,
     "max": null,
     "options": [],
-    "example": null
+    "example": "host-1"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "That program's public key.",
     "custom": false,
     "group": "Program that signs people in",
     "advanced": true,
@@ -1581,11 +1765,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Name of the key before, while changing keys.",
     "custom": false,
     "group": "Program that signs people in",
     "advanced": true,
@@ -1608,14 +1796,18 @@
     "min": null,
     "max": null,
     "options": [],
-    "example": null
+    "example": "host-1"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "The key before, while changing keys.",
     "custom": false,
     "group": "Program that signs people in",
     "advanced": true,
@@ -1641,11 +1833,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": "count",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Number to raise when that program starts over.",
     "custom": false,
     "group": "Program that signs people in",
     "advanced": true,
@@ -1671,11 +1867,15 @@
     "example": null
   },
   {
+    "picks": "file",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Socket of that program's own tools.",
     "custom": false,
     "group": "Program that signs people in",
     "advanced": true,
@@ -1701,11 +1901,15 @@
     "example": null
   },
   {
+    "picks": "web_address",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Web address MCP clients use, when it differs.",
     "custom": false,
     "group": "Reach",
     "advanced": true,
@@ -1731,11 +1935,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Google's ID for this Labby.",
     "custom": false,
     "group": "Sign-in: Google",
     "advanced": true,
@@ -1761,11 +1971,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Address of Authelia.",
     "custom": false,
     "group": "Sign-in: Authelia",
     "advanced": true,
@@ -1791,11 +2007,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Authelia's ID for this Labby.",
     "custom": false,
     "group": "Sign-in: Authelia",
     "advanced": true,
@@ -1821,11 +2043,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Linear's ID for this Labby.",
     "custom": false,
     "group": "Sign-in: Linear",
     "advanced": true,
@@ -1851,11 +2079,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "The one Linear workspace that may sign in.",
     "custom": false,
     "group": "Sign-in: Linear",
     "advanced": true,
@@ -1881,11 +2115,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Sign in through this connected server instead of a Linear app.",
     "custom": false,
     "group": "Sign-in: Linear",
     "advanced": true,
@@ -1911,11 +2151,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Address of the OpenID login.",
     "custom": false,
     "group": "Sign-in: OpenID",
     "advanced": true,
@@ -1941,11 +2187,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "The OpenID login's ID for this Labby.",
     "custom": false,
     "group": "Sign-in: OpenID",
     "advanced": true,
@@ -1971,11 +2223,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Address of the team sign-in.",
     "custom": false,
     "group": "Sign-in: Team server",
     "advanced": true,
@@ -2001,11 +2259,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Connected server that handles the team sign-in.",
     "custom": false,
     "group": "Sign-in: Team server",
     "advanced": true,
@@ -2031,11 +2295,15 @@
     "example": null
   },
   {
+    "picks": "email_domains",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": [],
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Email domains whose people may sign in and only look.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2061,11 +2329,15 @@
     "example": "[]"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "The project those people see.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2086,9 +2358,15 @@
     "min": null,
     "max": null,
     "options": [],
-    "example": null
+    "example": "project-id"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": [
       "lab:read",
       "lab",
@@ -2097,7 +2375,7 @@
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Permission names Labby accepts at its main address.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2123,11 +2401,15 @@
     "example": "[\"lab:read\",\"lab\",\"lab:admin\"]"
   },
   {
+    "picks": "web_origins",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": [],
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Other sites a personal sign-in may send the browser back to.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2153,11 +2435,15 @@
     "example": "[]"
   },
   {
+    "picks": "return_addresses",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Apps that may finish a sign-in, by return address.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2183,11 +2469,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Lets new apps introduce themselves to Labby.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2213,6 +2503,10 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": [
       "openid",
       "email",
@@ -2221,7 +2515,7 @@
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "What Labby asks Google for.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2247,11 +2541,15 @@
     "example": "[\"openid\",\"email\",\"profile\"]"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Allows an Authelia on a private address.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2274,14 +2572,18 @@
     "min": null,
     "max": null,
     "options": [],
-    "example": null
+    "example": "https://login.example.com"
   },
   {
+    "picks": "file",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Certificate file for a private Authelia.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2307,6 +2609,10 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 3600,
     "unit": "seconds",
     "step": 300,
@@ -2324,7 +2630,7 @@
         "label": "480 minutes"
       }
     ],
-    "effect": "",
+    "effect": "How long an app stays signed in before it renews.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2350,6 +2656,10 @@
     "example": "3600"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 2592000,
     "unit": "seconds",
     "step": 86400,
@@ -2367,7 +2677,7 @@
         "label": "129600 minutes"
       }
     ],
-    "effect": "",
+    "effect": "How long until people must sign in again.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2393,6 +2703,10 @@
     "example": "2592000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 300,
     "unit": "seconds",
     "step": 60,
@@ -2410,7 +2724,7 @@
         "label": "10 minutes"
       }
     ],
-    "effect": "",
+    "effect": "How long a one-time sign-in code works.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2436,6 +2750,10 @@
     "example": "300"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 20,
     "unit": "per minute",
     "step": 10,
@@ -2453,7 +2771,7 @@
         "label": "60 per minute"
       }
     ],
-    "effect": "",
+    "effect": "New apps that may register per minute, per address.",
     "custom": false,
     "group": "Sign-in limits",
     "advanced": true,
@@ -2479,6 +2797,10 @@
     "example": "20"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 60,
     "unit": "per minute",
     "step": 10,
@@ -2496,7 +2818,7 @@
         "label": "120 per minute"
       }
     ],
-    "effect": "",
+    "effect": "Sign-in tries per minute, per address.",
     "custom": false,
     "group": "Sign-in limits",
     "advanced": true,
@@ -2522,6 +2844,10 @@
     "example": "60"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 120,
     "unit": "per minute",
     "step": 10,
@@ -2539,7 +2865,7 @@
         "label": "300 per minute"
       }
     ],
-    "effect": "",
+    "effect": "Token renewals per minute, per address.",
     "custom": false,
     "group": "Sign-in limits",
     "advanced": true,
@@ -2565,6 +2891,10 @@
     "example": "120"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1024,
     "unit": "sign-ins",
     "step": 256,
@@ -2582,7 +2912,7 @@
         "label": "4096 sign-ins"
       }
     ],
-    "effect": "",
+    "effect": "Sign-ins that may be half finished at once.",
     "custom": false,
     "group": "Sign-in limits",
     "advanced": true,
@@ -2608,11 +2938,15 @@
     "example": "1024"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Workaround for Codex apps that can't finish signing in.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -2638,11 +2972,15 @@
     "example": "false"
   },
   {
+    "picks": "file",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "File with the sign-in records.",
     "custom": false,
     "group": "File locations",
     "advanced": true,
@@ -2668,11 +3006,15 @@
     "example": null
   },
   {
+    "picks": "file",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "File with the key that signs Labby's own tokens.",
     "custom": false,
     "group": "File locations",
     "advanced": true,
@@ -2698,11 +3040,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "text",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Logs as text or as JSON lines.",
     "custom": false,
     "group": "Logs",
     "advanced": true,
@@ -2737,11 +3083,15 @@
     "example": "text"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Colors in the terminal's log lines.",
     "custom": false,
     "group": "Logs",
     "advanced": true,
@@ -2776,11 +3126,15 @@
     "example": null
   },
   {
+    "picks": "folder",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Folder for the log files.",
     "custom": false,
     "group": "File locations",
     "advanced": true,
@@ -2806,11 +3160,15 @@
     "example": null
   },
   {
+    "picks": "web_origins",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": [],
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Other web pages whose scripts may call Labby.",
     "custom": false,
     "group": "Reach",
     "advanced": true,
@@ -2836,11 +3194,15 @@
     "example": "[]"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Lets web pages on ports 3000, 5173 and 8080 call Labby.",
     "custom": false,
     "group": "Development",
     "advanced": true,
@@ -2866,6 +3228,10 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 10,
     "unit": "seconds",
     "step": 5,
@@ -2883,7 +3249,7 @@
         "label": "30 seconds"
       }
     ],
-    "effect": "",
+    "effect": "How long to wait to reach a protected route's server.",
     "custom": false,
     "group": "Waiting times",
     "advanced": true,
@@ -2909,6 +3275,10 @@
     "example": "10"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
@@ -2937,11 +3307,15 @@
     "example": "false"
   },
   {
+    "picks": "folder",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Folder with another build of the web app.",
     "custom": false,
     "group": "Development",
     "advanced": true,
@@ -2967,6 +3341,12 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": false,
     "unit": null,
     "step": null,
@@ -2998,11 +3378,15 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "search",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "How Codex chats find Labby's skills.",
     "custom": false,
     "group": "How chats find skills",
     "advanced": false,
@@ -3039,6 +3423,10 @@
     "example": "search"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 60,
     "unit": "per minute",
     "step": 10,
@@ -3056,7 +3444,7 @@
         "label": "120 per minute"
       }
     ],
-    "effect": "",
+    "effect": "New agents per minute.",
     "custom": false,
     "group": "Agents",
     "advanced": true,
@@ -3080,11 +3468,15 @@
     "example": "60"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Tries the newer way of talking to agents first.",
     "custom": false,
     "group": "Agents",
     "advanced": true,
@@ -3108,11 +3500,15 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": [],
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "People who may use this machine's own Claude and Codex sign-ins.",
     "custom": false,
     "group": "Agents",
     "advanced": true,
@@ -3133,9 +3529,13 @@
     "min": null,
     "max": null,
     "options": [],
-    "example": "[]"
+    "example": "owner-id"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 10737418240,
     "unit": "bytes",
     "step": 1073741824,
@@ -3153,7 +3553,7 @@
         "label": "100 GB"
       }
     ],
-    "effect": "",
+    "effect": "Space for everybody's files together.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -3177,6 +3577,10 @@
     "example": "10737418240"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 104857600,
     "unit": "bytes",
     "step": 26214400,
@@ -3194,7 +3598,7 @@
         "label": "500 MB"
       }
     ],
-    "effect": "",
+    "effect": "Largest single file.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -3218,11 +3622,15 @@
     "example": "104857600"
   },
   {
+    "picks": "folder",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Folder for the files.",
     "custom": false,
     "group": "File locations",
     "advanced": true,
@@ -3246,6 +3654,10 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1000,
     "unit": "files",
     "step": 100,
@@ -3263,7 +3675,7 @@
         "label": "10000 files"
       }
     ],
-    "effect": "",
+    "effect": "Files each person may keep.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -3287,6 +3699,10 @@
     "example": "1000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 100000,
     "unit": "files",
     "step": 10000,
@@ -3304,7 +3720,7 @@
         "label": "1000000 files"
       }
     ],
-    "effect": "",
+    "effect": "Files everybody may keep together.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -3328,6 +3744,10 @@
     "example": "100000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 10485760,
     "unit": "bytes",
     "step": 1048576,
@@ -3345,7 +3765,7 @@
         "label": "25 MB"
       }
     ],
-    "effect": "",
+    "effect": "Largest file an agent may read in one go.",
     "custom": false,
     "group": "Files",
     "advanced": true,
@@ -3369,11 +3789,17 @@
     "example": "10485760"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Shows the internal audit tool to agents.",
     "custom": false,
     "group": "Dangerous",
     "advanced": true,
@@ -3399,11 +3825,15 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Installs the Android tools during setup.",
     "custom": false,
     "group": "Setup",
     "advanced": true,
@@ -3429,11 +3859,15 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Also offers the version that can only look.",
     "custom": false,
     "group": "Code Mode",
     "advanced": true,
@@ -3457,6 +3891,10 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 300000,
     "unit": "ms",
     "step": 30000,
@@ -3474,7 +3912,7 @@
         "label": "5 minutes"
       }
     ],
-    "effect": "",
+    "effect": "Longest one program may run.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3498,6 +3936,10 @@
     "example": "300000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1800000,
     "unit": "ms",
     "step": 300000,
@@ -3515,7 +3957,7 @@
         "label": "120 minutes"
       }
     ],
-    "effect": "",
+    "effect": "How long a program waits for a person's answer.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3539,11 +3981,15 @@
     "example": "1800000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Moves long runs to the background, for clients that can.",
     "custom": false,
     "group": "Code Mode",
     "advanced": true,
@@ -3567,6 +4013,10 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 2000,
     "unit": "ms",
     "step": 1000,
@@ -3584,7 +4034,7 @@
         "label": "10 seconds"
       }
     ],
-    "effect": "",
+    "effect": "When a run counts as long.",
     "custom": false,
     "group": "Code Mode",
     "advanced": true,
@@ -3608,6 +4058,10 @@
     "example": "2000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 6000,
     "unit": "tokens",
     "step": 1000,
@@ -3625,7 +4079,7 @@
         "label": "64000 tokens"
       }
     ],
-    "effect": "",
+    "effect": "Longest answer a program may give, in tokens.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3649,6 +4103,10 @@
     "example": "6000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 24576,
     "unit": "bytes",
     "step": 8192,
@@ -3666,7 +4124,7 @@
         "label": "256 KB"
       }
     ],
-    "effect": "",
+    "effect": "The same limit, in bytes.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3690,6 +4148,10 @@
     "example": "24576"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 4,
     "unit": "bytes",
     "step": 1,
@@ -3703,7 +4165,7 @@
         "label": "4 bytes"
       }
     ],
-    "effect": "",
+    "effect": "How bytes are turned into tokens.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3727,6 +4189,10 @@
     "example": "4"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1048576,
     "unit": "bytes",
     "step": 262144,
@@ -3744,7 +4210,7 @@
         "label": "4 MB"
       }
     ],
-    "effect": "",
+    "effect": "Longest answer another program may ask for.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3768,6 +4234,10 @@
     "example": "1048576"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1048576,
     "unit": "bytes",
     "step": 65536,
@@ -3781,7 +4251,7 @@
         "label": "1 MB"
       }
     ],
-    "effect": "",
+    "effect": "Largest program.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3805,6 +4275,10 @@
     "example": "1048576"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 1000,
     "unit": "lines",
     "step": 100,
@@ -3822,7 +4296,7 @@
         "label": "10000 lines"
       }
     ],
-    "effect": "",
+    "effect": "Log lines kept for one run.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3846,6 +4320,10 @@
     "example": "1000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 65536,
     "unit": "bytes",
     "step": 65536,
@@ -3859,7 +4337,7 @@
         "label": "1 MB"
       }
     ],
-    "effect": "",
+    "effect": "Log size kept for one run.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -3883,11 +4361,15 @@
     "example": "65536"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Keeps what was asked in the run history, secrets hidden.",
     "custom": false,
     "group": "Code Mode",
     "advanced": true,
@@ -3911,11 +4393,15 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "off",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Shortens long results for agents.",
     "custom": false,
     "group": "Code Mode",
     "advanced": true,
@@ -3948,11 +4434,15 @@
     "example": "off"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": false,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Lets a widget call a hidden tool by name.",
     "custom": false,
     "group": "Code Mode",
     "advanced": true,
@@ -3978,6 +4468,10 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 200,
     "unit": "runs",
     "step": 50,
@@ -3995,7 +4489,7 @@
         "label": "1000 runs"
       }
     ],
-    "effect": "",
+    "effect": "Runs whose files are kept.",
     "custom": false,
     "group": "Saved results",
     "advanced": true,
@@ -4021,6 +4515,10 @@
     "example": "200"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 8,
     "unit": "MiB",
     "step": 8,
@@ -4038,7 +4536,7 @@
         "label": "128 MiB"
       }
     ],
-    "effect": "",
+    "effect": "Largest single file a program may save.",
     "custom": false,
     "group": "Saved results",
     "advanced": true,
@@ -4064,6 +4562,10 @@
     "example": "8"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 4096,
     "unit": "MiB",
     "step": 1024,
@@ -4081,7 +4583,7 @@
         "label": "16384 MiB"
       }
     ],
-    "effect": "",
+    "effect": "Space for all saved files.",
     "custom": false,
     "group": "Saved results",
     "advanced": true,
@@ -4107,6 +4609,10 @@
     "example": "4096"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 24576,
     "unit": "bytes",
     "step": 8192,
@@ -4124,7 +4630,7 @@
         "label": "100 KB"
       }
     ],
-    "effect": "",
+    "effect": "Answers larger than this are saved as a file.",
     "custom": false,
     "group": "Saved results",
     "advanced": true,
@@ -4150,6 +4656,10 @@
     "example": "24576"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 512,
     "unit": "calls",
     "step": 64,
@@ -4167,7 +4677,7 @@
         "label": "2048 calls"
       }
     ],
-    "effect": "",
+    "effect": "Tool calls one program may make.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -4193,6 +4703,10 @@
     "example": "512"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 8,
     "unit": "MiB",
     "step": 4,
@@ -4210,7 +4724,7 @@
         "label": "64 MiB"
       }
     ],
-    "effect": "",
+    "effect": "Largest result one call may bring back.",
     "custom": false,
     "group": "Code Mode limits",
     "advanced": true,
@@ -4236,11 +4750,15 @@
     "example": "8"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Keeps the steps of each Code Mode run, so it can be looked at later.",
     "custom": false,
     "group": "Code Mode",
     "advanced": true,
@@ -4266,11 +4784,15 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Server that lets search understand meaning.",
     "custom": false,
     "group": "Search",
     "advanced": true,
@@ -4291,14 +4813,18 @@
     "min": null,
     "max": null,
     "options": [],
-    "example": null
+    "example": "http://127.0.0.1:8080"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 0.5,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "How much meaning counts against exact words.",
     "custom": false,
     "group": "Search",
     "advanced": true,
@@ -4343,6 +4869,10 @@
     "example": "0.5"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 2,
     "unit": "runners",
     "step": 1,
@@ -4364,7 +4894,7 @@
         "label": "8 runners"
       }
     ],
-    "effect": "",
+    "effect": "Program runners kept ready.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4390,6 +4920,10 @@
     "example": "2"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 8,
     "unit": "runners",
     "step": 1,
@@ -4407,7 +4941,7 @@
         "label": "16 runners"
       }
     ],
-    "effect": "",
+    "effect": "Extra runners when busy.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4433,6 +4967,10 @@
     "example": "8"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 100,
     "unit": "runs",
     "step": 50,
@@ -4450,7 +4988,7 @@
         "label": "500 runs"
       }
     ],
-    "effect": "",
+    "effect": "Uses before a runner is replaced.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4476,11 +5014,17 @@
     "example": "100"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Another runner program.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4506,11 +5050,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "process",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Runs programs in a normal process or a small virtual machine.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4545,11 +5093,17 @@
     "example": "process"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Program that starts the virtual machines.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4575,11 +5129,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Disk image of the virtual machines.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4605,6 +5165,10 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 4,
     "unit": "machines",
     "step": 1,
@@ -4622,7 +5186,7 @@
         "label": "8 machines"
       }
     ],
-    "effect": "",
+    "effect": "Virtual machines at the same time.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4648,6 +5212,10 @@
     "example": "4"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 5000,
     "unit": "ms",
     "step": 1000,
@@ -4665,7 +5233,7 @@
         "label": "1 minute"
       }
     ],
-    "effect": "",
+    "effect": "How long starting one may take.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4691,11 +5259,17 @@
     "example": "5000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Rules for programs that run whole workloads.",
     "custom": false,
     "group": "Code Mode runners",
     "advanced": true,
@@ -4721,11 +5295,15 @@
     "example": null
   },
   {
+    "picks": "program",
+    "suggests": true,
+    "checks": false,
+    "where": null,
     "default": [],
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "More programs that Labby may start as servers.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -4749,6 +5327,12 @@
     "example": "[]"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": false,
     "unit": null,
     "step": null,
@@ -4777,6 +5361,10 @@
     "example": "false"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "off",
     "unit": null,
     "step": null,
@@ -4821,11 +5409,15 @@
     "example": "off"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Reloads when a settings file is saved.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -4851,6 +5443,10 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 8,
     "unit": "calls",
     "step": 1,
@@ -4872,7 +5468,7 @@
         "label": "32 calls"
       }
     ],
-    "effect": "",
+    "effect": "Calls to one server at the same time.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -4898,11 +5494,15 @@
     "example": "8"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": true,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Counts which tools are used, for the Usage page.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -4928,6 +5528,10 @@
     "example": "true"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 3,
     "unit": "servers",
     "step": 1,
@@ -4945,7 +5549,7 @@
         "label": "8 servers"
       }
     ],
-    "effect": "",
+    "effect": "Servers contacted at the same time at start.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -4971,6 +5575,10 @@
     "example": "3"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": "bytes",
     "step": 1048576,
@@ -4988,7 +5596,7 @@
         "label": "50 MB"
       }
     ],
-    "effect": "",
+    "effect": "Largest answer accepted from a server.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -5014,6 +5622,10 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 5000,
     "unit": "ms",
     "step": 1000,
@@ -5031,7 +5643,7 @@
         "label": "15 seconds"
       }
     ],
-    "effect": "",
+    "effect": "How long to wait for servers when a client asks for the tool list.",
     "custom": false,
     "group": "Waiting times",
     "advanced": true,
@@ -5057,11 +5669,15 @@
     "example": "5000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "debug",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "How loudly the error output of local servers is logged.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -5108,11 +5724,15 @@
     "example": "debug"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "off",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Looks for servers set up in your other apps.",
     "custom": false,
     "group": "Servers",
     "advanced": true,
@@ -5149,6 +5769,10 @@
     "example": "off"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 300000,
     "unit": "ms",
     "step": 60000,
@@ -5166,7 +5790,7 @@
         "label": "30 minutes"
       }
     ],
-    "effect": "",
+    "effect": "How long to wait when a server asks a person something.",
     "custom": false,
     "group": "Waiting times",
     "advanced": true,
@@ -5190,11 +5814,15 @@
     "example": "300000"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "tailscale",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Shares a server over Tailscale or only on this computer.",
     "custom": false,
     "group": "Sharing a server (labby proxy)",
     "advanced": true,
@@ -5231,11 +5859,15 @@
     "example": "tailscale"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "tailnet",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Who may use the shared server.",
     "custom": false,
     "group": "Sharing a server (labby proxy)",
     "advanced": true,
@@ -5276,11 +5908,15 @@
     "example": "tailnet"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": "/mcp",
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Last part of the shared address.",
     "custom": false,
     "group": "Sharing a server (labby proxy)",
     "advanced": true,
@@ -5304,11 +5940,15 @@
     "example": "/mcp"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 49152,
     "unit": "port",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Lowest random port.",
     "custom": false,
     "group": "Sharing a server (labby proxy)",
     "advanced": true,
@@ -5332,11 +5972,15 @@
     "example": "49152"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 65535,
     "unit": "port",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Highest random port.",
     "custom": false,
     "group": "Sharing a server (labby proxy)",
     "advanced": true,
@@ -5360,6 +6004,10 @@
     "example": "65535"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": 3000,
     "unit": "ms",
     "step": 1000,
@@ -5377,7 +6025,7 @@
         "label": "10 seconds"
       }
     ],
-    "effect": "",
+    "effect": "How long the shared server gets to stop.",
     "custom": false,
     "group": "Sharing a server (labby proxy)",
     "advanced": true,
@@ -5401,11 +6049,15 @@
     "example": "3000"
   },
   {
+    "picks": "port",
+    "suggests": true,
+    "checks": true,
+    "where": null,
     "default": 0,
     "unit": "port",
     "step": 1,
     "presets": [],
-    "effect": "",
+    "effect": "Fixed port for a sign-in started from `labby mcp`.",
     "custom": false,
     "group": "Sign-in",
     "advanced": true,
@@ -5431,11 +6083,17 @@
     "example": "0"
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Another git program.",
     "custom": false,
     "group": "Programs",
     "advanced": true,
@@ -5461,11 +6119,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Another tailscale program.",
     "custom": false,
     "group": "Programs",
     "advanced": true,
@@ -5491,11 +6155,17 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Set this in config.toml on the gateway host."
+    },
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Another 1Password program.",
     "custom": false,
     "group": "Programs",
     "advanced": true,
@@ -5521,11 +6191,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Programs use this token to connect. Changing it disconnects clients using the old one.",
     "custom": false,
     "group": "Passwords and keys",
     "advanced": false,
@@ -5549,11 +6223,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Use the secret from your Google sign-in app.",
     "custom": false,
     "group": "Passwords and keys",
     "advanced": false,
@@ -5577,11 +6255,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Use the secret from your Authelia sign-in app.",
     "custom": false,
     "group": "Passwords and keys",
     "advanced": false,
@@ -5605,11 +6287,15 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": null,
     "default": null,
     "unit": null,
     "step": null,
     "presets": [],
-    "effect": "",
+    "effect": "Enter the path to the separate key file used for backups. Keep the file itself private.",
     "custom": false,
     "group": "Passwords and keys",
     "advanced": false,
@@ -5633,6 +6319,50 @@
     "example": null
   },
   {
+    "picks": "folder",
+    "suggests": true,
+    "checks": true,
+    "where": {
+      "says": "Choose the folder on the Backup and restore page.",
+      "page": "backup",
+      "action": "setup.backups.prepare"
+    },
+    "default": null,
+    "unit": null,
+    "step": null,
+    "presets": [],
+    "effect": "",
+    "custom": false,
+    "group": "Details",
+    "advanced": true,
+    "old_names": [],
+    "operator_only": false,
+    "key": "backup.folder",
+    "label": "Backup folder",
+    "description": "Folder on the machine Labby runs on that holds one folder per backup. A backup holds every password and key Labby has.",
+    "section": "backup",
+    "backend": "config_toml",
+    "control": "read_only",
+    "risk": "security_sensitive",
+    "write_policy": "dangerous_flow_required",
+    "apply_mode": "read_only",
+    "secret": false,
+    "required": false,
+    "env_override": null,
+    "min": null,
+    "max": null,
+    "options": [],
+    "example": null
+  },
+  {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Sign-in providers shows what is set and what is missing.",
+      "page": "sign-in",
+      "action": "setup.sign_in.providers"
+    },
     "default": null,
     "unit": null,
     "step": null,
@@ -5661,6 +6391,14 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Add, change and check these machines on the OAuth relay page.",
+      "page": "relay",
+      "action": "oauth_relay.list"
+    },
     "default": null,
     "unit": null,
     "step": null,
@@ -5689,6 +6427,14 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Add, change and remove servers under MCP servers.",
+      "page": "services",
+      "action": "gateway.update"
+    },
     "default": null,
     "unit": null,
     "step": null,
@@ -5717,6 +6463,13 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Accept or refuse them with the gateway tool.",
+      "action": "gateway.import_pending.approve"
+    },
     "default": null,
     "unit": null,
     "step": null,
@@ -5745,6 +6498,13 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Clear or restore them with the gateway tool.",
+      "action": "gateway.import_tombstones.clear"
+    },
     "default": null,
     "unit": null,
     "step": null,
@@ -5773,6 +6533,13 @@
     "example": null
   },
   {
+    "picks": null,
+    "suggests": false,
+    "checks": false,
+    "where": {
+      "says": "Change them with the gateway tool.",
+      "action": "gateway.protected_route.update"
+    },
     "default": null,
     "unit": null,
     "step": null,

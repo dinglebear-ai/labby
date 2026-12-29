@@ -3671,7 +3671,7 @@
       "cli": true,
       "mcp": true,
       "api": true,
-      "web_ui": false
+      "web_ui": true
     },
     "requires_http_subject": false,
     "auth_posture": "requires lab:admin in addition to the selected transport authentication",
@@ -3709,7 +3709,7 @@
       "cli": true,
       "mcp": true,
       "api": true,
-      "web_ui": false
+      "web_ui": true
     },
     "requires_http_subject": false,
     "auth_posture": "requires lab:admin in addition to the selected transport authentication",
@@ -3893,7 +3893,7 @@
       "cli": true,
       "mcp": true,
       "api": true,
-      "web_ui": false
+      "web_ui": true
     },
     "requires_http_subject": false,
     "auth_posture": "requires lab:admin in addition to the selected transport authentication",
@@ -5598,6 +5598,145 @@
   },
   {
     "service": "setup",
+    "action": "backups.cancel",
+    "description": "Withdraw a backup that was asked for and not made yet",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Backups",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "backups.check",
+    "description": "Read one backup through and say whether every file is there, unchanged and genuine. Changes nothing",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "name",
+        "ty": "string",
+        "required": true,
+        "description": "Backup name from backups.list"
+      }
+    ],
+    "returns": "BackupCheck",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "backups.list",
+    "description": "List the backups of this Labby, whether one is asked for, how the last one went, what is missing to make one, and the steps to restore each",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Backups",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "backups.prepare",
+    "description": "Choose the folder for backups, and make the key that proves a backup is genuine if there is none. Only the configured admin or the local operator may",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "folder",
+        "ty": "string",
+        "required": false,
+        "description": "Folder outside Labby's own; without it, the one set now or `labby-backups` next to Labby's folder"
+      }
+    ],
+    "returns": "Backups",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "backups.request",
+    "description": "Ask for a backup. Labby makes it at its next start, because nothing may write meanwhile",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Backups",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
     "action": "bootstrap",
     "description": "Create ~/.labby/.env with a generated bearer token when absent (first-run)",
     "destructive": true,
@@ -5694,6 +5833,31 @@
     },
     "requires_http_subject": true,
     "auth_posture": "HTTP-only authenticated personal identity; browser mutations require CSRF; caller-bound evidence grants no access",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "credentials.list",
+    "description": "List what Labby keeps for signing in elsewhere: name, owner, what uses it, when it runs out, and the action that signs in again or removes it. Never a value, not even in part",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Credentials",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
     "inventory_scope": "global_inventory_not_active_runtime_exposure",
     "builtin": false
   },
@@ -6174,6 +6338,44 @@
   },
   {
     "service": "setup",
+    "action": "settings.check",
+    "description": "Try a value for one setting without saving it, and say in one sentence what was found: whether a port is free, an address answers and is this Labby, or a folder holds what it should",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "key",
+        "ty": "string",
+        "required": true,
+        "description": "Setting key from settings.schema"
+      },
+      {
+        "name": "value",
+        "ty": "json",
+        "required": true,
+        "description": "Value to try; null for Labby's default"
+      }
+    ],
+    "returns": "SettingsVerdict",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
     "action": "settings.config.update",
     "description": "Admin-only scalar config.toml settings update",
     "destructive": true,
@@ -6261,6 +6463,38 @@
   },
   {
     "service": "setup",
+    "action": "settings.folders",
+    "description": "List the folders inside a folder on the machine Labby runs on, to pick one. Files are not listed",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "path",
+        "ty": "string",
+        "required": false,
+        "description": "Folder to look in, or the start of a folder's path; the home folder of Labby's account without it"
+      }
+    ],
+    "returns": "SettingsFolders",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
     "action": "settings.schema",
     "description": "Return the safe settings schema with risk and write-policy metadata",
     "destructive": false,
@@ -6316,6 +6550,44 @@
   },
   {
     "service": "setup",
+    "action": "settings.suggest",
+    "description": "List values to choose from for one setting, as this machine offers them now: network addresses, free ports, folders, host names, people and the parts of Labby that write logs. The keys `machines` and `oauth_relay.target` list machines Labby can reach. Only looks; never returns a secret",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "key",
+        "ty": "string",
+        "required": true,
+        "description": "Setting key from settings.schema whose `suggests` is true, or `machines` or `oauth_relay.target`"
+      },
+      {
+        "name": "query",
+        "ty": "string",
+        "required": false,
+        "description": "What was typed so far; for a folder, the path to look in"
+      }
+    ],
+    "returns": "SettingsSuggestions",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
     "action": "settings.update",
     "description": "Update non-secret operator settings with validation",
     "destructive": true,
@@ -6337,6 +6609,31 @@
     "returns": "SettingsState",
     "surface_availability": {
       "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "sign_in.providers",
+    "description": "List the ways to sign in to this Labby: which are set up, which settings are missing, where each sends people back to, and a warning when that is not Labby's own address. Setting names only, never a value",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "SignInProviders",
+    "surface_availability": {
+      "cli": true,
       "mcp": true,
       "api": true,
       "web_ui": true
