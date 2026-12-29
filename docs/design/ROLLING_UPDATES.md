@@ -357,20 +357,30 @@ Qualification order:
    transport uncertainty, task or input continuations, and abandoned
    operations withdraw proof. The configured upstream generation still
    needs a complete census of discovery, notification and detached work.
-   Code Mode also needs an installation-wide ownership contract for local
-   CLI gateway/snippet/skill manager fallback and parked inline continuations;
-   daemon-local empty counters cannot prove those are absent.
-   The direct CLI manager can open and use shared durable stores independently
-   of the running daemon, including while its generation is known. The
-   generation journal assumes one lifecycle owner; observing Open is not
-   equivalent to withdrawing that daemon's in-memory proof, and a shared
-   transition lock alone cannot invalidate work after the CLI process exits.
-   Completing this source requires a daemon-coordinated durable owner
-   registration/invalidation contract shared by all local execution paths,
-   held until actual settlement. The alternative of refusing concurrent
-   local fallbacks would change existing behavior and is not implemented.
-   Until that choice has a real supported contract, this source remains
-   unqualified.
+   Independent local CLI gateway/snippet/skill managers now register their
+   exact owner in a separate bounded, serialized durable receipt journal
+   before opening shared stores. A same-installation CLI can still run
+   alongside the daemon; its process-global manager retains both existing
+   shared admission/store locks through its lifetime, including cancellation.
+   The controller's exclusive transition lock excludes active CLI owners;
+   every fence, stopped-generation receipt and candidate baseline also
+   requires the exact authenticated clean receipt inventory. Process exit or
+   command success alone cannot clear unresolved work. A full receipt ledger
+   retains sticky uncertainty instead of discarding history or forbidding
+   subsequent ordinary fallback. Missing or older history stays unknown.
+   Registration failure is explicit before local manager construction; it
+   never reroutes/replays an action. macOS/Windows rolling remains unsupported.
+
+   A successful genuinely local-only skill list/search can settle its own
+   local CLI receipt: both configured and published upstream inventories
+   are empty, all actual local startup and catalog work has completed, and
+   the exact sole global manager is retired and dropped. The shared lifetime
+   lock is retained until process exit even after that receipt; any second
+   manager start invalidates a single-manager terminal claim. Skill get/read
+   (detached usage), configured upstreams, Code Mode executions and parked
+   inline continuations still need their own actual terminal receipts.
+   Those uncertain paths keep ordinary functionality but defer rolling;
+   this does not establish complete Code Mode or upstream source proof.
    The private gate now verifies exclusive admission on the actual private
    bridge inode (a read lock is refused with WouldBlock), and the ordinary
    maintenance path itself acquires that owner. The local shared inbox is
