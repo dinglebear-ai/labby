@@ -36,6 +36,16 @@ fn invalid(message: impl Into<String>) -> RpcError {
 }
 
 impl NewChat {
+    /// Keep what was said in the chats that its first message attaches.
+    pub(in crate::host) fn attach(&mut self, chats: Vec<crate::AttachedChat>) {
+        self.extras.waiting.attached = chats;
+    }
+
+    /// Whether its agent only reads.
+    pub(in crate::host) fn only_reads(&self) -> bool {
+        self.extras.read_only
+    }
+
     /// Whose chat it copies, if it does.
     pub(in crate::host) fn copies(&self) -> Option<ProviderKind> {
         self.fork.as_ref().map(|_| self.provider)
@@ -222,6 +232,7 @@ impl Core {
         if provider == agent.provider {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
+            extras.own_names = agent.extras.own_names.clone();
         }
         if provider.as_str() == session.state.provider {
             // What a client asked for this session, not for the one that a

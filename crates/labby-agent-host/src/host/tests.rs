@@ -813,7 +813,9 @@ async fn ready_session(client: &mut Client, uri: &str) -> String {
     let snapshot = client.call("subscribe", json!({"channel": uri})).await;
     let state = &snapshot["result"]["snapshot"]["state"];
     if state["lifecycle"] != "ready" {
-        client.wait(|m| action_of(m, "session/ready")).await;
+        // Another session can have become so before.
+        let ready = |m: &Value| action_of(m, "session/ready") && m["params"]["channel"] == uri;
+        client.wait(ready).await;
     }
     state["defaultChat"].as_str().unwrap().to_owned()
 }
@@ -3450,6 +3452,9 @@ mod automations;
 mod changesets;
 mod chats;
 mod clock;
+mod doing;
+#[cfg(unix)]
+mod folders;
 mod going_back;
 mod import;
 mod lending;
@@ -3457,6 +3462,7 @@ mod logging;
 mod long_chats;
 mod looks;
 mod manage;
+mod mentions;
 mod move_chat;
 mod moving;
 mod official;

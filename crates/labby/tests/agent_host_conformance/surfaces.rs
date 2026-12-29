@@ -36,6 +36,7 @@ pub(crate) fn prepare(work: &std::path::Path) -> Check {
         ("deleted.txt", "delete me"),
         ("versioned.txt", "one"),
         ("full/file.txt", "keep me"),
+        ("own/notes.txt", "note this"),
         ("changed.txt", "before\n"),
     ] {
         std::fs::write(work.join(name), content).map_err(text)?;
@@ -420,7 +421,19 @@ pub(crate) async fn terminals(host: &Host, report: &Report) -> Check {
     report
         .check("action/terminal/input/ok", async {
             there()?;
-            types("echo sum-$((40 + 2))", "sum-42").await
+            types("echo sum-$((40 + 2))", "sum-42").await?;
+            let state = peer.state(uri).await?;
+            // Not every machine has a shell that tells of its commands.
+            ensure(
+                state["supportsCommandDetection"] != true
+                    || has(&state["content"], |part| {
+                        part["commandLine"] == "echo sum-$((40 + 2))"
+                            && part["output"]
+                                .as_str()
+                                .is_some_and(|out| out.contains("sum-42"))
+                    }),
+                format!("{state}"),
+            )
         })
         .await;
     report

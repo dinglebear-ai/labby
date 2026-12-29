@@ -6,6 +6,7 @@
 //! large copy does not hold up its other messages.
 
 pub(super) mod changesets;
+pub(super) mod mentions;
 mod place;
 mod watch;
 
@@ -78,6 +79,8 @@ pub(super) struct Files {
     /// Held while a request looks at a file and then changes it. The
     /// connections of one owner share it.
     pub(super) writes: Arc<Mutex<()>>,
+    /// The files that a message can name, for the whole host.
+    pub(super) lists: Arc<mentions::Lists>,
 }
 
 /// Whether `method` is a file request.

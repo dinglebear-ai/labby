@@ -1,7 +1,7 @@
 ---
 title: "Agent Host"
 created: "2026-12-19"
-updated: "2026-12-28"
+updated: "2026-12-29"
 ---
 
 # Agent host
@@ -706,6 +706,7 @@ Everything lives under `<root>/agent-host/`:
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself; its `tmp/` and `.tmp/` are not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
+| `shells/` | the startup file of each open terminal's shell, see [Commands and folder](#commands-and-folder) |
 | `incoming/<session id in hex>/` | the copy of a session that is [moving here](#moving-a-session), until it is in place. One whose move broke off halfway goes with the next move to this Labby; a complete one stays until its move is finished |
 | `unfinished-moves.json` | the moves asked for on this Labby whose session may be on neither machine, until they are finished |
 | `moved/<session id in hex>.json`, `.files/` | which move a session left with, where its old history is, and its own folder |
@@ -739,12 +740,13 @@ code:
 | Terminals | 16 for one owner, with exited ones | `N terminals are open, the limit; close one before opening another` |
 | Terminal title, terminal claim | 4,096 bytes each | the request or action is refused |
 | Terminal size | 1 to 2,000 columns and rows | the request or resize is refused |
-| Terminal output kept | 256 to 512 KiB | the oldest lines go; a client that opens the terminal later does not see them |
+| Terminal output kept | 256 to 512 KiB, with 256 bytes more for each command | the oldest commands and lines go; a client that opens the terminal later does not see them |
+| One mark of a shell | 16 KiB | the rest of it is not read, nor shown |
 | Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
 | Unwatched terminal | 30 minutes, checked as often as the idle stop | a terminal that a client holds and nobody is subscribed to is closed |
 | Changed files in a changeset | 3,000, or 8 MiB of what `git` prints | the changeset shows the error; add generated files to `.gitignore` |
-| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command | the changeset shows the error and is tried again |
+| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 10 seconds for the folder itself, 60 for one `git` command or all changed files. After turns, for the [session list](#the-session-list), as often at most | the changeset shows the error and is tried again; a folder whose disk hangs, once that answers |
 | Folders looked at at once | 8 | the others wait their turn |
 | Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
 | Index of a repository | 128 MiB | the changeset shows an error |
@@ -758,6 +760,11 @@ code:
 | Active-client grace | 30 seconds | a disconnected client stays among a session's active clients this long |
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
+| Mentions in one answer | 40 files and folders, 10 chats | the best matches are listed; typing more narrows them |
+| Files looked through for mentions | 32 MiB of names from git, 64 MiB with those of their folders; where git does not list them, 100,000 names and 5 seconds for a folder | the rest cannot be found by name |
+| [Attached chats](#attached-chats) of a message | 16 | the message is refused |
+| Text of the attached chats of a message | the newest 100,000 characters of each are kept, and the agent gets as many of all of them together | the agent is told that more was left out |
+| Text of attached chats kept for the messages that wait in a chat | 8 MiB for all of them together | the message is refused |
 | Moving session | 2 GiB and 10,000 files | the move is refused before anything is copied |
 | Quiet move | 2 minutes without a request | a move that is not committed ends, and the session goes on where it was |
 
@@ -837,6 +844,8 @@ chat of a session:
 - The message that an agent is started for is written down first. What changes
   while it starts is written down once it has, and a kill before that loses the
   change. A Labby that is stopped waits up to 5 seconds for it.
+- What was said in a waiting message's [attached chats](#attached-chats) is kept
+  with it, also when such a chat is gone by then.
 - A draft is written down about a second after it changed, so a kill can lose
   the last words of it.
 - The message of an [automation](#automations)'s run is not kept, as such a run
@@ -863,7 +872,8 @@ runs on Linux or macOS.
   own environment. It starts in `cwd`, else in the folder of the session that
   claims it, else in the user's home folder.
 - **What clients see.** Output comes at most 100 times a second, in pieces of
-  up to 64 KiB, and shell-integration marks (OSC 133 and 633) are taken out.
+  up to 64 KiB, and shell-integration marks (OSC 7, 133 and 633) are taken out:
+  see [Commands and folder](#commands-and-folder). All other sequences stay.
   What is typed is confirmed only to the client that typed it, and Labby
   neither logs nor keeps it. What the program prints, everybody subscribed
   sees. A client that reconnects and missed output gets a snapshot.
@@ -881,8 +891,65 @@ runs on Linux or macOS.
   Labby. An exited terminal stays listed, with its exit code, until it is
   closed.
 
-The title and folder that a program sets with escape sequences are not
-followed, and commands are not detected (`terminal/commandExecuted`).
+The title that a program sets with escape sequences is not followed.
+
+### Commands and folder
+
+A shell that marks its output tells a client which commands ran
+(`terminal/commandExecuted` and `terminal/commandFinished`, with the exit code and
+the time it took) and which folder it is in (`terminal/cwdChanged`). The output of
+a command is in a `command` part of its own, in the snapshot too.
+`supportsCommandDetection` says whether the shell does so.
+
+- **bash (4.4 or later) and zsh** get what that takes from Labby. The shell
+  starts with a file of Labby's, in a new folder under `agent-host/shells/` for
+  each terminal, that reads the person's own startup files in the usual order and
+  then adds a hook before and one after each command. Nothing is written into the
+  home folder. The prompt, the history, `$?` and the person's own hooks stay as
+  they are, and the programs that the shell starts have none of it.
+- **Another shell** can write the marks itself, as fish does. One that does not
+  shows its output as one text, as before.
+- **It starts plain** when Labby has no folder of its own, others can write to
+  that folder, or it is the bash that macOS comes with. So does a zsh whose
+  `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR`, as it would not read Labby's
+  file. (Where that is set in yet another file which those read, the shell is plain
+  too, and `LABBY_SHELL_SECRET` stays in its environment. It signs nothing there.)
+  It also stays plain when the startup files start another shell in its place,
+  export or lock `PROMPT_COMMAND` or `PS0`, or set zsh's `precmd_functions` anew
+  instead of adding to it.
+- **Startup files that are read again**, as with `. ~/.bashrc`, and tools that are set
+  up later can set `PROMPT_COMMAND` anew, clear it or put a hook of theirs first. But
+  only the first hook knows how a command ended, so Labby's goes back there, and
+  the person's stay behind it in their order. That happens as soon as such a file
+  was read, by a trap of `RETURN` (none is set where the person has one), and else
+  at the next prompt, from bash 5.1 on also after `PROMPT_COMMAND` was set to one
+  text. The command that changed it can then end without an exit code. From bash 5.1
+  on, a hook that is added again is there once.
+- **Where nothing is left of Labby's hook**, as after `PROMPT_COMMAND=(…)` at the prompt,
+  the shell is plain until a file is read with `.` again: the command that took the
+  hook away ends, without an exit code, when the next one starts, and has what was
+  printed until then as its output. With `PS0` gone too, it only ends with the
+  terminal, or once a file is read.
+- **What the person's hooks can notice.** A trap of `DEBUG` runs for Labby's hook
+  too, as for any in `PROMPT_COMMAND`; bash-preexec, which atuin and others need,
+  leaves it out. Before bash 5.1, a hook of the person's has the `$?` of the command
+  but not its `PIPESTATUS`, and so has one beside bash-preexec in any version.
+- **Programs can print marks too.** Those of Labby's hooks are signed with a
+  secret of the terminal, and once one came, no other counts, so a program cannot
+  end its own command, start another or name a folder. All are still taken out of
+  the output. The secret is not in the environment of what the shell starts, but
+  a program of the same user can read it out of the shell itself. A
+  shell with marks of its own signs none: what it says is then no more certain
+  than its output. A folder is only taken over when it is an absolute path that is
+  there on this machine, and an OSC 7 that names another machine is not.
+- **What a command line can lack.** bash takes it from its history. A line that
+  the history leaves out, such as one that starts with a space under
+  `HISTCONTROL=ignorespace`, has an empty `commandLine`. So has a line that repeats
+  the last one under `ignoreboth`, as bash does not say which of the two it was. A
+  very long line is cut to 3,000 characters or bytes.
+- **When it stops.** A command that takes the shell's place, such as `exec zsh` or
+  `exit`, ends without an exit code, when the terminal does. Marks of a shell
+  inside the shell, or on another machine over `ssh`, do not count.
 
 ## Linked Labbys
 
@@ -963,6 +1030,14 @@ relayed, and none that named itself anything but `labby` when the gateway connec
 Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
 one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
+In the web UI, Phoenix shows the chats of a linked Labby or [device](#devices) once you pick it
+under **Threads**; the choice is there only when there is such a machine. Each machine has a
+connection of its own, and its chats, drafts, agent settings and working folder stay apart. The
+connection closes when you go to another machine, and the agents there go on. When a machine
+cannot be opened, Phoenix says why. For a device this Labby knows the reason. A browser does not
+learn why a linked Labby refused, so there Phoenix offers the sign-in. Which agents have an account
+there is asked of that machine's own `resolveSessionConfig`.
+
 ## Moving a session
 
 `agent_host.sessions.move`, an action of `POST /v1/agent-host`, takes one of your Claude or
@@ -1021,7 +1096,8 @@ tools (`approveMcpServers`), which was for the first Labby's, the undo copies Cl
 separate threads of Codex subagents, sessions of custom agents, and secrets the MCP servers
 read from the first machine's environment.
 
-In the web UI, the arrows at the top of an open Phoenix chat move it to another machine.
+In the web UI, the arrows at the top of an open Phoenix chat move it to another machine, and a
+button then opens it there. A chat on a linked machine can move only to this one, which has the link.
 `agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
 `unfinished`), `step` (`stopping`, `copying` or `finishing`), `copied_bytes` and `total_bytes`. With
 `forget`, a session's URI, it takes that session's move off the list first. An unfinished move is
@@ -1221,19 +1297,23 @@ Labby on Windows.
 - **Discarding a change.** The one operation, `revert`, makes a file as it is in
   the last commit, in the index too, and deletes a new one. It takes one
   file (`resource`), not a range and not the whole changeset. It cannot be undone,
-  so it carries a `confirmation` for the client to show.
-  A link, a file with other hard links and a read-only file are replaced rather
-  than written to, so what they share is not changed.
+  so it carries a `confirmation` for the client to show. That is one text for all
+  files, and says that a staged version goes too and a new file is deleted for good.
+  The staged version can differ from the file on disk, and the changeset does not show it.
+  A link in the place of a committed file, a file with other hard links and a
+  read-only file are replaced rather than written to, so what they share is not
+  changed.
 - **Newer edits are safe.** Labby looks again before it changes anything. A
   file whose content, staged copy or committed copy is not as the changeset last
   showed is refused with `Conflict`, also when the client sent no `nonce`.
   The nonce is built on the weak `etag` above, and has its limits: an
   edit of the same size in the same tick of the clock, or one by a program in the
   very moment of the write, is not seen.
-- **What is refused.** A file with merge conflicts, a link, a name that is not
-  text, a file whose folder has become a link, and one with a content filter, such as
-  Git LFS. The answer says why and the file stays as
-  it was.
+- **What is refused.** A file with merge conflicts, a new or a committed link, a
+  name that is not text, a file whose folder has become a link, and one with a
+  content filter, such as Git LFS. The answer says why and the file stays as
+  it was. When the disk or a permission stops Labby halfway, the answer
+  says how the file is now.
 - **Reviewed marks** (`changeset/filesReviewChanged`) are shared by the owner's
   clients. A mark goes when its file changes, and all go when Labby restarts.
 - **Nothing that a repository or `git` configuration names runs.** Labby's
@@ -1256,10 +1336,42 @@ Labby on Windows.
 A client that reconnects and missed a change gets a snapshot. There are no
 changesets for one chat, one turn or a whole branch.
 
+In the web UI, a line over Phoenix's composer counts the files that differ in the
+folders of the open chat. It opens the list, and each file its changed lines, which the
+browser works out from the two contents. Files over 512 KiB and files that are no text show
+without their lines. Phoenix is subscribed while the chat is open in a page that is
+seen. **Discard changes** is offered in an opened file, for that file only, once what differs in it
+shows. The question names the file and its folder, and says so when the contents could not be read,
+as for a link that leads nowhere. Phoenix sends the `nonce` of the version it shows, so what
+changed since is never discarded unseen. When the file changes meanwhile, or the host
+refuses, nothing is discarded and Phoenix says why; it never tries again by itself.
+
 Through a [linked Labby](#linked-labbys) you are the same owner as when you connect
 directly, so these rules hold there too: two people on one link do not reach each
 other's files, changesets, watches or terminals. Callers with this Labby's static token share the
 link token's one identity, and the files of all sessions started with it.
+
+### The session list
+
+An entry of `listSessions` and `root/sessionSummaryChanged` also has:
+
+| Field | What it says |
+| --- | --- |
+| `status` | that of one of its chats: one that waits for a person, else one whose last turn failed, else one that runs, else the default chat. So a side chat that failed does not hide a question, and one that runs shows. Of several in the same state the default chat counts, or else the first. Read and archived are the session's own |
+| `activity` | what that chat does now, in one line of up to 100 characters: the tool that started last, such as `Running cargo test` or `Read src/main.rs`, or else `Thinking` or `Writing`. There is none without a running turn, nor while all of it waits for a person; the entry then has the line of another chat that runs, if one does. A chat (`chat/activityChanged`) has its own line, and the session (`session/activityChanged`) that of the entry. It changes at most twice a second and goes at once when the turn ends, however that is. An update of the list says `""` for one that is gone |
+| `project` | the `git` repository around the session's first folder, by its top folder, or that first folder when there is none. A linked worktree counts as its repository, so that the sessions of one project belong together; `workingDirectories` says which worktree it is. A submodule is a project of its own. Labby finds it from the names `git` leaves on the disk, without running `git`, just after the entry first shows |
+| `changes` | how many files in the session's folders differ from the last commit, and the lines added and deleted. That is all that is not committed there, whoever changed it: two sessions in one folder show the same numbers, and after a commit they start again at 0. Labby counts them when a turn ends and while somebody watches a [changeset](#changesets) of the folder, for all of the owner's sessions there. So edits made otherwise show later, and after a restart nothing shows before the first turn. It is missing when no folder is in a repository or one of them could not be counted. An update of the list says `{}` for counts that are gone |
+| `chats` | each chat's `status`, `origin` (for a side chat without the selected text), `interactivity`, and `provider` when it is not the session's |
+
+### What `initialize` says of the machine
+
+`environment.pathStyle` is `posix`, or `windows` when Labby runs there.
+`defaultDirectory` is where a client's file browser can start: the first folder of
+the session that its owner used last, if that is still there. Labby never names
+the home folder: `resourceList` opens only the folders of sessions, and a session
+started in a folder around Labby's own could change what Labby runs. For the same
+reason it passes over a session's folder that has Labby's in it. Someone with no
+session gets none.
 
 ## Mapping
 
@@ -1276,6 +1388,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update`. The path of a changed file that is not absolute is made so, from the folder the agent or subagent runs in. In place of a diff that lacks its path or its new text, the content has a note that says so, beside what the tool gave |
+| a last line `[exit code N]` or `[stopped by SIGNAL]` in a command's output | `_meta.terminal_exit` of its tool call, for a command that failed; from an ACP v2 agent, the terminal's `exitStatus`. It comes once, also when the output ends with it already. Claude's adapter says 1 for every failure, so for its calls the code in the first line of Claude's output (`Exit code N`) counts instead. The `error.message` of a failed command is then only `Exit code N` or `Stopped by SIGNAL`, as its output is in `content` |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
@@ -1293,6 +1406,9 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/metaChanged` `_meta.acpOffers` | which of `fork`, `delete` and `title` this session's agent takes, so a client can show only what works. Missing means none, or not known yet: the host learns it when the session starts, and again after Labby restarts |
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
 | `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
+| `model` of a message | `session/set_config_option` first, see [The model of a message](#the-model-of-a-message) |
+| a `chat` attachment of a message | text behind the message's own, see [Attached chats](#attached-chats) |
+| the `completions` command, at an `@` | nothing: the host's own, see [Mentions](#mentions) |
 | the `completions` command, for a message that starts with `/` | `available_commands_update`; each item inserts the command and carries it whole under its attachment's `_meta.acpCommand`. The list is kept across an idle stop, and the update still reaches clients under `_meta.acp` |
 | `session/metaChanged` `_meta.acpSuggestions` | `prompt_suggestions_update` (the host advertises `session.promptSuggestions`): up to 8 suggestions of up to 8 KiB each, kept until the agent replaces them or starts again |
 | `session/isArchivedChanged` from a client, or `chat/isArchivedChanged` on the default chat | `session/archive` or `session/unarchive`, when the agent advertises `sessionCapabilities.archive`. ACP's archive ends a session's work, so one that still runs is archived when it stops: by the idle stop, or after its agent exits or fails to start. Starting the session again sends `session/unarchive` first. The host keeps the flag itself, across restarts, for every agent, with whether the agent has been told, and tells it after a restart if not. A refusal reaches clients under `_meta.acp`, and setting the flag again tries again. A message or a resumed turn from a client takes the session out of the archive, which AHP leaves open; work that the agent starts by itself does not |
@@ -1502,6 +1618,67 @@ runs; one known not to fork is refused at once.
   order, with [what waited](#messages-that-wait) in each. This is kept in the sealed `agent_session_extras`; where those cannot be
   read, each chat comes back as a session of its own.
 
+### Mentions
+
+An `@` at the start of a message or after a space completes to a file or folder
+where the chat works, or to another chat of the same owner. Each item of the
+`completions` answer replaces the word from its `@` on with `insertText`, and has
+the `attachment` to send with the message. The channel is a chat, or a session,
+which stands for its working directories. `insertText` ends with the name. A client
+adds the space after a file or a chat, and none after a folder, so that a person
+can go on with what is in it.
+
+- **A name with spaces** is in quotes, in the item and while it is typed:
+  `@"release notes.md"`.
+- **Order.** Files and folders first, then chats. A name that starts with what
+  was typed comes before a match elsewhere in the path. Last come the names that
+  only have the typed letters in that order: `attst` finds `attached_tests.rs`. For
+  text with a slash the whole path counts. Case does not matter.
+- **Files** are those git tracks or would add, so nothing it ignores, and never
+  `.git`. Repositories in the folder that it does not track are listed the same
+  way, also when they were cloned into a session's own folder; of a submodule only
+  the folder shows. Without git or a repository Labby
+  walks the folder, up to [a limit](#files-and-limits). When git fails for another
+  reason, such as a repository of another OS user, no file of that repository is
+  offered, since nothing says which ones it ignores. Only what
+  [a client can read](#session-files) is offered: nothing behind a link that leads
+  out, and nothing of Labby's own. A name with a quote, a line break or a character
+  that turns the direction of the text is left out. A list is used again for some seconds, longer where it took long to
+  make, so a new file can take that long to show.
+- **Several working directories.** A name in another than the first starts with
+  the name of its folder.
+- **Chats** are found by title. One in which no turn has ended yet is not
+  offered, as there is nothing to attach. One that Labby has not read since it
+  started is, since that does not show yet. A webhook's chat that only reads is
+  offered only in another such chat.
+- **On Windows** only chats are offered.
+
+### Attached chats
+
+A message can carry any chat of its owner as a `chat` attachment. The agent gets
+what was said there as text behind the message's own, marked as an earlier
+conversation that is there for context. It is written down as for a side chat:
+text only, and of an attachment or a tool call, just the name. So a chat
+attached to a message in it is only named. Several chats share the 100,000
+characters, and one that is attached twice up to the same turn counts once.
+
+- **Up to where.** The host sets `endTurn` to the last turn that has ended when it
+  takes the message, unless the client named one. Clients see it in the state. A
+  message that waits keeps what was said up to then, whatever happens to that
+  chat later. A chat where no turn has ended is attached as an empty one.
+- **Refused, with the reason:** a chat that does not exist or is another
+  owner's, which reads the same, an `endTurn` that is not an ended turn of
+  it, and more than 16 chats. An [automation](#automations) cannot attach chats.
+- **A [webhook's](#automations) chat that only reads** can be attached only to
+  a message in another such chat, a new chat's first and queued ones included. What
+  strangers wrote there would otherwise get to an agent that can change things.
+- **A chat Labby has not read since it started** is read from its agent first. The
+  message waits for that up to 10 seconds, and is then refused. What the same
+  connection sends after it waits as long, in other chats too, and also a stop
+  or an approval; another connection's does not.
+- **After a restart** an agent that reads its history out gives the text back.
+  Clients see the attachment in its place, without `endTurn`.
+
 ## ACP v2
 
 The host offers the draft ACP v2 first by default. To use only ACP v1, set
@@ -1575,6 +1752,44 @@ can offer others: starting values go in `createSession`'s
 `config` unchanged, `resolveSessionConfig` echoes them, and the new session's
 own config and `_meta.refusedConfig` say what took.
 
+### The model of a message
+
+A message can name its `model`, by the id the agent's model setting has for it.
+The host sets that on the chat, clients see the usual `chat/configChanged` or
+`session/configChanged`, and the message goes to the agent once it has confirmed.
+The chat stays on that model. Keys of `model.config` that are settings of the
+agent are set the same way.
+
+- **It never goes to another model.** A model or key the agent does not offer is
+  refused. If the agent refuses the change, answers with another model or
+  exits, or a client chooses another model meanwhile, the turn ends with a
+  `chat/error` that says so. After an exit the chat has the model from before the
+  message, and after an answer with another model the chat has that one.
+- **The agent's own name** for a model will do: asked for `large`, one can say that it
+  has `large-2026`. The chat then shows that name, and a message that asks for
+  `large` again goes out without another change. Labby keeps such names with the
+  session, asks again once the agent lists other models, and forgets the name once
+  the agent says `large` itself. A model that the agent listed as a choice of
+  its own is another model, not a name, and neither is one that it can have from an
+  earlier change it has not answered.
+- **After a change that got no answer** in 30 seconds, clients see the model
+  before it, but the agent can still take the change. So the next message has
+  the model that clients see set again first, once: if that gets no answer either,
+  the messages after it do not wait for one. The same goes for other settings.
+- **Queued messages** switch when their turn comes, not before.
+- **Steering messages** go into the turn that runs, whose model cannot change. One
+  that names another is refused.
+- **Before the agent runs**, as after a restart, the host may not know what it
+  offers. The message is then checked once it runs, and ends with the `errorType`
+  `modelChanged` if the agent does not have the model. A steering message stays
+  pending with the reason under `_meta.acp`.
+- **In the state** a turn's message says the model it went to. Where the client
+  named none, the host adds it, with `recordedModel` under `_meta.labby`. Such a
+  turn goes to the chat's current model when it is resumed, and the message then
+  says that one. AHP has no action for that, so a client that has the chat
+  open sees it when it subscribes again. A turn that an agent read back, as after a
+  restart, names no model, nor does one of an agent without a model setting.
+
 ### What an agent offers
 
 Labby asks an agent what a new session would offer, in the background and before
@@ -1593,6 +1808,11 @@ it without a session: no chat, no message to a model, no MCP server and no hook.
   30 seconds, or at once when a client asks for its settings. Someone who is not
   connected is asked for only while they may still use Labby, by the same rule as
   their [automations](#automations).
+- **As models too.** `models` of each agent in the root state lists what the
+  agent's model setting offers under all of the owner's accounts, each once. It
+  has only what the agent says: the id, the name and, under `_meta`, the
+  `description`. `root/agentsChanged` follows a change, to its owner only, and a
+  reconnect that replays brings the latest list.
 - **Beside sessions.** One agent at a time, in a process of its own that stops
   after its answer, so a session never waits for it. After a failure the next try
   waits 1 minute, and twice as long each time, up to 6 hours. A new sign-in is
@@ -2242,7 +2462,8 @@ with `flowControl`.
   | --- | --- |
   | tools in `session/activeClientSet` or `createSession`'s `activeClient`, once an agent of that kind has shown that it takes [none](#what-clients-lend-a-session) | offer them as an MCP server in `_meta.acp.mcpServers` |
   | `session/customizationToggled` for an MCP server | [start or stop](#folders-and-mcp-servers) it |
-  | a message whose `model` is not the one the agent is set to, or that names an `agent` | set the model with `session/configChanged` first |
+  | a message whose `model` the agent does not offer, or that names an `agent` | [a model it lists](#the-model-of-a-message) |
+  | a steering message for another `model` than that of the running turn | queue it |
   | `chat/inputCompleted` with `accept` that leaves a required question without an answer, or an answer that does not fit its question | the answer the reason describes; the question stays open |
   | `editedToolInput` or `userSuggestion` in `chat/toolCallConfirmed`, or a `selectedOptionId` that the question does not offer for that answer | deny the call, and send a message |
   | an approval without `selectedOptionId` where the call has `_meta.labby.needsOption` | pick one of the call's options |
@@ -2250,11 +2471,6 @@ with `flowControl`.
   A steering message that the agent already has cannot be taken back; removing
   it says so under `_meta.acp`.
 
-  A message's `model` is checked again when the message goes out, and only
-  then when no agent has run since Labby started and which setting is the model
-  is not known. If it is another one by then, its turn ends with a `chat/error` of the
-  `errorType` `modelChanged`, and a steering message stays pending with the
-  reason under `_meta.acp`.
 
   The `reasonMessage` of a denied tool call is shown to people, but ACP has no
   place for it: the agent only learns that the call was denied. The host takes
@@ -2325,7 +2541,8 @@ with `flowControl`.
   [takes it from the main one](#share-accounts-with-your-other-machines). It is every owner's. The rest
   stays in Labby's configuration: its [limits](#files-and-limits) protect every
   owner, accounts have [actions of their own](#accounts), and models and modes
-  belong to a session, where `session/configChanged` sets them.
+  belong to a session, where `session/configChanged` or
+  [a message](#the-model-of-a-message) sets them.
 - **Settings that differ from those the agent named before.** A session that is
   still starting shows [what its agent offers](#what-an-agent-offers). It can turn
   out to have others: a project's own, ones that changed since the agent was last

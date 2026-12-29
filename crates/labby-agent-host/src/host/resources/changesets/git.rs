@@ -72,7 +72,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Why there is no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Failure {
+pub(in crate::host::resources) enum Failure {
     /// The folder is in no repository.
     NotARepository,
     /// The repository's own data is Labby's.
@@ -81,7 +81,9 @@ pub(super) enum Failure {
     NoFolder,
     TooManyFiles,
     TooLarge,
-    /// `git` is missing, failed or took too long.
+    /// `git` is missing.
+    NoGit,
+    /// `git` failed or took too long.
     Git(String),
 }
 
@@ -93,8 +95,13 @@ impl Failure {
             Self::Private | Self::NoFolder => "permissionDenied",
             Self::TooManyFiles => "tooManyFiles",
             Self::TooLarge => "tooLarge",
-            Self::Git(_) => "gitFailed",
+            Self::NoGit | Self::Git(_) => "gitFailed",
         }
+    }
+
+    /// Whether nothing says which of the folder's files are ignored.
+    pub(in crate::host::resources) const fn knows_no_ignored(&self) -> bool {
+        matches!(self, Self::NotARepository | Self::NoFolder | Self::NoGit)
     }
 }
 
@@ -111,6 +118,9 @@ impl std::fmt::Display for Failure {
                 "more than {MAX_FILES} files are changed; add generated files to .gitignore"
             ),
             Self::TooLarge => f.write_str("the file is too large"),
+            Self::NoGit => {
+                f.write_str("git is not installed on this machine, or the folder is gone")
+            }
             Self::Git(message) => f.write_str(message),
         }
     }
@@ -188,9 +198,56 @@ fn failed(what: &str) -> impl Fn(io::Error) -> Failure {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|_| Err(Failure::Git("reading the repository failed".to_owned())))
+    // A disk that hangs never comes back.
+    match tokio::time::timeout(PATIENCE, tokio::task::spawn_blocking(work)).await {
+        Ok(done) => {
+            done.unwrap_or_else(|_| Err(Failure::Git("reading the repository failed".to_owned())))
+        }
+        Err(_) => Err(Failure::Git(format!(
+            "reading the repository took longer than {} seconds",
+            PATIENCE.as_secs()
+        ))),
+    }
+}
+
+/// The files below `folder` that its repository tracks or does not ignore, by
+/// their paths in it and each ended by NUL. A repository in it is one name that
+/// ends in `/`. Not all of them when they take more than `most` bytes. `own` is a
+/// folder in `private` that an agent works in, so repositories in it are its own.
+pub(in crate::host::resources) async fn list_files(
+    folder: &Path,
+    private: &Path,
+    own: Option<&Path>,
+    most: u64,
+) -> Result<Vec<u8>, Failure> {
+    let repo = Repo::open_in(folder, private, own).await?;
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    let scope = repo.scope.as_os_str();
+    let scope = if scope.is_empty() {
+        OsStr::new(".")
+    } else {
+        scope
+    };
+    let (mut listed, cut) = run_some(repo.command(&args, &[scope]), most).await?;
+    if cut {
+        let whole = listed.iter().rposition(|byte| *byte == 0);
+        listed.truncate(whole.map_or(0, |last| last + 1));
+    }
+    if repo.scope.as_os_str().is_empty() {
+        return Ok(listed);
+    }
+    let mut above = repo.scope.as_os_str().as_bytes().to_vec();
+    above.push(b'/');
+    let below = listed.split_inclusive(|byte| *byte == 0);
+    let below = below.filter_map(|path| path.strip_prefix(above.as_slice()));
+    Ok(below.flatten().copied().collect())
 }
 
 impl Repo {
@@ -198,6 +255,11 @@ impl Repo {
     /// whose data lies in `private`, Labby's own folder, is refused, and so is
     /// a folder around that, where agents could change what `git` runs.
     pub(super) async fn open(folder: &Path, private: &Path) -> Result<Self, Failure> {
+        Self::open_in(folder, private, None).await
+    }
+
+    /// [`Self::open`], which refuses nothing in `own`, a folder in `private`.
+    async fn open_in(folder: &Path, private: &Path, own: Option<&Path>) -> Result<Self, Failure> {
         // These only read, and none of them needs an object: a missing one
         // would be fetched the way the repository says.
         let ask = async |args: &[&str]| {
@@ -240,7 +302,12 @@ impl Repo {
         }
         let sha256 = format.is_some_and(|format| format == "sha256");
         let (folder, private) = (folder.to_owned(), private.to_owned());
+        let own = own.map(Path::to_owned);
         blocking(move || {
+            let is_labbys = |dir: &Path| {
+                let is_own = own.as_ref().is_some_and(|own| dir.starts_with(own));
+                dir.starts_with(&private) && !is_own
+            };
             let real = |line: &[u8]| {
                 std::fs::canonicalize(folder.join(OsStr::from_bytes(line)))
                     .map_err(failed("git's own folder"))
@@ -251,10 +318,10 @@ impl Repo {
             let common = real(common.strip_suffix(b"\n").unwrap_or(&common))?;
             let objects = common.join("objects");
             let mine = [&top, &data, &common];
-            if mine.iter().any(|dir| dir.starts_with(&private)) {
+            if mine.iter().any(|dir| is_labbys(dir)) {
                 return Err(Failure::Private);
             }
-            stays_out(&objects, &private)?;
+            stays_out(&objects, &is_labbys)?;
             if private.starts_with(&folder) {
                 return Err(Failure::NoFolder);
             }
@@ -282,6 +349,11 @@ impl Repo {
             })
         })
         .await
+    }
+
+    /// The folder whose changes are asked for, free of links.
+    pub(super) fn folder(&self) -> PathBuf {
+        self.top.join(&self.scope)
     }
 
     /// The folder's changed files, by path. Other repositories in it have
@@ -407,6 +479,10 @@ impl Repo {
 
     /// Run `git` at the top of the repository with Labby's own folder for it.
     async fn git(&self, args: &[&str], rest: &[&OsStr], most: u64) -> Result<Vec<u8>, Failure> {
+        run(self.command(args, rest), most).await
+    }
+
+    fn command(&self, args: &[&str], rest: &[&OsStr]) -> Command {
         let mut command = command(&self.top);
         command
             .env("GIT_DIR", self.own.path())
@@ -422,12 +498,12 @@ impl Repo {
             command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
         }
         command.args(args).args(rest);
-        run(command, most).await
+        command
     }
 }
 
-/// Refuse objects that lie in `private`, or are borrowed from there.
-fn stays_out(objects: &Path, private: &Path) -> Result<(), Failure> {
+/// Refuse objects that lie in Labby's own state, or are borrowed from there.
+fn stays_out(objects: &Path, is_labbys: &impl Fn(&Path) -> bool) -> Result<(), Failure> {
     let odd = || {
         Failure::Git(
             "this repository borrows objects in a way that Labby does not follow".to_owned(),
@@ -439,7 +515,7 @@ fn stays_out(objects: &Path, private: &Path) -> Result<(), Failure> {
     while let Some((objects, depth)) = folders.get(at).cloned() {
         at += 1;
         for dir in [objects.clone(), objects.join("pack")] {
-            if std::fs::canonicalize(dir).is_ok_and(|real| real.starts_with(private)) {
+            if std::fs::canonicalize(dir).is_ok_and(|real| is_labbys(&real)) {
                 return Err(Failure::Private);
             }
         }
@@ -618,7 +694,14 @@ fn command(folder: &Path) -> Command {
 
 /// Run a command and return what it prints, at most `most` bytes. One that
 /// fails without a word gives an empty [`Failure::Git`].
-async fn run(mut command: Command, most: u64) -> Result<Vec<u8>, Failure> {
+async fn run(command: Command, most: u64) -> Result<Vec<u8>, Failure> {
+    let (out, cut) = run_some(command, most).await?;
+    if cut { Err(Failure::TooLarge) } else { Ok(out) }
+}
+
+/// [`run`], with the first `most` bytes of what it prints, and whether that is
+/// not all.
+async fn run_some(mut command: Command, most: u64) -> Result<(Vec<u8>, bool), Failure> {
     let run = async {
         let mut child = command.spawn()?;
         let missing = || io::Error::from(io::ErrorKind::BrokenPipe);
@@ -636,13 +719,14 @@ async fn run(mut command: Command, most: u64) -> Result<Vec<u8>, Failure> {
             tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
             io::Result::Ok(said)
         };
-        let (out, said) = tokio::try_join!(read, complain)?;
+        let (mut out, said) = tokio::try_join!(read, complain)?;
         if out.len() as u64 > most {
-            return Ok(Err(Failure::TooLarge));
+            out.pop();
+            return Ok(Ok((out, true)));
         }
         let status = child.wait().await?;
         io::Result::Ok(if status.success() {
-            Ok(out)
+            Ok((out, false))
         } else {
             let said = String::from_utf8_lossy(&said);
             Err(Failure::Git(said.trim().to_owned()))
@@ -650,9 +734,7 @@ async fn run(mut command: Command, most: u64) -> Result<Vec<u8>, Failure> {
     };
     match tokio::time::timeout(PATIENCE, run).await {
         Ok(Ok(outcome)) => outcome,
-        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => Err(Failure::Git(
-            "git is not installed on this machine, or the folder is gone".to_owned(),
-        )),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => Err(Failure::NoGit),
         Ok(Err(error)) => Err(Failure::Git(format!("could not run git: {error}"))),
         Err(_) => Err(Failure::Git(format!(
             "git took longer than {} seconds",

@@ -2430,6 +2430,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(test)]
+mod attached_chat_tests;
 #[cfg(all(test, unix))]
 mod client_action_tests;
 #[cfg(all(test, unix))]
@@ -2438,6 +2440,8 @@ mod conformance_tests;
 mod limit_tests;
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod message_model_tests;
 #[cfg(all(test, unix))]
 mod removed_account_tests;
 #[cfg(test)]

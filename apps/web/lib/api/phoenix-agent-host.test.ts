@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import { scriptedAgentHost } from '../testing/agent-host-script.ts'
 import { AGENT_HOST_LOST, PhoenixAgentHost, agentHostAttachments, openPhoenixHost, recoveryWaitResult, type AgentHostClient } from './phoenix-agent-host.ts'
 import { PhoenixApiError } from './phoenix-client.ts'
 import { projectAgentHostChat, type AgentHostChat } from './phoenix-agent-host-projection.ts'
@@ -242,6 +243,27 @@ test('a tool that completes without success reads as failed, with its error', ()
   const item = (view.events[0].params as { item: { status: string } }).item
   assert.equal(item.status, 'failed')
   assert.deepEqual(view.events[1], { method: 'error', params: { turnId: 't4', message: 'exit 1' }, received_at_ms: Date.parse(startedAt) + 2, sequence: 1 })
+})
+
+test('a command that failed shows its output and its code, each once', () => {
+  const shown = (texts: string[], message: string) => {
+    const content = texts.map((text) => ({ type: 'text', text }))
+    const view = projectAgentHostChat({
+      resource: 'ahp-chat:/c1',
+      turns: [{ id: 't4', startedAt, state: 'complete', message: { text: 'go' }, usage: undefined, responseParts: [
+        { kind: 'toolCall', toolCall: { toolCallId: 'call-3', toolName: 'execute', displayName: 'cargo test', status: 'completed', success: false, content, error: { message } } },
+      ] }],
+    })
+    const [call, ...errors] = view.events.map(({ params }) => params as { item?: { exitCode?: number }; message?: string })
+    return [call.item?.exitCode, ...errors.map((error) => error.message)]
+  }
+  assert.deepEqual(shown(['no such file\n[exit code 2]'], 'Exit code 2'), [2, 'no such file'])
+  assert.deepEqual(shown(['no such file\n[exit code 2]'], 'no such file\n[exit code 2]'), [2, 'no such file'], 'from an older host')
+  assert.deepEqual(shown(['Exit code 7\nboom\n[exit code 7]'], 'Exit code 7'), [7, 'boom'], 'as Claude says it')
+  assert.deepEqual(shown(['[exit code 1]'], 'Exit code 1'), [1], 'the call says that it failed, and how')
+  assert.deepEqual(shown(['one', 'two\n[exit code 1]'], 'Exit code 1'), [1, 'one\ntwo'])
+  assert.deepEqual(shown(['a\n[stopped by SIGKILL]'], 'Stopped by SIGKILL'), [undefined, 'a\n[stopped by SIGKILL]'])
+  assert.deepEqual(shown(['a'], 'It broke'), [undefined, 'It broke'], 'not a command')
 })
 
 test('the agent host counts as available only for agents the caller has an account for', async () => {
@@ -792,4 +814,20 @@ test('a connection that fails its handshake, or comes after Phoenix let the host
   answer()
   await assert.rejects(opening, /closed its agent host connection/)
   assert.deepEqual(closed, ['refused', 'late'])
+})
+
+test('the list knows a chat that was added since, and what changed while the connection was down', async (t) => {
+  const host = scriptedAgentHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [5, 5])
+  t.after(() => phoenix.shutdown())
+  const when = (ready: () => boolean) => t.waitFor(() => assert.ok(ready(), String(ready)), { timeout: 5_000 })
+  await phoenix.list()
+  await phoenix.read('ahp-session:/s1')
+  const added = 'ahp-session:/new'
+  host.notify('root/sessionAdded', { channel: 'ahp-root://', summary: { resource: added, title: 'New', provider: 'claude', status: 8 } })
+  host.notify('root/sessionSummaryChanged', { channel: 'ahp-root://', session: added, changes: { activity: 'Reading files' } })
+  await when(() => phoenix.summaries().get(added)?.activity === 'Reading files')
+  host.sessions = [{ ...host.sessions[0], project: { uri: 'file:///work/app', displayName: 'app' } }]
+  host.drop()
+  await when(() => phoenix.summaries().get('ahp-session:/s1')?.project === 'app')
 })

@@ -27,6 +27,8 @@ export interface PhoenixMessage {
   /** The time to show, when the message needs another `created_at_ms` to keep its place. */
   sent_at_ms?: number
   turn_id?: string | null
+  /** What went with the message, when its text does not list it already. */
+  attachments?: Array<{ name: string; kind: string }>
 }
 
 export interface PhoenixSession {
@@ -41,6 +43,8 @@ export interface PhoenixSession {
   provider?: string
   /** A turn is running, whether or not this page started it. */
   running?: boolean
+  /** What the agent does now, such as “Running cargo test”. */
+  activity?: string
   /** Says that the chat has earlier messages which are not in `messages`, and why when the host knows. */
   unread?: string
 }
@@ -52,6 +56,12 @@ export interface PhoenixSessionSummary {
   model?: string | null
   message_count: number
   turn_status: 'ready' | 'in_progress'
+  /** What its agent does now. */
+  activity?: string
+  /** What differed in its folders when the agent host last looked. */
+  changes?: { files: number; added: number; removed: number }
+  /** The name of the project it works on. */
+  project?: string
 }
 
 export interface PhoenixSessionList {

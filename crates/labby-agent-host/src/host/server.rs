@@ -26,10 +26,12 @@ use tokio::task::JoinHandle;
 pub(super) mod automations;
 mod import;
 mod looks;
+mod upkeep;
 
 pub use import::{ChatPage, ImportedChat, ListedChat, MAX_CHATS, Skipped};
 
 use super::dispatchable::{self, Cuts, session_id_of};
+use super::mentions;
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, Unnamed, canvases, plugins, rpc_error};
 use super::window::{Outbound, Windows};
@@ -253,6 +255,15 @@ impl Dispatcher {
         )
     }
 
+    /// What was said in the chats that a message in `chat` attaches.
+    pub(crate) fn attached_chats(
+        &self,
+        chat: &str,
+        message: &ahp_types::state::Message,
+    ) -> Vec<crate::AttachedChat> {
+        self.lock().attached_chats(chat, message)
+    }
+
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
@@ -370,6 +381,18 @@ impl Dispatcher {
         self.lock().keep_settings(uri, settings);
     }
 
+    /// What the session's agent calls the values it was asked for.
+    pub(crate) fn own_names(&self, uri: &str) -> crate::OwnNames {
+        let core = self.lock();
+        let entry = core.sessions.get(uri);
+        entry.map_or_else(Default::default, |entry| entry.extras.own_names.clone())
+    }
+
+    /// Keep them for this host's next start.
+    pub(crate) fn keep_own_names(&self, uri: &str, names: crate::OwnNames) {
+        self.lock().keep_own_names(uri, names);
+    }
+
     /// Stop keeping the settings `gone` picks.
     pub fn forget_settings(&self, uri: &str, gone: impl Fn(&str) -> bool) {
         self.lock().forget_settings(uri, gone);
@@ -399,6 +422,9 @@ const MAX_READERS: usize = 2;
 /// full its context is. Claude and Codex do so just after they answer the load.
 const CONTEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Longest wait of a message for the history of a chat it attaches.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub(super) struct Inner<S, P, A, M> {
     pub(super) dispatcher: Dispatcher,
     limits: Limits,
@@ -422,6 +448,12 @@ pub(super) struct Inner<S, P, A, M> {
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
     file_writes: Mutex<HashMap<OwnerId, Arc<Mutex<()>>>>,
+    /// For each owner, held by the look for their
+    /// [folder to start in](upkeep::default_directory).
+    start_looks: Mutex<HashMap<OwnerId, Arc<tokio::sync::Mutex<()>>>>,
+    /// The files that a message can name.
+    #[cfg(unix)]
+    file_lists: Arc<super::resources::mentions::Lists>,
     /// Sessions on their way to or from another Labby.
     pub(super) moves: super::moving::Moves,
 }
@@ -432,6 +464,14 @@ impl<S, P, A, M> Inner<S, P, A, M> {
         if let Some(tokens) = self.mcp_tokens.get() {
             tokens.revoke(session);
         }
+    }
+
+    fn start_look(&self, owner: &OwnerId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut looks = self
+            .start_looks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(looks.entry(owner.clone()).or_default())
     }
 }
 
@@ -445,6 +485,13 @@ impl<S, P, A, M> Clone for Host<S, P, A, M> {
         Self {
             inner: Arc::clone(&self.inner),
         }
+    }
+}
+
+#[cfg(test)]
+impl<S, P, A, M> Host<S, P, A, M> {
+    pub(super) fn start_look(&self, owner: &OwnerId) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner.start_look(owner)
     }
 }
 
@@ -539,6 +586,9 @@ where
                 private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
+                #[cfg(unix)]
+                file_lists: Arc::default(),
+                start_looks: Mutex::default(),
                 moves: super::moving::Moves::default(),
             }),
         }
@@ -623,7 +673,10 @@ where
     /// ignored.
     pub fn set_private_folder(&self, folder: PathBuf) {
         #[cfg(unix)]
-        super::resources::changesets::git::clear_left_behind(&folder);
+        {
+            super::resources::changesets::git::clear_left_behind(&folder);
+            super::terminal::integration::clear_left_behind(&folder);
+        }
         drop(self.inner.private.set(folder));
     }
 
@@ -655,6 +708,7 @@ where
             Arc::clone(&dropped),
         );
         self.inner.dispatcher.lock().name_actor(conn, actor);
+        upkeep::start(&self.inner);
         self.inner.look_soon.notify_one();
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
         Connection {
@@ -837,6 +891,7 @@ async fn run_connection<S, P, A, M>(
         workspaces: inner.workspaces.get().cloned(),
         private: inner.private.get().cloned(),
         writes,
+        lists: Arc::clone(&inner.file_lists),
     };
     let client = Client {
         conn,
@@ -919,8 +974,14 @@ where
     let Some(id) = id.filter(|_| !matches!(method.as_str(), "dispatchAction" | "unsubscribe"))
     else {
         let later = inner.dispatcher.lock().notified(conn, &method, &raw, text);
-        if let Some(later) = later {
-            automations::dispatch(inner, conn, &later).await;
+        match later {
+            Some(later) if dispatchable::chat_id_of(&later.channel).is_some() => {
+                until_read(&inner.dispatcher, conn, &later.action).await;
+                let mut core = inner.dispatcher.lock();
+                core.dispatch_client(conn, &later.channel, later.client_seq, &later.action);
+            }
+            Some(later) => automations::dispatch(inner, conn, &later).await,
+            None => {}
         }
         return;
     };
@@ -952,6 +1013,31 @@ where
         });
         return;
     }
+    if method == "completions"
+        && let Some(word) = mentions::asked(&raw)
+    {
+        // It can look at many files.
+        let inner = Arc::clone(inner);
+        #[cfg(unix)]
+        let desk = client.desk.clone();
+        tokio::spawn(async move {
+            let mut outcome = command(&inner, conn, &method, &raw).await;
+            if let Ok(answer) = &mut outcome {
+                let channel = raw["channel"].as_str().unwrap_or_default();
+                let items = mentions::items(
+                    &inner.dispatcher,
+                    #[cfg(unix)]
+                    &desk,
+                    conn,
+                    channel,
+                    &word,
+                );
+                answer["items"] = json!(items.await);
+            }
+            inner.dispatcher.lock().send(conn, reply(&id, outcome));
+        });
+        return;
+    }
     let outcome = command(inner, conn, &method, &raw).await;
     #[cfg(unix)]
     if matches!(method.as_str(), "initialize" | "reconnect" | "subscribe") {
@@ -965,6 +1051,18 @@ where
     if close {
         core.close(conn);
     }
+}
+
+/// Wait while the history is read of the chats that a client's message attaches,
+/// but not for long: what the client sends next waits behind it.
+async fn until_read(dispatcher: &Dispatcher, conn: ConnId, action: &Value) {
+    let read = async {
+        while dispatcher.lock().is_reading_for(conn, action) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    // The message is then refused, saying so.
+    let _late = tokio::time::timeout(READ_WAIT, read).await;
 }
 
 /// Answer a request. While the owner's index could not be read, it is read
@@ -1032,11 +1130,21 @@ where
                 .to_owned();
             let owner = inner.dispatcher.lock().owner_of(conn);
             // It works without: what is not known is only left out.
-            drop(restore(inner, owner).await);
+            drop(restore(inner, owner.clone()).await);
+            let start = match &owner {
+                Some(owner) => upkeep::default_directory(inner, owner).await,
+                None => None,
+            };
             let initial = p.initial_subscriptions.unwrap_or_default();
             let mut core = inner.dispatcher.lock();
             core.hold_for_answer(conn);
-            core.initialize(conn, &p.client_id, &version, &initial)
+            let mut answer = core.initialize(conn, &p.client_id, &version, &initial)?;
+            let paths = if cfg!(windows) { "windows" } else { "posix" };
+            answer["environment"] = json!({"pathStyle": paths});
+            if let Some(start) = start {
+                answer["defaultDirectory"] = json!(start);
+            }
+            Ok(answer)
         }
         "reconnect" => {
             let p: ReconnectParams = params(raw)?;
@@ -1111,7 +1219,8 @@ where
             if method == "createTerminal" {
                 let workspace =
                     |id: &str| workspace_of(inner.workspaces.get()?, &SessionId::new(id));
-                return super::terminal::create(&inner.dispatcher, conn, raw, workspace)
+                let private = inner.private.get().cloned();
+                return super::terminal::create(&inner.dispatcher, conn, raw, workspace, private)
                     .await
                     .map(|()| Value::Null);
             }
@@ -1197,7 +1306,7 @@ where
 }
 
 /// The agent's commands for what a client is typing, on a session or one of
-/// its chats.
+/// its chats. [`mentions`] adds files and chats.
 fn completions<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
@@ -1387,6 +1496,7 @@ where
             extras.instructions_delivered = source.extras.instructions_delivered;
         }
         extras.context = source.extras.context;
+        extras.own_names = source.extras.own_names;
         extras.read_only = source.extras.read_only;
         if extras.agent_options.is_empty() {
             extras.agent_options = source.extras.agent_options;
@@ -1445,7 +1555,13 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let p: CreateChatParams = params(raw)?;
+    let mut p: CreateChatParams = params(raw)?;
+    if p.initial_message.is_some() {
+        let sent = json!({"type": "chat/turnStarted", "message": raw["initialMessage"]});
+        if inner.dispatcher.lock().read_for(conn, &sent) {
+            until_read(&inner.dispatcher, conn, &sent).await;
+        }
+    }
     let source = inner.dispatcher.lock().source_agent(&p);
     let instructed = source.and_then(|agent| inner.provider.instructed_in(&agent));
     let folder = inner.workspaces.get().and_then(|root| {
@@ -1455,7 +1571,12 @@ where
     let (opened, answer) = oneshot::channel();
     let (uri, jobs) = {
         let mut core = inner.dispatcher.lock();
-        let chat = core.plan_chat(conn, &p, instructed.as_deref(), folder.as_deref())?;
+        let mut chat = core.plan_chat(conn, &p, instructed.as_deref(), folder.as_deref())?;
+        if let Some(message) = &mut p.initial_message {
+            crate::map::models::asked_for(message);
+            let attached = core.attach_to_new(conn, chat.only_reads(), message);
+            chat.attach(attached.map_err(|why| rpc_error(rpc_codes::INVALID_PARAMS, why))?);
+        }
         if let Some(provider) = chat.copies()
             && inner.provider.cannot_fork(provider)
         {

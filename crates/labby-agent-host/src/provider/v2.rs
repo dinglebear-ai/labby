@@ -836,11 +836,7 @@ impl Terminal {
         }
         if let Some(exit) = update.get("exitStatus") {
             let code = exit.get("exitCode").and_then(Value::as_i64);
-            self.exit = match (text(exit, "signal"), code) {
-                (Some(signal), _) => Some(format!("[stopped by {signal}]")),
-                (None, Some(code)) if code != 0 => Some(format!("[exit code {code}]")),
-                _ => None,
-            };
+            self.exit = crate::map::exit_note(text(exit, "signal"), code);
         }
         true
     }

@@ -84,9 +84,21 @@ pub(in crate::host) struct Looks {
     all: HashMap<Of, Look>,
 }
 
+impl Looks {
+    /// The accounts of `owner` whose agent `provider` is asked, in a fixed order.
+    pub(super) fn accounts(&self, owner: &OwnerId, provider: ProviderKind) -> Vec<AccountId> {
+        let own = self.all.keys();
+        let own = own.filter(|of| of.owner == *owner && of.provider == provider);
+        let mut accounts: Vec<AccountId> = own.map(|of| of.account.clone()).collect();
+        accounts.sort_by(|one, other| one.as_str().cmp(other.as_str()));
+        accounts
+    }
+}
+
 impl Core {
     /// Show what was kept from before Labby started until it is looked at again.
     pub(in crate::host) fn restore_looks(&mut self, kept: Vec<KeptLook>) {
+        let owners: HashSet<OwnerId> = kept.iter().map(|look| look.owner.clone()).collect();
         for look in kept {
             let of = Of {
                 owner: look.owner,
@@ -97,6 +109,9 @@ impl Core {
             if entry.seen.is_none() {
                 entry.seen = Some((look.looked, look.at));
             }
+        }
+        for owner in owners {
+            self.refresh_models(&owner);
         }
     }
 
@@ -163,6 +178,10 @@ impl Core {
             }
             stays
         });
+        let fewer: HashSet<OwnerId> = gone.iter().map(|of| of.owner.clone()).collect();
+        for owner in fewer {
+            self.refresh_models(&owner);
+        }
         let due = wanted
             .into_iter()
             .filter(|(of, _)| !away.contains(of) && !passed_over.contains(&of.owner))
@@ -189,6 +208,17 @@ impl Core {
     /// renewed it, or a person can have signed in meanwhile. Returns what to
     /// keep.
     pub(in crate::host) fn looked(
+        &mut self,
+        due: &Due,
+        login: Option<String>,
+        outcome: Result<Looked, ()>,
+    ) -> Option<KeptLook> {
+        let kept = self.note_look(due, login, outcome);
+        self.refresh_models(&due.of.owner);
+        kept
+    }
+
+    fn note_look(
         &mut self,
         due: &Due,
         login: Option<String>,
@@ -319,6 +349,26 @@ impl Core {
         let entry = self.last_configured(owner, provider, account)?;
         let meta = entry.state.meta.as_ref()?;
         crate::map::config::whole_property(meta.get("acpSession")?, key)
+    }
+
+    /// The setting that picks the model, among [`Self::offered_settings`].
+    pub(super) fn model_setting(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: Option<&AccountId>,
+    ) -> Option<SessionConfigPropertySchema> {
+        let last = || {
+            let session = self.last_configured(owner, provider, account)?;
+            session.state.meta.as_ref()?.get("acpSession")
+        };
+        let key = match self.said(owner, provider, account).or_else(last) {
+            Some(offers) => crate::map::config::model_option(offers)?,
+            // Restored: which setting it is shows once its agent runs.
+            None => "model",
+        };
+        let mut offered = self.offered_settings(owner, provider, account);
+        offered.remove(key)
     }
 
     /// What the last look showed, unless looks fail now and a session has run
