@@ -177,7 +177,7 @@ test('one relay machine choice fills in the name and address', async () => {
     }
   })
   try {
-    const select = document.querySelector('form select')
+    const select = document.querySelector<HTMLSelectElement>('form select')
     assert.ok(select)
     await act(async () => {
       select.value = '0'
