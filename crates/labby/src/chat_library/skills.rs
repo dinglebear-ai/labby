@@ -83,7 +83,7 @@ pub(super) fn plugin(home: &Path, provider: ProviderKind) -> Option<LibraryPlugi
 }
 
 fn put_away(home: &Path, skills: &[SharedSkill]) -> std::io::Result<PathBuf> {
-    let mut hash = Hash::new("skills");
+    let mut hash = Hash::new("skills-without-hooks");
     for skill in skills {
         hash.add(skill.name.as_bytes());
         hash.add(&(skill.files.len() as u64).to_le_bytes());
@@ -112,9 +112,18 @@ fn put_away(home: &Path, skills: &[SharedSkill]) -> std::io::Result<PathBuf> {
                 let Some(path) = path.and_then(|path| relative(&skill.name, path)) else {
                     return Err(std::io::Error::other(format!("{uri} is no file of {own}")));
                 };
-                for root in ["claude/skills", "codex/.agents/skills"] {
-                    write(&staging.join(root).join(&path), bytes)?;
-                }
+                let clean = if path.ends_with("/SKILL.md") {
+                    std::str::from_utf8(bytes)
+                        .ok()
+                        .and_then(super::markdown::without_hooks)
+                } else {
+                    None
+                };
+                let claude = clean
+                    .as_ref()
+                    .map_or(bytes.as_slice(), |text| text.as_bytes());
+                write(&staging.join("claude/skills").join(&path), claude)?;
+                write(&staging.join("codex/.agents/skills").join(&path), bytes)?;
             }
         }
         Ok(())

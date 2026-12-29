@@ -21,7 +21,7 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
 | `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills` or `expose_agents` is given |
-| `skill_sources.expose` | Pick the skills and subagents of one source that are given out, as `skills` and `agents`; `null` goes back to the default |
+| `skill_sources.expose` | Pick `skills` and `agents` for one source, or approve or revoke [Claude hooks](#claude-hooks) for one plugin |
 | `skill_sources.remove` | Remove a source from `config.toml`; its skills stop being served and its cache is deleted (destructive) |
 
 `add`, `expose` and `remove` edit `config.toml` under the host config lock with
@@ -135,7 +135,28 @@ after you ask for it. What such a server keeps under `${CLAUDE_PLUGIN_DATA}` is 
 
 A server you turned on stays when its source is removed; remove it like any other.
 
-Labby does not run a plugin's hooks.
+## Claude hooks
+
+Hooks start off. Under **Gateway, Plugins**, open a plugin and review its events,
+matchers and actions. Choose **Enable hooks** and confirm to let Claude run them
+with the chat's permissions. This applies to Claude chats started on this gateway,
+across its configured accounts. The next source commit needs fresh approval.
+**Turn off hooks** removes them the next time Claude starts. Running chats keep
+their current files.
+
+Labby reads `hooks/hooks.json` and inline or relative JSON definitions in the
+Claude plugin manifest and marketplace entry. The definition must be safe to
+display in full before it can be enabled. When a hook uses `${CLAUDE_PLUGIN_ROOT}`,
+Labby points it at a copy of the plugin files under the same limits as subagents.
+Claude loads the approved definition from the chat's local plugin folder. Labby
+doesn't run it during discovery or approval, edit account settings, or send it
+to Codex or linked hosts. Selecting a skill or subagent never enables hooks
+in its Markdown frontmatter.
+
+For the admin API, review the plugin's `definition` in `skill_sources.list` and
+pass `hooks` to `skill_sources.expose` with its exact `plugin`, `revision` and
+`enabled` set to `true` or `false`. The source stores only approved
+`plugin:revision` pairs in `expose_hooks`. Wildcards are not accepted.
 
 ## Subagents
 
@@ -157,9 +178,9 @@ A file without a `description`, such as a README, is no subagent. One name in on
 plugin is listed once, from the first file. A repository that is no plugin goes
 by its source's name, so `team:*` picks what is in the source `team` itself.
 
-**Claude** gets the file as it is, in a plugin that holds nothing else, so the
-subagent is `review-kit:security-reviewer` there. The plugin's hooks do
-not run, and its [MCP servers](#mcp-servers-of-plugins) reach chats through Labby.
+**Claude** gets the Markdown without inline hooks, in a plugin where the
+subagent is `review-kit:security-reviewer`. [Claude hooks](#claude-hooks) require
+separate approval. [MCP servers](#mcp-servers-of-plugins) reach chats through Labby.
 
 **Codex** gets the repository's own Codex file unchanged when there is one.
 Otherwise Labby converts the Markdown, as the

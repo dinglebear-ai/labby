@@ -132,7 +132,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "skill_sources.expose",
-        description: "Choose which skills and subagents of a git skill source are given out",
+        description: "Choose skills, subagents or Claude hooks for one git skill source",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -148,6 +148,12 @@ pub const ACTIONS: &[ActionSpec] = &[
                 ty: "string[]",
                 required: false,
                 description: "Subagents to give to chats that Labby starts, in the same form; an empty list or null gives none, omit to change nothing",
+            },
+            ParamSpec {
+                name: "hooks",
+                ty: "object",
+                required: false,
+                description: "Set Claude hooks for one plugin with {plugin, revision, enabled}. Use the exact revision shown by skill_sources.list after reviewing its definition",
             },
         ],
         returns: "SkillSourceList",

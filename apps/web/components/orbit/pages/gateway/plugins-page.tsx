@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Bot, Brain, Check, Loader2, Package, Plus, RefreshCw } from 'lucide-react'
 
 import { useIsMobile } from '@/hooks/use-mobile'
+import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { AppHeader } from '@/components/app-header'
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -59,6 +60,7 @@ function catalogHistory(sources: SkillSource[], scope: string, viewed?: PluginRe
     const add = (plugin: string, kind: string, name: string) => names.set(itemKey(plugin, kind, name), plugin)
     for (const skill of source.skills) add(skill.plugin ?? source.name, 'skill', skill.name)
     for (const agent of source.agents ?? []) add(agent.plugin, 'agent', agent.name)
+    for (const hook of source.hooks ?? []) add(hook.plugin, 'hooks', hook.revision)
     for (const server of source.servers ?? []) add(server.plugin, 'server', server.name)
     for (const plugin of source.remote_plugins ?? []) add('', 'remote', plugin.name)
     const key = `labby-plugins:${scope}:${source.name}`
@@ -85,6 +87,7 @@ export function PluginsPage() {
   const [busy, setBusy] = React.useState<string | null>(null)
   const [filter, setFilter] = React.useState('')
   const [view, setView] = React.useState<View>('have')
+  const [review, setReview] = React.useState<string | null>(null)
   const [open, setOpen] = React.useState<PluginRef | null>(null)
 
   const load = React.useCallback(async (signal?: AbortSignal) => {
@@ -112,10 +115,12 @@ export function PluginsPage() {
   const remote = remotePlugins(sources)
   const detail = open ? plugins.find((plugin) => plugin.source === open.source && plugin.name === open.name) : undefined
 
+  const hooks = detail?.hooks
   const isNew = (source: string, plugin: string, kind: string, name: string) =>
     seen.get(source)?.has(itemKey(plugin, kind, name)) === false
   const hasNew = (plugin: CatalogPlugin) =>
     plugin.items.some((item) => isNew(plugin.source, plugin.name, item.kind, item.name))
+    || (plugin.hooks && isNew(plugin.source, plugin.name, 'hooks', plugin.hooks.revision))
     || plugin.servers.some((server) => isNew(plugin.source, plugin.name, 'server', server.name))
 
   React.useEffect(() => {
@@ -124,15 +129,26 @@ export function PluginsPage() {
 
   const change = async (plugin: CatalogPlugin, kind: ItemKind, names: string[], on: boolean) => {
     const list = exposeList(plugins, plugin.source, kind, { plugin: plugin.name, names: new Set(names), on })
-    setBusy(`${kind}/${names.join()}`)
+    return save(plugin.source, kind === 'skill' ? { skills: list } : { agents: list })
+  }
+
+  const save = async (source: string, choice: Parameters<typeof exposeSkillSource>[1]) => {
+    setBusy('expose')
     try {
-      setSources(await exposeSkillSource(plugin.source, kind === 'skill' ? { skills: list } : { agents: list }))
+      setSources(await exposeSkillSource(source, choice))
       await load()
     } catch (cause) {
       toast.error(getErrorMessage(cause, 'The change could not be saved.'))
+      if (choice.hooks) await load()
     } finally {
       setBusy(null)
     }
+  }
+
+  const setHooks = (enabled: boolean) => {
+    setReview(null)
+    if (!detail || !hooks?.definition || (enabled && hooks.revision !== review)) return
+    void save(detail.source, { hooks: { plugin: detail.name, revision: hooks.revision, enabled } })
   }
 
   const switchServer = async (server: PluginServer, change: () => Promise<unknown>) => {
@@ -167,7 +183,7 @@ export function PluginsPage() {
 
   const needle = filter.trim().toLowerCase()
   const has = (...texts: (string | undefined)[]) => !needle || texts.some((text) => text?.toLowerCase().includes(needle))
-  const rows = plugins.filter((plugin) => has(plugin.name, plugin.source, ...plugin.items.flatMap((item) => [item.name, item.description]), ...plugin.servers.map((server) => server.name)))
+  const rows = plugins.filter((plugin) => has(plugin.name, plugin.source, plugin.hooks ? 'Claude hooks' : '', ...plugin.items.flatMap((item) => [item.name, item.description]), ...plugin.servers.map((server) => server.name)))
   const moreRows = remote.filter((plugin) => has(plugin.name, plugin.description, plugin.category, plugin.url))
 
   const columns: OrbitColumn<CatalogPlugin>[] = [
@@ -177,6 +193,11 @@ export function PluginsPage() {
     { id: 'agents', label: 'Subagents on', width: '.7fr', render: (plugin) => <span>{onCount(plugin, 'agent')}</span> },
     { id: 'servers', label: 'Servers on', width: '.7fr', render: (plugin) => <span>{countOf(plugin.servers.map((server) => server.upstream?.enabled ?? false))}</span> },
   ]
+  if (plugins.some((plugin) => plugin.hooks)) {
+    columns.push({ id: 'hooks', label: 'Claude hooks', width: '.8fr', render: ({ hooks }) => hooks
+      ? <OrbitBadge tone={hooks.enabled ? 'success' : 'neutral'}>{hooks.enabled ? 'On' : 'Off'}</OrbitBadge>
+      : <span>—</span> })
+  }
   const moreColumns: OrbitColumn<RemotePlugin>[] = [
     { id: 'plugin', label: 'Plugin', width: '1fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">
       {plugin.name} {isNew(plugin.marketplace, '', 'remote', plugin.name) && newBadge}
@@ -193,7 +214,7 @@ export function PluginsPage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Plugins"
-          sub="What your repositories hold, by plugin. Pick the skills that every client lists and the subagents that chats get. A plugin's server runs only after you turn it on here."
+          sub="Pick the skills clients list and the subagents chats get. Servers and Claude hooks stay off until you turn them on."
           actions={<div className="orbit-chips" role="group" aria-label="View">
             <button type="button" className="orbit-filter-chip" aria-pressed={view === 'have'} onClick={() => setView('have')}>Yours<span className="orbit-chip-count">{plugins.length}</span></button>
             <button type="button" className="orbit-filter-chip" aria-pressed={view === 'more'} onClick={() => setView('more')}>More in your marketplaces<span className="orbit-chip-count">{remote.length}</span></button>
@@ -264,6 +285,23 @@ export function PluginsPage() {
                   </ul>
                 </section>
               })}
+              {hooks ? <section className="grid min-w-0 gap-3" aria-label="Claude hooks">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-semibold">Claude hooks {isNew(detail.source, detail.name, 'hooks', hooks.revision) && newBadge}</h3>
+                  <OrbitBadge tone={hooks.enabled ? 'success' : 'neutral'}>{hooks.enabled ? 'On' : 'Off'}</OrbitBadge>
+                </div>
+                {hooks.definition ? <>
+                  <p className="text-xs text-aurora-text-muted">These hooks run automatically in Claude chats on this gateway. Each source update needs a new approval.</p>
+                  {Object.entries(hooks.definition.hooks).map(([event, groups]) => <div key={event} className="grid min-w-0 gap-1">
+                    <h4 className="break-all font-mono text-xs font-semibold">{event}</h4>
+                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface p-3 text-xs [overflow-wrap:anywhere]">{JSON.stringify(groups, null, 2)}</pre>
+                  </div>)}
+                  <OrbitButton className="justify-self-start" disabled={busy !== null}
+                    onClick={() => hooks.enabled ? setHooks(false) : setReview(hooks.revision)}>
+                    {hooks.enabled ? 'Turn off hooks' : 'Enable hooks…'}
+                  </OrbitButton>
+                </> : <p className="text-xs text-aurora-text-muted">Hooks stay off because the complete definition cannot be shown safely.</p>}
+              </section> : null}
               {detail.servers.length ? <section className="grid gap-2" aria-label="Servers">
                 <h3 className="text-sm font-semibold">MCP servers</h3>
                 <p className="text-xs text-aurora-text-muted">On: Labby starts or connects to it, and agents reach its tools like those of your other servers.</p>
@@ -283,6 +321,14 @@ export function PluginsPage() {
           </> : null}
         </SheetContent>
       </Sheet>
+      {detail && hooks && <ActionConfirmationDialog
+        open={review === hooks.revision && !hooks.enabled}
+        title={`Enable Claude hooks for ${detail.name}?`}
+        description={`The hooks shown from ${detail.source} can run commands with the permissions of each Claude chat on this gateway. This applies the next time Claude starts.`}
+        confirmLabel="Enable hooks"
+        onOpenChange={(next) => { if (!next) setReview(null) }}
+        onConfirm={() => setHooks(true)}
+      />}
     </>
   )
 }

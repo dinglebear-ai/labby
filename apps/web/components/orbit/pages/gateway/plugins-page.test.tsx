@@ -130,3 +130,50 @@ test('a refresh flags additions until their plugin is viewed, independently of o
     globalThis.fetch = previous
   }
 })
+
+test('hooks alone make a plugin visible and require a separate decision for the reviewed revision', async () => {
+  const { renderClient } = await import('@/lib/testing/dom-test-utils.tsx')
+  const { ShellRoute } = await import('@/components/console/orbit-shell.test-helpers.tsx')
+  const { PluginsPage } = await import('./plugins-page.tsx')
+  const previous = globalThis.fetch
+  const calls: unknown[] = []
+  const hooks = {
+    plugin: 'notices', revision: 'abc', enabled: false,
+    definition: { hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: 'printf hello' }] }] } },
+  }
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(String(init?.body ?? '{}'))
+    if (request.action === 'skill_sources.expose') {
+      calls.push(request.params)
+      hooks.enabled = request.params.hooks.enabled
+    }
+    return Response.json({ sources: [{ ...team(), name: 'demo', hooks: [hooks] }] })
+  }
+  const view = await renderClient(<ShellRoute pathname="/plugins"><PluginsPage /></ShellRoute>)
+  const click = async (label: string) => {
+    const button = [...document.querySelectorAll<HTMLElement>('button, [role="row"]')].find((el) =>
+      el.getAttribute('aria-label') === label || el.textContent === label)
+    assert.ok(button, label)
+    await act(async () => button.click())
+  }
+  try {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
+    await click('notices from demo')
+    const section = () => document.querySelector('section[aria-label="Claude hooks"]')?.textContent ?? ''
+    assert.match(section(), /Off.*SessionStart[\s\S]*startup[\s\S]*printf hello/)
+    await click('Enable hooks…')
+    assert.match(document.querySelector('[role="alertdialog"]')?.textContent ?? '', /notices.*demo/)
+    await click('Cancel')
+    assert.deepEqual(calls, [])
+    await click('Enable hooks…')
+    await click('Enable hooks')
+    assert.deepEqual(calls, [{ name: 'demo', hooks: { plugin: 'notices', revision: 'abc', enabled: true } }])
+    assert.match(section(), /Turn off hooks/)
+    await click('Turn off hooks')
+    assert.deepEqual(calls[1], { name: 'demo', hooks: { plugin: 'notices', revision: 'abc', enabled: false } })
+    assert.match(section(), /Enable hooks…/)
+  } finally {
+    await view.unmount()
+    globalThis.fetch = previous
+  }
+})

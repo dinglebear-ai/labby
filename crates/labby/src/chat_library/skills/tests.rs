@@ -29,3 +29,24 @@ fn the_line_searches_the_way_code_mode_takes_it() {
     assert!(SEARCH_FIRST.contains(r#"kinds: ["skill"]"#));
     assert!(SEARCH_FIRST.contains("codemode.readSkill(uri)"));
 }
+
+#[test]
+fn listing_a_skill_does_not_load_inline_claude_hooks() {
+    let home = tempfile::tempdir().unwrap();
+    let text = b"---\nname: brief\ndescription: Write a brief\nhooks: {Stop: []}\n---\nMake notes.";
+    let uri = first_party_skill_uri("brief", "SKILL.md");
+    let skill = SharedSkill {
+        name: "brief".into(),
+        description: "Write a brief".into(),
+        uri: uri.clone(),
+        files: std::sync::Arc::new(std::collections::BTreeMap::from([(uri, text.to_vec())])),
+    };
+    let folder = put_away(home.path(), &[skill]).unwrap();
+    let claude = std::fs::read_to_string(folder.join("claude/skills/brief/SKILL.md")).unwrap();
+    assert!(!claude.contains("hooks"));
+    assert!(claude.ends_with("Make notes."));
+    assert_eq!(
+        std::fs::read(folder.join("codex/.agents/skills/brief/SKILL.md")).unwrap(),
+        text
+    );
+}

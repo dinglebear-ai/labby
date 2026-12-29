@@ -10,6 +10,7 @@
 //! [`relative`] refuses one that could leave the repository, and [`confined`]
 //! refuses symlinks.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -32,6 +33,8 @@ pub(crate) struct LocalPlugin {
     /// the default `<dir>/skills`. Each is one skill or a folder of skills,
     /// relative to the repository, and need not exist.
     pub(crate) skills: Vec<String>,
+    /// Hook files and inline definitions from the Claude manifest and marketplace.
+    hooks: Vec<Value>,
     /// Its MCP servers by name, each as its file has it.
     pub(crate) servers: Vec<(String, Value)>,
 }
@@ -248,25 +251,36 @@ fn plugin(checkout: &Path, dir: String, entry: Option<&Value>) -> LocalPlugin {
     let (listed, declared) = field("mcpServers");
     let declared = declared.or_else(|| own.as_ref()?.get("mcpServers"));
     let servers = servers(checkout, &dir, [declared, listed]);
+    let (listed, declared) = field("hooks");
+    let hooks = declared.into_iter().chain(listed).cloned().collect();
     LocalPlugin {
         name: name(own.as_ref()).or_else(|| name(entry)),
         agents: AgentPaths { only, files },
         dir,
         skills,
+        hooks,
         servers,
     }
 }
 
-/// The MCP servers of the plugin in `dir`: its `.mcp.json`, then what its
-/// manifests give, which is a file, a map of servers, or a list of these. The
-/// first of a name counts.
-fn servers(checkout: &Path, dir: &str, given: [Option<&Value>; 2]) -> Vec<(String, Value)> {
-    let read = |path: &str| {
+/// Read a default file plus the inline definitions and relative files in a manifest.
+fn definitions<'a>(
+    checkout: &Path,
+    dir: &str,
+    default: &str,
+    given: impl Iterator<Item = &'a Value>,
+) -> Vec<Value> {
+    // Manifests can explicitly list the default file. Load each path once.
+    let mut seen = BTreeSet::new();
+    let mut read = |path: &str| {
+        if !seen.insert(path.to_owned()) {
+            return None;
+        }
         let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
         read_manifest(checkout, folder, file)
     };
-    let mut maps = vec![read(&join(dir, ".mcp.json"))];
-    for value in given.into_iter().flatten() {
+    let mut maps = vec![read(&join(dir, default))];
+    for value in given {
         let one = std::slice::from_ref(value);
         for value in value.as_array().map_or(one, Vec::as_slice) {
             maps.push(match value {
@@ -275,8 +289,40 @@ fn servers(checkout: &Path, dir: &str, given: [Option<&Value>; 2]) -> Vec<(Strin
             });
         }
     }
+    maps.into_iter().flatten().collect()
+}
+
+/// Claude combines hooks/hooks.json with the hooks declared in the manifest.
+pub(crate) fn hooks(checkout: &Path, plugin: &LocalPlugin) -> Option<Value> {
+    let mut events: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for file in definitions(
+        checkout,
+        &plugin.dir,
+        "hooks/hooks.json",
+        plugin.hooks.iter(),
+    ) {
+        let Some(map) = file.get("hooks").unwrap_or(&file).as_object() else {
+            continue;
+        };
+        for (event, groups) in map {
+            let Some(groups) = groups.as_array().filter(|items| !items.is_empty()) else {
+                continue;
+            };
+            events
+                .entry(event.clone())
+                .or_default()
+                .extend_from_slice(groups);
+        }
+    }
+    (!events.is_empty()).then(|| serde_json::json!({"hooks":events}))
+}
+
+/// The MCP servers of the plugin in `dir`: its `.mcp.json`, then what its
+/// manifests give, which is a file, a map of servers, or a list of these. The
+/// first of a name counts.
+fn servers(checkout: &Path, dir: &str, given: [Option<&Value>; 2]) -> Vec<(String, Value)> {
     let mut servers: Vec<(String, Value)> = Vec::new();
-    for map in maps.into_iter().flatten() {
+    for map in definitions(checkout, dir, ".mcp.json", given.into_iter().flatten()) {
         // The file holds the map itself or has it under `mcpServers`.
         let map = map.get("mcpServers").unwrap_or(&map).as_object().cloned();
         for (name, server) in map.into_iter().flatten() {

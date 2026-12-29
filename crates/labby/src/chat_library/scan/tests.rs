@@ -31,7 +31,10 @@ fn found(root: &Path) -> Vec<String> {
             codex.unwrap_or_default()
         )
     };
-    agents(root, "team").iter().map(line).collect()
+    agents(root, "team", &all_plugins(root))
+        .iter()
+        .map(line)
+        .collect()
 }
 
 #[test]

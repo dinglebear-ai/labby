@@ -2,9 +2,9 @@
 //!
 //! ```text
 //! $LABBY_HOME/agent-library/<hash>/
-//!   claude/              a plugin for Claude Code with only the exposed subagents
+//!   claude/              exposed subagents and approved hooks for Claude Code
 //!   codex/<name>.toml    one file for each that Codex gets
-//!   files/               the rest of the plugin, when a subagent refers to it
+//!   files/               the rest of the plugin, when a subagent or hook refers to it
 //! ```
 //!
 //! A folder's name comes from all that is in it, so it never changes once it is
@@ -23,7 +23,7 @@ use crate::plugin_layout::{confined, real_dir};
 use super::markdown;
 use super::scan::{self, FoundAgent};
 use super::store::{Hash, LIBRARY_DIR, write, write_new};
-use super::{PLUGIN_ROOT, SourceAgent, picks};
+use super::{PLUGIN_ROOT, SourceAgent, SourceHooks, picks};
 
 /// Most files, and bytes, of a plugin that are kept for its subagents.
 const MAX_FILES: usize = 512;
@@ -50,6 +50,7 @@ pub(crate) struct Checkout {
     pub(crate) dir: PathBuf,
     /// The source's `expose_agents`.
     pub(crate) expose: Vec<String>,
+    pub(crate) hooks: Vec<String>,
 }
 
 /// What Labby gives to chats now, and what each source holds.
@@ -59,6 +60,7 @@ pub(crate) struct Shelf {
     linked: Vec<LinkedAgent>,
     plugins: Vec<ShelfPlugin>,
     agents: BTreeMap<String, Vec<SourceAgent>>,
+    hooks: BTreeMap<String, Vec<SourceHooks>>,
 }
 
 /// One plugin with an exposed subagent.
@@ -219,6 +221,7 @@ impl Shelf {
             source: "linked".into(),
             dir: temp.path().to_owned(),
             expose: vec!["*".into()],
+            hooks: Vec::new(),
         });
         Ok(Self::make(home, sources))
     }
@@ -226,6 +229,10 @@ impl Shelf {
     /// The subagents that `source` holds, exposed or not.
     pub(crate) fn agents_of(&self, source: &str) -> Vec<SourceAgent> {
         self.agents.get(source).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn hooks_of(&self, source: &str) -> Vec<SourceHooks> {
+        self.hooks.get(source).cloned().unwrap_or_default()
     }
 
     fn make(home: &Path, checkouts: Vec<Checkout>) -> Self {
@@ -241,7 +248,42 @@ impl Shelf {
             let source = &checkout.source;
             let mut listed = Vec::new();
             let mut plugins: BTreeMap<String, Vec<(usize, FoundAgent)>> = BTreeMap::new();
-            for found in scan::agents(&checkout.dir, source) {
+            let layout = crate::plugin_layout::all_plugins(&checkout.dir);
+            let mut hooks = BTreeMap::new();
+            for local in &layout {
+                let plugin = scan::plugin_name(local, source);
+                if hooks.contains_key(&plugin) {
+                    continue;
+                }
+                let Some(definition) = crate::plugin_layout::hooks(&checkout.dir, local) else {
+                    continue;
+                };
+                let text = definition.to_string();
+                // A checkout's path includes its immutable git commit and selected root.
+                let mut revision = Hash::new("claude-hooks");
+                revision.add(checkout.dir.as_os_str().as_encoded_bytes());
+                revision.add(local.dir.as_bytes());
+                revision.add(plugin.as_bytes());
+                revision.add(text.as_bytes());
+                let revision = revision.name();
+                let visible = labby_runtime::redact::redact_log_line(&text) == text
+                    && labby_runtime::redact::redact_trace_value(&definition, 65_536) == definition;
+                let enabled = visible && checkout.hooks.contains(&format!("{plugin}:{revision}"));
+                if enabled {
+                    plugins.entry(plugin.clone()).or_default();
+                }
+                hooks.insert(
+                    plugin.clone(),
+                    SourceHooks {
+                        plugin,
+                        revision,
+                        definition: visible.then_some(definition),
+                        enabled,
+                        dir: local.dir.clone(),
+                    },
+                );
+            }
+            for found in scan::agents(&checkout.dir, source, &layout) {
                 let key = (found.plugin.clone(), found.name.clone());
                 let status = if !picks(&checkout.expose, &found.plugin, &found.name) {
                     "off"
@@ -266,7 +308,16 @@ impl Shelf {
                 let Some(name) = name else { continue };
                 plugin_names.insert(name.clone());
                 let (at, agents): (Vec<_>, Vec<_>) = agents.into_iter().unzip();
-                match put_away(home, checkout, &plugin, &name, &agents, &mut codex_names) {
+                let approved = hooks.get_mut(&plugin).filter(|hooks| hooks.enabled);
+                match put_away(
+                    home,
+                    checkout,
+                    &plugin,
+                    &name,
+                    &agents,
+                    approved,
+                    &mut codex_names,
+                ) {
                     Ok(made) => {
                         for ((index, agent), stored) in at.into_iter().zip(agents).zip(&made.agents)
                         {
@@ -290,6 +341,9 @@ impl Shelf {
                         shelf.plugins.push(made);
                     }
                     Err(error) => {
+                        if let Some(hook) = hooks.get_mut(&plugin) {
+                            hook.enabled = false;
+                        }
                         tracing::warn!(
                             subsystem = "skills",
                             action = "skills.agents",
@@ -305,6 +359,9 @@ impl Shelf {
                     }
                 }
             }
+            shelf
+                .hooks
+                .insert(source.clone(), hooks.into_values().collect());
             shelf.agents.insert(source.clone(), listed);
         }
         shelf.made_of = checkouts;
@@ -350,6 +407,7 @@ fn put_away(
     plugin: &str,
     name: &str,
     found: &[FoundAgent],
+    hooks: Option<&mut SourceHooks>,
     codex_names: &mut BTreeSet<String>,
 ) -> std::io::Result<ShelfPlugin> {
     let source = &checkout.source;
@@ -376,6 +434,20 @@ fn put_away(
             kept.insert(dir, files);
         }
     }
+    // An oversized plugin must not take a working subagent away with its hooks.
+    let hooks = hooks.and_then(|hook| {
+        let text = hook.definition.as_ref()?.to_string();
+        if text.contains(PLUGIN_ROOT) && !kept.contains_key(hook.dir.as_str()) {
+            let Some(files) = plugin_files(&checkout.dir, &hook.dir) else {
+                hook.enabled = false;
+                hook.definition = None;
+                return None;
+            };
+            kept.insert(&hook.dir, files);
+        }
+        Some((&*hook, text))
+    });
+    let (hooks, definition) = hooks.unzip();
     // Names in Codex, which has no plugins to tell two apart.
     let mut codex: Vec<Option<String>> = Vec::new();
     for (agent, notes) in found.iter().zip(&mut notes) {
@@ -410,9 +482,9 @@ fn put_away(
 
     let folder = home
         .join(LIBRARY_DIR)
-        .join(hash(name, found, &codex, &kept));
+        .join(hash(name, found, &codex, &kept, hooks));
     let claude = folder.join("claude");
-    let has_claude = found.iter().any(|agent| agent.markdown.is_some());
+    let has_claude = hooks.is_some() || found.iter().any(|agent| agent.markdown.is_some());
     let roots: BTreeMap<&str, String> = (kept.keys().enumerate())
         .map(|(at, dir)| {
             let root = folder.join("files").join(at.to_string());
@@ -430,6 +502,12 @@ fn put_away(
                     &staging.join("claude/.claude-plugin/plugin.json"),
                     manifest.to_string().as_bytes(),
                 )?;
+            }
+            if let (Some(hooks), Some(mut text)) = (hooks, definition) {
+                if let Some(index) = kept.keys().position(|dir| *dir == hooks.dir) {
+                    text = text.replace(PLUGIN_ROOT, &format!("{PLUGIN_ROOT}/../files/{index}"));
+                }
+                write(&staging.join("claude/hooks/hooks.json"), text.as_bytes())?;
             }
             for (agent, codex) in found.iter().zip(&codex) {
                 let root = roots.get(agent.plugin_dir.as_str());
@@ -489,7 +567,9 @@ fn put_away(
         name: name.to_owned(),
         dir: found
             .first()
-            .map_or_else(String::new, |agent| agent.plugin_dir.clone()),
+            .map(|agent| agent.plugin_dir.clone())
+            .or_else(|| hooks.map(|hooks| hooks.dir.clone()))
+            .unwrap_or_default(),
         claude: has_claude.then_some(claude),
         agents: agents.collect(),
     })
@@ -518,7 +598,9 @@ fn plugin_files(checkout: &Path, dir: &str) -> Option<Vec<Kept>> {
                 }
                 let relative = path.strip_prefix(base).ok()?;
                 out.push(Kept {
-                    path: relative.to_string_lossy().replace('\\', "/"),
+                    path: relative
+                        .to_string_lossy()
+                        .replace(std::path::MAIN_SEPARATOR, "/"),
                     runs: is_runnable(&meta),
                     bytes: std::fs::read(&path).ok()?,
                 });
@@ -537,10 +619,14 @@ fn hash(
     found: &[FoundAgent],
     codex: &[Option<String>],
     kept: &BTreeMap<&str, Vec<Kept>>,
+    hooks: Option<&SourceHooks>,
 ) -> String {
     let mut hash = Hash::new("subagents");
     let mut add = |part: &[u8]| hash.add(part);
     add(name.as_bytes());
+    if let Some(hooks) = hooks {
+        add(hooks.revision.as_bytes());
+    }
     for (agent, codex) in found.iter().zip(codex) {
         add(agent.name.as_bytes());
         add(agent.plugin_dir.as_bytes());
@@ -611,7 +697,11 @@ impl Shelf {
             id: plugin.id.clone(),
             uri: uri(&plugin.source, &plugin.dir),
             name: plugin.name.clone(),
-            folder: plugin.claude.clone(),
+            folder: if user.provider == ProviderKind::Claude {
+                plugin.claude.clone()
+            } else {
+                None
+            },
             agents: Vec::new(),
             skills: Vec::new(),
             skills_folder: None,
@@ -668,7 +758,9 @@ impl Shelf {
                     .extend(notes.map(|note| format!("{}: {note}", agent.name)));
             }
         }
-        plugins.retain(|plugin| !plugin.agents.is_empty() || !plugin.notes.is_empty());
+        plugins.retain(|plugin| {
+            plugin.folder.is_some() || !plugin.agents.is_empty() || !plugin.notes.is_empty()
+        });
         plugins
     }
 }

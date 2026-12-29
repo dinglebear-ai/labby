@@ -1,4 +1,4 @@
-import type { ListedPlugin, PluginServer, SkillSource } from './api/skill-sources-client'
+import type { ListedPlugin, PluginHooks, PluginServer, SkillSource } from './api/skill-sources-client'
 
 export type ItemKind = 'skill' | 'agent'
 
@@ -19,6 +19,7 @@ export interface CatalogPlugin {
   name: string
   items: CatalogItem[]
   servers: PluginServer[]
+  hooks?: PluginHooks
 }
 
 /** A plugin that a source's marketplace lists from another repository. */
@@ -31,12 +32,13 @@ export interface RemotePlugin extends ListedPlugin {
 export function catalogPlugins(sources: readonly SkillSource[]): CatalogPlugin[] {
   return sources.flatMap((source) => {
     const plugins = new Map<string, CatalogPlugin>()
-    const pluginOf = (name: string) => {
+    const pluginOf = (name: string): CatalogPlugin => {
       const known = plugins.get(name) ?? { source: source.name, name, items: [], servers: [] }
       plugins.set(name, known)
       return known
     }
     const add = (plugin: string, item: CatalogItem) => pluginOf(plugin).items.push(item)
+    for (const hooks of source.hooks ?? []) pluginOf(hooks.plugin).hooks = hooks
     for (const server of source.servers ?? []) pluginOf(server.plugin).servers.push(server)
     for (const skill of source.skills) {
       add(skill.plugin ?? source.name, {

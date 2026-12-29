@@ -46,6 +46,7 @@ fn source(url: &Path) -> GitSkillSourceConfig {
         interval_secs: None,
         expose_skills: None,
         expose_agents: None,
+        expose_hooks: Vec::new(),
     }
 }
 

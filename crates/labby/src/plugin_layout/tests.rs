@@ -182,3 +182,31 @@ fn a_marketplace_names_plugins_of_other_repositories() {
         ]
     );
 }
+
+#[test]
+fn marketplace_hooks_use_only_files_inside_the_plugin() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    file(
+        root,
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[{
+        "source":"./kit",
+        "hooks":["../outside.json","./alias.json",{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"printf bye"}]}]}}]
+    }]}"#,
+    );
+    file(
+        root,
+        "outside.json",
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"printf hello"}]}]}}"#,
+    );
+    std::fs::create_dir(root.join("kit")).unwrap();
+    std::os::unix::fs::symlink(root.join("outside.json"), root.join("kit/alias.json")).unwrap();
+    let plugin = &super::local_plugins(root)[0];
+    let definition = hooks(root, plugin).unwrap();
+    assert_eq!(
+        definition["hooks"]["Stop"][0]["hooks"][0]["command"],
+        "printf bye"
+    );
+    assert!(definition["hooks"].get("SessionStart").is_none());
+}

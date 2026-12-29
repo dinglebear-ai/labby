@@ -49,6 +49,7 @@ struct ExposeParams {
     skills: Exposure,
     #[serde(default, deserialize_with = "given")]
     agents: Exposure,
+    hooks: Option<config_write::HookChoice>,
 }
 
 /// Tell a `null`, which goes back to the default, from a field left out.
@@ -206,6 +207,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 interval_secs: params.interval_secs,
                 expose_skills: params.expose_skills,
                 expose_agents: params.expose_agents,
+                expose_hooks: Vec::new(),
             };
             edit(move |path| config_write::upsert(path, &source)).await?;
             list().await
@@ -215,14 +217,16 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 name,
                 skills,
                 agents,
+                hooks,
             } = parse(params)?;
-            if skills.is_none() && agents.is_none() {
+            if skills.is_none() && agents.is_none() && hooks.is_none() {
                 return Err(ToolError::MissingParam {
-                    message: "give `skills`, `agents`, or both".to_string(),
+                    message: "give `skills`, `agents`, or `hooks`".to_string(),
                     param: "skills".to_string(),
                 });
             }
-            edit(move |path| config_write::expose(path, name.trim(), skills, agents)).await?;
+            edit(move |path| config_write::expose(path, name.trim(), skills, agents, hooks))
+                .await?;
             list().await
         }
         "skill_sources.remove" => {

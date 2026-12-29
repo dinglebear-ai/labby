@@ -613,6 +613,8 @@ pub(crate) struct SourceStatus {
     pub(crate) skills: Vec<SourceSkill>,
     /// Subagents in the served checkout, with whether chats get each one.
     pub(crate) agents: Vec<SourceAgent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) hooks: Vec<chat_library::SourceHooks>,
     /// Explicit skill selection, if set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) expose_skills: Option<Vec<String>>,
@@ -1100,6 +1102,7 @@ impl Runtime {
             folders,
             skills,
             agents: chat_library::current().agents_of(&source.name),
+            hooks: chat_library::current().hooks_of(&source.name),
             expose_skills: source.expose_skills.clone(),
             expose_agents: source.expose_agents.clone().unwrap_or_default(),
             remote_plugins: checkout.as_deref().map_or_else(Vec::new, |checkout| {
@@ -1435,6 +1438,7 @@ fn refresh_agents(home: &Path, prefs: &SkillsPreferences) {
             source: source.name.clone(),
             dir: live_checkout(home, source)?,
             expose: source.expose_agents.clone().unwrap_or_default(),
+            hooks: source.expose_hooks.clone(),
         })
     });
     chat_library::refresh(home, checkouts.collect());

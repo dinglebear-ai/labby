@@ -1977,7 +1977,8 @@ moves to another session gets what that one's clients lend.
 Labby gives the chats it starts the subagents that its
 [skill sources](./SKILL_SOURCES.md#subagents) expose, with nothing to install
 for the account. Claude's adapter gets them as local plugins next to the ones a
-client lends. Codex gets each as `agents.<name>` in the configuration of its
+client lends. A local plugin can also carry [approved Claude hooks](./SKILL_SOURCES.md#claude-hooks),
+even without a subagent. Codex gets each subagent as `agents.<name>` in the configuration of its
 process (`CODEX_CONFIG`), with the file it reads the instructions from. An
 `agents.<name>` in the operator's own `CODEX_CONFIG` wins. An agent added under
 `[agent_host.<name>]` gets none.

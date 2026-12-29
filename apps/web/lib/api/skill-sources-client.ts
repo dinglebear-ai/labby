@@ -105,6 +105,14 @@ export interface PluginServerSpec {
   headers_env?: Record<string, string>
 }
 
+/** The complete set of Claude hooks approved together for one plugin revision. */
+export interface PluginHooks {
+  plugin: string
+  revision: string
+  definition: { hooks: Record<string, unknown[]> } | null
+  enabled: boolean
+}
+
 /** One git repository Labby ingests skills from, as `skill_sources.list` reports it. */
 export interface SkillSource {
   name: string
@@ -127,6 +135,7 @@ export interface SkillSource {
   remote_plugins?: ListedPlugin[]
   /** MCP servers of its plugins. */
   servers?: PluginServer[]
+  hooks?: PluginHooks[]
   /** Explicit skill selection. When absent, marketplaces and commands start unlisted. */
   expose_skills?: string[]
   /** The subagents that chats get. */
@@ -236,7 +245,7 @@ export function addSkillSource(input: SkillSourceInput) {
 }
 
 /** Pick what one source gives out. `null` goes back to the default; a list left out stays. */
-export function exposeSkillSource(name: string, change: { skills?: string[] | null; agents?: string[] | null }) {
+export function exposeSkillSource(name: string, change: { skills?: string[] | null; agents?: string[] | null; hooks?: Omit<PluginHooks, 'definition'> }) {
   return call('skill_sources.expose', { name, ...change })
 }
 

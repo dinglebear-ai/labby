@@ -144,12 +144,22 @@ pub(super) fn upsert(
 /// that the default holds again.
 pub(super) type Exposure = Option<Option<Vec<String>>>;
 
+/// A single decision about the exact definition the operator saw.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HookChoice {
+    plugin: String,
+    revision: String,
+    enabled: bool,
+}
+
 /// Change what the source named `name` exposes.
 pub(super) fn expose(
     config_path: &Path,
     name: &str,
     skills: Exposure,
     agents: Exposure,
+    hooks: Option<HookChoice>,
 ) -> Result<SkillsPreferences, EditError> {
     let lock = HostConfigLock::acquire(config_path)?;
     let mut document = lock.read()?;
@@ -164,6 +174,31 @@ pub(super) fn expose(
             }
             None => {}
         }
+    }
+    if let Some(choice) = hooks {
+        let available = crate::chat_library::current().hooks_of(name);
+        if !available.iter().any(|hook| {
+            hook.plugin == choice.plugin
+                && hook.revision == choice.revision
+                && hook.definition.is_some()
+        }) {
+            return Err(EditError::Invalid(
+                "Refresh the plugin and review its current hooks.".into(),
+            ));
+        }
+        let prefix = format!("{}:", choice.plugin);
+        let mut approved = entry
+            .get("expose_hooks")
+            .and_then(toml_edit::Item::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml_edit::Value::as_str)
+            .filter(|item| !item.starts_with(&prefix))
+            .collect::<toml_edit::Array>();
+        if choice.enabled {
+            approved.push(format!("{prefix}{}", choice.revision));
+        }
+        entry["expose_hooks"] = toml_edit::value(approved);
     }
     commit(&lock, &document)
 }
@@ -209,6 +244,7 @@ mod tests {
             interval_secs: Some(600),
             expose_skills: None,
             expose_agents: None,
+            expose_hooks: Vec::new(),
         }
     }
 
@@ -271,7 +307,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         upsert(&path, &source("team")).unwrap();
         let agents = Some(Some(vec!["review-kit:*".to_string()]));
-        let prefs = expose(&path, "team", Some(Some(Vec::new())), agents.clone()).unwrap();
+        let prefs = expose(&path, "team", Some(Some(Vec::new())), agents.clone(), None).unwrap();
         let mut wanted = source("team");
         wanted.expose_skills = Some(Vec::new());
         wanted.expose_agents = agents.flatten();
@@ -279,17 +315,17 @@ mod tests {
 
         let prefs = upsert(&path, &source("team")).unwrap();
         assert_eq!(prefs.sources, vec![wanted.clone()]);
-        let prefs = expose(&path, "team", Some(None), None).unwrap();
+        let prefs = expose(&path, "team", Some(None), None, None).unwrap();
         wanted.expose_skills = None;
         assert_eq!(prefs.sources, vec![wanted.clone()]);
 
         let bad = Some(Some(vec!["a:b:c".to_string()]));
         assert!(matches!(
-            expose(&path, "team", None, bad),
+            expose(&path, "team", None, bad, None),
             Err(EditError::Invalid(_))
         ));
         assert!(matches!(
-            expose(&path, "nope", None, None),
+            expose(&path, "nope", None, None, None),
             Err(EditError::NotFound)
         ));
         assert_eq!(upsert(&path, &source("team")).unwrap().sources, [wanted]);

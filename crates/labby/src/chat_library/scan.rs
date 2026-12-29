@@ -138,14 +138,14 @@ fn same_name(a: &str, b: &str) -> bool {
 }
 
 /// The subagents in the checkout of `source`, by plugin and name.
-pub(super) fn agents(checkout: &Path, source: &str) -> Vec<FoundAgent> {
+pub(super) fn agents(checkout: &Path, source: &str, plugins: &[LocalPlugin]) -> Vec<FoundAgent> {
     let mut finder = Finder {
         checkout,
         found: Vec::new(),
         full: false,
     };
     // The repository itself comes last, so its plugins keep what is theirs.
-    for plugin in &all_plugins(checkout) {
+    for plugin in plugins {
         finder.plugin(plugin, &plugin_name(plugin, source));
     }
     let Finder {
@@ -242,6 +242,7 @@ impl Finder<'_> {
         let Some(name) = plain_name(&doc.name).or_else(|| plain_name(stem)) else {
             return;
         };
+        let text = markdown::without_hooks(&text).unwrap_or(text);
         let file = Markdown { path, text, doc };
         match self.known(of, &name) {
             Some(known) if known.markdown.is_some() => {}

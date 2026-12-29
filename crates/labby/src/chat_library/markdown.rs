@@ -104,6 +104,15 @@ fn is_claude_model(name: &str) -> bool {
     ) || name.contains("claude")
 }
 
+/// A skill or subagent selection never grants permission for inline Claude hooks.
+pub(super) fn without_hooks(text: &str) -> Option<String> {
+    let (block, body) = split(text)?;
+    let mut fields =
+        labby_runtime::skills::parse_skill_md_frontmatter(text).unwrap_or_else(|_| loose(block));
+    fields.remove("hooks")?;
+    Some(format!("---\n{}\n---\n{body}", Value::Object(fields)))
+}
+
 /// Read a file. `None` when it is no subagent: a README beside some, or a file
 /// with no description, which Claude Code does not load either.
 pub(super) fn parse(text: &str, file_name: &str) -> Option<AgentDoc> {

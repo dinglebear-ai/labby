@@ -69,6 +69,9 @@ pub struct GitSkillSourceConfig {
     /// to give none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expose_agents: Option<Vec<String>>,
+    /// Exact plugin:revision approvals for Claude hooks. Wildcards never apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expose_hooks: Vec<String>,
 }
 
 impl GitSkillSourceConfig {
@@ -163,6 +166,23 @@ impl SkillsPreferences {
                     "source {name:?} interval_secs must be at least {MIN_SKILL_SOURCE_INTERVAL_SECS}"
                 ));
             }
+            if source.expose_hooks.len() > MAX_EXPOSED
+                || !source.expose_hooks.iter().all(|choice| {
+                    choice.split_once(':').is_some_and(|(plugin, revision)| {
+                        !plugin.is_empty()
+                            && plugin.len() <= 64
+                            && plugin
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                            && revision.len() == 32
+                            && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                })
+            {
+                return Err(format!(
+                    "source {name:?} expose_hooks requires exact plugin:revision pairs"
+                ));
+            }
             for (key, patterns) in [
                 ("expose_skills", &source.expose_skills),
                 ("expose_agents", &source.expose_agents),
@@ -193,6 +213,7 @@ mod tests {
             interval_secs: None,
             expose_skills: None,
             expose_agents: None,
+            expose_hooks: Vec::new(),
         }
     }
 

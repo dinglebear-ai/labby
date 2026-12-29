@@ -14,6 +14,7 @@ fn agent(name: &str, more: &str, body: &str) -> String {
 fn checkout(source: &str, dir: &Path, expose: &[&str]) -> Checkout {
     Checkout {
         source: source.to_owned(),
+        hooks: Vec::new(),
         dir: dir.to_owned(),
         expose: expose.iter().map(|one| (*one).to_owned()).collect(),
     }
@@ -331,4 +332,152 @@ fn linked_chats_receive_only_picked_instructions_and_keep_local_agents() {
     let file = codex[1].agents[0].codex_file.as_ref().unwrap();
     assert!(fs::read_to_string(file).unwrap().contains("Check."));
     assert_eq!(library(&local, ProviderKind::Claude, home).len(), 1);
+}
+
+#[test]
+fn only_claude_gets_the_reviewed_hooks_even_without_an_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let start = r#"{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"printf 'hello'"}]}]}}"#;
+    for plugin in ["kit", "other"] {
+        write_file(root, &format!("plugins/{plugin}/hooks/hooks.json"), start);
+    }
+    write_file(
+        root,
+        "plugins/kit/.claude-plugin/plugin.json",
+        r#"{"hooks":["./hooks/hooks.json","./extra.json",{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"printf 'done'"}]}]}}]}"#,
+    );
+    write_file(
+        root,
+        "plugins/kit/extra.json",
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"sh ${CLAUDE_PLUGIN_ROOT}/scripts/notice.sh"}]}]}}"#,
+    );
+    write_file(root, "plugins/kit/scripts/notice.sh", "printf notice");
+    write_file(root, "plugins/kit/.mcp.json", "{}");
+    let mut source = checkout("team", root, &["*"]);
+    let off = Shelf::make(home.path(), vec![source.clone()]);
+    let listed = off.hooks_of("team");
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|hooks| !hooks.enabled));
+    assert_eq!(library(&off, ProviderKind::Claude, home.path()), []);
+    let events = &listed[0].definition.as_ref().unwrap()["hooks"];
+    assert_eq!(events["SessionStart"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        events["SessionStart"][0]["hooks"][0]["command"],
+        "printf 'hello'"
+    );
+    assert!(events["Stop"].is_array());
+    source.hooks = vec![format!("kit:{}", listed[0].revision)];
+    let on = Shelf::make(home.path(), vec![source.clone()]);
+    assert!(on.hooks_of("team")[0].enabled);
+    assert!(!on.hooks_of("team")[1].enabled);
+    let plugins = library(&on, ProviderKind::Claude, home.path());
+    assert_eq!(plugins.len(), 1);
+    let folder = plugins[0].folder.as_ref().unwrap();
+    let text = fs::read_to_string(folder.join("hooks/hooks.json")).unwrap();
+    let staged: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(staged["hooks"]["SessionStart"], events["SessionStart"]);
+    let command = staged["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let file = command.strip_prefix("sh ${CLAUDE_PLUGIN_ROOT}/").unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.join(file)).unwrap(),
+        "printf notice"
+    );
+    assert!(!folder.join(".mcp.json").exists());
+    assert_eq!(library(&on, ProviderKind::Codex, home.path()), []);
+    assert_eq!(on.linked, []);
+    write_file(
+        root,
+        "plugins/kit/hooks/hooks.json",
+        &start.replace("hello", "changed"),
+    );
+    let updated = Shelf::make(home.path(), vec![source]);
+    assert_eq!(library(&updated, ProviderKind::Claude, home.path()), []);
+    assert_eq!(
+        fs::read_to_string(folder.join("hooks/hooks.json")).unwrap(),
+        text
+    );
+}
+
+#[test]
+fn agent_selection_does_not_enable_hooks_or_reveal_sensitive_definitions() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    write_file(
+        root,
+        "agents/editor.md",
+        &agent("editor", "hooks: {Stop: []}\n", "Edit."),
+    );
+    write_file(
+        root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"printf 'done'"}]}]}}"#,
+    );
+    let mut source = checkout("team", root, &["*"]);
+    let off = Shelf::make(home.path(), vec![source.clone()]);
+    let folder = library(&off, ProviderKind::Claude, home.path())[0]
+        .folder
+        .clone()
+        .unwrap();
+    assert!(!folder.join("hooks").exists());
+    assert!(
+        !fs::read_to_string(folder.join("agents/editor.md"))
+            .unwrap()
+            .contains("hooks")
+    );
+    source.hooks = vec![format!("team:{}", off.hooks_of("team")[0].revision)];
+    let on = Shelf::make(home.path(), vec![source.clone()]);
+    let plugins = library(&on, ProviderKind::Claude, home.path());
+    let approved = plugins[0].folder.as_ref().unwrap();
+    assert_ne!(approved, &folder);
+    assert!(approved.join("hooks/hooks.json").is_file());
+    assert!(approved.join("agents/editor.md").is_file());
+    let codex = library(&on, ProviderKind::Codex, home.path());
+    assert_eq!(codex[0].agents.len(), 1);
+    assert!(codex[0].folder.is_none());
+    source.hooks.clear();
+    let revoked = Shelf::make(home.path(), vec![source.clone()]);
+    assert_eq!(
+        library(&revoked, ProviderKind::Claude, home.path())[0]
+            .folder
+            .as_ref(),
+        Some(&folder)
+    );
+    write_file(
+        root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"printf --token placeholder"}]}]}}"#,
+    );
+    let blocked = Shelf::make(home.path(), vec![source]);
+    assert!(blocked.hooks_of("team")[0].definition.is_none());
+}
+
+#[test]
+fn hooks_outside_the_copy_limit_leave_selected_agents_available() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    write_file(root, "agents/editor.md", &agent("editor", "", "Edit."));
+    write_file(
+        root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"printf '${CLAUDE_PLUGIN_ROOT}'"}]}]}}"#,
+    );
+    fs::File::create(root.join("large"))
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+    let mut source = checkout("team", root, &["*"]);
+    let off = Shelf::make(home.path(), vec![source.clone()]);
+    source.hooks = vec![format!("team:{}", off.hooks_of("team")[0].revision)];
+    let shelf = Shelf::make(home.path(), vec![source]);
+    assert!(!shelf.hooks_of("team")[0].enabled);
+    let plugins = library(&shelf, ProviderKind::Claude, home.path());
+    let folder = plugins[0].folder.as_ref().unwrap();
+    assert!(folder.join("agents/editor.md").is_file());
+    assert!(!folder.join("hooks").exists());
 }

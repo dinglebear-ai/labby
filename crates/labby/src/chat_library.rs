@@ -3,7 +3,7 @@
 //!
 //! A repository can hold subagents as Markdown files, alone or in plugins. A
 //! source's `expose_agents` picks the ones that chats get; none is given out
-//! before that. Claude Code gets each as it is, in a small plugin of its own.
+//! before that. Claude Code gets the Markdown without inline hooks.
 //! Codex gets a converted copy, or the repository's own Codex version when it has
 //! one.
 //!
@@ -15,8 +15,8 @@
 //! fetch changes, so an agent that is running keeps its files.
 //!
 //! A repository controls its own tree. Nothing here follows a symlink, and
-//! nothing from a plugin runs: only subagents are given out, not its hooks or
-//! MCP servers.
+//! only Claude receives plugin hooks, after explicit approval of that revision.
+//! The library never runs hooks or starts plugin servers.
 
 use labby_agent_host::ProviderKind;
 use labby_agent_host::library::{Library, LibraryOffer, LibraryUser};
@@ -77,6 +77,17 @@ impl Library for ChatLibrary {
             instructions,
         }
     }
+}
+
+/// What Claude would load for one plugin. A hidden definition cannot be approved.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct SourceHooks {
+    pub(crate) plugin: String,
+    pub(crate) revision: String,
+    pub(crate) definition: Option<serde_json::Value>,
+    pub(crate) enabled: bool,
+    #[serde(skip)]
+    dir: String,
 }
 
 /// One subagent of a source, as reported to operators.
