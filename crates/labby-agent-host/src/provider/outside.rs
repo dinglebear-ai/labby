@@ -1,7 +1,9 @@
 //! Machine-login histories for the live list. Neither agent is asked to resume.
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
@@ -15,12 +17,32 @@ impl AcpProviderRuntime {
         account: &AccountLaunch,
         cursor: Option<&str>,
         limit: usize,
+        archived: bool,
         id: Option<&str>,
     ) -> Result<StoredChats> {
         match self.history(provider, account) {
             Some(AgentHistory::Codex(home)) => {
+                if let Some(id) = id {
+                    let metadata = self
+                        .codex_read(
+                            &home,
+                            "thread/read",
+                            json!({"threadId":id,"includeTurns":false}),
+                        )
+                        .await?;
+                    let row = &metadata["thread"];
+                    let mut chat = thread(&home, row)
+                        .ok_or_else(|| AgentHostError::NotFound("outside chat".into()))?;
+                    chat.archived = row["path"].as_str().is_some_and(|path| {
+                        Path::new(path).starts_with(home.join("archived_sessions"))
+                    });
+                    return Ok(StoredChats {
+                        chats: vec![chat],
+                        next_cursor: None,
+                    });
+                }
                 let params = json!({
-                    "includedThreadIds": id.map(|id|[id]), "cursor": cursor, "limit": limit, "sortKey": "updated_at",
+                    "archived":archived,"cursor": cursor, "limit": limit, "sortKey": "updated_at",
                     "modelProviders": [], "useStateDbOnly": true,
                     "sourceKinds": ["cli","vscode","exec","appServer","subAgent","subAgentReview",
                         "subAgentCompact","subAgentThreadSpawn","subAgentOther","unknown"]
@@ -30,7 +52,11 @@ impl AcpProviderRuntime {
                     AgentHostError::Provider("Codex returned no thread list".into())
                 })?;
                 Ok(StoredChats {
-                    chats: rows.iter().filter_map(|row| thread(&home, row)).collect(),
+                    chats: rows
+                        .iter()
+                        .filter_map(|row| thread(&home, row))
+                        .map(|chat| StoredChat { archived, ..chat })
+                        .collect(),
                     next_cursor: page["nextCursor"].as_str().map(str::to_owned),
                 })
             }
@@ -40,9 +66,12 @@ impl AcpProviderRuntime {
                     .parse()
                     .map_err(|_| AgentHostError::InvalidRequest("invalid Claude cursor".into()))?;
                 let id = id.map(str::to_owned);
-                tokio::task::spawn_blocking(move || claude(&config, skip, limit, id.as_deref()))
-                    .await
-                    .map_err(std::io::Error::other)?
+                let headers = Arc::clone(&self.transcript_headers);
+                tokio::task::spawn_blocking(move || {
+                    claude(&config, skip, limit, id.as_deref(), &headers)
+                })
+                .await
+                .map_err(std::io::Error::other)?
             }
             None => Err(AgentHostError::Unavailable(
                 "no machine history for this agent".into(),
@@ -135,19 +164,29 @@ fn claude_page(config: &Path, id: &str, end: Option<u64>) -> Result<(Value, Valu
     if end > len {
         return Err(bad_cursor());
     }
-    let start = end.saturating_sub(1 << 20);
-    file.seek(SeekFrom::Start(start))?;
+    // A single large message (e.g. a pasted image) can span the usual page.
+    let mut start = end.saturating_sub(1 << 20);
     let mut bytes = Vec::new();
-    (&mut file).take(end - start).read_to_end(&mut bytes)?;
-    let skip = if start == 0 {
-        0
-    } else {
-        bytes
+    let skip = loop {
+        bytes.clear();
+        file.seek(SeekFrom::Start(start))?;
+        (&mut file).take(end - start).read_to_end(&mut bytes)?;
+        if start == 0 {
+            break 0;
+        }
+        if let Some(i) = bytes
             .iter()
             .position(|b| *b == b'\n')
             .filter(|i| *i + 1 < bytes.len())
-            .ok_or_else(|| AgentHostError::Provider("Claude record exceeds page size".into()))?
-            + 1
+        {
+            break i + 1;
+        }
+        if end - start >= 7 << 20 {
+            return Err(AgentHostError::Provider(
+                "Claude record exceeds the device response limit".into(),
+            ));
+        }
+        start = end.saturating_sub(7 << 20);
     };
     let next = (start > 0).then(|| (start + skip as u64).to_string());
     let mut items = Vec::new();
@@ -168,7 +207,7 @@ fn claude_page(config: &Path, id: &str, end: Option<u64>) -> Result<(Value, Valu
     Ok((
         items.into(),
         next.into(),
-        claude_status(config, id, &mut file),
+        claude_writer(config, id).unwrap_or_else(|| claude_status(id, &mut file)),
     ))
 }
 
@@ -207,7 +246,7 @@ fn thread(home: &Path, row: &Value) -> Option<StoredChat> {
         Some("active") => ChatStatus::Running,
         _ if codex_busy(home, row["id"].as_str()?) => ChatStatus::Running,
         Some("systemError") => ChatStatus::Failed,
-        _ => ChatStatus::Unknown,
+        _ => last_turn(row["turns"].as_array().and_then(|turns| turns.first())),
     };
     Some(StoredChat {
         status,
@@ -263,26 +302,40 @@ fn claude_files(
     Ok(files)
 }
 
-fn claude(config: &Path, skip: usize, limit: usize, id: Option<&str>) -> Result<StoredChats> {
+fn claude(
+    config: &Path,
+    skip: usize,
+    limit: usize,
+    id: Option<&str>,
+    headers: &Mutex<HashMap<PathBuf, StoredChat>>,
+) -> Result<StoredChats> {
     let mut files = claude_files(config, id)?;
     files.sort_unstable_by(|a, b| b.cmp(a));
     let end = skip.saturating_add(limit);
     let next_cursor = (files.len() > end).then(|| end.to_string());
-    let chats = files
-        .into_iter()
-        .skip(skip)
-        .take(limit)
-        .filter_map(|(at, id, path)| transcript(config, path, id, at))
-        .collect();
+    let mut chats = Vec::new();
+    let mut page = HashMap::new();
+    for (at, session, path) in files.into_iter().skip(skip).take(limit) {
+        let cached = super::lock(headers)
+            .get(&path)
+            .filter(|chat| id.is_none() && chat.updated_at == at.try_into().ok())
+            .cloned();
+        let Some(mut chat) = cached.or_else(|| transcript(&path, session, at)) else {
+            continue;
+        };
+        page.insert(path, chat.clone());
+        if let Some(status) = claude_writer(config, &chat.id) {
+            chat.status = status;
+        }
+        chats.push(chat);
+    }
+    if id.is_none() && skip == 0 {
+        *super::lock(headers) = page;
+    }
     Ok(StoredChats { chats, next_cursor })
 }
 
-fn transcript(
-    config: &Path,
-    path: PathBuf,
-    id: String,
-    at: std::time::SystemTime,
-) -> Option<StoredChat> {
+fn transcript(path: &Path, id: String, at: std::time::SystemTime) -> Option<StoredChat> {
     let mut file = File::open(path).ok()?;
     let input = BufReader::new((&mut file).take(256 << 10));
     let mut folder = None;
@@ -306,7 +359,7 @@ fn transcript(
             }
         }
     }
-    let status = claude_status(config, &id, &mut file);
+    let status = claude_status(&id, &mut file);
     Some(StoredChat {
         status,
         id,
@@ -317,13 +370,15 @@ fn transcript(
     })
 }
 
-fn claude_status(config: &Path, id: &str, file: &mut File) -> ChatStatus {
-    if let Some(record) = writers::writer(config, id, None) {
-        return match record["status"].as_str() {
-            Some("waiting" | "waiting_for_input" | "waiting_for_permission") => ChatStatus::Waiting,
-            _ => ChatStatus::Running,
-        };
-    }
+fn claude_writer(config: &Path, id: &str) -> Option<ChatStatus> {
+    let record = writers::writer(config, id, None)?;
+    Some(match record["status"].as_str() {
+        Some("waiting" | "waiting_for_input" | "waiting_for_permission") => ChatStatus::Waiting,
+        _ => ChatStatus::Running,
+    })
+}
+
+fn claude_status(id: &str, file: &mut File) -> ChatStatus {
     let mut tail = Vec::new();
     let start = file
         .metadata()

@@ -627,6 +627,7 @@ async fn discovery_leaves_out_both_my_sessions_and_other_owners_sessions() {
             &AccountId::new("machine-1"),
             None,
             10,
+            false,
         )
         .await
         .unwrap();

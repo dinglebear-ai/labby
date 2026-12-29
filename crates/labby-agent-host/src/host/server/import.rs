@@ -39,7 +39,7 @@ pub struct ListedChat {
     /// The agent has it in its archive.
     pub archived: bool,
     /// Current state when discovered outside the host.
-    pub status: crate::provider::ChatStatus,
+    pub status: ChatStatus,
     /// The AHP URI of the session it is in.
     pub session: Option<String>,
 }
@@ -149,12 +149,17 @@ where
         account: &AccountId,
         cursor: Option<&str>,
         limit: usize,
+        archived: bool,
     ) -> Result<ChatPage> {
         self.chats(
             owner,
             provider,
             account,
-            StoredChatQuery::Outside { cursor, limit },
+            StoredChatQuery::Outside {
+                cursor,
+                limit,
+                archived,
+            },
             limit,
         )
         .await
@@ -277,7 +282,7 @@ impl<S: SessionStore + 'static, A: AccountResolver + 'static, M: Mapper<Arc<AcpP
         let stored = self
             .inner
             .provider
-            .outside(provider, &launch, None, 1, Some(id))
+            .outside(provider, &launch, None, 1, false, Some(id))
             .await?;
         let [chat] = stored.chats.as_slice() else {
             return Err(AgentHostError::NotFound("outside chat".into()));

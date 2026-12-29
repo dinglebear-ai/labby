@@ -302,9 +302,9 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.relay.follow_settings` | `follow` (default `true`) | takes this Labby's [shared settings](#share-accounts-with-your-other-machines) from the Labby it joined, or stops that |
 | `agent_host.relay.leave` | none | leaves that Labby (destructive) |
 | `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
-| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). It and the `agent_host.activity` actions need no `lab:admin`, except for `everyone`, `linked` and `labby` |
+| `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). It and the `agent_host.activity` actions need no `lab:admin`, except for `everyone`, `linked`, `labby` and `outside` |
 | `agent_host.activity.report` | any of `since`, `until`, `by`, `only`, `tool`, `everyone`, `linked`, `labby` and `time_zone` | returns how turns went; see [Session activity](#session-activity) |
-| `agent_host.activity.sessions` | the same but `by`, and `search`, `sort`, `limit` and `offset` | returns every session with what it did |
+| `agent_host.activity.sessions` | the same but `by`, and `search`, `sort`, `limit`, `offset` and `outside` | returns every session with what it did, optionally including [outside chats](#chats-from-outside-labby) |
 | `agent_host.activity.session` | `session`, and `everyone` or `labby` | returns the newest turns of one session and what happened to its agent |
 | `agent_host.activity.now` | `everyone`, `linked` or `labby` | returns the sessions that run now, and agents that are not started for a while |
 
@@ -320,7 +320,20 @@ terminal or another app. With the account that uses
 | Action | Parameters | What it does |
 |---|---|---|
 | `agent_host.chats.list` | `account_id`, `cursor`, `limit` (1 to 200, 100 when left out) | lists the agent's chats, archived ones too, last used first: `{"chats": [...], "next_cursor"}`, each chat with `id`, `agent`, `folder`, `folder_exists`, `title`, `updated_at`, `archived`, and `session`, the AHP URI it has in Labby, or `null` |
-| `agent_host.chats.import` | `account_id`, `ids` (1 to 200) | adds these chats to Labby: `{"results": [...]}`, one for each id in the same order, with `id` and `session`, or with `skipped` and a `message` that says why |
+| `agent_host.chats.history` | `account_id`, `session`, optional `cursor` | reads one outside chat without resuming it. Returns chronological `items`, `next_cursor` for older history, `status` and `read_only_reason` |
+| `agent_host.chats.import` | `account_id`, `ids` (1 to 200), optional `continue_here` | adds these chats to Labby: `{"results": [...]}`, one for each id in the same order, with `id` and `session`, or with `skipped` and a `message` that says why |
+
+Administrators can request `agent_host.activity.sessions` with `outside: true`
+and optionally `linked: true`. Each device checks its own machine logins.
+For outside rows `session` is the agent id scoped to `labby`, `provider` and
+`account`. A chat already represented by a Labby session is omitted.
+In this mode `total` is a lower bound while more pages remain.
+All three chat actions accept `labby` to target one linked device.
+
+History uses Codex turns or Claude transcript messages. Repeat the request
+without a cursor for the latest page. A session with a live writer or an
+unknown end state has a read-only reason. With `continue_here: true`,
+import checks one session again and keeps its agent id and working folder.
 
 - Ask for pages until `next_cursor` is `null`. A page can hold fewer chats than
   `limit`, or none, with more to come; Codex gives at most 100. The adapter's
@@ -374,8 +387,9 @@ terminal or another app. With the account that uses
   were: when a session is removed from Labby or goes back to an earlier point,
   the index keeps whose the agent's chat was, and only that owner can add it
   again.
-- Both need claude-agent-acp or codex-acp with their `sessionIndex` extension; an
-  older adapter is refused with a message that says to update it.
+- Manual listing and batch import use the adapters' `sessionIndex` extension.
+  Outside discovery reads Codex's indexed `thread/list` across all sources
+  and Claude's saved transcripts. It does not start the adapters.
 
 ### Plan usage
 

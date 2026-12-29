@@ -524,53 +524,60 @@ async fn sessions(
                 && is(&agent, Some(a.provider.as_str()))
                 && is(&account, Some(a.id.as_str()))
         }) {
-            let mut cursor = None;
-            let mut found = 0;
+            // Fetch enough from each independently sorted Codex list to
+            // merge by activity, even if the newest chat is archived.
             let mut seen = HashSet::new();
-            while found <= offset + limit {
-                let take = usize::try_from((offset + limit + 1 - found).min(200)).unwrap_or(200);
-                let page = host
-                    .outside_chats(
-                        &context.owner,
-                        login.provider,
-                        &login.id,
-                        cursor.as_deref(),
-                        take,
-                    )
-                    .await;
-                let page = match page {
-                    Ok(page) => page,
-                    Err(error) => {
-                        index_problem.get_or_insert_with(|| error.with_advice());
+            let codex = login.provider == labby_agent_host::ProviderKind::Codex;
+            for archived in [false, true].into_iter().take(if codex { 2 } else { 1 }) {
+                let mut cursor = None;
+                let mut found = 0;
+                while found <= offset + limit {
+                    let take =
+                        usize::try_from((offset + limit + 1 - found).min(200)).unwrap_or(200);
+                    let page = host
+                        .outside_chats(
+                            &context.owner,
+                            login.provider,
+                            &login.id,
+                            cursor.as_deref(),
+                            take,
+                            archived,
+                        )
+                        .await;
+                    let page = match page {
+                        Ok(page) => page,
+                        Err(error) => {
+                            index_problem.get_or_insert_with(|| error.with_advice());
+                            break;
+                        }
+                    };
+                    for chat in page.chats {
+                        let at = chat.updated_at.unwrap_or(Timestamp::UNIX_EPOCH);
+                        if (given && !(since..until).contains(&at))
+                            || !is(&only_session, Some(&chat.id))
+                            || !seen.insert(chat.id.clone())
+                        {
+                            continue;
+                        }
+                        let mut item = line(context, None, None, Some(chat.id));
+                        item.outside = true;
+                        item.status = Some(chat.status);
+                        item.yours = true;
+                        item.folder = Some(chat.folder);
+                        item.title = chat.title;
+                        item.last_active = at;
+                        item.provider = login.provider.as_str().to_owned();
+                        item.account = Some(login.id.as_str().to_owned());
+                        if search.as_ref().is_none_or(|s| item.matches(s)) {
+                            lines.push(item);
+                            found += 1;
+                        }
+                    }
+                    if page.next_cursor.is_none() || page.next_cursor == cursor {
                         break;
                     }
-                };
-                for chat in page.chats {
-                    let at = chat.updated_at.unwrap_or(Timestamp::UNIX_EPOCH);
-                    if (given && !(since..until).contains(&at))
-                        || !is(&only_session, Some(&chat.id))
-                        || !seen.insert(chat.id.clone())
-                    {
-                        continue;
-                    }
-                    let mut item = line(context, None, None, Some(chat.id));
-                    item.outside = true;
-                    item.status = Some(chat.status);
-                    item.yours = true;
-                    item.folder = Some(chat.folder);
-                    item.title = chat.title;
-                    item.last_active = at;
-                    item.provider = login.provider.as_str().to_owned();
-                    item.account = Some(login.id.as_str().to_owned());
-                    if search.as_ref().is_none_or(|s| item.matches(s)) {
-                        lines.push(item);
-                        found += 1;
-                    }
+                    cursor = page.next_cursor;
                 }
-                if page.next_cursor.is_none() || page.next_cursor == cursor {
-                    break;
-                }
-                cursor = page.next_cursor;
             }
         }
     }

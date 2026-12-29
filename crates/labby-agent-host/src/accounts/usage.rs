@@ -369,29 +369,49 @@ pub(crate) async fn ask_codex(
         for message in [
             json!({ "id": 1, "method": "initialize", "params": { "clientInfo": client } }),
             json!({ "method": "initialized" }),
-            json!({"id": 2, "method": method, "params": params}),
         ] {
             stdin.write_all(format!("{message}\n").as_bytes()).await?;
         }
-        stdin.flush().await?;
-        loop {
-            let line = lines.next_segment().await?.ok_or_else(closed)?;
-            // Notifications come in between, and Codex may print other lines,
-            // in any encoding.
-            let line = String::from_utf8_lossy(&line);
-            let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if message.get("method").is_some() {
-                continue;
+        let mut request = async |id: u64, method: &str, params: Value| {
+            let query = json!({"id":id,"method":method,"params":params});
+            stdin.write_all(format!("{query}\n").as_bytes()).await?;
+            stdin.flush().await?;
+            loop {
+                let line = lines.next_segment().await?.ok_or_else(closed)?;
+                // Ignore notifications and unrelated process output.
+                let line = String::from_utf8_lossy(&line);
+                let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if message.get("method").is_some() {
+                    continue;
+                }
+                if (message["id"] == 1 || message["id"] == id) && message.get("error").is_some() {
+                    return std::io::Result::Ok(Err(message["error"].take()));
+                }
+                if message["id"] == id {
+                    return Ok(Ok(message["result"].take()));
+                }
             }
-            let failed = message.get("error").is_some();
-            match message["id"].as_u64() {
-                Some(1 | 2) if failed => return std::io::Result::Ok(Err(message["error"].take())),
-                Some(2) => return Ok(Ok(message["result"].take())),
-                _ => {}
+        };
+        let mut answer = request(2, method, params).await?;
+        // A fresh server reports notLoaded for other processes' threads.
+        // Ask the same server for only the newest turn's metadata on this page.
+        if method == "thread/list"
+            && let Ok(page) = &mut answer
+            && let Some(rows) = page["data"].as_array_mut()
+        {
+            for (n, row) in rows.iter_mut().enumerate() {
+                if row["status"]["type"] != "notLoaded" {
+                    continue;
+                }
+                let params = json!({"threadId":row["id"],"limit":1,"sortDirection":"desc","itemsView":"notLoaded"});
+                if let Ok(turns) = request(3 + n as u64, "thread/turns/list", params).await? {
+                    row["turns"] = turns["data"].clone();
+                }
             }
         }
+        Ok(answer)
     };
     let answer = tokio::time::timeout(READ_TIMEOUT, question)
         .await

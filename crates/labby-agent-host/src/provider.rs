@@ -462,6 +462,8 @@ pub struct AcpProviderRuntime {
     config: ProviderConfig,
     events: ProviderEventSink,
     processes: Mutex<HashMap<ProcessKey, ProcessSlot>>,
+    /// Claude has no indexed list. Remember only the last page of headers.
+    transcript_headers: Arc<Mutex<HashMap<PathBuf, StoredChat>>>,
     sessions: Mutex<HashMap<SessionId, SessionEntry>>,
     /// Host ids of starts still opening their adapter session.
     starting: Mutex<HashSet<SessionId>>,
@@ -512,6 +514,7 @@ impl AcpProviderRuntime {
             config,
             events,
             processes: Mutex::default(),
+            transcript_headers: Arc::default(),
             sessions: Mutex::default(),
             starting: Mutex::default(),
             instructions: Mutex::default(),

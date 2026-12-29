@@ -42,6 +42,8 @@ pub enum StoredChatQuery<'a> {
     },
     /// A page for the live session list, without starting an ACP adapter.
     Outside {
+        /// Codex lists the archive separately.
+        archived: bool,
         /// From the previous page.
         cursor: Option<&'a str>,
         /// Maximum rows.
@@ -204,8 +206,14 @@ impl AcpProviderRuntime {
         query: StoredChatQuery<'_>,
     ) -> Result<StoredChats> {
         let (method, params) = match query {
-            StoredChatQuery::Outside { cursor, limit } => {
-                return self.outside(provider, account, cursor, limit, None).await;
+            StoredChatQuery::Outside {
+                cursor,
+                limit,
+                archived,
+            } => {
+                return self
+                    .outside(provider, account, cursor, limit, archived, None)
+                    .await;
             }
             StoredChatQuery::Page { cursor, limit } => {
                 let list = json!({"limit": limit, "archived": "all"});

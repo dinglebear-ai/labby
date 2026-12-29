@@ -250,7 +250,7 @@ impl ProviderRuntime for Provider {
                 next_cursor: None,
             },
             StoredChatQuery::Page { cursor, limit }
-            | StoredChatQuery::Outside { cursor, limit } => {
+            | StoredChatQuery::Outside { cursor, limit, .. } => {
                 let from = cursor.map_or(0, |cursor| cursor.parse().unwrap());
                 let to = (from + limit).min(stored.len());
                 StoredChats {

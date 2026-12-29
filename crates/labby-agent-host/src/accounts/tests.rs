@@ -1266,15 +1266,92 @@ async fn continue_here_keeps_the_id_and_excludes_unfinished_chats() {
     let end = serde_json::json!({"type":"assistant","sessionId":id,"message":{"stop_reason":"end_turn","content":"hello"}});
     let contents = format!("{user}\n{end}\n");
     std::fs::write(&path, &contents).unwrap();
+    #[cfg(unix)]
+    {
+        let pid = std::process::id();
+        let record = config.join("sessions").join(format!("{pid}.json"));
+        std::fs::create_dir_all(config.join("sessions")).unwrap();
+        let writer = serde_json::json!({"pid":pid,"sessionId":id,"status":"waiting","updatedAt":jiff::Timestamp::now().as_millisecond()});
+        std::fs::write(&record, writer.to_string()).unwrap();
+        let page = host
+            .chat_history(&me, provider, &login, &id, None)
+            .await
+            .unwrap();
+        assert_eq!(page["status"], "waiting");
+        assert!(matches!(resume().await, Err(AgentHostError::Conflict(_))));
+        assert!(store.list_sessions(&me).await.unwrap().is_empty());
+        std::fs::remove_file(record).unwrap();
+    }
     let added = resume().await.unwrap();
     assert!(added[0].session.is_some());
     let records = store.list_sessions(&me).await.unwrap();
     assert_eq!(records[0].provider_session_id.as_ref(), Some(&id));
     assert_eq!(records[0].working_directories, [dir.path()]);
     let outside = host
-        .outside_chats(&me, provider, &login, None, 10)
+        .outside_chats(&me, provider, &login, None, 10, false)
         .await
         .unwrap();
     assert!(outside.chats.is_empty());
     assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+}
+
+#[tokio::test]
+async fn outside_first_page_of_two_thousand_chats() {
+    use crate::{
+        host::Host, map::AcpMapper, provider::AcpProviderRuntime, store::SqliteSessionStore,
+    };
+    let (dir, mut accounts) = on_a_machine();
+    let config = dir.path().join("home/.claude");
+    accounts.machine.claude_config = Some(config.clone());
+    let project = config.join("projects/work");
+    std::fs::create_dir_all(&project).unwrap();
+    let me = owner("user-jake");
+    let provider = ProviderKind::Claude;
+    let login = accounts
+        .add_machine_login(&me, provider, "here")
+        .await
+        .unwrap()
+        .id;
+    let (events, _rx) = tokio::sync::mpsc::channel(8);
+    let runtime = Arc::new(AcpProviderRuntime::new(Default::default(), events.clone()));
+    let host = Host::new(
+        Default::default(),
+        SqliteSessionStore::memory().unwrap(),
+        runtime,
+        Arc::new(accounts),
+        AcpMapper::new(events),
+    );
+    for _ in 0..2000 {
+        let id = uuid::Uuid::new_v4().to_string();
+        let row = serde_json::json!({"sessionId":id,"type":"user","message":{"content":"hello"},"cwd":dir.path()});
+        std::fs::write(project.join(format!("{id}.jsonl")), row.to_string()).unwrap();
+    }
+    let page = || host.outside_chats(&me, provider, &login, None, 50, false);
+    let start = std::time::Instant::now();
+    let first = page().await.unwrap();
+    let cold = start.elapsed();
+    let start = std::time::Instant::now();
+    let again = page().await.unwrap();
+    eprintln!(
+        "2000 sessions, first page {cold:?}, refresh {:?}",
+        start.elapsed()
+    );
+    assert_eq!(first.chats.len(), 50);
+    assert_eq!(first.chats[0].id, again.chats[0].id);
+    let next = host
+        .outside_chats(
+            &me,
+            provider,
+            &login,
+            first.next_cursor.as_deref(),
+            50,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        next.chats
+            .iter()
+            .all(|new| first.chats.iter().all(|one| one.id != new.id))
+    );
 }
