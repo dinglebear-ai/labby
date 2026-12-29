@@ -1327,10 +1327,10 @@ async fn outside_first_page_of_two_thousand_chats() {
         std::fs::write(project.join(format!("{id}.jsonl")), row.to_string()).unwrap();
     }
     let page = || host.outside_chats(&me, provider, &login, None, 50, false);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let first = page().await.unwrap();
     let cold = start.elapsed();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let again = page().await.unwrap();
     eprintln!(
         "2000 sessions, first page {cold:?}, refresh {:?}",
