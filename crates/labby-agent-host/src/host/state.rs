@@ -1060,7 +1060,7 @@ impl Core {
             "serverSeq": self.seq,
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
             "snapshots": snapshots,
-            "completionTriggerCharacters": ["/"],
+            "completionTriggerCharacters": ["/", "@"],
             "tcpConnections": {},
             "telemetry": telemetry::capabilities(),
             "multipleChatProviders": {},

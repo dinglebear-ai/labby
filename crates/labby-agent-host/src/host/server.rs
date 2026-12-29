@@ -30,6 +30,7 @@ mod looks;
 pub use import::{ChatPage, ImportedChat, ListedChat, MAX_CHATS, Skipped};
 
 use super::dispatchable::{self, Cuts, session_id_of};
+use super::mentions;
 use super::owners::{Limits, StormBreaker};
 use super::state::{ConnId, Core, RpcError, Unnamed, canvases, plugins, rpc_error};
 use super::window::{Outbound, Windows};
@@ -434,6 +435,9 @@ pub(super) struct Inner<S, P, A, M> {
     /// changes it. One owner's slow disk does not hold up the others.
     #[cfg(unix)]
     file_writes: Mutex<HashMap<OwnerId, Arc<Mutex<()>>>>,
+    /// The files that a message can name.
+    #[cfg(unix)]
+    file_lists: Arc<super::resources::mentions::Lists>,
     /// Sessions on their way to or from another Labby.
     pub(super) moves: super::moving::Moves,
 }
@@ -551,6 +555,8 @@ where
                 private: OnceLock::new(),
                 #[cfg(unix)]
                 file_writes: Mutex::default(),
+                #[cfg(unix)]
+                file_lists: Arc::default(),
                 moves: super::moving::Moves::default(),
             }),
         }
@@ -849,6 +855,7 @@ async fn run_connection<S, P, A, M>(
         workspaces: inner.workspaces.get().cloned(),
         private: inner.private.get().cloned(),
         writes,
+        lists: Arc::clone(&inner.file_lists),
     };
     let client = Client {
         conn,
@@ -966,6 +973,31 @@ where
         let inner = Arc::clone(inner);
         tokio::spawn(async move {
             let outcome = command(&inner, conn, &method, &raw).await;
+            inner.dispatcher.lock().send(conn, reply(&id, outcome));
+        });
+        return;
+    }
+    if method == "completions"
+        && let Some(word) = mentions::asked(&raw)
+    {
+        // It can look at many files.
+        let inner = Arc::clone(inner);
+        #[cfg(unix)]
+        let desk = client.desk.clone();
+        tokio::spawn(async move {
+            let mut outcome = command(&inner, conn, &method, &raw).await;
+            if let Ok(answer) = &mut outcome {
+                let channel = raw["channel"].as_str().unwrap_or_default();
+                let items = mentions::items(
+                    &inner.dispatcher,
+                    #[cfg(unix)]
+                    &desk,
+                    conn,
+                    channel,
+                    &word,
+                );
+                answer["items"] = json!(items.await);
+            }
             inner.dispatcher.lock().send(conn, reply(&id, outcome));
         });
         return;
@@ -1227,7 +1259,7 @@ where
 }
 
 /// The agent's commands for what a client is typing, on a session or one of
-/// its chats.
+/// its chats. [`mentions`] adds files and chats.
 fn completions<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,

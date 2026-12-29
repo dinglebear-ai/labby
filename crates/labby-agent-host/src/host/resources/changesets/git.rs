@@ -72,7 +72,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Why there is no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Failure {
+pub(in crate::host::resources) enum Failure {
     /// The folder is in no repository.
     NotARepository,
     /// The repository's own data is Labby's.
@@ -191,6 +191,44 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|_| Err(Failure::Git("reading the repository failed".to_owned())))
+}
+
+/// The files below `folder` that its repository tracks or does not ignore, by
+/// their paths in it and each ended by NUL. A repository in it is one name that
+/// ends in `/`. Not all of them when they take more than `most` bytes.
+pub(in crate::host::resources) async fn list_files(
+    folder: &Path,
+    private: &Path,
+    most: u64,
+) -> Result<Vec<u8>, Failure> {
+    let repo = Repo::open(folder, private).await?;
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    let scope = repo.scope.as_os_str();
+    let scope = if scope.is_empty() {
+        OsStr::new(".")
+    } else {
+        scope
+    };
+    let (mut listed, cut) = run_some(repo.command(&args, &[scope]), most).await?;
+    if cut {
+        let whole = listed.iter().rposition(|byte| *byte == 0);
+        listed.truncate(whole.map_or(0, |last| last + 1));
+    }
+    if repo.scope.as_os_str().is_empty() {
+        return Ok(listed);
+    }
+    let mut above = repo.scope.as_os_str().as_bytes().to_vec();
+    above.push(b'/');
+    let below = listed.split_inclusive(|byte| *byte == 0);
+    let below = below.filter_map(|path| path.strip_prefix(above.as_slice()));
+    Ok(below.flatten().copied().collect())
 }
 
 impl Repo {
@@ -407,6 +445,10 @@ impl Repo {
 
     /// Run `git` at the top of the repository with Labby's own folder for it.
     async fn git(&self, args: &[&str], rest: &[&OsStr], most: u64) -> Result<Vec<u8>, Failure> {
+        run(self.command(args, rest), most).await
+    }
+
+    fn command(&self, args: &[&str], rest: &[&OsStr]) -> Command {
         let mut command = command(&self.top);
         command
             .env("GIT_DIR", self.own.path())
@@ -422,7 +464,7 @@ impl Repo {
             command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
         }
         command.args(args).args(rest);
-        run(command, most).await
+        command
     }
 }
 
@@ -618,7 +660,14 @@ fn command(folder: &Path) -> Command {
 
 /// Run a command and return what it prints, at most `most` bytes. One that
 /// fails without a word gives an empty [`Failure::Git`].
-async fn run(mut command: Command, most: u64) -> Result<Vec<u8>, Failure> {
+async fn run(command: Command, most: u64) -> Result<Vec<u8>, Failure> {
+    let (out, cut) = run_some(command, most).await?;
+    if cut { Err(Failure::TooLarge) } else { Ok(out) }
+}
+
+/// [`run`], with the first `most` bytes of what it prints, and whether that is
+/// not all.
+async fn run_some(mut command: Command, most: u64) -> Result<(Vec<u8>, bool), Failure> {
     let run = async {
         let mut child = command.spawn()?;
         let missing = || io::Error::from(io::ErrorKind::BrokenPipe);
@@ -636,13 +685,14 @@ async fn run(mut command: Command, most: u64) -> Result<Vec<u8>, Failure> {
             tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
             io::Result::Ok(said)
         };
-        let (out, said) = tokio::try_join!(read, complain)?;
+        let (mut out, said) = tokio::try_join!(read, complain)?;
         if out.len() as u64 > most {
-            return Ok(Err(Failure::TooLarge));
+            out.pop();
+            return Ok(Ok((out, true)));
         }
         let status = child.wait().await?;
         io::Result::Ok(if status.success() {
-            Ok(out)
+            Ok((out, false))
         } else {
             let said = String::from_utf8_lossy(&said);
             Err(Failure::Git(said.trim().to_owned()))

@@ -3457,6 +3457,7 @@ mod logging;
 mod long_chats;
 mod looks;
 mod manage;
+mod mentions;
 mod move_chat;
 mod moving;
 mod official;

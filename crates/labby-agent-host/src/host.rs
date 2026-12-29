@@ -22,6 +22,7 @@ mod authenticate;
 pub(crate) mod automations;
 mod backlog;
 mod dispatchable;
+mod mentions;
 mod moving;
 mod owners;
 mod replay;
