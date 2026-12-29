@@ -111,8 +111,7 @@ impl UpstreamPool {
             })
             .await?;
         if let Some(previous) = previous {
-            previous
-                .shutdown(&config.name, "upstream.connection.replace")
+            self.close_replaced_connection(previous, &config.name, "upstream.connection.replace")
                 .await;
         }
         Ok(())
@@ -364,15 +363,21 @@ impl UpstreamPool {
             self.ensure_lazy_upstream_entry(config).await;
             let stale_connection = self.remove_connection_binding(&config.name).await;
             if let Some(connection) = stale_connection {
-                connection
-                    .shutdown(&config.name, "upstream.lazy.ensure.before_connect")
-                    .await;
+                self.close_replaced_connection(
+                    connection,
+                    &config.name,
+                    "upstream.lazy.ensure.before_connect",
+                )
+                .await;
             }
 
             let started = Instant::now();
             let subject = config.oauth.as_ref().and(oauth_subject);
             let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
-            let (conn, tools) = match self.connect_bounded(config, subject, runtime_owner).await {
+            let (conn, tools, receipt) = match self
+                .connect_bounded(config, subject, runtime_owner)
+                .await
+            {
                 Ok(connected) => {
                     self.settle_held_connect(config, "", hold_epoch, None);
                     connected
@@ -407,6 +412,7 @@ impl UpstreamPool {
                 .await?;
             self.install_connected_tools(config, conn, tools, Some(supports_skills))
                 .await?;
+            receipt.settled();
             if let Some(subject) = subject {
                 self.generic_oauth_subjects
                     .write()

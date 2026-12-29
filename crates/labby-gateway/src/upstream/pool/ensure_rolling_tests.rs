@@ -8,6 +8,7 @@ use std::time::Duration;
 struct Source {
     open: AtomicBool,
     active: Arc<AtomicUsize>,
+    unknown: AtomicBool,
 }
 
 struct Lease(Arc<AtomicUsize>);
@@ -33,7 +34,9 @@ impl RuntimeDrainSource for Source {
         false
     }
 
-    fn mark_unknown(&self) {}
+    fn mark_unknown(&self) {
+        self.unknown.store(true, Ordering::SeqCst);
+    }
 }
 
 async fn fixture() -> (
@@ -71,6 +74,7 @@ async fn cold_connect_refuses_closed_admission_before_transport() {
         .expect_err("cold detached owner is not admitted");
     assert!(error.to_string().contains("rolling update"));
     assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    assert!(!source.unknown.load(Ordering::SeqCst));
     assert!(
         tokio::time::timeout(Duration::from_millis(50), listener.accept())
             .await
@@ -90,6 +94,7 @@ async fn queued_cold_connect_holds_owner_until_local_future_is_dropped() {
     source.open.store(false, Ordering::SeqCst);
     drop(connect);
     assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    assert!(!source.unknown.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
@@ -122,4 +127,5 @@ async fn detached_warmup_holds_owner_after_waiter_is_cancelled() {
     })
     .await
     .expect("reconciliation ends the actual detached local owner");
+    assert!(source.unknown.load(Ordering::SeqCst));
 }

@@ -110,6 +110,14 @@ impl UsageStore {
     /// saturated store drops the record with a warning: telemetry is
     /// best-effort. Must be called inside a Tokio runtime.
     pub fn record_detached(self: Arc<Self>, record: UpstreamCallRecord) {
+        self.record_detached_with_drain(record, None);
+    }
+
+    pub(crate) fn record_detached_with_drain(
+        self: Arc<Self>,
+        record: UpstreamCallRecord,
+        source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) {
         let Ok(permit) = Arc::clone(&self.write_semaphore).try_acquire_owned() else {
             tracing::warn!(
                 upstream = %record.upstream_name,
@@ -119,15 +127,37 @@ impl UsageStore {
             );
             return;
         };
+        let lease = source.as_ref().and_then(|source| source.enter());
+        if lease.is_none()
+            && let Some(source) = &source
+        {
+            // This record may belong to an RPC already admitted before the
+            // gate closed. Preserve ordinary telemetry but invalidate any
+            // previous proof before starting its unadmitted write.
+            source.mark_unknown();
+        }
+        let work = DetachedUsageWork {
+            _permit: permit,
+            _lease: lease,
+            source,
+            committed: false,
+        };
         tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = self.record_call(record).await {
+            if let Err(error) = self.record_call_inner(record, Some(work)).await {
                 tracing::warn!(error = %error, "usage store record_call failed");
             }
         });
     }
 
     pub async fn record_call(&self, record: UpstreamCallRecord) -> Result<(), ToolError> {
+        self.record_call_inner(record, None).await
+    }
+
+    async fn record_call_inner(
+        &self,
+        record: UpstreamCallRecord,
+        mut work: Option<DetachedUsageWork>,
+    ) -> Result<(), ToolError> {
         debug_assert!(
             !record.actor.is_empty(),
             "UpstreamCallRecord.actor must not be empty — use \"unattributed\" for missing subjects"
@@ -164,6 +194,9 @@ impl UsageStore {
                 ],
             )
             .map_err(sqlite_error)?;
+            if let Some(mut work) = work.take() {
+                work.committed = true;
+            }
             Ok(())
         })
         .await
@@ -348,6 +381,26 @@ impl UsageStore {
         })
         .await
         .map_err(|error| storage_error(format!("sqlite task failed: {error}")))?
+    }
+}
+
+/// Keep both actual SQLite capacity and rolling admission until the blocking
+/// insert has returned. Dropped waiters cannot turn a pending write into a
+/// successful local receipt.
+struct DetachedUsageWork {
+    _lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    committed: bool,
+}
+
+impl Drop for DetachedUsageWork {
+    fn drop(&mut self) {
+        if !self.committed
+            && let Some(source) = &self.source
+        {
+            source.mark_unknown();
+        }
     }
 }
 
@@ -3189,3 +3242,7 @@ mod tests {
 #[cfg(test)]
 #[path = "rolling_prune_tests.rs"]
 mod rolling_prune_tests;
+
+#[cfg(test)]
+#[path = "rolling_record_tests.rs"]
+mod rolling_record_tests;

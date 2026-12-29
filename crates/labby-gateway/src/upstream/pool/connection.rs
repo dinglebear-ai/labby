@@ -266,6 +266,20 @@ impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
 }
 
 impl UpstreamPool {
+    /// Retain a local receipt during replacement cleanup, including a
+    /// cancellation while the transport close is in progress.
+    pub(super) async fn close_replaced_connection(
+        &self,
+        connection: UpstreamConnection,
+        upstream: &str,
+        reason: &'static str,
+    ) {
+        let receipt = super::bounded_connect::ConnectReceipt::pending(self);
+        if connection.shutdown_with_receipt(upstream, reason).await {
+            receipt.settled();
+        }
+    }
+
     /// Run publication only while the cache and single-flight gate still name
     /// the same connection. Reconcile takes these locks in the same order.
     async fn with_current_subject_gate<T>(
@@ -556,7 +570,7 @@ impl UpstreamPool {
             let connected = self
                 .connect_bounded(config, Some(subject), self.runtime_owner.as_ref())
                 .await;
-            let (conn, tools) = match connected {
+            let (conn, tools, _receipt) = match connected {
                 Ok(connected) => connected,
                 Err(error) => {
                     let error = error.into_error("subject upstream connect");
