@@ -203,3 +203,23 @@ fn second_builder_refuses_first_managers_terminal_receipt() {
         1
     );
 }
+
+#[test]
+fn malformed_external_receipts_do_not_prevent_ordinary_unknown_generation() {
+    let (_dir, paths, lifecycle, installation) = fixture();
+    secure_file::replace_journal(&paths.root().join(RECORD_FILE), b"invalid").unwrap();
+    let generation = super::super::generation::GenerationOwner::begin(
+        &lifecycle,
+        &installation,
+        true,
+        Some("a".repeat(64)),
+        None,
+    )
+    .unwrap();
+    assert!(!generation.baseline_known());
+    assert!(!generation.external_local_clear());
+    assert_eq!(
+        secure_file::read_private(&paths.root().join(RECORD_FILE)).unwrap(),
+        b"invalid"
+    );
+}

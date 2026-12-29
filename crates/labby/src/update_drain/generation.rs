@@ -184,7 +184,11 @@ impl GenerationOwner {
             // Only a genuinely fresh baseline may initialize the first
             // clean external-owner journal. Existing missing history stays
             // unknown, including installations from an older binary.
-            super::external_local::initialize(paths, installation, fresh && previous.is_none())?
+            // The ordinary daemon may still start with an unknown source.
+            // Overwrite its generation as Open/unknown below rather than
+            // refuse existing behavior due to unavailable coordination.
+            super::external_local::initialize(paths, installation, fresh && previous.is_none())
+                .unwrap_or(false)
         };
         #[cfg(not(target_os = "linux"))]
         let external_clean = true;
