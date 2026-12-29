@@ -162,7 +162,8 @@ pub(super) struct Reader {
     /// The command that runs, and since when.
     running: Option<(String, Instant)>,
     commands: u64,
-    folder: PathBuf,
+    /// `None` when it said one that was not found.
+    folder: Option<PathBuf>,
 }
 
 impl Reader {
@@ -176,13 +177,19 @@ impl Reader {
             line: None,
             running: None,
             commands: 0,
-            folder: folder.to_owned(),
+            folder: Some(folder.to_owned()),
         }
     }
 
     pub(super) fn read(&mut self, bytes: &[u8]) -> Vec<Step> {
         let pieces = self.decoder.pieces(bytes);
         self.steps(pieces)
+    }
+
+    /// The folder of a [`Step::Folder`] was not found, so clients were not told:
+    /// should the shell say it again, that is news.
+    pub(super) fn not_found(&mut self, folder: &Path) {
+        self.folder.take_if(|last| last == folder);
     }
 
     /// The output is over.
@@ -297,10 +304,10 @@ impl Reader {
                 && length <= LONGEST_PATH
                 && !odd
                 && !folder.components().any(up)
-                && *folder != self.folder
+                && Some(folder) != self.folder.as_ref()
         });
         folder.map_or_else(Vec::new, |folder| {
-            self.folder.clone_from(&folder);
+            self.folder = Some(folder.clone());
             vec![Step::Folder(folder)]
         })
     }

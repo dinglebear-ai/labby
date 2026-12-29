@@ -955,6 +955,23 @@ async fn unsigned_marks_count_for_a_plain_shell() {
     assert_eq!(of("terminal/commandFinished")["exitCode"], 5);
 }
 
+/// A look at a folder that fails says nothing of the next one.
+#[tokio::test]
+async fn a_folder_is_told_once_it_is_there() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    let folder = tempfile::tempdir().unwrap();
+    let new = folder.path().join("new");
+    let mark = format!("printf '\\033]7;file://{}\\007do''ne'", new.display());
+    alice.dispatch(T1, 1, input(&format!("{mark}\r"))).await;
+    shows(&mut alice, T1, "done").await;
+    std::fs::create_dir(&new).unwrap();
+    alice.dispatch(T1, 2, input(&format!("{mark}\r"))).await;
+    let told = alice.wait(|m| action_of(m, "terminal/cwdChanged")).await;
+    let uri = crate::host::dispatchable::file_uri(&new);
+    assert_eq!(told["params"]["action"]["cwd"], uri);
+}
+
 /// Marks without end hold neither the client nor the host's memory.
 #[tokio::test]
 async fn a_flood_of_marks_waits_for_a_slow_client() {

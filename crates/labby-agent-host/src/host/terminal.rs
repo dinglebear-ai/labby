@@ -108,7 +108,7 @@ pub(super) async fn create(
 #[cfg(unix)]
 mod unix {
     use std::os::fd::{AsFd as _, OwnedFd};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -120,6 +120,7 @@ mod unix {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::process::Child;
     use tokio::sync::{mpsc, oneshot};
+    use tokio::task::JoinHandle;
 
     use super::integration::{Integration, SECRET};
     use super::marks::{Reader, Step};
@@ -342,6 +343,7 @@ mod unix {
         inc: u64,
     ) -> Option<i64> {
         let mut frame = vec![0; FRAME];
+        let mut look = None;
         let status = loop {
             tokio::select! {
                 biased;
@@ -349,7 +351,8 @@ mod unix {
                 read = read(output, &mut frame) => match read {
                     0 => break shell.child.wait().await,
                     read => {
-                        show(dispatcher, uri, inc, reader.read(&frame[..read])).await;
+                        let steps = reader.read(&frame[..read]);
+                        show(dispatcher, uri, inc, steps, reader, &mut look).await;
                         tokio::time::sleep(PACE).await;
                     }
                 },
@@ -360,22 +363,32 @@ mod unix {
         let deadline = tokio::time::Instant::now() + LAST_OUTPUT;
         while let Ok(read @ 1..) = tokio::time::timeout_at(deadline, read(output, &mut frame)).await
         {
-            show(dispatcher, uri, inc, reader.read(&frame[..read])).await;
+            let steps = reader.read(&frame[..read]);
+            show(dispatcher, uri, inc, steps, reader, &mut look).await;
         }
-        show(dispatcher, uri, inc, reader.end()).await;
+        let steps = reader.end();
+        show(dispatcher, uri, inc, steps, reader, &mut look).await;
         status.ok().and_then(|status| status.code()).map(i64::from)
     }
 
-    /// Hand on what the output says, in order.
-    async fn show(dispatcher: &Dispatcher, uri: &str, inc: u64, steps: Vec<Step>) {
+    /// Hand on what the output says, in order. `look` is the last look at a
+    /// folder.
+    async fn show(
+        dispatcher: &Dispatcher,
+        uri: &str,
+        inc: u64,
+        steps: Vec<Step>,
+        reader: &mut Reader,
+        look: &mut Option<JoinHandle<bool>>,
+    ) {
         for step in steps {
             let action = match step {
                 Step::Action(action) => action,
                 Step::Folder(folder) => {
                     // Any program can name one, and a shell can be in one that
                     // is only on the machine it was opened on from here.
-                    let found = tokio::time::timeout(FOLDER_WAIT, tokio::fs::metadata(&folder));
-                    if !matches!(found.await, Ok(Ok(found)) if found.is_dir()) {
+                    if !is_there(folder.clone(), look).await {
+                        reader.not_found(&folder);
                         continue;
                     }
                     json!({"type": "terminal/cwdChanged", "cwd": file_uri(&folder)})
@@ -383,6 +396,16 @@ mod unix {
             };
             dispatcher.show_terminal(uri, inc, action).await;
         }
+    }
+
+    /// Whether there is such a folder, as far as the disk says in time. While
+    /// one hangs, a terminal has no second look at it.
+    async fn is_there(folder: PathBuf, look: &mut Option<JoinHandle<bool>>) -> bool {
+        if look.as_ref().is_some_and(|look| !look.is_finished()) {
+            return false;
+        }
+        let look = look.insert(tokio::task::spawn_blocking(move || folder.is_dir()));
+        matches!(tokio::time::timeout(FOLDER_WAIT, look).await, Ok(Ok(true)))
     }
 
     /// Read what there is, at least a byte and at most a frame; 0 at the end.
