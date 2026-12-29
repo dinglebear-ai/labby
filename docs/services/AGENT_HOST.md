@@ -1008,6 +1008,14 @@ relayed, and none that named itself anything but `labby` when the gateway connec
 Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
 one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
+In the web UI, Phoenix shows the chats of a linked Labby or [device](#devices) once you pick it
+under **Threads**; the choice is there only when there is such a machine. Each machine has a
+connection of its own, and its chats, drafts, agent settings and working folder stay apart. The
+connection closes when you go to another machine, and the agents there go on. When a machine
+cannot be opened, Phoenix says why. For a device this Labby knows the reason. A browser does not
+learn why a linked Labby refused, so there Phoenix offers the sign-in. Which agents have an account
+there is asked of that machine's own `resolveSessionConfig`.
+
 ## Moving a session
 
 `agent_host.sessions.move`, an action of `POST /v1/agent-host`, takes one of your Claude or
@@ -1066,7 +1074,8 @@ tools (`approveMcpServers`), which was for the first Labby's, the undo copies Cl
 separate threads of Codex subagents, sessions of custom agents, and secrets the MCP servers
 read from the first machine's environment.
 
-In the web UI, the arrows at the top of an open Phoenix chat move it to another machine.
+In the web UI, the arrows at the top of an open Phoenix chat move it to another machine, and a
+button then opens it there. A chat on a linked machine can move only to this one, which has the link.
 `agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
 `unfinished`), `step` (`stopping`, `copying` or `finishing`), `copied_bytes` and `total_bytes`. With
 `forget`, a session's URI, it takes that session's move off the list first. An unfinished move is
@@ -1300,6 +1309,15 @@ Labby on Windows.
 
 A client that reconnects and missed a change gets a snapshot. There are no
 changesets for one chat, one turn or a whole branch.
+
+In the web UI, a line over Phoenix's composer counts the files that differ in the
+folders of the open chat. It opens the list, and each file its changed lines, which the
+browser works out from the two contents. Files over 512 KiB and files that are no text show
+without their lines. Phoenix is subscribed while the chat is open in a page that is
+seen. **Discard changes** is offered in an opened file, for that file only. The question names
+the file and its folder, and Phoenix sends the `nonce` of the file as it was when
+the question came up. When the file changes meanwhile, or the host refuses, nothing is
+discarded and Phoenix asks to look again; it never tries again by itself.
 
 Through a [linked Labby](#linked-labbys) you are the same owner as when you connect
 directly, so these rules hold there too: two people on one link do not reach each
