@@ -69,3 +69,45 @@ async fn native_watcher_defers_startup_burst_until_admitted() {
     );
     assert_eq!(source.admitted.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn owned_native_watcher_joins_active_burst_without_cancelling_its_lease() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("skills");
+    let source = Arc::new(Source::default());
+    source.open.store(true, Ordering::SeqCst);
+    let cancel = CancellationToken::new();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker = tokio::spawn(imp::run_owned(
+        home.path().to_path_buf(),
+        root,
+        Box::new({
+            let release = release.clone();
+            move |lease| {
+                let tx = tx.clone();
+                let release = release.clone();
+                Box::pin(async move {
+                    tx.send(()).await.unwrap();
+                    release.notified().await;
+                    drop(lease);
+                })
+            }
+        }),
+        Some(source.clone()),
+        cancel.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    cancel.cancel();
+    assert_eq!(source.admitted.load(Ordering::SeqCst), 1);
+    assert!(!worker.is_finished());
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.admitted.load(Ordering::SeqCst), 0);
+}

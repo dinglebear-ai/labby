@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use super::registry::{LocalRescanOutcome, first_party_generation_manager};
 
@@ -25,9 +26,10 @@ use super::registry::{LocalRescanOutcome, first_party_generation_manager};
 const DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// Start watching the operator skills directory for the life of the process.
-pub(crate) fn spawn(
+pub(crate) async fn run_owned(
     on_change: impl Fn() + Send + Sync + 'static,
     drain: Option<Arc<dyn RuntimeDrainSource>>,
+    cancel: CancellationToken,
 ) {
     let home = labby_runtime::lab_home();
     let root = home.join("skills");
@@ -35,7 +37,7 @@ pub(crate) fn spawn(
     // every later rescan is compared against.
     first_party_generation_manager();
     let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(on_change);
-    imp::spawn(
+    imp::run_owned(
         home,
         root,
         Box::new(move |lease| {
@@ -45,7 +47,9 @@ pub(crate) fn spawn(
             })
         }),
         drain,
-    );
+        cancel,
+    )
+    .await;
 }
 
 /// Work run once at start and after each settled burst of events.
@@ -148,11 +152,28 @@ mod imp {
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
+    #[cfg(test)]
     pub(super) fn spawn(
         home: PathBuf,
         root: PathBuf,
         on_burst: OnBurst,
         drain: Option<Arc<dyn RuntimeDrainSource>>,
+    ) {
+        tokio::spawn(run_owned(
+            home,
+            root,
+            on_burst,
+            drain,
+            super::CancellationToken::new(),
+        ));
+    }
+
+    pub(super) async fn run_owned(
+        home: PathBuf,
+        root: PathBuf,
+        on_burst: OnBurst,
+        drain: Option<Arc<dyn RuntimeDrainSource>>,
+        cancel: super::CancellationToken,
     ) {
         let (tx, mut rx) = mpsc::channel::<()>(1);
         let filter_roots = event_roots(&home, &root);
@@ -201,19 +222,43 @@ mod imp {
             path = %root.display(),
             "watching the skills directory; added, edited, and removed skills load without a restart"
         );
-        tokio::spawn(async move {
-            // Native watchers do not replay changes made before they attached;
-            // one rescan now closes the gap since the startup scan.
-            on_burst(wait_for_admission(drain.as_ref()).await).await;
-            while rx.recv().await.is_some() {
-                // Wait for the burst to settle: an editor save or a copied
-                // skill directory arrives as many events.
-                while tokio::time::timeout(DEBOUNCE, rx.recv()).await == Ok(Some(())) {}
-                let lease = wait_for_admission(drain.as_ref()).await;
-                root_watched = attach_root(&mut watcher, root_watched, &root);
-                on_burst(lease).await;
+        // Native watchers do not replay changes made before they attached;
+        // one rescan now closes the gap since the startup scan.
+        let lease = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                if let Some(source) = &drain { source.mark_unknown(); }
+                return;
             }
-        });
+            lease = wait_for_admission(drain.as_ref()) => lease,
+        };
+        on_burst(lease).await;
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    if rx.try_recv().is_ok() && let Some(source) = &drain {
+                        source.mark_unknown();
+                    }
+                    break;
+                }
+                event = rx.recv() => event,
+            };
+            if event.is_none() {
+                break;
+            }
+            while tokio::time::timeout(DEBOUNCE, rx.recv()).await == Ok(Some(())) {}
+            let lease = tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    if let Some(source) = &drain { source.mark_unknown(); }
+                    break;
+                }
+                lease = wait_for_admission(drain.as_ref()) => lease,
+            };
+            root_watched = attach_root(&mut watcher, root_watched, &root);
+            on_burst(lease).await;
+        }
     }
 
     /// (Re)attach the recursive watch on the skills directory.
@@ -257,21 +302,29 @@ mod imp {
     /// Poll interval where no native watcher is built in.
     const POLL: Duration = Duration::from_secs(5);
 
-    pub(super) fn spawn(
+    pub(super) async fn run_owned(
         _home: PathBuf,
         _root: PathBuf,
         on_burst: OnBurst,
         drain: Option<Arc<dyn RuntimeDrainSource>>,
+        cancel: super::CancellationToken,
     ) {
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(POLL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                on_burst(wait_for_admission(drain.as_ref()).await).await;
+        let mut interval = tokio::time::interval(POLL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                _ = interval.tick() => {}
             }
-        });
+            let lease = tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                lease = wait_for_admission(drain.as_ref()) => lease,
+            };
+            on_burst(lease).await;
+        }
     }
 }
 

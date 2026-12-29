@@ -30,6 +30,7 @@ use labby_runtime::gateway_config::GatewayConfig;
 use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::log_fmt::live_filter::{FilterUpdate, apply_config_log_filter};
 
@@ -80,10 +81,11 @@ fn watch_enabled() -> bool {
 }
 
 /// Start watching `config_path` and the `.env` beside it for the life of the process.
-pub(crate) fn spawn(
+pub(crate) async fn run_owned(
     manager: Arc<GatewayManager>,
     config_path: PathBuf,
     drain: Option<Arc<dyn RuntimeDrainSource>>,
+    cancel: CancellationToken,
 ) {
     if !watch_enabled() {
         tracing::info!(
@@ -147,11 +149,10 @@ pub(crate) fn spawn(
     // count as already seen. One reconcile now catches it; a reconcile of
     // the file the gateway already runs changes nothing.
     let _ = initial.try_send(());
-    tokio::spawn(async move {
-        // Keep the OS watcher alive for as long as the loop runs.
-        let _watcher = watcher;
-        run(manager, config_path, env_path, rx, state, drain).await;
-    });
+    // The hosted owner retains the actual native watcher and task until its
+    // cooperative stop. Never cancel a reload after it owns admission.
+    let _watcher = watcher;
+    run(manager, config_path, env_path, rx, state, drain, cancel).await;
 }
 
 struct WatchState {
@@ -198,14 +199,37 @@ async fn run(
     mut rx: mpsc::Receiver<()>,
     mut state: WatchState,
     drain: Option<Arc<dyn RuntimeDrainSource>>,
+    cancel: CancellationToken,
 ) {
-    while rx.recv().await.is_some() {
+    loop {
+        let event = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                if rx.try_recv().is_ok() && let Some(source) = &drain {
+                    source.mark_unknown();
+                }
+                break;
+            }
+            event = rx.recv() => event,
+        };
+        if event.is_none() {
+            break;
+        }
         // Wait for the burst (truncate, write, rename, chmod...) to settle.
         while tokio::time::timeout(DEBOUNCE, rx.recv()).await == Ok(Some(())) {}
         // Preserve the pending burst while admission is closed. Read the
         // latest files only after the gate reopens; nothing is marked seen
         // while a rolling update is preparing.
-        let lease = wait_for_admission(drain.as_ref()).await;
+        let lease = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                // A pending file change was not reconciled. Do not claim
+                // this generation settled just because the watcher stopped.
+                if let Some(source) = &drain { source.mark_unknown(); }
+                break;
+            }
+            lease = wait_for_admission(drain.as_ref()) => lease,
+        };
         let current = (
             std::fs::read(&config_path).ok(),
             std::fs::read(&env_path).ok(),
@@ -244,9 +268,17 @@ async fn run(
         let credentials_changed = state.pending_credentials.iter().cloned().collect();
         // Host settings follow the reload's final result, and come from the
         // exact text it applied, never from this earlier read.
-        if let Some(applied) = reload_gateway(&manager, credentials_changed, lease.clone()).await {
-            state.pending_credentials.clear();
-            apply_host_sections(&applied, &mut state);
+        match reload_gateway(&manager, credentials_changed, lease.clone()).await {
+            Ok(Some(applied)) => {
+                state.pending_credentials.clear();
+                apply_host_sections(&applied, &mut state);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                if let Some(source) = &drain {
+                    source.mark_unknown();
+                }
+            }
         }
     }
 }
@@ -500,7 +532,8 @@ async fn reload_gateway(
     manager: &GatewayManager,
     credentials_changed: Vec<String>,
     lease: Option<Arc<dyn RuntimeDrainLease>>,
-) -> Option<(crate::config::LabConfig, toml::Table)> {
+) -> Result<Option<(crate::config::LabConfig, toml::Table)>, tokio::sync::oneshot::error::RecvError>
+{
     let (done, finished) = tokio::sync::oneshot::channel();
     let host = WatchHost {
         registry_before: None,
@@ -526,7 +559,7 @@ async fn reload_gateway(
             "config.toml change was not applied; the running gateway keeps its previous config"
         ),
     }
-    finished.await.ok().flatten()
+    finished.await
 }
 
 /// Top-level sections whose restart-bound settings differ from the startup file.
