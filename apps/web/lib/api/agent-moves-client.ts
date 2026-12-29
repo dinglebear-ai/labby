@@ -1,5 +1,6 @@
 import { agentHostAction, isDroppedCall } from './agent-accounts-client.ts'
 import { listAgentDevices } from './agent-devices-client.ts'
+import { readAgentRelay } from './agent-relay-client.ts'
 import { gatewayAction } from './gateway-client.ts'
 
 /** A session on its way between this Labby and another machine's. */
@@ -30,18 +31,22 @@ export function forgetAgentSessionMove(session: string): Promise<AgentSessionMov
   return agentHostAction('sessions.moves', { forget: session })
 }
 
-/** The machines a session can move to: the caller's devices that are set up, and linked Labbys. */
+/** The machines a session can move to: the caller's devices that are set up, linked Labbys, and machines that joined this Labby. */
 export async function listMoveMachines(signal?: AbortSignal): Promise<string[]> {
-  const [devices, links] = await Promise.allSettled([
+  const [devices, relay, links] = await Promise.allSettled([
     listAgentDevices(signal),
+    readAgentRelay(signal),
     gatewayAction<{ name: string; server_name?: string | null }[]>('gateway.status', {}, signal),
   ])
+  // One that only borrows accounts opens no chats.
+  const joined = relay.status === 'fulfilled' ? (relay.value.machines ?? []).filter((machine) => machine.connected && !machine.accounts_only) : []
   const names = [
+    ...joined.map((machine) => machine.name),
     ...(devices.status === 'fulfilled' ? devices.value.filter((device) => device.state === 'ready').map((device) => device.name) : []),
     ...(links.status === 'fulfilled' ? links.value.filter((link) => link.server_name === 'labby').map((link) => link.name) : []),
   ]
-  // Either list is of use without the other, but an empty one can be for want of the other.
-  const failed = [devices, links].find((list) => list.status === 'rejected')
+  // Each list is of use without the others, but an empty one can be for want of another.
+  const failed = [devices, relay, links].find((list) => list.status === 'rejected')
   if (!names.length && failed) throw failed.reason
   return [...new Set(names)]
 }

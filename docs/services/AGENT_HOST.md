@@ -1042,14 +1042,14 @@ there is asked of that machine's own `resolveSessionConfig`.
 ## Moving a session
 
 `agent_host.sessions.move`, an action of `POST /v1/agent-host`, takes one of your Claude or
-Codex sessions to a [linked Labby](#linked-labbys) or [device](#devices), or from it to this
-one. It is the same session there: same id, title, history, options, instructions and MCP
-servers. Only the Labby that has the link or the device can do it, in either direction.
+Codex sessions to a [linked Labby](#linked-labbys), a [device](#devices) or a machine that
+joined this Labby and opens its chats, or from it to this one. It is the same session there:
+same id, title, history, options, instructions and MCP servers. Only the Labby that knows the other machine can do it, in either direction.
 
 | Param | |
 | --- | --- |
 | `session` | the session's id or `ahp-session:` URI |
-| `to` or `from` | the name of the link or device; give one of the two |
+| `to` or `from` | the name of the link, device or machine; give one of the two |
 | `working_directory` | an existing folder on the machine that gets the session. Without it, the same path below the home folder there, else the same path |
 | `account_id` | your account there. Without it, your default. A Codex chat needs one with [its kind of sign-in](#continue-with-chatgpt), else the move is refused before anything leaves |
 
@@ -1098,8 +1098,8 @@ separate threads of Codex subagents, sessions of custom agents, and secrets the 
 read from the first machine's environment.
 
 In the web UI, the arrows at the top of an open Phoenix chat move it to another machine, and a
-button then opens it there. A chat on a linked machine can move only to this one, which has the link.
-`agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
+button then opens it there. A chat on another machine can move only to this one, which knows
+that machine. `agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
 `unfinished`), `step` (`stopping`, `copying` or `finishing`), `copied_bytes` and `total_bytes`. With
 `forget`, a session's URI, it takes that session's move off the list first. An unfinished move is
 noted in `agent-host/unfinished-moves.json` before the session is given up, so it is still on the

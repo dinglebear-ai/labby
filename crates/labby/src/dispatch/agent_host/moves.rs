@@ -680,7 +680,7 @@ impl Side {
 }
 
 /// The agent host of the caller's device NAME, or else of the Labby linked by
-/// that name.
+/// that name, or else of the machine that joined this Labby under it.
 async fn other(context: &AgentHostDispatchContext, name: &str) -> Result<Ends, ToolError> {
     // Linked Labbys do not depend on the devices.
     if let Ok(devices) = &context.devices
@@ -702,6 +702,16 @@ async fn other(context: &AgentHostDispatchContext, name: &str) -> Result<Ends, T
             gone.cancelled().await;
             drop(ssh);
         }));
+    }
+    let linked = match &context.links {
+        Ok(links) => links.has(name).await,
+        Err(_) => false,
+    };
+    if !linked
+        && let Some(relay) = &context.relay
+        && let Some(connection) = relay.open(&context.owner, name).await?
+    {
+        return Ok(connection.into());
     }
     let (request, link) = context.links.clone()?.request(name).await?;
     let peer = open_peer(name, request).await?;

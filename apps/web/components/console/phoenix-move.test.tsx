@@ -216,6 +216,20 @@ test('an unfinished move can be taken off the list', async () => {
   } finally { await panel.close() }
 })
 
+test('a chat can go to a machine that joined and is there, unless it only borrows accounts', async () => {
+  const { listMoveMachines } = await import('../../lib/api/agent-moves-client.ts')
+  const realFetch = globalThis.fetch
+  const joined = [{ name: 'den', connected: true, accounts_only: false }, { name: 'away', connected: false, accounts_only: false }, { name: 'borrower', connected: true, accounts_only: true }]
+  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+    const { action } = JSON.parse(String(init.body))
+    if (action === 'agent_host.relay.status') return Response.json({ name: 'main', machines: joined, joined: null })
+    return Response.json(action === 'agent_host.devices.list' ? { devices: [] } : [])
+  }) as typeof fetch
+  try {
+    assert.deepEqual(await listMoveMachines(), ['den'])
+  } finally { globalThis.fetch = realFetch }
+})
+
 test('a machine list that could not be read is not an empty one', async () => {
   const { listMoveMachines } = await import('../../lib/api/agent-moves-client.ts')
   const realFetch = globalThis.fetch
