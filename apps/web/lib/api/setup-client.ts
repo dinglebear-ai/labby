@@ -36,7 +36,10 @@ async function setupAction<T>(
     signal,
     serviceLabel: 'Setup',
     url: setupActionUrl(),
-    createError: (message, status, code, param) => new SetupApiError(message, status, code, param),
+    createError: (message, status, code, param) => new SetupApiError(
+      code === 'unknown_action' || (status === 404 && !code) ? 'This feature needs a newer Labby.' : message,
+      status, code, param,
+    ),
   })
 }
 
@@ -265,7 +268,63 @@ export interface SettingsOption {
   label: string
 }
 
+export interface SettingsChoice {
+  value: string | number
+  label: string
+  detail?: string
+  recommended?: boolean
+}
+
+export interface CredentialAction {
+  service: 'gateway'
+  action: 'gateway.oauth.start' | 'gateway.oauth.clear' | 'gateway.oauth.google_revoke'
+  params: { upstream: string; confirm?: boolean }
+  says: string
+}
+
+interface Credential {
+  id: string
+  name: string
+  state: string
+  owner: string
+  used_by: string[]
+  kept_in: string
+  expires_at: string | null
+  renews: boolean
+  change: string | null
+  sign_in_again: CredentialAction | null
+  remove: CredentialAction | null
+}
+
+interface SignInProvider {
+  id: string
+  name: string
+  state: string
+  description: string
+  settings: { name: string; label: string; set: boolean; optional: boolean }[]
+  return_address: string | null
+  warning: { message: string; steps: string[] } | null
+}
+
+export interface BackupStep { says: string; command?: string }
+
+export interface Backups {
+  folder: string | null
+  key: string | null
+  ready: boolean
+  missing: string | null
+  requested_at: string | null
+  last: { at: string; name: string | null; problem: string | null } | null
+  backups: { name: string; path: string; made_at: string | null; files: number; complete: boolean; restore: BackupStep[] }[]
+  more: boolean
+  take_elsewhere: BackupStep[]
+}
+
 export interface SettingsFieldSpec {
+  picks?: string | null
+  suggests?: boolean
+  checks?: boolean
+  where?: { says: string; page?: string; action?: string } | null
   default?: unknown
   unit?: string | null
   step?: number | null
@@ -396,6 +455,18 @@ function mockSettingsState(section: string, updates: SettingsUpdateEntry[] = [])
 // ─── Public API ─────────────────────────────────────────────────────────
 
 export const setupApi = {
+  signInProviders: () => setupAction<{ providers: SignInProvider[]; public_address: string | null; problem: string | null }>('sign_in.providers'),
+  credentials: () => setupAction<{ credentials: Credential[]; problem: string | null }>('credentials.list'),
+  backups: () => setupAction<Backups>('backups.list'),
+  prepareBackups: (folder?: string) => setupAction<Backups>('backups.prepare', { folder }),
+  requestBackup: () => setupAction<Backups>('backups.request'),
+  cancelBackup: () => setupAction<Backups>('backups.cancel'),
+  checkBackup: (name: string) => setupAction<{ name: string; ok: boolean; says: string }>('backups.check', { name }),
+  suggest: (key: string, query?: string, signal?: AbortSignal) =>
+    setupAction<{ choices: SettingsChoice[]; more: boolean; problem: string | null }>('settings.suggest', { key, query }, signal),
+  check: (key: string, value: unknown, signal?: AbortSignal) =>
+    setupAction<{ ok: boolean; says: string }>('settings.check', { key, value }, signal),
+  folders: (path?: string) => setupAction<{ path: string; parent: string | null; folders: { name: string; path: string }[]; more: boolean; problem: string | null }>('settings.folders', { path }),
   state(signal?: AbortSignal): Promise<SetupSnapshot> {
     if (USE_MOCK_DATA) {
       signal?.throwIfAborted?.()
