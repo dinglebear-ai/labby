@@ -4857,11 +4857,18 @@ where
         }
         None => Vec::new(),
     };
-    if let Some(text) = library.instructions
-        && !mcp_servers.is_empty()
-        && !extras.read_only
-    {
-        library::tell(&mut extras.system_prompt, text);
+    if let Some(server) = mcp_servers.first() {
+        if extras.read_only {
+            let text = format!(
+                "For lookups such as reading an issue, use mcp__{}__codemode_read. \
+                 Find the read tool with codemode.search, check its arguments with \
+                 codemode.describe, then call it with callTool.",
+                server.name
+            );
+            library::tell(&mut extras.system_prompt, text);
+        } else if let Some(text) = library.instructions {
+            library::tell(&mut extras.system_prompt, text);
+        }
     }
     inner.dispatcher.own_server_given(id, own);
     inner.dispatcher.agent_folder_given(id, &cwd);
