@@ -37,7 +37,8 @@ async function setupAction<T>(
     serviceLabel: 'Setup',
     url: setupActionUrl(),
     createError: (message, status, code, param) => new SetupApiError(
-      code === 'unknown_action' || (status === 404 && !code) ? 'This feature needs a newer Labby.' : message,
+      code === 'unknown_action' || (status === 404 && !code) ? 'This feature needs a newer Labby.'
+        : code === 'backend_unreachable' ? 'Could not reach Labby. Check your connection and try again.' : message,
       status, code, param,
     ),
   })

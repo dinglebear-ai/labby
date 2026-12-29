@@ -65,7 +65,7 @@ export function BackupSettingsPage(): React.ReactElement {
       <SettingsPageHead />
       <SettingsCard title="Backup settings" description="A backup contains every password and signing key in plain form. Keep it private and encrypt it before copying it.">
         {isLoading && <SettingsNotReported>Reading backups…</SettingsNotReported>}
-        {(failure || problem) && <p role="alert">{problem ?? failure.message}</p>}
+        {(failure || problem) && <p className="hs-not-reported" role="alert">{problem ?? failure.message}</p>}
         {data && <>
           <SettingsRow label="Backup folder" layout="stacked" description={data.missing ?? 'Keep the recovery key separate from the backup.'}
             control={<>
@@ -74,7 +74,7 @@ export function BackupSettingsPage(): React.ReactElement {
               {!data.requested_at && <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Select value={location ?? ''} onValueChange={setFolder} disabled={busy}>
                   <SelectTrigger aria-label="Choose backup folder" className="h-auto min-h-9 max-w-full whitespace-normal text-left [overflow-wrap:anywhere] *:data-[slot=select-value]:line-clamp-none"><SelectValue placeholder="Choose a private folder">{location}</SelectValue></SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="w-(--radix-select-trigger-width) [overflow-wrap:anywhere]">
                     {choices.data?.choices.map(item => <SelectItem key={String(item.value)} value={String(item.value)}>{item.label} · {item.detail}</SelectItem>)}
                   </SelectContent>
                 </Select>
@@ -101,7 +101,7 @@ export function BackupSettingsPage(): React.ReactElement {
         </>}
       </SettingsCard>
       {data && <SettingsCard title="Saved backups">
-        {data.last?.problem && <p role="alert">Last backup failed. {data.last.problem}</p>}
+        {data.last?.problem && <p className="hs-not-reported" role="alert">Last backup failed. {data.last.problem}</p>}
         {!data.backups.length && <SettingsNotReported>No backups in this folder yet.</SettingsNotReported>}
         {data.backups.map(item => (
           <SettingsRow key={item.name} layout="stacked" label={item.name} description={item.path}

@@ -53,8 +53,8 @@ export function SignInSettingsPage(): React.ReactElement {
           control={<Link href="/settings/advanced/" className="orbit-btn orbit-btn-outline">Open Advanced</Link>}
         />
         {isLoading && <SettingsNotReported>Checking providers…</SettingsNotReported>}
-        {error && <p role="alert">{error.message}</p>}
-        {data?.problem && <p role="alert">{data.problem}</p>}
+        {error && <p className="hs-not-reported" role="alert">{error.message}</p>}
+        {data?.problem && <p className="hs-not-reported" role="alert">{data.problem}</p>}
         {data?.public_address && <SettingsRow label="Labby address" control={<SettingsValue>{data.public_address}</SettingsValue>} />}
       </SettingsCard>
       {data?.providers?.map((provider) => (

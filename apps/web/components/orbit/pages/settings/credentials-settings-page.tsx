@@ -75,8 +75,8 @@ export function CredentialsSettingsPage(): React.ReactElement {
       </SettingsCard>
       <SettingsCard title="Stored credentials">
         {isLoading && <SettingsNotReported>Loading credentials…</SettingsNotReported>}
-        {error && <p role="alert">{error.message}</p>}
-        {data?.problem && <p role="alert">{data.problem}</p>}
+        {error && <p className="hs-not-reported" role="alert">{error.message}</p>}
+        {data?.problem && <p className="hs-not-reported" role="alert">{data.problem}</p>}
         {data?.credentials.length === 0 && <SettingsNotReported>No credentials found.</SettingsNotReported>}
         {data?.credentials.map(item => (
           <SettingsRow key={item.id} label={item.name}
