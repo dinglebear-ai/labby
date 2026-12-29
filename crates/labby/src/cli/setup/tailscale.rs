@@ -574,14 +574,15 @@ fn require_sign_in(saved: &SavedServer) -> Result<bool> {
 /// The address to allow at a provider that keeps a list of them. Team MCP
 /// logins register the new address themselves.
 fn callback_to_allow(saved: &SavedServer, url: &str) -> Option<String> {
-    use labby_auth::config::{AuthMode, InboundProviderKind as Kind};
-    let mut env = saved.env.clone();
-    env.insert(PUBLIC_URL.into(), url.into());
-    let auth = crate::config::resolve_auth_with_env(saved.config.auth.as_ref(), env).ok()?;
-    if auth.mode != AuthMode::OAuth {
-        return None;
-    }
-    let kind = auth.inbound_provider.unwrap_or(Kind::Google);
+    use labby_auth::config::InboundProviderKind as Kind;
+    let auth = saved.config.auth.as_ref();
+    let kind = match setting(saved, "LABBY_AUTH_PROVIDER").or_else(|| auth?.provider.as_deref()) {
+        Some(provider) => Kind::parse(provider)?,
+        None => {
+            setting(saved, "LABBY_GOOGLE_CLIENT_ID").or_else(|| auth?.google_client_id.as_deref())?;
+            Kind::Google
+        }
+    };
     (kind != Kind::McpTeam).then(|| format!("{url}{}", kind.callback_path()))
 }
 
@@ -694,7 +695,11 @@ async fn turn_on(place: &Place, requested: Option<u16>, consent: Consent) -> Res
         return Err(error);
     }
     Ok(Outcome::On {
-        callback: callback_to_allow(&saved, &url),
+        callback: if people_sign_in {
+            callback_to_allow(&saved, &url)
+        } else {
+            None
+        },
         url,
         people_sign_in,
     })
