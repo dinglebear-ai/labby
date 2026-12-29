@@ -151,16 +151,16 @@ pub struct GatewayOauthConfig {
 impl GatewayManager {
     /// Attach process-owned rolling admission before publishing the manager.
     /// Installing these trackers does not prove preexisting work has settled.
-    /// Do not mark these sources accounted here: the runner's guest cleanup,
-    /// detached telemetry, and upstream-owned asynchronous work (including
-    /// remote task outcomes) are not established by a local permit count.
+    /// Only a uniquely owned, unpublished, never-started Code Mode pool may
+    /// account from a known predecessor. Any real unqualified execution
+    /// withdraws that baseline. Upstream async work requires separate proof.
     pub fn with_rolling_drain_sources(
         mut self,
         code_mode: Arc<dyn labby_runtime::RuntimeDrainSource>,
         upstream: Arc<dyn labby_runtime::RuntimeDrainSource>,
     ) -> Self {
         if let Some(pool) = Arc::get_mut(&mut self.code_mode_runner_pool) {
-            pool.set_rolling_source(code_mode);
+            pool.attach_rolling_source_and_qualify_unused(code_mode);
         } else {
             code_mode.mark_unknown();
         }

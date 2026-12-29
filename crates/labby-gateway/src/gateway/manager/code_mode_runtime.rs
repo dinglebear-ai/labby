@@ -243,6 +243,12 @@ impl GatewayManager {
         self.code_mode_runner_pool.begin_receipt_owner()
     }
 
+    /// A real Code Mode execution request can prepare authority or notices
+    /// before reaching its runner/receipt owner. It cannot retain unused proof.
+    pub fn withdraw_unused_code_mode_qualification(&self) {
+        self.code_mode_runner_pool.withdraw_unused_qualification();
+    }
+
     pub async fn record_code_mode_history(&self, owner: [u8; 32], entry: CodeModeHistoryEntry) {
         self.code_mode_history.lock().await.push(owner, entry);
     }

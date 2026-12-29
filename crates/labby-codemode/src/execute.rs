@@ -187,6 +187,12 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
             }
             .into());
         }
+        // An actual authorized run may perform host work before runner
+        // checkout (including artifact preparation). It is not an unused
+        // rolling owner even if the execution never reaches the runner.
+        if let Some(host) = self.host {
+            host.runner_pool().withdraw_unused_qualification();
+        }
         let started = std::time::Instant::now();
         let artifact_run_id = ulid::Ulid::new().to_string();
         let _active_artifact_run = crate::artifacts::ActiveArtifactRun::register(&artifact_run_id);

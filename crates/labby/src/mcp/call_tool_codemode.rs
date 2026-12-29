@@ -752,6 +752,10 @@ impl LabMcpServer {
         } else {
             capability_filter
         };
+        // Scope, route and code-input checks above completed. Subsequent
+        // caller/notice preparation is real execution work, not a catalog
+        // lookup; withdraw the unused-only rolling claim before doing it.
+        manager.withdraw_unused_code_mode_qualification();
         let code_hash = hash_arguments(&Value::String(code.to_string()));
         // V4: random component so a crashing/restarting host can never mint a
         // colliding id (mirror runtime.ts:360 `exec_<ts>_<uuid>`).
