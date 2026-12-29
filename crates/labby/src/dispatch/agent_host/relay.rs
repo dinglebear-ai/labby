@@ -591,6 +591,14 @@ impl Relay {
         if let Some(joined) = current.as_ref().filter(|joined| joined.url != address) {
             return Err(elsewhere(joined));
         }
+        if follow.is_some()
+            && let Some((other, labby)) = self.accounts.settings_from().await.map_err(tool_error)?
+            && other != *owner
+        {
+            return Err(tool_error(labby_agent_host::accounts::settings_taken(
+                &labby,
+            )));
+        }
         let request = JoinRequest {
             code: code.expose().to_owned(),
             installation: self.installation.clone(),
@@ -629,11 +637,14 @@ impl Relay {
         );
         // Before the first exchange, so that one brings them. What a machine
         // that joins again had chosen stays unless it says otherwise.
-        if let Some(follow) = follow {
-            self.choose_settings(owner, follow).await?;
-        }
+        let chosen = match follow {
+            Some(follow) => self.choose_settings(owner, follow).await,
+            None => Ok(()),
+        };
+        // It has joined all the same.
         let link = self.connect(joined);
         link.settled(Duration::from_secs(8)).await;
+        chosen?;
         self.status(owner).await
     }
 

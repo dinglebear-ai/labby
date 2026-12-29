@@ -113,6 +113,13 @@ pub enum Purpose {
     Look,
 }
 
+/// Why an owner cannot choose where this installation's settings come from.
+pub fn settings_taken(labby: &str) -> AgentHostError {
+    AgentHostError::Conflict(format!(
+        "another person here has this Labby take its settings from {labby}; they have to stop that first"
+    ))
+}
+
 /// The way to the Labbys that accounts are borrowed from.
 pub trait Lender: Send + Sync {
     /// The login of a borrowed account that comes with one, for an agent that
@@ -315,9 +322,7 @@ impl Accounts {
             if let Some((other, labby)) = followed
                 && other != owner.as_str()
             {
-                return Err(AgentHostError::Conflict(format!(
-                    "another person here has this Labby take its settings from {labby}; they have to stop that first"
-                )));
+                return Err(settings_taken(&labby));
             }
             let joined = tx
                 .query_row(

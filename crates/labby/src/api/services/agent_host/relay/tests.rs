@@ -1339,7 +1339,15 @@ async fn one_person_chooses_whose_settings_a_machine_takes() {
     laptop.owner = OwnerId::new("another-person");
     let alone = laptop.act("relay.follow_settings", json!({})).await;
     assert_eq!(alone.unwrap_err().kind(), "conflict");
-    let status = laptop.join(&main, &server, "laptop-too").await;
+    // Refused before the code is used up, so it still works without that.
+    let invite = main
+        .ask("relay.invite", json!({"machine": "laptop-too"}))
+        .await;
+    let mut params = json!({"url": server.url(), "code": invite["code"], "follow_settings": true});
+    let both = laptop.act("relay.join", params.clone()).await;
+    assert_eq!(both.unwrap_err().kind(), "conflict");
+    params.as_object_mut().unwrap().remove("follow_settings");
+    let status = laptop.ask("relay.join", params).await;
     assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
     for follow in [true, false] {
         let refused = laptop

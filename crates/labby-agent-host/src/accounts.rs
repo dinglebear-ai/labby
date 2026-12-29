@@ -49,7 +49,9 @@ use crate::{
     Result, SecretValue, UsableAccount,
 };
 
-pub use borrowed::{Asking, BorrowedFrom, Changes, Joined, Lender, Purpose, valid_home};
+pub use borrowed::{
+    Asking, BorrowedFrom, Changes, Joined, Lender, Purpose, settings_taken, valid_home,
+};
 pub use codex::CodexLogin;
 pub use lending::{
     Accepted, Catalog, INVITE_LASTS, Invite, LOAN_LASTS, Lent, LimitReport, Loan, Machine, MadeBy,
