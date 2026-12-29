@@ -353,7 +353,19 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         );
         field.default = serde_json::from_str(row.default).expect("setting default is JSON");
         field.example = (row.default != "null").then_some(row.default.trim_matches('"'));
-        field.effect = row.effect;
+        field.effect = if row.effect.is_empty() {
+            row.what
+        } else {
+            row.effect
+        };
+        field.example = match row.key {
+            "auth.authelia_trusted_private_origin" => Some("https://login.example.com"),
+            "code_mode.semantic_search.tei_url" => Some("http://127.0.0.1:8080"),
+            "agent_host.machine_login_owners" => Some("owner-id"),
+            "auth.viewer_project_id" => Some("project-id"),
+            "mcp.trusted_host.key_id" | "mcp.trusted_host.previous_key_id" => Some("host-1"),
+            _ => field.example,
+        };
         field.group = row.group;
         field.advanced = row.advanced;
         field.operator_only = row.edit == Edit::Operator;
@@ -448,6 +460,7 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             SettingsRisk::SecuritySensitive,
             SettingsWritePolicy::Editable,
         );
+        field.effect = description;
         field.secret = true;
         field.operator_only = true;
         field.advanced = false;

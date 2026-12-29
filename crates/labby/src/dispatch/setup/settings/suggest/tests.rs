@@ -31,12 +31,50 @@ fn every_editable_setting_offers_something_to_choose() {
             );
             continue;
         }
-        assert!(field.effect.is_some(), "{} has no effect", field.key);
+        assert!(!field.effect.is_empty(), "{} has no effect", field.key);
         let offers = match field.control {
             SettingsControl::Bool => true,
             SettingsControl::Enum => !field.options.is_empty(),
             SettingsControl::Number => {
-                field.step.is_some() && field.presets.len() + usize::from(field.suggests) > 1
+                assert!(field.step.is_some_and(|step| step > 0));
+                if field.presets.is_empty() {
+                    assert!(matches!(
+                        field.key,
+                        "mcp.socket_uid"
+                            | "mcp.socket_gid"
+                            | "mcp.peer_uid"
+                            | "mcp.peer_gid"
+                            | "mcp.trusted_host.generation"
+                            | "proxy.port_range_start"
+                            | "proxy.port_range_end"
+                            | "oauth.callback_port"
+                    ));
+                    field.min.zip(field.max).is_some_and(|(min, max)| min < max)
+                } else {
+                    field.presets.len() + usize::from(field.suggests) > 1
+                }
+            }
+            _ if field.secret => field.operator_only && !field.suggests && !field.checks,
+            _ if matches!(
+                field.key,
+                "mcp.trusted_host.public_key" | "mcp.trusted_host.previous_public_key"
+            ) =>
+            {
+                field.operator_only && !field.description.is_empty()
+            }
+            _ if matches!(
+                field.key,
+                "auth.google_scopes"
+                    | "agent_host.machine_login_owners"
+                    | "proxy.path"
+                    | "auth.authelia_trusted_private_origin"
+                    | "code_mode.semantic_search.tei_url"
+                    | "auth.viewer_project_id"
+                    | "mcp.trusted_host.key_id"
+                    | "mcp.trusted_host.previous_key_id"
+            ) =>
+            {
+                field.example.is_some_and(|v| !v.is_empty())
             }
             _ => field.suggests && field.picks.is_some(),
         };
@@ -49,20 +87,33 @@ fn defaults_and_presets_can_be_saved() {
     for field in settings_fields() {
         if field.control == SettingsControl::Number {
             let default = field.default.as_i64();
-            assert!(default.is_some(), "{} has no default", field.key);
+            if field.default.is_null() {
+                assert!(matches!(
+                    field.key,
+                    "mcp.socket_uid"
+                        | "mcp.socket_gid"
+                        | "mcp.peer_uid"
+                        | "mcp.peer_gid"
+                        | "mcp.trusted_host.generation"
+                        | "gateway.upstream_max_response_bytes"
+                ));
+                assert!(!field.required);
+            } else {
+                assert!(default.is_some(), "{} has no default", field.key);
+            }
             for value in field
                 .presets
                 .iter()
-                .filter_map(|preset| preset.value.as_i64())
+                .map(|preset| preset.value)
                 .chain(default)
             {
                 super::super::validate_number_field(&field, value)
                     .unwrap_or_else(|_| panic!("{}: {value}", field.key));
             }
         } else if field.write_policy == SettingsWritePolicy::Editable {
-            for preset in &field.presets {
-                super::super::validate_string_field(&field, preset.value.as_str().unwrap())
-                    .unwrap();
+            assert!(field.presets.is_empty());
+            for option in &field.options {
+                super::super::validate_string_field(&field, option.value).unwrap();
             }
         }
     }
@@ -146,6 +197,9 @@ fn folders_are_listed_without_files_and_by_the_start_of_a_name() {
 #[tokio::test]
 async fn a_value_is_tried_without_saving_it() {
     let known = known(LabConfig::default());
+    for field in settings_fields().into_iter().filter(|field| field.secret) {
+        assert!(check(&known, field.key, &Value::Null).await.is_err());
+    }
     let listening = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let taken = listening.local_addr().unwrap().port();
     let verdict = check(&known, "mcp.port", &json!(taken)).await.unwrap();

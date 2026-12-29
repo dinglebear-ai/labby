@@ -1005,6 +1005,7 @@ mod tests {
     use std::time::Duration;
 
     use tempfile::tempdir;
+    use url::Url;
 
     use super::*;
     use crate::config::GoogleConfig;
