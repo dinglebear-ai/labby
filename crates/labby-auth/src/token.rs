@@ -4738,12 +4738,28 @@ mod tests {
             (*state.signing_keys).clone(),
             state.google().clone(),
         );
+        let mut expected: TokenResponse = serde_json::from_slice(&first_body).unwrap();
+        assert_eq!(expected.expires_in, state.config.access_token_ttl.as_secs());
+        let replacement = restarted
+            .store
+            .find_refresh_token(expected.refresh_token.as_deref().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let before = crate::util::now_unix();
         let replay = router(restarted).oneshot(request()).await.unwrap();
+        let after = crate::util::now_unix();
         assert_eq!(replay.status(), StatusCode::OK);
         let replay_body = axum::body::to_bytes(replay.into_body(), usize::MAX)
             .await
             .unwrap();
-        assert_eq!(replay_body, first_body);
+        // Only expires_in changes, counting from rotation even across a restart.
+        let actual: TokenResponse = serde_json::from_slice(&replay_body).unwrap();
+        let elapsed = expected.expires_in.checked_sub(actual.expires_in).unwrap();
+        let replayed_at = replacement.created_at + i64::try_from(elapsed).unwrap();
+        assert!((before..=after).contains(&replayed_at));
+        expected.expires_in = actual.expires_in;
+        assert!(replay_body == serde_json::to_vec(&expected).unwrap());
     }
 
     #[tokio::test]
