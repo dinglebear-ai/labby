@@ -8,6 +8,9 @@
 mod evidence;
 #[path = "support/live_labby.rs"]
 mod live_labby;
+#[cfg(feature = "skills")]
+#[path = "support/mcp_primitives_qualification.rs"]
+mod primitives;
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -205,6 +208,96 @@ async fn actual_local_skill_catalog_settles_exact_owner_with_daemon_running() {
         assert_eq!(after["handoff_ready"], false);
     }
     assert!(daemon.finish().await.is_clean());
+}
+
+/// Ordinary configured HTTP resource traffic while Code Mode remains
+/// available but unused. Real upstream replies are not treated as external
+/// application completion; the source owner reports its actual census.
+#[cfg(feature = "skills")]
+#[tokio::test]
+async fn configured_typed_resource_rpc_keeps_unused_codemode_owner_known() {
+    use labby_gateway::upstream::http_client::BodyCappedHttpClient;
+    use rmcp::model::{ProtocolVersion, ReadResourceRequestParams, ResourceContents};
+    use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
+    use rmcp::transport::streamable_http_client::{
+        StreamableHttpClientTransportConfig, StreamableHttpClientWorker,
+    };
+    const TOKEN: &str = "owned-rolling-typed-resource-fixture";
+    let fixture =
+        primitives::PrimitiveFixture::start("rolling-origin", primitives::FixtureMode::Normal)
+            .await
+            .expect("synthetic upstream");
+    let config = format!(
+        "gateway_import_mode = \"off\"\n[gateway]\nauto_reconnect = false\n[code_mode]\nenabled = true\n[[upstream]]\nname = \"rolling-origin\"\nenabled = true\nurl = {}\nproxy_resources = true\n",
+        serde_json::to_string(&fixture.url()).unwrap(),
+    );
+    let daemon = live_labby::LiveLabbyBuilder::new()
+        .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .env("LABBY_MCP_HTTP_TOKEN", TOKEN)
+        .config(config)
+        .start()
+        .await
+        .expect("configured real gateway");
+    let home = daemon.root().join("labby-home");
+    let before = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+    assert_eq!(before["baseline_known"], true);
+    assert!(
+        before["accounted_sources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("code_mode"))
+    );
+    let mut client_config = StreamableHttpClientTransportConfig::with_uri(format!(
+        "{}/mcp",
+        daemon.connection().base_url
+    ));
+    client_config.auth_header = Some(TOKEN.to_owned());
+    let worker = StreamableHttpClientWorker::new(
+        BodyCappedHttpClient::new(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            12 * 1024 * 1024,
+        ),
+        client_config,
+    );
+    let client = tokio::time::timeout(
+        Duration::from_secs(20),
+        primitives::PrimitiveClient::default().serve_with_lifecycle(
+            worker,
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .expect("authenticated MCP client");
+    let listed = client
+        .list_resources(None)
+        .await
+        .expect("typed resources/list");
+    let resource = listed
+        .resources
+        .iter()
+        .find(|resource| resource.uri.ends_with("fixture://text"))
+        .expect("configured upstream resource");
+    let response = client
+        .read_resource(ReadResourceRequestParams::new(resource.uri.clone()))
+        .await
+        .expect("typed resources/read");
+    assert!(matches!(response.contents.as_slice(),
+        [ResourceContents::TextResourceContents { text, .. }] if text == "rolling-origin:exact-text"));
+    assert!(fixture.resource_lists() > 0);
+    client.cancel().await.expect("local client closed");
+    let after = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+    assert!(
+        after["accounted_sources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("code_mode"))
+    );
+    assert_eq!(after["handoff_ready"], false);
+    assert!(daemon.finish().await.is_clean());
+    fixture.finish().await.expect("synthetic upstream stopped");
 }
 
 async fn configured_gateway_candidate(oauth: bool) {
