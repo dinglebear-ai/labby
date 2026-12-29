@@ -2338,6 +2338,8 @@ both. A sender that fixes the key itself cannot be used.
 - **Sessions only read.** Others can write what an event says, so a webhook's
   sessions, their forks and their chats get web search and Labby's
   `codemode_read`, which calls only tools that declare that they change nothing.
+  When Labby's tools are available, the host tells Claude how to find a tool
+  with `codemode.search` and use it to look up information such as an issue.
   Another tool of Labby's asks you first, unless the session's mode approves
   everything. They get no files, shell, plugins, other MCP servers or settings of
   the host's user, and `@file` in an event attaches nothing. That stays when you
@@ -2350,7 +2352,10 @@ both. A sender that fixes the key itself cannot be used.
   them, so ask for a draft when others write the events.
 - **Labby can make two tool calls itself**, with your access, so that the session
   needs no tool that writes: `calls.received` once an event is stored, such as a
-  reaction, and `calls.answered` with what the agent said last. Each is
+  reaction, and `calls.answered` with what the agent said last. For these calls
+  Labby uses your personal OAuth sign-in to that upstream if you have one.
+  Otherwise it uses the gateway's sign-in if available. A failed personal call
+  is never retried as the gateway. The agent's own access stays the same. Each call is
   `{"tool": "upstream::tool", "arguments": {}}`. You write the tool and its
   arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
   number of the event, and `{"$answer": true}` for the answer. Neither can choose
