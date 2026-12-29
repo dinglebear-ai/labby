@@ -30,6 +30,8 @@ pub(crate) mod app_assets;
 pub(crate) mod app_catalog;
 pub(crate) mod app_manifest;
 pub mod catalog;
+#[cfg(feature = "skills")]
+pub(crate) mod chat_library;
 #[allow(unreachable_pub)]
 pub mod cli;
 #[cfg(target_os = "linux")]
@@ -77,8 +79,6 @@ pub(crate) mod runtime_health;
 mod self_update;
 #[cfg(feature = "skills")]
 pub(crate) mod skills;
-#[cfg(feature = "skills")]
-pub(crate) mod source_agents;
 mod stdio_sandbox;
 pub(crate) mod storage_health;
 #[cfg(test)]

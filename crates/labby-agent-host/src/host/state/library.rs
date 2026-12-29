@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use super::plugins::{find, is_on};
 use super::{Core, action, to_value};
 use crate::ProviderKind;
-use crate::library::LibraryPlugin;
+use crate::library::{LibraryOffer, LibraryPlugin};
 
 /// How the customization ids of the library begin. No client's may.
 pub(super) const PREFIX: &str = "labby-library:";
@@ -26,6 +26,25 @@ pub(in crate::host) struct Given {
     pub(in crate::host) folders: Vec<PathBuf>,
     /// Options for one that takes only subagents.
     pub(in crate::host) options: Map<String, Value>,
+    /// Folders the session gets besides its own.
+    pub(in crate::host) directories: Vec<PathBuf>,
+    /// What the agent is told behind its system prompt.
+    pub(in crate::host) instructions: Option<String>,
+}
+
+/// Put `text` behind what a client had the agent told. A client that replaced
+/// the agent's own prompt chose every word of it, so that one stays.
+pub(in crate::host) fn tell(prompt: &mut Option<Value>, text: String) {
+    let block = json!({"type": "text", "text": text});
+    match prompt {
+        None => *prompt = Some(json!({"mode": "append", "content": [block]})),
+        Some(prompt) if prompt["mode"].as_str().unwrap_or("append") == "append" => {
+            if let Some(content) = prompt["content"].as_array_mut() {
+                content.push(block);
+            }
+        }
+        Some(_) => {}
+    }
 }
 
 fn is_library(one: &Value) -> bool {
@@ -51,6 +70,15 @@ fn customization(id: &str, plugin: &LibraryPlugin) -> Value {
         }
         shown
     });
+    let skills = plugin.skills.iter().map(|skill| {
+        json!({
+            "type": "skill",
+            "id": format!("{id}/skill/{}", skill.name),
+            "uri": skill.uri,
+            "name": skill.name,
+            "description": skill.description,
+        })
+    });
     let load = if plugin.notes.is_empty() {
         json!({"kind": "loaded"})
     } else {
@@ -62,7 +90,7 @@ fn customization(id: &str, plugin: &LibraryPlugin) -> Value {
         "uri": plugin.uri,
         "name": plugin.name,
         "load": load,
-        "children": agents.collect::<Vec<_>>(),
+        "children": agents.chain(skills).collect::<Vec<_>>(),
     })
 }
 
@@ -106,10 +134,11 @@ impl Core {
 
     /// Hand the library's plugins to the agent about to start, but for those
     /// that are off, and list them all in its session.
-    pub(in crate::host) fn give_library(&mut self, uri: &str, offered: &[LibraryPlugin]) -> Given {
+    pub(in crate::host) fn give_library(&mut self, uri: &str, offer: &LibraryOffer) -> Given {
         let Some(provider) = self.sessions.get(uri).map(|entry| entry.provider) else {
             return Given::default();
         };
+        let offered = &offer.plugins;
         let ids: Vec<String> = (offered.iter())
             .map(|plugin| format!("{PREFIX}{}", plugin.id))
             .collect();
@@ -123,12 +152,19 @@ impl Core {
             all.filter(|(id, _)| !off.contains(*id))
                 .map(|(_, plugin)| plugin)
         };
-        let mut given = Given::default();
+        let mut given = Given {
+            instructions: offer.instructions.clone(),
+            ..Given::default()
+        };
         match provider {
             ProviderKind::Claude => {
                 given.folders = on().filter_map(|plugin| plugin.folder.clone()).collect();
             }
-            ProviderKind::Codex => given.options = codex_options(on()),
+            ProviderKind::Codex => {
+                given.options = codex_options(on());
+                let folders = on().filter_map(|plugin| plugin.skills_folder.clone());
+                given.directories = folders.collect();
+            }
             ProviderKind::Custom(_) => {}
         }
         if let Some(entry) = self.sessions.get_mut(uri) {

@@ -1,10 +1,14 @@
-//! Subagents from the git skill sources, for the chats that Labby starts.
+//! What the chats that Labby starts get from it: subagents from the git skill
+//! sources, and a way to the skills it serves.
 //!
 //! A repository can hold subagents as Markdown files, alone or in plugins. A
 //! source's `expose_agents` picks the ones that chats get; none is given out
 //! before that. Claude Code gets each as it is, in a small plugin of its own.
 //! Codex gets a converted copy, or the repository's own Codex version when it has
 //! one.
+//!
+//! Skills are either looked up through Code Mode, which [`skills`] tells the agent
+//! to do first, or listed by the agent itself, from files written for it.
 //!
 //! [`scan`] finds the files in a checkout, [`markdown`] reads and converts one,
 //! and [`shelf`] writes the exposed ones to a folder of Labby's that no later
@@ -14,18 +18,56 @@
 //! nothing from a plugin runs: only subagents are given out, not its hooks or
 //! MCP servers.
 
+use labby_agent_host::ProviderKind;
+use labby_agent_host::library::{Library, LibraryOffer, LibraryUser};
 use serde::Serialize;
+
+use crate::config::ChatSkills;
 
 mod markdown;
 mod scan;
 mod shelf;
+mod skills;
+mod store;
 
 pub(crate) use scan::PluginNames;
-pub(crate) use shelf::{Checkout, SourceLibrary, current, prune, refresh};
+pub(crate) use shelf::{Checkout, current, prune, refresh};
 
 /// What a plugin writes for its own folder. Claude Code replaces it when it
 /// loads a subagent; Codex does not know it.
 const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
+
+/// The library that the agent host asks: always what is given out at that moment.
+pub(crate) struct ChatLibrary {
+    /// How Claude's and Codex's chats find skills.
+    pub(crate) claude: ChatSkills,
+    pub(crate) codex: ChatSkills,
+}
+
+impl Library for ChatLibrary {
+    fn offer(&self, user: LibraryUser<'_>) -> LibraryOffer {
+        let skills = match user.provider {
+            ProviderKind::Claude => self.claude,
+            ProviderKind::Codex => self.codex,
+            ProviderKind::Custom(_) => return LibraryOffer::default(),
+        };
+        let mut plugins = current().library(user);
+        let mut instructions = None;
+        match skills {
+            ChatSkills::Search if crate::config::process_code_mode_enabled() => {
+                instructions = Some(skills::SEARCH_FIRST.to_owned());
+            }
+            ChatSkills::List => {
+                plugins.extend(skills::plugin(&labby_runtime::lab_home(), user.provider));
+            }
+            ChatSkills::Search | ChatSkills::Off => {}
+        }
+        LibraryOffer {
+            plugins,
+            instructions,
+        }
+    }
+}
 
 /// One subagent of a source, as reported to operators.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

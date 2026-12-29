@@ -101,6 +101,16 @@ pub(crate) struct FirstPartySkillProviders {
     artifact_access: BTreeMap<String, Vec<ArtifactSkillAccess>>,
 }
 
+/// One skill that everyone sees.
+#[derive(Debug, Clone)]
+pub(crate) struct SharedSkill {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) uri: String,
+    /// Its files by their URI, `SKILL.md` included.
+    pub(crate) files: Arc<BTreeMap<String, Vec<u8>>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArtifactSkillAccess {
     pub(crate) ownership: LibraryOwnership,
@@ -277,6 +287,30 @@ impl FirstPartySkillProviders {
 
     pub(crate) fn artifact_access(&self, uri: &str) -> Option<&[ArtifactSkillAccess]> {
         self.artifact_access.get(uri).map(Vec::as_slice)
+    }
+
+    /// The skills that everyone who reaches Labby sees, with their files.
+    /// Artifact skills are left out: who sees one depends on its owner.
+    pub(crate) fn shared_skills(&self) -> Vec<SharedSkill> {
+        let shared = self.merged.iter().filter_map(|entry| {
+            let uri = entry.descriptor().id.source_id();
+            if self.artifact_access.contains_key(uri) {
+                return None;
+            }
+            let bundled = self.bundled.skills.get(uri);
+            let skill = bundled.or_else(|| self.operator_local.skills.get(uri))?;
+            let field = |key: &str| {
+                let value = skill.validated.entry.frontmatter.get(key)?.as_str()?;
+                Some(value.to_owned())
+            };
+            Some(SharedSkill {
+                name: field("name")?,
+                description: field("description")?,
+                uri: uri.to_owned(),
+                files: Arc::clone(&skill.files),
+            })
+        });
+        shared.collect()
     }
 
     pub(crate) fn has_artifact_skills(&self) -> bool {

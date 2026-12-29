@@ -16,19 +16,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use labby_agent_host::ProviderKind;
-use labby_agent_host::library::{Library, LibraryAgent, LibraryPlugin, LibraryUser};
-use sha2::Digest as _;
+use labby_agent_host::library::{LibraryAgent, LibraryPlugin, LibraryUser};
 
 use crate::plugin_layout::{confined, real_dir};
 
 use super::markdown;
 use super::scan::{self, FoundAgent};
+use super::store::{Hash, LIBRARY_DIR, write, write_new};
 use super::{PLUGIN_ROOT, SourceAgent, picks};
 
-/// Directory under `$LABBY_HOME` that holds what chats get.
-const LIBRARY_DIR: &str = "agent-library";
-/// Changes when the same plugin would be written another way.
-const FORMAT: &str = "1";
 /// Most files, and bytes, of a plugin that are kept for its subagents.
 const MAX_FILES: usize = 512;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -460,13 +456,8 @@ fn hash(
     codex: &[Option<String>],
     kept: &BTreeMap<&str, Vec<Kept>>,
 ) -> String {
-    let mut hash = sha2::Sha256::new();
-    // Each part with its length, so no two inputs read the same.
-    let mut add = |part: &[u8]| {
-        hash.update((part.len() as u64).to_le_bytes());
-        hash.update(part);
-    };
-    add(FORMAT.as_bytes());
+    let mut hash = Hash::new("subagents");
+    let mut add = |part: &[u8]| hash.add(part);
     add(name.as_bytes());
     for (agent, codex) in found.iter().zip(codex) {
         add(agent.name.as_bytes());
@@ -488,34 +479,7 @@ fn hash(
             add(&file.bytes);
         }
     }
-    let mut name = hex::encode(hash.finalize());
-    name.truncate(32);
-    name
-}
-
-/// Fill a new folder and only then give it its name, so that none is ever there
-/// in part. Only Labby's user can read it: a repository may be private.
-fn write_new(
-    folder: &Path,
-    fill: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    let library = folder.parent().unwrap_or(folder);
-    std::fs::create_dir_all(library)?;
-    let staging = tempfile::Builder::new()
-        .prefix(".staging-")
-        .tempdir_in(library)?;
-    fill(staging.path())?;
-    let staged = staging.keep();
-    std::fs::rename(&staged, folder).inspect_err(|_| {
-        drop(std::fs::remove_dir_all(&staged));
-    })
-}
-
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    std::fs::write(path, bytes)
+    hash.name()
 }
 
 #[cfg(unix)]
@@ -551,17 +515,9 @@ fn uri(source: &str, path: &str) -> String {
     format!("labby-source:/{source}/{}", utf8_percent_encode(path, PATH))
 }
 
-/// The library that hosts ask: always what is given out at that moment.
-pub(crate) struct SourceLibrary;
-
-impl Library for SourceLibrary {
-    fn plugins(&self, user: LibraryUser<'_>) -> Vec<LibraryPlugin> {
-        current().library(user)
-    }
-}
-
 impl Shelf {
-    fn library(&self, user: LibraryUser<'_>) -> Vec<LibraryPlugin> {
+    /// The plugins with subagents for one agent.
+    pub(super) fn library(&self, user: LibraryUser<'_>) -> Vec<LibraryPlugin> {
         let has = match user.provider {
             ProviderKind::Codex if !self.plugins.is_empty() => {
                 codex_agents(user.codex_home, user.directories)
@@ -575,6 +531,8 @@ impl Shelf {
             name: plugin.name.clone(),
             folder: plugin.claude.clone(),
             agents: Vec::new(),
+            skills: Vec::new(),
+            skills_folder: None,
             notes: Vec::new(),
         });
         let mut plugins: Vec<LibraryPlugin> = plugins.collect();

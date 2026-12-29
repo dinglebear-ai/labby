@@ -2063,6 +2063,12 @@ pub struct AgentHostPreferences {
     /// no client is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<NonZeroU32>,
+    /// How Claude's chats find the skills that Labby serves.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub claude_skills: ChatSkills,
+    /// How Codex's chats find them.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub codex_skills: ChatSkills,
     /// Launch for Claude sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<labby_agent_host::provider::LaunchSpec>,
@@ -2072,6 +2078,24 @@ pub struct AgentHostPreferences {
     /// Other ACP agents, by provider name. They bring their own login.
     #[serde(flatten)]
     pub agents: BTreeMap<labby_agent_host::ProviderKind, CustomAgentPreferences>,
+}
+
+/// How the chats that Labby starts find the skills it serves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatSkills {
+    /// None is listed, and the agent is told to search them through Code Mode
+    /// before anything else. This takes the same room however many there are.
+    #[default]
+    Search,
+    /// The agent lists each one, as it does its own.
+    List,
+    /// None is listed and the agent is told nothing of them.
+    Off,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl Default for AgentHostPreferences {

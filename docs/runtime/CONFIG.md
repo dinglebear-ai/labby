@@ -303,6 +303,11 @@ environment is an external override and stays authoritative until restart.
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time. AHP clients
   can change it while Labby runs, which writes it here.
+- `[agent_host]` `claude_skills` and `codex_skills` (`"search"` by default): how
+  the chats that Labby starts [find its skills](../services/AGENT_HOST.md#how-chats-find-skills).
+  `"search"` lists none and tells the agent to search them through Code Mode
+  first, `"list"` has the agent list each one itself, and `"off"` does neither.
+  Read at start.
 - `[agent_host.<name>.sign_in]`: what clients sign in to for an added agent (see
   [Sign-in through a client](../services/AGENT_HOST.md#sign-in-through-a-client)).
   `resource` is the resource a token is for, and `env` the environment variable

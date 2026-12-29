@@ -49,9 +49,9 @@ use std::time::Duration;
 use labby_runtime::skills::{SKILL_MD_FILE, first_party_skill_uri};
 use serde::Serialize;
 
+use crate::chat_library::{self, PluginNames, SourceAgent};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 use crate::plugin_layout::{read_capped, real_dir};
-use crate::source_agents::{self, PluginNames, SourceAgent};
 
 use super::discovery::{skill_dirs, skill_folders};
 use super::local::SkillRoot;
@@ -181,7 +181,7 @@ impl<'a> Exposed<'a> {
     fn has(&self, folder: &str, name: &str) -> bool {
         let plugin = self.plugins.of(folder);
         self.patterns
-            .is_none_or(|patterns| source_agents::picks(patterns, plugin, name))
+            .is_none_or(|patterns| chat_library::picks(patterns, plugin, name))
     }
 
     fn only(&self, mut roots: Vec<SkillRoot>) -> Vec<SkillRoot> {
@@ -1013,7 +1013,7 @@ impl Runtime {
             commit,
             folders,
             skills,
-            agents: source_agents::current().agents_of(&source.name),
+            agents: chat_library::current().agents_of(&source.name),
             expose_skills: source.expose_skills.clone(),
             expose_agents: source.expose_agents.clone().unwrap_or_default(),
             syncing: state.syncing,
@@ -1331,13 +1331,13 @@ impl Runtime {
 /// Give chats the subagents that the live checkouts hold and `prefs` exposes.
 fn refresh_agents(home: &Path, prefs: &SkillsPreferences) {
     let checkouts = prefs.sources.iter().filter_map(|source| {
-        Some(source_agents::Checkout {
+        Some(chat_library::Checkout {
             source: source.name.clone(),
             dir: live_checkout(home, source)?,
             expose: source.expose_agents.clone().unwrap_or_default(),
         })
     });
-    source_agents::refresh(home, checkouts.collect());
+    chat_library::refresh(home, checkouts.collect());
 }
 
 /// Status of every configured git skill source, in configured order.
@@ -1452,7 +1452,7 @@ pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Syn
         let _outcome = manager.rescan_local_skills();
     }
     refresh_agents(&home, prefs);
-    source_agents::prune(&home);
+    chat_library::prune(&home);
     let runtime = Runtime {
         home,
         manager,

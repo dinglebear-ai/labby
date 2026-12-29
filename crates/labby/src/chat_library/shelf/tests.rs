@@ -277,12 +277,8 @@ fn startup_removes_only_what_nothing_uses() {
     refresh(home.path(), vec![checkout("team", repo.path(), &["*"])]);
     prune(home.path());
     assert!(!old.exists());
-    let given = SourceLibrary.plugins(LibraryUser {
-        provider: ProviderKind::Claude,
-        codex_home: None,
-        directories: &[],
-    });
+    let given = library(&current(), ProviderKind::Claude, home.path());
     assert!(given[0].folder.as_ref().unwrap().exists());
     refresh(home.path(), Vec::new());
-    assert!(current().agents_of("team").is_empty());
+    assert_eq!(current().agents_of("team"), Vec::new());
 }

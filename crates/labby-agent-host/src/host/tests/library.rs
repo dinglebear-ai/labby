@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::*;
-use crate::library::{Library, LibraryAgent, LibraryPlugin, LibraryUser};
+use crate::library::{
+    Library, LibraryAgent, LibraryOffer, LibraryPlugin, LibrarySkill, LibraryUser,
+};
 
 const S1: &str = "ahp-session:/s1";
 
@@ -13,7 +15,7 @@ const S1: &str = "ahp-session:/s1";
 struct Shelf(Mutex<Vec<String>>);
 
 impl Library for Shelf {
-    fn plugins(&self, user: LibraryUser<'_>) -> Vec<LibraryPlugin> {
+    fn offer(&self, user: LibraryUser<'_>) -> LibraryOffer {
         let codex = user.provider == ProviderKind::Codex;
         self.0.lock().unwrap().push(format!(
             "{} {:?} {:?}",
@@ -21,7 +23,7 @@ impl Library for Shelf {
             user.codex_home.is_some(),
             user.directories
         ));
-        vec![LibraryPlugin {
+        let plugin = LibraryPlugin {
             id: "team/review-kit".to_owned(),
             uri: "labby-source:/team/plugins/review-kit".to_owned(),
             name: "review-kit".to_owned(),
@@ -38,7 +40,17 @@ impl Library for Shelf {
                 .then(|| "Codex does not limit an agent's tools.".to_owned())
                 .into_iter()
                 .collect(),
-        }]
+            skills: vec![LibrarySkill {
+                name: "tidy".to_owned(),
+                uri: "skill://labby/tidy/SKILL.md".to_owned(),
+                description: "Tidies up".to_owned(),
+            }],
+            skills_folder: codex.then(|| PathBuf::from("/shelf/skills")),
+        };
+        LibraryOffer {
+            plugins: vec![plugin],
+            instructions: Some("LOOK FOR SKILLS FIRST".to_owned()),
+        }
     }
 }
 
@@ -73,7 +85,7 @@ async fn started(client: &mut Client, provider: &str) -> String {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("the session is not ready");
+    unreachable!("the session is not ready");
 }
 
 fn says(id: &str) -> Value {
@@ -105,6 +117,9 @@ async fn claude_gets_the_library_as_plugins_until_a_client_turns_one_off() {
     assert_eq!(agent["name"], "reviewer", "{listed}");
     assert_eq!(agent["description"], "Reviews a diff", "{listed}");
     assert_eq!(agent["tools"], json!(["Read"]), "{listed}");
+    let skill = &listed["children"][1];
+    assert_eq!(skill["type"], "skill", "{listed}");
+    assert_eq!(skill["name"], "tidy", "{listed}");
 
     // Off from the next message on, and it stays off when the agent starts.
     alice.call("subscribe", json!({"channel": chat})).await;
@@ -162,4 +177,23 @@ async fn no_client_can_pass_for_the_library() {
             "uri": "virtual://c1/kit", "name": "Kit"}]}});
     alice.dispatch(S1, 1, brings).await;
     assert_eq!(plugin(&mut alice).await["name"], "review-kit");
+}
+
+#[test]
+fn labbys_words_come_behind_a_clients_own() {
+    let tell = |mut prompt: Option<Value>| {
+        super::super::state::library::tell(&mut prompt, "SKILLS".to_owned());
+        prompt.unwrap()
+    };
+    let block = |text: &str| json!({"type": "text", "text": text});
+    assert_eq!(
+        tell(None),
+        json!({"mode": "append", "content": [block("SKILLS")]})
+    );
+    assert_eq!(
+        tell(Some(json!({"content": [block("Be brief")]}))),
+        json!({"content": [block("Be brief"), block("SKILLS")]})
+    );
+    let own = json!({"mode": "replace", "content": [block("You are a parrot")]});
+    assert_eq!(tell(Some(own.clone())), own);
 }

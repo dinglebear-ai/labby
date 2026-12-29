@@ -38,7 +38,7 @@ use super::window::{Outbound, Windows};
 use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
-use crate::library::{Library, LibraryUser};
+use crate::library::{Library, LibraryOffer, LibraryUser};
 use crate::mcp_token::McpTokens;
 use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
@@ -2705,7 +2705,7 @@ async fn give_library<S, P, A, M>(
     let mut folders = vec![cwd.to_owned()];
     folders.extend(directories.iter().skip(1).cloned());
     let offered = tokio::task::spawn_blocking(move || {
-        library.plugins(LibraryUser {
+        library.offer(LibraryUser {
             provider,
             codex_home: codex_home.as_deref(),
             directories: &folders,
@@ -2713,7 +2713,7 @@ async fn give_library<S, P, A, M>(
     });
     let offered = offered.await.unwrap_or_else(|error| {
         tracing::error!(surface = "agent_host", session = uri, %error, "could not read Labby's own plugins, so the agent starts without them");
-        Vec::new()
+        LibraryOffer::default()
     });
     inner.dispatcher.lock().give_library(uri, &offered)
 }
@@ -4857,17 +4857,25 @@ where
         }
         None => Vec::new(),
     };
+    if let Some(text) = library.instructions
+        && !mcp_servers.is_empty()
+        && !extras.read_only
+    {
+        library::tell(&mut extras.system_prompt, text);
+    }
     inner.dispatcher.own_server_given(id, own);
     inner.dispatcher.agent_folder_given(id, &cwd);
     // The host's own note, not a thing to start an agent with.
     let unprompted = std::mem::take(&mut extras.unprompted);
+    let mut additional_directories: Vec<_> = directories.iter().skip(1).cloned().collect();
+    additional_directories.extend(library.directories);
     let mut request = StartSession {
         session_id: id.clone(),
         owner: owner.clone(),
         provider,
         account: launch,
         cwd,
-        additional_directories: directories.iter().skip(1).cloned().collect(),
+        additional_directories,
         mcp_servers,
         resume,
         fork,

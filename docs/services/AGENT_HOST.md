@@ -1941,6 +1941,26 @@ still goes to the agent as it is. What clients lent, or a new
 [sign-in](#sign-in-through-a-client), comes once that work is over. A chat that
 moves to another session gets what that one's clients lend.
 
+### How chats find skills
+
+`claude_skills` and `codex_skills` in
+[`[agent_host]`](../runtime/CONFIG.md#supported-sections) each take one of these:
+
+- **`search`**, the default. No skill is listed. Labby puts a line behind the
+  agent's system prompt that has it search the skills through Code Mode before
+  anything else and follow the ones that fit. It takes about 200 tokens, however
+  many skills there are, and finds every skill the person can see, those of
+  upstream servers included. The line is left out when a client replaced the
+  agent's system prompt, when the session has no Labby MCP server, and while
+  Code Mode is off.
+- **`list`**. The agent lists each skill with its own, as `labby:<name>` in
+  Claude and `<name>` in Codex, and reads it from a file. These are the skills
+  every client of Labby sees: the bundled ones, those in `$LABBY_HOME/skills`,
+  and what the [skill sources](./SKILL_SOURCES.md) expose. Each one takes room in
+  every chat, so `expose_skills` is worth setting. Codex gets their folder as one
+  more folder of the session.
+- **`off`**. Neither.
+
 ### Labby's own library
 
 Labby gives the chats it starts the subagents that its
@@ -1953,7 +1973,7 @@ process (`CODEX_CONFIG`), with the file it reads the instructions from. An
 
 A session lists them in `customizations`, as `plugin` entries with no `clientId`,
 whose id begins with `labby-library:` and whose `children` are the subagents that
-this agent has. No client can bring a customization with such an id. `load` is
+this agent has, and, with `list`, the skills. No client can bring a customization with such an id. `load` is
 `degraded` when the agent does not get a subagent as its file has it, and the
 message says what is missing, such as its tool limits in Codex.
 `session/customizationToggled` turns a plugin off or on for the session, and the

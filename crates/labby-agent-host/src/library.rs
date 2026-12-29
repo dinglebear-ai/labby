@@ -34,6 +34,11 @@ pub struct LibraryPlugin {
     pub folder: Option<PathBuf>,
     /// The subagents in it that this agent gets.
     pub agents: Vec<LibraryAgent>,
+    /// The skills in it that this agent lists.
+    pub skills: Vec<LibrarySkill>,
+    /// A folder whose `.agents/skills` holds them, for Codex, which takes no
+    /// plugin folder. It is one more folder of the session.
+    pub skills_folder: Option<PathBuf>,
     /// What this agent does not get as the plugin has it, for its clients.
     pub notes: Vec<String>,
 }
@@ -55,10 +60,29 @@ pub struct LibraryAgent {
     pub codex_file: Option<PathBuf>,
 }
 
-/// The plugins that Labby gives every session.
+/// One skill of a [`LibraryPlugin`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibrarySkill {
+    pub name: String,
+    /// Where it is from, as in [`LibraryPlugin::uri`].
+    pub uri: String,
+    /// When to use it.
+    pub description: String,
+}
+
+/// All that one agent gets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryOffer {
+    pub plugins: Vec<LibraryPlugin>,
+    /// Said to the agent behind its own system prompt, when it has Labby's MCP
+    /// server. Left out when a client replaced that prompt.
+    pub instructions: Option<String>,
+}
+
+/// What Labby gives every session.
 pub trait Library: Send + Sync {
-    /// Those for an agent about to start. It may read files, so it is not
+    /// What an agent about to start gets. It may read files, so it is not
     /// called on a thread that must not wait. The files stay as they are while
     /// Labby runs.
-    fn plugins(&self, user: LibraryUser<'_>) -> Vec<LibraryPlugin>;
+    fn offer(&self, user: LibraryUser<'_>) -> LibraryOffer;
 }
