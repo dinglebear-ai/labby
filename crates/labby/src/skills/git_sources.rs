@@ -40,7 +40,7 @@
 //! agent). Git never prompts, never runs hooks, and never uses the `ext`
 //! remote helper. Logged errors have userinfo stripped from URLs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -163,62 +163,62 @@ fn live_checkout(home: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> 
         .then_some(dir)
 }
 
-/// What a source's `expose_skills` leaves of its folders. `checkout` is where
-/// they are.
-struct Exposed<'a> {
-    patterns: Option<&'a [String]>,
-    plugins: PluginNames,
+/// A source's folders, split into the skills it exposes and, as further
+/// folders, the rest, which only Code Mode finds.
+fn split_exposed(
+    checkout: &Path,
+    source: &GitSkillSourceConfig,
+    roots: Vec<SkillRoot>,
+) -> Vec<SkillRoot> {
+    let Some(patterns) = source.expose_skills.as_deref() else {
+        return roots;
+    };
+    let plugins = PluginNames::of_checkout(checkout, &source.name);
+    let mut split = Vec::new();
+    let mut unlisted = Vec::new();
+    for mut root in roots {
+        let plugin = plugins.of(&root.folder);
+        let (exposed, rest): (BTreeSet<_>, BTreeSet<_>) = offered_skills(&root)
+            .into_iter()
+            .partition(|name| chat_library::picks(patterns, plugin, name));
+        if !rest.is_empty() {
+            unlisted.push(SkillRoot {
+                only: Some(rest),
+                unlisted: true,
+                ..root.clone()
+            });
+        }
+        root.only = Some(exposed);
+        split.push(root);
+    }
+    split.append(&mut unlisted);
+    split
 }
 
-impl<'a> Exposed<'a> {
-    fn new(checkout: &Path, source: &'a GitSkillSourceConfig) -> Self {
-        Self {
-            patterns: source.expose_skills.as_deref(),
-            plugins: PluginNames::of_checkout(checkout, &source.name),
-        }
-    }
-
-    fn has(&self, folder: &str, name: &str) -> bool {
-        let plugin = self.plugins.of(folder);
-        self.patterns
-            .is_none_or(|patterns| chat_library::picks(patterns, plugin, name))
-    }
-
-    fn only(&self, mut roots: Vec<SkillRoot>) -> Vec<SkillRoot> {
-        if self.patterns.is_some() {
-            for root in &mut roots {
-                let mut names = offered_skills(root);
-                names.retain(|name| self.has(&root.folder, name));
-                root.only = Some(names.into_iter().collect());
-            }
-        }
-        roots
-    }
-}
-
-/// The folders of the checkout `current` names, with only the skills that the
-/// source exposes.
+/// The folders of the checkout `current` names, as the loader takes them.
 fn exposed_folders(
     home: &Path,
     source: &GitSkillSourceConfig,
     current: &Current,
 ) -> Option<Vec<SkillRoot>> {
     let roots = checkout_folders(home, source, current)?;
-    if source.expose_skills.is_none() {
-        return Some(roots);
-    }
     let checkouts = Layout::new(home, &source.name).checkouts();
-    Some(Exposed::new(&checkouts.join(&current.commit), source).only(roots))
+    let checkout = checkouts.join(&current.commit);
+    Some(split_exposed(&checkout, source, roots))
 }
 
 /// The order the loader reads folders in: every source's main folders, then
 /// every source's extra ones. What a repository keeps outside `skills/` never
 /// takes a name or room from another source's main folders.
 fn load_order(sources: impl IntoIterator<Item = Vec<SkillRoot>>) -> Vec<SkillRoot> {
-    let (extra, mut main): (Vec<_>, Vec<_>) =
-        sources.into_iter().flatten().partition(|root| root.extra);
-    main.extend(extra);
-    main
+    let mut roots: Vec<_> = sources.into_iter().flatten().collect();
+    // Stable, so each group keeps the order of the sources.
+    roots.sort_by_key(load_rank);
+    roots
+}
+
+fn load_rank(root: &SkillRoot) -> (bool, bool) {
+    (root.unlisted, root.extra)
 }
 
 /// [`exposed_folders`] of the live checkout.
@@ -653,8 +653,9 @@ pub(crate) struct SourceSkill {
     pub(crate) description: Option<String>,
     /// `skill://` URI clients load it by.
     pub(crate) uri: String,
-    /// `served`, `off` (not in `expose_skills`), `shadowed` (an earlier root has
-    /// the same name), or `invalid` (not served, for the given reason).
+    /// `served`, `unlisted` (not in `expose_skills`, so only Code Mode finds it),
+    /// `shadowed` (an earlier root has the same name), or `invalid` (not served,
+    /// for the given reason).
     pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
@@ -796,12 +797,12 @@ fn skill_status(
 /// served and the live generation. Adds the served names to `taken`.
 ///
 /// Folders come in the order the loader reads them, and as there, a name takes
-/// its first copy that is exposed and not invalid. Every other copy is kept in the list, so
+/// its first copy that is not invalid. Every other copy is kept in the list, so
 /// a different skill that happens to share the name is never lost silently.
 fn list_folder(
     source: &str,
     root: &SkillRoot,
-    exposed: &Exposed<'_>,
+    plugins: &PluginNames,
     listed: &mut Vec<Listed>,
     taken: &mut std::collections::BTreeSet<String>,
     live: &Live<'_>,
@@ -810,40 +811,40 @@ fn list_folder(
         let dir = root.path.join(&name);
         let known = listed.iter().position(|item| item.skill.name == name);
         if let Some(known) = known
-            && !unused(listed[known].skill.status)
+            && listed[known].skill.status != "invalid"
         {
             listed[known].copies.push((root.folder.clone(), dir, None));
             continue;
         }
         let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
-        let (status, reason) = if exposed.has(&root.folder, &name) {
-            skill_status(source, root, &name, &uri, taken, live)
-        } else {
-            ("off", None)
-        };
+        let (status, reason) = skill_status(source, root, &name, &uri, taken, live);
         if let Some(known) = known
-            && unused(status)
+            && status == "invalid"
         {
             listed[known]
                 .copies
                 .push((root.folder.clone(), dir, reason));
             continue;
         }
+        let mut status = status;
         if status == "served" {
             taken.insert(name.clone());
+            if root.unlisted {
+                status = "unlisted";
+            }
         }
         let skill = SourceSkill {
             description: read_skill_md(&dir).as_deref().and_then(description_of),
             uri,
             name,
             folder: root.folder.clone(),
-            plugin: exposed.plugins.of(&root.folder).to_string(),
+            plugin: plugins.of(&root.folder).to_string(),
             status,
             reason,
             copies: Vec::new(),
         };
         match known {
-            // This copy is used in place of the one before it, which is not.
+            // This copy is used in place of the invalid one before it.
             Some(known) => {
                 let item = &mut listed[known];
                 let before = std::mem::replace(&mut item.skill, skill);
@@ -858,11 +859,6 @@ fn list_folder(
             }),
         }
     }
-}
-
-/// Whether a copy with this status leaves its name to a later one.
-fn unused(status: &str) -> bool {
-    matches!(status, "invalid" | "off")
 }
 
 /// Names of the skill folders `root` offers, sorted.
@@ -1066,23 +1062,31 @@ impl Runtime {
             .iter()
             .map(|source| {
                 let folders = cached_folders(&self.home, source).unwrap_or_default();
-                let checkout = live_checkout(&self.home, source);
-                let exposed = checkout.map(|checkout| Exposed::new(&checkout, source));
-                (source, exposed, folders, Vec::new())
+                (source, folders, Vec::new())
             })
             .collect::<Vec<_>>();
-        // The order of `load_order`.
-        for extra in [false, true] {
-            for (source, exposed, folders, listed) in &mut sources {
-                let Some(exposed) = exposed else { continue };
-                for root in folders.iter().filter(|root| root.extra == extra) {
-                    list_folder(&source.name, root, exposed, listed, &mut taken, &live);
-                }
-            }
+        // The order of `load_order`, with the place of each folder's source.
+        let mut roots = Vec::new();
+        for (at, (source, folders, _)) in sources.iter().enumerate() {
+            let Some(checkout) = live_checkout(&self.home, source) else {
+                continue;
+            };
+            let plugins = Arc::new(PluginNames::of_checkout(&checkout, &source.name));
+            let split = split_exposed(&checkout, source, folders.clone());
+            roots.extend(
+                split
+                    .into_iter()
+                    .map(|root| (at, Arc::clone(&plugins), root)),
+            );
+        }
+        roots.sort_by_key(|(_, _, root)| load_rank(root));
+        for (at, plugins, root) in &roots {
+            let (source, _, listed) = &mut sources[*at];
+            list_folder(&source.name, root, plugins, listed, &mut taken, &live);
         }
         sources
             .into_iter()
-            .map(|(source, _, roots, listed)| {
+            .map(|(source, roots, listed)| {
                 let mut skills = listed.into_iter().map(Listed::finish).collect::<Vec<_>>();
                 skills.sort_by(|a, b| a.name.cmp(&b.name));
                 let folders = roots

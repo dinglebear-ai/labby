@@ -604,6 +604,7 @@ fn artifact_skill(name: &str) -> (LocalSkill, ArtifactSkillAccess) {
     let body = format!("---\nname: {name}\ndescription: artifact\n---\n\nbody\n");
     (
         LocalSkill {
+            unlisted: false,
             entry: SkillEntry {
                 uri: manifest.clone(),
                 frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),

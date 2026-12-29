@@ -52,6 +52,8 @@ pub(crate) struct LocalSkill {
     /// Exact bytes by URI. Only `SKILL.md` has to be text; a skill may carry
     /// fonts, pictures and other binary files.
     pub(crate) files: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
+    /// Found only through Code Mode; no client lists it.
+    pub(crate) unlisted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,8 @@ pub(crate) struct SourceUnit {
     /// One extra folder; `None` for the source's main folders, without which
     /// its extra folders are not served either.
     pub(crate) folder: Option<String>,
+    /// The skills of that folder that the source does not expose.
+    pub(crate) unlisted: bool,
 }
 
 impl SourceUnit {
@@ -93,6 +97,7 @@ impl SourceUnit {
         Self {
             source: source.to_string(),
             folder: None,
+            unlisted: false,
         }
     }
 
@@ -114,13 +119,13 @@ impl LocalSkillLoad {
     /// Record that a part of a git skill source was refused for breaking
     /// `limit`. Publication logs it, so a scan that is not published stays quiet.
     pub(crate) fn refuse(&mut self, unit: SourceUnit, limit: LocalLoadLimit) {
-        let what = if unit.folder.is_some() {
-            "folder"
-        } else {
-            "source"
+        let what = match (&unit.folder, unit.unlisted) {
+            (_, true) => "folder's unlisted",
+            (Some(_), false) => "folder's",
+            (None, false) => "source's",
         };
         let reason = format!(
-            "none of this {what}'s skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
+            "none of this {what} skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
             limit.kind, limit.limit, limit.actual
         );
         self.rejections.push(LocalSkillRejection {
@@ -427,6 +432,7 @@ fn load_skill(
     Ok(LocalSkill {
         entry,
         files: files.into(),
+        unlisted: false,
     })
 }
 
@@ -458,6 +464,9 @@ pub(crate) struct SkillRoot {
     /// A folder found besides the source's main ones: left out by itself when
     /// it breaks a limit, instead of refusing the source.
     pub(crate) extra: bool,
+    /// What the source does not expose: loaded for Code Mode, after every listed
+    /// skill, and listed by no client.
+    pub(crate) unlisted: bool,
 }
 
 impl SkillRoot {
@@ -468,6 +477,7 @@ impl SkillRoot {
             folder: ".".to_string(),
             only: None,
             extra: false,
+            unlisted: false,
         }
     }
 
@@ -479,6 +489,7 @@ impl SkillRoot {
             folder: folder.to_string(),
             only: None,
             extra: false,
+            unlisted: false,
         }
     }
 
@@ -492,7 +503,8 @@ impl SkillRoot {
     pub(crate) fn unit(&self) -> Option<SourceUnit> {
         self.source.as_ref().map(|source| SourceUnit {
             source: source.clone(),
-            folder: self.extra.then(|| self.folder.clone()),
+            folder: (self.extra || self.unlisted).then(|| self.folder.clone()),
+            unlisted: self.unlisted,
         })
     }
 }
@@ -640,6 +652,10 @@ fn load_skill_roots_with_hook(
                 );
                 continue;
             }
+            if skill_root.unlisted && loaded.skills.contains_key(name) {
+                // Nobody asked for this one, so it gives way without a word.
+                continue;
+            }
             if loaded.skills.contains_key(name) {
                 let reason = format!(
                     "a skill named {name} is already provided by an earlier skill root; keeping that one"
@@ -661,7 +677,8 @@ fn load_skill_roots_with_hook(
             let admission =
                 limits.map(|limits| (limits, loaded.skills.len(), local_bytes, local_resources));
             match load_skill(name, &path, &mut loaded.counters, admission, after_stat) {
-                Ok(skill) => {
+                Ok(mut skill) => {
+                    skill.unlisted = skill_root.unlisted;
                     local_bytes += skill.byte_len();
                     local_resources += skill.resource_len();
                     loaded.skills.insert(name.to_string(), skill);

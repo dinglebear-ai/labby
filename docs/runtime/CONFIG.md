@@ -354,11 +354,12 @@ expose_skills = ["review-*"]       # optional; default: every skill
 expose_agents = ["review-kit:*"]   # optional; default: no subagent
 ```
 
-`expose_skills` picks the skills that are served, and `expose_agents` the
+`expose_skills` picks the skills that clients list, and `expose_agents` the
 [subagents](../services/SKILL_SOURCES.md#subagents) that chats started by Labby
 get. An entry is a name, or `plugin:name`, in which `*` stands for any text. An
-empty list picks nothing. Skills that are not picked stay in
-`skill_sources.list` and take no name from another source.
+empty list picks nothing. Skills that are not picked are
+[found through Code Mode](../services/SKILL_SOURCES.md#listed-or-found) and take
+no name or room from one that is.
 
 The daemon fetches each source with the host's `git` (shallow, no tags, no
 submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves its skills with

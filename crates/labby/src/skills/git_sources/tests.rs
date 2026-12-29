@@ -70,10 +70,10 @@ fn source_skills(
     live: &Live<'_>,
 ) -> Vec<SourceSkill> {
     let config = self::source(root);
-    let exposed = Exposed::new(root, &config);
+    let plugins = PluginNames::of_checkout(root, &config.name);
     let root = SkillRoot::checkout(root.to_path_buf(), source, ".");
     let mut listed = Vec::new();
-    list_folder(source, &root, &exposed, &mut listed, taken, live);
+    list_folder(source, &root, &plugins, &mut listed, taken, live);
     listed.into_iter().map(Listed::finish).collect()
 }
 
@@ -799,7 +799,7 @@ fn prunes_only_unconfigured_source_caches() {
 }
 
 #[tokio::test]
-async fn only_exposed_skills_are_served_and_the_rest_are_listed_as_off() {
+async fn what_a_source_does_not_expose_is_loaded_last_and_unlisted() {
     let remote = upstream();
     for (path, name) in [
         ("skills/beta", "beta"),
@@ -816,17 +816,16 @@ async fn only_exposed_skills_are_served_and_the_rest_are_listed_as_off() {
     let home = tempfile::tempdir().unwrap();
     let mut source = source(remote.path());
     sync_source(home.path(), &source).await.unwrap();
-    let served = |source: &GitSkillSourceConfig| {
-        let roots = cached_exposed(home.path(), source).unwrap();
-        let names = roots
-            .iter()
-            .flat_map(|root| {
-                offered_skills(root)
-                    .into_iter()
-                    .map(move |name| (root, name))
-            })
-            .map(|(root, name)| format!("{}/{name}", root.folder));
-        names.collect::<Vec<_>>()
+    // `folder/name` of each skill in the order it is loaded, `-` when unlisted.
+    let loaded = |source: &GitSkillSourceConfig| {
+        let roots = load_order([cached_exposed(home.path(), source).unwrap()]);
+        let mut names = Vec::new();
+        for root in &roots {
+            let mark = if root.unlisted { "-" } else { "" };
+            let offered = offered_skills(root).into_iter();
+            names.extend(offered.map(|name| format!("{mark}{}/{name}", root.folder)));
+        }
+        names
     };
     let all = [
         "skills/alpha",
@@ -834,33 +833,33 @@ async fn only_exposed_skills_are_served_and_the_rest_are_listed_as_off() {
         "plugins/kit/skills/beta",
         "plugins/kit/skills/gamma",
     ];
-    assert_eq!(served(&source), all);
+    assert_eq!(loaded(&source), all);
     source.expose_skills = Some(vec!["alpha".into(), "kit:*".into()]);
-    assert_eq!(served(&source), [all[0], all[2], all[3]]);
-
-    let checkout = live_checkout(home.path(), &source).unwrap();
-    let exposed = Exposed::new(&checkout, &source);
-    let uris = ["alpha", "beta", "gamma"].map(|name| first_party_skill_uri(name, SKILL_MD_FILE));
-    let live = Live {
-        rejected: &[],
-        uris: uris.iter().map(String::as_str).collect(),
-        stalled: None,
-    };
-    let list = |exposed: &Exposed<'_>| {
-        let (mut listed, mut taken) = (Vec::new(), std::collections::BTreeSet::new());
-        for root in cached_folders(home.path(), &source).unwrap() {
-            list_folder("team", &root, exposed, &mut listed, &mut taken, &live);
-        }
-        let shown = listed
-            .into_iter()
-            .map(Listed::finish)
-            .map(|skill| format!("{}:{} {}", skill.plugin, skill.name, skill.status));
-        shown.collect::<Vec<_>>()
-    };
     assert_eq!(
-        list(&exposed),
-        ["team:alpha served", "kit:beta served", "kit:gamma served"]
+        loaded(&source),
+        [all[0], all[2], all[3], &format!("-{}", all[1])]
     );
     source.expose_skills = Some(Vec::new());
-    assert_eq!(served(&source), Vec::<String>::new());
+    assert_eq!(loaded(&source), all.map(|name| format!("-{name}")));
+
+    // Another source's exposed skill wins over an unlisted one before it.
+    let mut second = source.clone();
+    second.name = "second".into();
+    second.expose_skills = None;
+    sync_source(home.path(), &second).await.unwrap();
+    let prefs = SkillsPreferences {
+        sources: vec![source, second],
+    };
+    let roots = cached_roots(home.path(), &prefs);
+    let skills = super::super::local::load_skill_roots_bounded(&roots, None).unwrap();
+    assert_eq!(skills.skills.len(), 3);
+    for (name, skill) in &skills.skills {
+        assert!(!skill.unlisted, "{name}");
+        assert_eq!(skills.skill_units[name].source, "second");
+    }
+    assert_eq!(
+        skills.rejections,
+        Vec::new(),
+        "nothing to tell anyone about"
+    );
 }

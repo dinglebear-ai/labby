@@ -112,7 +112,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "expose_skills",
                 ty: "string[]",
                 required: false,
-                description: "Skills to serve, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice, which is every skill for a new source",
+                description: "Skills that clients list, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice, which is every skill for a new source",
             },
             ParamSpec {
                 name: "expose_agents",
@@ -135,7 +135,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "skills",
                 ty: "string[]",
                 required: false,
-                description: "Skills to serve, each `name` or `plugin:name`, `*` for any text; an empty list serves none, null serves every skill, omit to change nothing",
+                description: "Skills that clients list, each `name` or `plugin:name`, `*` for any text; the others are found only through Code Mode. null lists every skill, omit to change nothing",
             },
             ParamSpec {
                 name: "agents",

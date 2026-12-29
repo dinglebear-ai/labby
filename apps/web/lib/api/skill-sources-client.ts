@@ -32,8 +32,8 @@ export interface SourceSkill {
   uri: string
   /** The plugin it is in, or else its source's name. */
   plugin?: string
-  /** `off`: not picked in `expose_skills`. `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
-  status: 'served' | 'off' | 'shadowed' | 'invalid'
+  /** `unlisted`: not in `expose_skills`, so only Code Mode finds it. `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
+  status: 'served' | 'unlisted' | 'shadowed' | 'invalid'
   reason?: string
   /** Copies in other folders, in order of preference. */
   copies?: SkillCopy[]
@@ -85,7 +85,7 @@ export interface SkillSource {
   skills: SourceSkill[]
   /** Subagents in the served commit. Absent from an older Labby. */
   agents?: SourceAgent[]
-  /** What is served: every skill when absent. */
+  /** The skills that clients list: every one when absent. */
   expose_skills?: string[]
   /** The subagents that chats get. */
   expose_agents?: string[]

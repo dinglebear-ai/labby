@@ -17,7 +17,7 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 
 | Action | Effect |
 | --- | --- |
-| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, off (not picked), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
+| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, unlisted (only Code Mode finds it), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
 | `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills` or `expose_agents` is given |
@@ -69,6 +69,18 @@ one and every other folder is extra. When it finds none, as in a marketplace,
 all folders are main. The main folders of every source are read before any extra
 folder, in the order the sources are listed, so what a repository keeps outside
 `skills/` never replaces a skill from another source's main folders.
+
+## Listed or found
+
+A skill that every client lists takes room in every chat. `expose_skills` picks
+the ones worth that. The rest of the source stays within reach: Code Mode's
+`codemode.search`, `codemode.listSkills` and `codemode.readSkill` cover every
+skill, listed or not, and an unlisted one can also be read by its URI.
+`skills/list`, `resources/list` and the `skills` service leave it out.
+
+Unlisted skills are loaded after all others. They never take a name or room from
+a listed one, whichever source it is in, and one folder's unlisted skills that
+break a [limit](#limits) are left out by themselves.
 
 ## Subagents
 

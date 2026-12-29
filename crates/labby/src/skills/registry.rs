@@ -850,7 +850,10 @@ fn listing_digest(providers: &FirstPartySkillProviders) -> Option<String> {
         &providers
             .discover()
             .iter()
-            .map(|entry| &entry.validated().entry)
+            .map(|entry| {
+                let entry = &entry.validated().entry;
+                (entry, providers.is_unlisted(&entry.uri))
+            })
             .collect::<Vec<_>>(),
     )
     .ok()?;
@@ -970,6 +973,7 @@ impl LocalSkillPublication {
                 && loaded.refused.contains_key(&SourceUnit {
                     source: source.clone(),
                     folder: rejection.folder.clone(),
+                    unlisted: false,
                 })
                 && !previous.rejected.contains(rejection)
             {
@@ -1233,6 +1237,7 @@ impl ArtifactSkillMaterializationCache {
             Arc::new(LocalSkill {
                 entry: materialized.skill.entry,
                 files: Arc::new(files),
+                unlisted: false,
             }),
         ))
     }

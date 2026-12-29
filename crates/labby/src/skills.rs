@@ -184,6 +184,7 @@ fn bundled_skills() -> Vec<LocalSkill> {
                     .map(|(uri, body)| (uri, body.into_bytes()))
                     .collect(),
             ),
+            unlisted: false,
         });
     }
     built

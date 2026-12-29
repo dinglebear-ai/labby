@@ -18,6 +18,7 @@ use super::local;
 struct SnapshotSkill {
     validated: ValidatedSkill,
     files: Arc<BTreeMap<String, Vec<u8>>>,
+    unlisted: bool,
 }
 
 /// Immutable provider whose descriptor and bytes come from one verified snapshot.
@@ -50,7 +51,12 @@ impl SnapshotSkillProvider {
     ) -> Self {
         let skills = skills
             .into_iter()
-            .filter_map(|local::LocalSkill { entry, files }| {
+            .filter_map(|skill| {
+                let local::LocalSkill {
+                    entry,
+                    files,
+                    unlisted,
+                } = skill;
                 let validated = match validate_skill_entry(&entry) {
                     Ok(validated) => validated,
                     Err(reason) => {
@@ -58,7 +64,7 @@ impl SnapshotSkillProvider {
                         return None;
                     }
                 };
-                Some((entry.uri, Arc::new(SnapshotSkill { validated, files })))
+                Some((entry.uri, Arc::new(SnapshotSkill { validated, files, unlisted })))
             })
             .collect();
         Self { id, skills }
@@ -289,12 +295,18 @@ impl FirstPartySkillProviders {
         self.artifact_access.get(uri).map(Vec::as_slice)
     }
 
-    /// The skills that everyone who reaches Labby sees, with their files.
+    /// Whether the skill with this manifest is found only through Code Mode.
+    pub(crate) fn is_unlisted(&self, manifest: &str) -> bool {
+        let skill = self.operator_local.skills.get(manifest);
+        !self.bundled.skills.contains_key(manifest) && skill.is_some_and(|skill| skill.unlisted)
+    }
+
+    /// The skills that everyone who reaches Labby sees listed, with their files.
     /// Artifact skills are left out: who sees one depends on its owner.
     pub(crate) fn shared_skills(&self) -> Vec<SharedSkill> {
         let shared = self.merged.iter().filter_map(|entry| {
             let uri = entry.descriptor().id.source_id();
-            if self.artifact_access.contains_key(uri) {
+            if self.artifact_access.contains_key(uri) || self.is_unlisted(uri) {
                 return None;
             }
             let bundled = self.bundled.skills.get(uri);
@@ -348,6 +360,7 @@ impl FirstPartySkillProviders {
                     local::LocalSkill {
                         entry: skill.validated.entry.clone(),
                         files: Arc::clone(&skill.files),
+                        unlisted: skill.unlisted,
                     },
                     access,
                 ))
@@ -653,6 +666,7 @@ mod tests {
         let manifest = format!("skill://labby/{namespace}/{name}/SKILL.md");
         let body = format!("---\nname: {name}\ndescription: {marker}\n---\n{marker}\n");
         local::LocalSkill {
+            unlisted: false,
             entry: SkillEntry {
                 uri: manifest.clone(),
                 frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),
@@ -912,6 +926,7 @@ mod tests {
         let manifest = "skill://labby/operator/using-labby/SKILL.md";
         let body = "---\nname: using-labby\ndescription: collision\n---\n";
         let local = local::LocalSkill {
+            unlisted: false,
             entry: SkillEntry {
                 uri: manifest.to_owned(),
                 frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(body).unwrap(),
@@ -955,6 +970,7 @@ mod tests {
         let record = |description: &str, actor: &str, visibility: SkillVisibility| {
             let body = format!("---\nname: notes\ndescription: {description}\n---\n");
             let local = local::LocalSkill {
+                unlisted: false,
                 entry: SkillEntry {
                     uri: manifest.to_owned(),
                     frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),

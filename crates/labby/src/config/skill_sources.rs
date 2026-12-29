@@ -55,8 +55,8 @@ pub struct GitSkillSourceConfig {
     /// Seconds between fetches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_secs: Option<u64>,
-    /// Skills to serve, each a name or `plugin:name`, in which `*` stands for any
-    /// text. Omit to serve every skill; an empty list serves none.
+    /// Skills that clients list, each a name or `plugin:name`, in which `*` stands
+    /// for any text. Omit to list every skill. Only Code Mode finds the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expose_skills: Option<Vec<String>>,
     /// Subagents to give to the chats that Labby starts, in the same form. Omit
