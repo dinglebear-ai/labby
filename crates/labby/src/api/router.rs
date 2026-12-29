@@ -1473,7 +1473,24 @@ fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     // Explicit allowlist instead of Any — prevents arbitrary headers from
     // allowed origins reaching destructive endpoints (lab-3qn.7).
     CorsLayer::new()
-        .allow_origin(AllowOrigin::list(origins))
+        .allow_origin(AllowOrigin::predicate(move |origin, request| {
+            let allowed = origin != "*" && origins.contains(origin);
+            // Only a serialized web origin, never a URL with credentials or a path.
+            if !allowed
+                && request.method == Method::OPTIONS
+                && let Ok(raw) = origin.to_str()
+                && let Ok(url) = url::Url::parse(raw)
+                && matches!(url.scheme(), "http" | "https")
+                && url.origin().ascii_serialization() == raw
+            {
+                tracing::warn!(
+                    kind = "cors_origin_refused",
+                    web_origin = raw,
+                    "CORS preflight refused"
+                );
+            }
+            allowed
+        }))
         // PUT is for files-extension relay uploads (`{mcp}/labby-files/...`),
         // whose default method is PUT; every other route still answers only
         // the methods it mounts, behind the same authentication.

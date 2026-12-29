@@ -28,10 +28,25 @@ impl RefusedHost {
 }
 
 pub(super) fn hosts() -> Vec<RefusedHost> {
+    hosts_in(&recent())
+}
+
+fn recent() -> String {
     crate::dispatch::server_logs::newest_log_file()
         .and_then(|path| end_of(&path).ok())
-        .map(|text| hosts_in(&text))
         .unwrap_or_default()
+}
+
+pub(super) fn origins() -> Vec<RefusedHost> {
+    origins_in(&recent())
+}
+
+pub(super) fn origins_in(text: &str) -> Vec<RefusedHost> {
+    counted(text, "cors_origin_refused", "web_origin", |raw| {
+        let url = url::Url::parse(raw).ok()?;
+        (matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == raw)
+            .then(|| raw.to_owned())
+    })
 }
 
 fn end_of(path: &Path) -> std::io::Result<String> {
@@ -44,9 +59,20 @@ fn end_of(path: &Path) -> std::io::Result<String> {
 }
 
 pub(super) fn hosts_in(text: &str) -> Vec<RefusedHost> {
+    counted(text, MARKER, "host", host_name)
+}
+
+fn counted(
+    text: &str,
+    marker: &str,
+    field: &str,
+    parse: fn(&str) -> Option<String>,
+) -> Vec<RefusedHost> {
+    let json = format!("\"{field}\":\"");
+    let plain = format!(" {field}=");
     let mut counted: BTreeMap<String, usize> = BTreeMap::new();
-    for line in text.lines().filter(|line| line.contains(MARKER)) {
-        if let Some(host) = host_of(line).and_then(host_name) {
+    for line in text.lines().filter(|line| line.contains(marker)) {
+        if let Some(host) = field_value(line, &json, &plain).and_then(parse) {
             *counted.entry(host).or_default() += 1;
         }
     }
@@ -59,12 +85,11 @@ pub(super) fn hosts_in(text: &str) -> Vec<RefusedHost> {
     hosts
 }
 
-/// The `host` field of a log line, in the text or the JSON format.
-fn host_of(line: &str) -> Option<&str> {
-    for (start, end) in [("\"host\":\"", '"'), (" host=", ' ')] {
+fn field_value<'a>(line: &'a str, json: &str, plain: &str) -> Option<&'a str> {
+    for (start, end) in [(json, '"'), (plain, ' ')] {
         if let Some(at) = line.find(start) {
             let rest = &line[at + start.len()..];
-            return Some(rest.split(end).next().unwrap_or(rest));
+            return Some(rest.split(end).next().unwrap_or(rest).trim_matches('"'));
         }
     }
     None

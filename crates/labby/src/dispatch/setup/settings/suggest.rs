@@ -272,7 +272,7 @@ pub(in crate::dispatch::setup) async fn suggest(
         Source::AppAddress => app_addresses(known, false, &mut problem).await,
         Source::ClientAddress => app_addresses(known, true, &mut problem).await,
         Source::HostNames => host_names(known, &mut problem).await,
-        Source::WebOrigins => origins(known),
+        Source::WebOrigins => origins(known, key),
         Source::People => people(known, &mut problem),
         Source::EmailDomains => email_domains(known, &mut problem),
         // These look on the disk for what was typed, so nothing is narrowed.
@@ -477,7 +477,7 @@ async fn host_names(known: &Known, problem: &mut Option<String>) -> Vec<Settings
     choices
 }
 
-fn origins(known: &Known) -> Vec<SettingsChoice> {
+fn origins(known: &Known, key: &str) -> Vec<SettingsChoice> {
     let mut choices = Vec::new();
     for (address, detail) in [
         (known.app_address(), "The app's address"),
@@ -487,6 +487,14 @@ fn origins(known: &Known) -> Vec<SettingsChoice> {
             add(
                 &mut choices,
                 SettingsChoice::new(origin(&address), origin(&address)).detail(detail),
+            );
+        }
+    }
+    if key == "api.cors_origins" {
+        for site in refused::origins() {
+            add(
+                &mut choices,
+                SettingsChoice::new(site.name.clone(), &site.name).detail(site.says()),
             );
         }
     }

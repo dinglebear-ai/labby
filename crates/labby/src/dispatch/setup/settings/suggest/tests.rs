@@ -314,3 +314,19 @@ fn accounts_of_this_machine_are_offered_by_name() {
         [("labby".to_owned(), 998), ("root".to_owned(), 0)]
     );
 }
+
+#[test]
+fn only_refused_web_origins_are_suggested_for_cors() {
+    let found = refused::origins_in(
+        r#"
+ WARN kind="cors_origin_refused" web_origin="https://app.example"
+{"fields":{"kind":"cors_origin_refused","web_origin":"https://app.example"}}
+ WARN kind="cors_origin_refused" web_origin="https://app.example/path"
+ WARN kind="cors_origin_refused" web_origin="file:///local"
+ INFO web_origin="https://other.example"
+"#,
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "https://app.example");
+    assert_eq!(found[0].times, 2);
+}
