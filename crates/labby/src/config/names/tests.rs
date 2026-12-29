@@ -29,7 +29,7 @@ fn a_variable_wins_over_the_file_and_no_value_is_named() {
         &json!({"mcp": {"port": 9000}}),
         from(&[("LABBY_MCP_HTTP_PORT", "8765")]),
     );
-    assert!(settled.variables.is_empty());
+    assert_eq!(settled.variables, Vec::new());
     let text: String = settled.notes.iter().map(ToString::to_string).collect();
     assert!(text.contains("Labby uses LABBY_MCP_HTTP_PORT"));
     assert!(!text.contains("8765") && !text.contains("9000"));

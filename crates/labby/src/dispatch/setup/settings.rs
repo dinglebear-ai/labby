@@ -542,17 +542,10 @@ fn value_for_field(
         ));
     }
     let override_source = env_override_source(env_path, field)?;
-    let mut value = override_source
-        .as_ref()
-        .filter(|(_, value)| !value.is_null())
-        .map_or_else(
-            || crate::config::config_json_value_for_path(cfg, field.key),
-            |(_, value)| value.clone(),
-        );
-    if field.key == "auth.provider"
+    let mut value = if field.key == "auth.provider"
         && let Ok(auth) = crate::config::resolve_auth_for_config(cfg)
     {
-        value = if auth.mode == labby_auth::config::AuthMode::OAuth {
+        if auth.mode == labby_auth::config::AuthMode::OAuth {
             json!(
                 auth.resolved_inbound_provider()
                     .ok()
@@ -560,8 +553,16 @@ fn value_for_field(
             )
         } else {
             json!("token")
-        };
-    }
+        }
+    } else {
+        override_source
+            .as_ref()
+            .filter(|(_, value)| !value.is_null())
+            .map_or_else(
+                || crate::config::config_json_value_for_path(cfg, field.key),
+                |(_, value)| value.clone(),
+            )
+    };
     if field.control == SettingsControl::ReadOnly {
         value = redact_value(value);
         value = cap_readonly_value(value, 0);

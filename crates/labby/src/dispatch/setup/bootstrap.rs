@@ -159,8 +159,7 @@ pub(crate) fn ensure_encryption_keys(
         }
     }
     let changed = !entries.is_empty();
-    let mut backup_path = None;
-    if changed {
+    let backup_path = if changed {
         let count = entries.len();
         let outcome = env_merge::merge(
             env,
@@ -177,8 +176,10 @@ pub(crate) fn ensure_encryption_keys(
                 message: "Encryption keys changed during setup. Check .env and try again.".into(),
             });
         }
-        backup_path = outcome.backup_path;
-    }
+        outcome.backup_path
+    } else {
+        None
+    };
     for (name, key) in exports {
         if !key
             .bytes()
