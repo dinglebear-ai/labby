@@ -126,7 +126,9 @@ Inside the sandbox:
   in-execution capability catalog and includes compact intrinsic safety facts
   when the live descriptor supplies an unambiguous fact.
 - `await codemode.search({ query: "review", kinds: ["tool", "snippet"] })`
-  restricts lexical and semantic search to the requested catalog kinds.
+  restricts lexical and semantic search to the requested catalog kinds. A single
+  kind may be given as a string, or as `kind`. An unknown kind finds nothing and
+  the `hint` names the valid ones.
 - `await codemode.describe("github.list_pull_requests")` returns compact docs
   for an exact catalog target. Tool descriptions include `schema_status`:
   `complete` means the TypeScript parameter declaration is present; `unavailable`
@@ -260,6 +262,15 @@ still checked against the current `ToolScope` at dispatch time, and a
 Semantic embeddings are built over the rendered catalog generically, and
 semantic ranking applies the same visibility and kind filters as lexical
 search.
+
+Search orders results by the stronger of two signals, each between 0 and 1. The
+lexical one is the share of the query an entry contains, where a rare word counts
+for more than a common one and a name for more than a description. The semantic
+one is the entry's place between the last and the best of the 50 closest entries.
+Agreement of both adds a little, and an entry whose name or path is the query
+comes first. `[code_mode.semantic_search]` `blend_weight` caps the semantic
+signal: `0` ignores it, the default `0.5` puts the best semantic match just under
+a complete lexical one, and from about `0.56` they count the same.
 
 Resource reads use the same route and caller scoping as Code Mode tool calls.
 Native `ui://` widget resources are also supported when the owning upstream is

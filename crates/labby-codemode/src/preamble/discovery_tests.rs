@@ -385,6 +385,144 @@ fn run_discovery(
     serde_json::from_str(&result).expect("json")
 }
 
+/// Ids found for `query`, best first.
+fn search_ids(entries: &[CodeModeDiscoveryEntry], ranked: &str, input: &str) -> Vec<String> {
+    let value = run_discovery(
+        entries,
+        ranked,
+        &format!(
+            "const found = await codemode.search({input});\n\
+             globalThis.result = JSON.stringify(found.results.map(hit => hit.id));"
+        ),
+    );
+    serde_json::from_value(value).expect("ids")
+}
+
+#[test]
+fn a_strong_meaning_match_beats_a_weak_keyword_hit() {
+    let entries = [
+        discovery_entry(
+            "github",
+            "add_comment",
+            "Append a comment to the end of a pending review and test nothing",
+        ),
+        discovery_entry(
+            "skills",
+            "playwright",
+            "Browser specs that drive the application",
+        ),
+        discovery_entry("calendar", "respond", "Answer an event"),
+    ];
+    let query = "'write an end to end test'";
+    // Similarities of one embedding model sit in a narrow band.
+    let ranked = r#"[
+        {"id": "skills::playwright", "score": 0.67},
+        {"id": "calendar::respond", "score": 0.58},
+        {"id": "github::add_comment", "score": 0.57}
+    ]"#;
+    assert_eq!(
+        search_ids(&entries, ranked, query),
+        [
+            "skills::playwright",
+            "github::add_comment",
+            "calendar::respond"
+        ]
+    );
+    // Without a semantic ranking the keyword hit is still found.
+    assert_eq!(search_ids(&entries, "[]", query), ["github::add_comment"]);
+}
+
+#[test]
+fn an_exact_name_or_path_comes_before_every_other_match() {
+    let entries = [
+        discovery_entry("github", "issue_write_batch", "Issue write for many issues"),
+        discovery_entry("github", "issue_write", "Create or update one"),
+    ];
+    let ranked = r#"[
+        {"id": "github::issue_write_batch", "score": 0.9},
+        {"id": "github::issue_write", "score": 0.3}
+    ]"#;
+    for query in ["'issue_write'", "'github.issue_write'", "'Issue Write'"] {
+        assert_eq!(
+            search_ids(&entries, ranked, query),
+            ["github::issue_write", "github::issue_write_batch"],
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn a_rare_word_outweighs_common_ones() {
+    // Every entry holds three of the four words.
+    let mut entries = (0..20)
+        .map(|index| {
+            discovery_entry(
+                "calendar",
+                &format!("event_{index}"),
+                "How to read the agenda",
+            )
+        })
+        .collect::<Vec<_>>();
+    entries.push(discovery_entry("docker", "tail", "Logs to read"));
+    let found = search_ids(&entries, "[]", "'how to read logs'");
+    assert_eq!(found.len(), entries.len());
+    assert_eq!(found[0], "docker::tail");
+}
+
+#[test]
+fn one_kind_may_be_given_alone_and_an_unknown_kind_is_named() {
+    let entries = [
+        discovery_entry("github", "review", "Review a change"),
+        CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::metadata(
+            CodeModeCatalogKind::Skill,
+            "labby",
+            "skill::review",
+            "review",
+            "Review a change",
+            Vec::new(),
+        )),
+    ];
+    for input in [
+        "{query: 'review', kind: 'skill'}",
+        "{query: 'review', kinds: 'skill'}",
+        "{query: 'review', kinds: ['Skill']}",
+    ] {
+        assert_eq!(
+            search_ids(&entries, "[]", input),
+            ["skill::review"],
+            "{input}"
+        );
+    }
+    let value = run_discovery(
+        &entries,
+        "[]",
+        "globalThis.result = JSON.stringify(await codemode.search({query: 'review', kinds: ['skills']}));",
+    );
+    assert_eq!(value["total"], 0);
+    let hint = value["hint"].as_str().expect("hint");
+    assert!(
+        hint.contains("\"skills\"") && hint.contains("subagent"),
+        "{hint}"
+    );
+}
+
+#[test]
+fn the_kinds_search_accepts_match_the_catalog() {
+    let js = generate_discovery_js(&[], 0.5, &[]).expect("js");
+    let kinds = [
+        CodeModeCatalogKind::Tool,
+        CodeModeCatalogKind::Snippet,
+        CodeModeCatalogKind::Resource,
+        CodeModeCatalogKind::Prompt,
+        CodeModeCatalogKind::Skill,
+        CodeModeCatalogKind::Command,
+        CodeModeCatalogKind::Subagent,
+    ]
+    .map(|kind| format!("\"{}\"", kind.as_str()))
+    .join(", ");
+    assert!(js.contains(&format!("var __codemodeKinds = [{kinds}];")));
+}
+
 #[test]
 fn entry_ids_named_like_object_members_are_searched_and_described() {
     for id in ["__proto__", "constructor", "toString"] {

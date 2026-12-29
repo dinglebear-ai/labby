@@ -251,9 +251,10 @@ pub struct SemanticSearchConfig {
     /// no separate `enabled` flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tei_url: Option<String>,
-    /// Weight applied to normalized semantic similarity when blending with
-    /// normalized lexical score. See `preamble.rs` `codemode.search` blend
-    /// comment for the exact formula.
+    /// How far a semantic match can count against a lexical one: `0` ignores
+    /// it, the default `0.5` puts the best semantic match just under a complete
+    /// lexical one, and from about `0.56` they count the same. See the blend
+    /// comment in `labby-codemode`'s `preamble/search.js.fmt` for the formula.
     #[serde(default = "default_semantic_search_blend_weight")]
     pub blend_weight: f32,
 }
