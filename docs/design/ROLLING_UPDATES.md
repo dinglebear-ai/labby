@@ -302,9 +302,16 @@ Qualification order:
    batches retain admission through actual local fanout and defer queued
    changes while closed. File Stash hygiene retains the work lease through
    actual blocking database/filesystem workers; a busy SQLite checkpoint
-   cannot count as settled. Recovery, uploads, send queues and uncovered
-   external Stash roots remain unqualified. A common admission lease alone
-   cannot prove a complete owner census.
+   cannot count as settled. Selected File Stash now has an independent local
+   shutdown receipt: close admission, join its recovery/janitor, wait for
+   actual local work (including owned blocking workers), checkpoint, and
+   observe no pending durable recovery/upload rows. Timeout or incomplete
+   evidence withdraws background proof; external Stash roots and remote
+   send outcomes remain unqualified. OAuth periodic record cleanup now
+   cooperatively stops before a new batch, retains its source lease in the
+   actual SQLite worker, and explicitly joins or reports uncertainty at a
+   bounded deadline. A common admission lease and these component receipts
+   alone cannot prove a complete BackgroundWorkers census.
 4. Reconcile durable provider, terminal, automation, webhook, AgentEvents
    and Code Mode work using verified process and claim identity. Preserve
    existing session state and never replay ambiguous work. AgentHost now
