@@ -414,6 +414,7 @@ fn runtime(home: &Path, sources: &[GitSkillSourceConfig], extra: usize) -> Runti
         home: home.to_path_buf(),
         manager: Box::leak(Box::new(manager)),
         on_change: Arc::new(|| {}),
+        drain: None,
         sources: Mutex::new(
             sources
                 .iter()
@@ -653,10 +654,13 @@ fn cached_source_preparation_publishes_without_pruning_or_starting_sync() {
         sources: vec![configured],
     };
     let original = std::fs::read(layout.current()).unwrap();
-    let (outcome, deferred) =
-        prepare_cached_sources_at(home.path().to_path_buf(), &prefs, manager, || {
-            panic!("no notification during local preparation")
-        });
+    let (outcome, deferred) = prepare_cached_sources_at(
+        home.path().to_path_buf(),
+        &prefs,
+        manager,
+        || panic!("no notification during local preparation"),
+        None,
+    );
     assert!(matches!(
         outcome,
         Some(LocalRescanOutcome::Published { .. })
@@ -675,4 +679,38 @@ fn cached_source_preparation_publishes_without_pruning_or_starting_sync() {
     drop(deferred);
     assert!(obsolete.is_dir());
     assert_eq!(std::fs::read(layout.current()).unwrap(), original);
+}
+
+#[test]
+fn configured_git_inventory_is_idle_only_when_exactly_empty() {
+    use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Source(AtomicUsize);
+    impl RuntimeDrainSource for Source {
+        fn enter(&self) -> Option<Arc<dyn RuntimeDrainLease>> {
+            panic!("inventory must not start work")
+        }
+        fn mark_accounted(&self) -> bool {
+            panic!("a component cannot establish source proof")
+        }
+        fn mark_unknown(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let source = Arc::new(Source::default());
+    let drain: Arc<dyn RuntimeDrainSource> = source.clone();
+    assert!(configured_idle(&SkillsPreferences::default(), Some(&drain)));
+    assert_eq!(source.0.load(Ordering::SeqCst), 0);
+    let prefs = SkillsPreferences {
+        sources: vec![GitSkillSourceConfig {
+            name: "fixture".into(),
+            url: "/unused/synthetic".into(),
+            git_ref: None,
+            path: None,
+            interval_secs: None,
+        }],
+    };
+    assert!(!configured_idle(&prefs, Some(&drain)));
+    assert_eq!(source.0.load(Ordering::SeqCst), 1);
 }

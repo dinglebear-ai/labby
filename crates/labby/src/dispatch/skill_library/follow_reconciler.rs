@@ -53,33 +53,69 @@ pub(in crate::dispatch) enum FollowReconcileError {
     State(&'static str),
 }
 
-/// Start exactly one reconciler for the process-owned Skill Library runtime.
-pub(crate) fn start(
-    access_runtime: &Arc<AccessRuntime>,
-    runtime: &Arc<ProcessSkillLibraryRuntime>,
+/// Run the process-owned Skill Library reconciler. The lifecycle owner
+/// retains this future; cancellation only stops admission of another tick,
+/// never an already admitted durable reconciliation.
+pub(crate) async fn run_owned(
+    cancel: tokio_util::sync::CancellationToken,
+    access_runtime: Arc<AccessRuntime>,
+    runtime: Arc<ProcessSkillLibraryRuntime>,
+    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) {
-    let access_runtime = Arc::downgrade(access_runtime);
-    let runtime = Arc::downgrade(runtime);
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(RECONCILE_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            let Some(access_runtime) = access_runtime.upgrade() else {
-                break;
+    let weak_access = Arc::downgrade(&access_runtime);
+    let weak_runtime = Arc::downgrade(&runtime);
+    drop(access_runtime);
+    drop(runtime);
+    run_ticks(cancel, drain, RECONCILE_INTERVAL, move || {
+        let access = weak_access.upgrade();
+        let runtime = weak_runtime.upgrade();
+        async move {
+            let (Some(access), Some(runtime)) = (access, runtime) else {
+                return false;
             };
-            let Some(runtime) = runtime.upgrade() else {
-                break;
-            };
-            if let Err(error) = tick(&access_runtime, &runtime).await {
+            if let Err(error) = tick(&access, &runtime).await {
                 tracing::warn!(
                     kind = reconcile_error_kind(&error),
                     "managed Artifact reconciliation tick failed"
                 );
             }
+            true
         }
-    });
+    })
+    .await;
 }
+
+async fn run_ticks<F>(
+    cancel: tokio_util::sync::CancellationToken,
+    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    cadence: Duration,
+    mut tick: impl FnMut() -> F,
+) where
+    F: std::future::Future<Output = bool>,
+{
+    let mut interval = tokio::time::interval(cadence);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        let _lease = match &drain {
+            Some(source) => match source.enter() {
+                Some(lease) => Some(lease),
+                None => continue,
+            },
+            None => None,
+        };
+        if cancel.is_cancelled() || !tick().await {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod rolling_tests;
 
 /// Before explicit owner setup there can be no authorized follow work. This
 /// is a waiting state, not a failed reconciliation or permission decision.
