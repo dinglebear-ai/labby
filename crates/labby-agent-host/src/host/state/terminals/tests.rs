@@ -96,3 +96,37 @@ fn a_command_that_runs_keeps_its_part() {
     assert_eq!(ids.last(), Some(&"two"));
     assert!(all(&state) <= 2 * SCROLLBACK);
 }
+
+#[test]
+fn a_screen_that_is_cleared_while_a_command_runs_goes_on() {
+    let mut state = state();
+    apply(&mut state, start("one"));
+    apply(&mut state, data("before\n"));
+    apply(&mut state, json!({"type": "terminal/cleared"}));
+    assert_eq!(all(&state), 0);
+    // Its part is gone, so its output is that of no command.
+    for _ in 0..200 {
+        apply(&mut state, data(&"more\n".repeat(1000)));
+        assert!(all(&state) <= 2 * SCROLLBACK + PART);
+    }
+    apply(&mut state, end("one"));
+    apply(&mut state, start("two"));
+    apply(&mut state, data("two's\n"));
+    apply(&mut state, end("two"));
+    apply(&mut state, data("prompt"));
+    let [
+        TerminalContentPart::Unclassified(left),
+        TerminalContentPart::Command(two),
+        TerminalContentPart::Unclassified(prompt),
+    ] = &state.content[..]
+    else {
+        panic!("{} parts", state.content.len());
+    };
+    assert!(left.value.ends_with("more\n"));
+    assert_eq!(
+        (two.command_id.as_str(), two.output.as_str()),
+        ("two", "two's\n")
+    );
+    assert!(two.is_complete);
+    assert_eq!(prompt.value, "prompt");
+}
