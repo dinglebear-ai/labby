@@ -49,6 +49,7 @@ where
                         workspaces: inner.workspaces.get().cloned(),
                         private: inner.private.get().cloned(),
                         writes: Arc::default(),
+                        lists: Arc::clone(&inner.file_lists),
                     };
                     tokio::spawn(async move { count(&files, &owner, &folder).await });
                 }
