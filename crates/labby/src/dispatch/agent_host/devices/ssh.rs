@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use sha2::Digest as _;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use crate::dispatch::error::ToolError;
@@ -134,47 +134,24 @@ impl Ssh {
         script: &str,
         args: &[&str],
         limit: Duration,
-        mut line: impl FnMut(&str),
+        line: impl FnMut(&str),
     ) -> Result<(), ToolError> {
         let mut command = self.command(&[]);
         command.args(["--", host, "sh", "-s", "--"]).args(args);
-        let mut child = spawn(&mut command)?;
-        let (mut stdin, stdout, stderr) = pipes(&mut child)?;
-        let work = async {
-            let write = async {
-                // A host that refuses the sign-in closes this early.
-                drop(stdin.write_all(script.as_bytes()).await);
-                drop(stdin);
-            };
-            let read = async {
-                let mut lines = BufReader::new(stdout.take(MAX_OUTPUT)).lines();
-                while let Ok(Some(text)) = lines.next_line().await {
-                    line(&text);
-                }
-            };
-            let ((), (), errors) = tokio::join!(write, read, last_errors(stderr));
-            (child.wait().await, errors)
-        };
-        match tokio::time::timeout(limit, work).await {
-            Ok((Ok(status), _)) if status.success() => Ok(()),
-            // `ssh` itself exits with 255; anything else is the script's.
-            Ok((Ok(status), errors)) if status.code() != Some(255) => {
-                // As a value: what a device prints must not look like a log line.
-                tracing::warn!(host, status = ?status.code(), ?errors, "the script on a device failed");
-                Err(failed(
-                    "device_command_failed",
-                    format!("`{host}` could not finish it: {}", last_line(&errors)),
-                ))
-            }
-            Ok((_, errors)) => Err(refusal(host, &errors)),
-            Err(_) => Err(failed(
-                UNREACHABLE,
-                format!(
-                    "`{host}` did not finish within {} seconds. It can still be at work there: try again in a few minutes",
-                    limit.as_secs()
-                ),
-            )),
-        }
+        exchange(command, host, script.as_bytes(), limit, line).await
+    }
+
+    /// Run the one-line SCRIPT there with INPUT on its standard input.
+    pub(super) async fn send(
+        &self,
+        host: &str,
+        script: &str,
+        input: impl AsyncBufRead + Unpin,
+        limit: Duration,
+    ) -> Result<(), ToolError> {
+        let mut command = self.command(&["Compression=yes".to_string()]);
+        command.args(["--", host, "sh", "-c", &quoted(script)]);
+        exchange(command, host, input, limit, |_| {}).await
     }
 
     /// Open loopback PORT of HOST.
@@ -249,6 +226,54 @@ impl OfferedKey {
             kind: kind.to_string(),
             fingerprint: format!("SHA256:{digest}"),
         })
+    }
+}
+
+/// Start COMMAND, an `ssh` to HOST, hand it INPUT and give LINE each line it
+/// prints. The error says why it could not run or did not succeed.
+async fn exchange(
+    mut command: Command,
+    host: &str,
+    mut input: impl AsyncBufRead + Unpin,
+    limit: Duration,
+    mut line: impl FnMut(&str),
+) -> Result<(), ToolError> {
+    let mut child = spawn(&mut command)?;
+    let (mut stdin, stdout, stderr) = pipes(&mut child)?;
+    let work = async {
+        let write = async {
+            // A host that refuses the sign-in closes this early.
+            drop(tokio::io::copy_buf(&mut input, &mut stdin).await);
+            drop(stdin);
+        };
+        let read = async {
+            let mut lines = BufReader::new(stdout.take(MAX_OUTPUT)).lines();
+            while let Ok(Some(text)) = lines.next_line().await {
+                line(&text);
+            }
+        };
+        let ((), (), errors) = tokio::join!(write, read, last_errors(stderr));
+        (child.wait().await, errors)
+    };
+    match tokio::time::timeout(limit, work).await {
+        Ok((Ok(status), _)) if status.success() => Ok(()),
+        // `ssh` itself exits with 255; anything else is the script's.
+        Ok((Ok(status), errors)) if status.code() != Some(255) => {
+            // As a value: what a device prints must not look like a log line.
+            tracing::warn!(host, status = ?status.code(), ?errors, "the script on a device failed");
+            Err(failed(
+                "device_command_failed",
+                format!("`{host}` could not finish it: {}", last_line(&errors)),
+            ))
+        }
+        Ok((_, errors)) => Err(refusal(host, &errors)),
+        Err(_) => Err(failed(
+            UNREACHABLE,
+            format!(
+                "`{host}` did not finish within {} seconds. It can still be at work there: try again in a few minutes",
+                limit.as_secs()
+            ),
+        )),
     }
 }
 

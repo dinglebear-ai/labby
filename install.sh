@@ -35,7 +35,8 @@
 #   LABBY_SETUP_OAUTH     none|google|authelia
 #   LABBY_SETUP_NO_BROWSER 1 avoid opening a browser
 #
-# Exit status: 0 done, 3 the binary to install does not run on this system.
+# Exit status: 0 done, 3 the binary to install does not run on this system,
+# 4 there is no such release, or it has no build for this system.
 # First-run setup returns its own status; any other failure is 1.
 
 set -eu
@@ -755,6 +756,13 @@ rollback_offline() {
     say "restored verified installation ${prior_resolved} (${prior_digest}) without network access"
 }
 
+is_missing() {
+    # Whether GitHub says that $1 is not there. Only a definitive 404 does: any
+    # other failure says nothing about it.
+    missing_http=$(curl --head --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 -fsSL --connect-timeout 10 --max-time 60 --retry 3 -w '%{http_code}' -o /dev/null "$1") || :
+    [ "$missing_http" = 404 ]
+}
+
 install_from_release() {
     require_release_prerequisites
     triple="$(target_triple)" || return 1
@@ -791,6 +799,13 @@ install_from_release() {
         # macOS curl can report HTTP errors as CURLE_RECV_ERROR (56).
         # Only a definitive 404 permits authenticated legacy verification.
         22:404|56:404)
+            # A release that lacks only its checksum is refused further down.
+            if is_missing "${base}/${asset}.sha256" && is_missing "${base}/${asset}"; then
+                say "install.sh: there is no release ${resolved_version} with a build for $(uname -s)/$(uname -m); the installed version was not changed."
+                # Its tag may still be there to build from.
+                [ "$ALLOW_SOURCE_FALLBACK" != 1 ] || return 1
+                exit 4
+            fi
             "$GH_VERIFIER" auth status --hostname github.com >/dev/null 2>&1 ||
                 fail "This older release has no public provenance bundle; GitHub CLI must be authenticated to fetch Labby release attestations"
             ;;

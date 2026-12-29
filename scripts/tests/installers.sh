@@ -409,9 +409,23 @@ EOF
         fail "release installer succeeded without authenticated GitHub CLI"
     fi
     assert_contains "$case_root/err" "GitHub CLI must be authenticated to fetch Labby release attestations"
-    if grep -Fv '.sigstore.jsonl' "$case_root/curl.log" | grep -q .; then
+    if grep -Ev '\.(sigstore\.jsonl|sha256)$' "$case_root/curl.log" | grep -q .; then
         fail "legacy installer downloaded archive bytes before requiring authentication"
     fi
+}
+
+test_a_release_that_does_not_exist_is_named_as_the_cause() {
+    local case_root="$test_root/no-such-release" fixtures="$test_root/no-such-release/fixtures"
+    local fake_bin="$case_root/bin" home="$case_root/home" status=0
+    mkdir -p "$fixtures" "$home"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_fake_tools "$fake_bin" "$fixtures"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.1 \
+        LABBY_TEST_GH_LOG="$case_root/gh.log" >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" -eq 4 ] || fail "a missing release exited with $status, not 4"
+    assert_contains "$case_root/err" 'there is no release v1.0.1 with a build for Linux/x86_64'
+    if grep -q 'auth status' "$case_root/gh.log"; then fail "a missing release asked for a GitHub account"; fi
+    [ ! -e "$home/.local/bin/labby" ] || fail "a missing release installed something"
 }
 
 test_macos_legacy_404_still_requires_attestation() {
@@ -2492,6 +2506,7 @@ test_release_install_fails_before_download_without_gh_attestation_support
 test_legacy_release_requires_auth_before_archive_download
 test_bundle_transport_failures_never_select_legacy_auth
 test_macos_legacy_404_still_requires_attestation
+test_a_release_that_does_not_exist_is_named_as_the_cause
 test_public_bundle_verification_needs_no_account
 test_latest_api_failure_never_uses_mutable_latest_download
 test_release_failure_matrix_preserves_existing_binary

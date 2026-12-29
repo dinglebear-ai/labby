@@ -21,6 +21,7 @@ use labby_agent_host::{OwnerId, SecretValue};
 use labby_gateway::upstream::agent_host_peer::peer_limits;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use tokio::process::Child;
 use tokio::sync::OnceCell;
 use tokio_tungstenite::WebSocketStream;
@@ -45,6 +46,9 @@ const INSTALL: &str = concat!(
     "\nLABBY_INSTALLER_ENDS\n}\n",
     include_str!("../../../../../scripts/device-setup.sh"),
 );
+/// Takes this Labby's own program there. The setup script moves it on, or
+/// deletes it.
+const TAKE_PROGRAM: &str = "umask 077 && cat >\"$HOME/.labby-device/.sent-labby\"";
 /// What its `error` lines can say (`docs/design/AGENT_HOST_DEVICES.md`).
 const SETUP_ERRORS: [&str; 5] = [
     "unsupported",
@@ -94,6 +98,15 @@ struct Place {
     version: String,
     port: u16,
     home: String,
+}
+
+/// What the setup script came to on a device.
+enum SetUp {
+    /// Where its Labby is, and its ID.
+    Ready(Place, Option<String>),
+    /// No release is this Labby's version or has what a device needs. With the
+    /// device's `uname -s` and `uname -m`.
+    Unreleased(String),
 }
 
 /// One machine, as kept in `devices.json`. It holds no secret.
@@ -216,6 +229,8 @@ fn is_somebody_elses_too(devices: &[Device], device: &Device) -> bool {
 pub struct Devices {
     file: PathBuf,
     ssh: Ssh,
+    /// The program of this Labby.
+    program: PathBuf,
     devices: Arc<Mutex<Vec<Device>>>,
     /// Held while a device joins the relay.
     sharing: Arc<tokio::sync::Mutex<()>>,
@@ -278,6 +293,7 @@ impl Devices {
                 program,
                 known_hosts: ssh::known_hosts(directory),
             },
+            program: own_program()?,
             devices: Arc::new(Mutex::new(devices)),
             sharing: Arc::default(),
             set_up: tokio::sync::watch::Sender::default(),
@@ -561,18 +577,80 @@ impl Devices {
         .await
         .map_err(super::unavailable)?
         .map_err(super::unavailable)?;
-        let mut place = None;
-        self.setup(
-            host,
-            INSTALL,
-            &[
-                "install",
+        let acp_v2 = if acp_v2 { "true" } else { "false" };
+        let mut set_up = self
+            .set_up_with(owner, name, host, &["install", version, channel, acp_v2])
+            .await?;
+        if let SetUp::Unreleased(system) = &set_up {
+            let own = is_this_system(system);
+            tracing::info!(
+                service = SERVICE,
+                device = name,
+                host,
                 version,
-                channel,
-                if acp_v2 { "true" } else { "false" },
-            ],
-            INSTALL_LIMIT,
-            |line| {
+                system,
+                own,
+                "this version of Labby has no release for a device: it gets this Labby's own program, or the last release on another system"
+            );
+            set_up = if own {
+                let digest = self.send_program(host).await?;
+                let args = ["install", version, channel, acp_v2, &digest];
+                self.set_up_with(owner, name, host, &args).await?
+            } else {
+                let args = ["install", "latest", channel, acp_v2];
+                self.set_up_with(owner, name, host, &args).await?
+            };
+        }
+        let SetUp::Ready(place, labby) = set_up else {
+            return Err(failed(
+                "device_unsupported",
+                format!("Labby {version} has no release that `{host}` can use"),
+            ));
+        };
+        // Its service runs; this is the way chats will reach it.
+        self.answers(host, &place).await?;
+        Ok((place, labby))
+    }
+
+    /// Put this Labby's own program on HOST, for `install` with the digest
+    /// this returns.
+    async fn send_program(&self, host: &str) -> Result<String, ToolError> {
+        let program = self.program.clone();
+        let (file, digest) = tokio::task::spawn_blocking(move || {
+            use std::io::{Read as _, Seek as _};
+            let mut file = std::fs::File::open(program)?;
+            let mut digest = sha2::Sha256::new();
+            let mut buffer = vec![0; 1 << 20];
+            while let read @ 1.. = file.read(&mut buffer)? {
+                digest.update(&buffer[..read]);
+            }
+            file.rewind()?;
+            Ok::<_, std::io::Error>((file, hex::encode(digest.finalize())))
+        })
+        .await
+        .map_err(|error| ToolError::internal_message(error.to_string()))?
+        .map_err(|error| {
+            ToolError::internal_message(format!("this Labby could not read its program: {error}"))
+        })?;
+        let file = tokio::io::BufReader::with_capacity(1 << 20, tokio::fs::File::from_std(file));
+        self.ssh
+            .send(host, TAKE_PROGRAM, file, INSTALL_LIMIT)
+            .await?;
+        Ok(digest)
+    }
+
+    /// Run `install` of the setup script on HOST, OWNER's device NAME.
+    async fn set_up_with(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        host: &str,
+        args: &[&str],
+    ) -> Result<SetUp, ToolError> {
+        let mut place = None;
+        let mut unreleased = None;
+        let done = self
+            .setup(host, INSTALL, args, INSTALL_LIMIT, |line| {
                 if let Some(step) = line.strip_prefix("step ") {
                     let mut devices = self.lock();
                     if let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) {
@@ -591,19 +669,22 @@ impl Devices {
                     }
                 } else if let Some(ready) = line.strip_prefix("ready ") {
                     place = Place::parse(ready);
+                } else if let Some(system) = line.strip_prefix("unreleased ") {
+                    unreleased = Some(system.chars().take(64).collect());
                 }
-            },
-        )
-        .await?;
+            })
+            .await;
+        if let (Err(_), Some(system)) = (&done, unreleased) {
+            return Ok(SetUp::Unreleased(system));
+        }
+        done?;
         let (place, labby) = place.ok_or_else(|| {
             failed(
                 "device_not_ready",
                 format!("`{host}` did not say where its Labby is"),
             )
         })?;
-        // Its service runs; this is the way chats will reach it.
-        self.answers(host, &place).await?;
-        Ok((place, labby))
+        Ok(SetUp::Ready(place, labby))
     }
 
     /// Run the setup script, with its own error in place of `ssh`'s.
@@ -1208,6 +1289,22 @@ fn labby_id(said: &str) -> Option<String> {
     let id = said.trim();
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     (id != "-" && (1..=64).contains(&id.len()) && id.chars().all(plain)).then(|| id.to_string())
+}
+
+/// The program this process runs, also once an update has replaced its file.
+fn own_program() -> std::io::Result<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return Ok("/proc/self/exe".into());
+    }
+    std::env::current_exe()
+}
+
+/// Whether SYSTEM, a machine's `uname -s` and `uname -m`, runs this program.
+fn is_this_system(system: &str) -> bool {
+    let (os, arch) = system.split_once(' ').unwrap_or_default();
+    let os = if os == "Darwin" { "macos" } else { os };
+    let arch = if arch == "arm64" { "aarch64" } else { arch };
+    os.eq_ignore_ascii_case(std::env::consts::OS) && arch == std::env::consts::ARCH
 }
 
 fn destination(params: &Value) -> Result<&str, ToolError> {

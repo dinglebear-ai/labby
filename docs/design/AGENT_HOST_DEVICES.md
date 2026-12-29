@@ -1,7 +1,7 @@
 ---
 title: "Add a Device over SSH"
 created: "2026-12-25"
-updated: "2026-12-28"
+updated: "2026-12-29"
 ---
 
 # Add a Device over SSH
@@ -90,7 +90,7 @@ the other way. So this Labby needs a public `https://` address, or one given as
 
 | Command | Does |
 | --- | --- |
-| `install VERSION CHANNEL ACP_V2` | seeds a new configuration with the main host’s ACP v2 preference and installs that release with this Labby's own `install.sh`, the ACP adapters and a per-user service with the agent host on, on a free loopback port. A release without the agent host ends in `unsupported` before anything else is installed; a build that is not released yet can get one, as it installs the last release of its version. Safe to repeat |
+| `install VERSION CHANNEL ACP_V2 [SHA256]` | seeds a new configuration with the main host’s ACP v2 preference and installs that release with this Labby's own `install.sh`, the ACP adapters and a per-user service with the agent host on, on a free loopback port. Without a release that will do it ends in `unreleased` before anything else is installed: see [A version without a release](#a-version-without-a-release). With `SHA256` it installs the program with that digest that was sent there. `VERSION` can be `latest`. Safe to repeat |
 | `token LABBY_HOME PORT` | prints the token of the Labby there, if this user's own program listens on that port. Another user of the machine could take the port while Labby is down |
 | `remove` | stops and removes only what `install` made. Chats, accounts and other Labbys stay. First the machine is asked for its installation ID: while another device here is the same machine, only the record goes, and when the machine does not answer, its Labby stays and the device fails |
 
@@ -101,6 +101,7 @@ step NAME
 ready VERSION PORT ID LABBY_HOME
 token TOKEN
 absent
+unreleased SYSTEM PROCESSOR
 error KIND MESSAGE
 ```
 
@@ -110,3 +111,23 @@ error KIND MESSAGE
 one machine have the same. The exit status is 0 after `ready`, `token` or `absent`. When this user
 already runs a Labby with an agent host, `install` reports that one and changes
 nothing, and `remove` leaves it alone. The token stays in `LABBY_HOME/.env`.
+
+### A version without a release
+
+This Labby can be a build that was never released, or one that is newer than the
+release of the same version, which lacks the agent host. `install` then prints
+`unreleased` with the device's `uname -s` and `uname -m`. It counts as missing only
+when GitHub answers 404 for it (`install.sh` exits with 4): any other failure stays
+`download_failed`. What follows depends on the device:
+
+- **The same system and processor as this Labby.** Labby sends the program it runs
+  over SSH to `~/.labby-device/.sent-labby` and runs `install` again with its
+  SHA-256. The device checks that digest, and `install.sh` runs the program before
+  it activates it. That adds no trust: whoever sends it already has a shell there.
+- **Another one**, such as a Mac added from Linux. This program cannot run there, so
+  `install latest` installs the newest release of the same channel, with its
+  provenance checked as always. The device's `version` then differs from this
+  Labby's, as it can when a device already has a Labby. If that release has no agent
+  host, the setup ends in `unsupported`.
+
+A version that has a release always installs that release.
