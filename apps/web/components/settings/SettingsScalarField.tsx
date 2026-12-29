@@ -57,7 +57,6 @@ export function SettingsScalarField({
   const showCustom = field.custom && (custom || (inputValue !== '' && !field.options.some((option) => option.value === inputValue)))
   const [choices, setChoices] = useState<Awaited<ReturnType<typeof setupApi.suggest>>>()
   const [loading, setLoading] = useState(false)
-  const [replacing, setReplacing] = useState(false)
   const source = state.sources[field.key]
   const envOverride = source?.overridden_by_env
   const isEnvShadowedConfig = field.backend === 'config_toml' && Boolean(envOverride)
@@ -150,11 +149,6 @@ export function SettingsScalarField({
     (field.control === 'read_only' && !isPrimitive)
 
   function renderControl(): React.ReactNode {
-    if (field.secret && field.control !== 'read_only' && !replacing) {
-      return <Button type="button" variant="outline" disabled={disabled} onClick={() => setReplacing(true)}>
-        {secretConfigured ? 'Replace' : 'Set'} {field.label}
-      </Button>
-    }
     switch (field.control) {
       case 'bool':
         return (
@@ -276,6 +270,9 @@ export function SettingsScalarField({
   const description = (
     <span id={descriptionId}>
       {field.description}
+      {field.secret && field.write_policy === 'editable' && <span className="block mt-1">
+        {inputValue ? 'New value entered. Reset to discard it.' : 'Leave blank to keep the current value. Paste a replacement only to change it.'}
+      </span>}
       {field.where && <span className="block mt-1">{field.where.says}</span>}
       {field.effect && field.effect !== field.description ? <span className="block mt-1">{field.effect}</span> : null}
       {field.operator_only ? <span className="block mt-1">Only the operator can change this.</span> : null}
