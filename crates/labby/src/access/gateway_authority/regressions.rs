@@ -171,19 +171,13 @@ fn login_diagnostic_shared_upstream_denial_preserves_authority() {
 /// The refusal says that, and only then.
 #[tokio::test]
 async fn a_token_without_an_owner_is_told_to_sign_in() {
-    let person = |subject: &str| {
-        VerifiedIdentity::external(
-            labby_auth::Authenticator::BrowserSession,
-            "https://issuer.example",
-            subject,
-        )
-        .unwrap()
-    };
+    use crate::access::test_support::browser;
+
     let directory = crate::access::test_support::secure_tempdir();
     let runtime = AccessRuntime::initialize(directory.path().join("access.db")).await;
     runtime
         .bootstrap_owner(
-            crate::access::BootstrapOwnerInput::new(person("owner"), "Local", "Default").unwrap(),
+            crate::access::BootstrapOwnerInput::new(browser("owner"), "Local", "Default").unwrap(),
         )
         .await
         .unwrap();
@@ -195,7 +189,7 @@ async fn a_token_without_an_owner_is_told_to_sign_in() {
     }
     let stranger = authorize_gateway_action(
         &runtime,
-        person("stranger"),
+        browser("stranger"),
         AuthorityCeiling::trusted_local(),
         Some("installation"),
         None,

@@ -87,7 +87,7 @@ async fn listed(sources: Vec<SourceStatus>) -> Result<Value, ToolError> {
 #[cfg(feature = "gateway")]
 async fn with_upstreams(mut sources: Vec<SourceStatus>) -> Vec<SourceStatus> {
     if sources.iter().any(|source| !source.servers.is_empty())
-        && let Some(manager) = crate::dispatch::gateway::current_gateway_manager()
+        && let Some(manager) = labby_gateway::gateway::current_gateway_manager()
     {
         let config = manager.current_config().await;
         for source in &mut sources {
