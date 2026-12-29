@@ -268,6 +268,64 @@ async fn actual_direct_snippet_store_cli_settles_local_owner() {
         assert_eq!(after["external_local_clear"], true);
         assert_eq!(after["pid"], before["pid"]);
     }
+    // A successful unsupported direct operation must not silently clear
+    // its registration or prevent a subsequent ordinary metadata mutation.
+    let schemas = root.join("empty-schemas.json");
+    fs::write(&schemas, b"{}").unwrap();
+    let execute = |args: Vec<&str>| {
+        let mut command =
+            tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
+        command
+            .env("LABBY_HOME", &home)
+            .env("TMPDIR", root.join("tmp"))
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .args(args)
+            .arg("--json");
+        async move {
+            let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                evidence::sanitize(&String::from_utf8_lossy(&output.stderr))
+            );
+        }
+    };
+    execute(vec![
+        "snippet",
+        "add",
+        "rolling-unknown-fixture",
+        "--code",
+        "async () => ({ value: 'local' })",
+    ])
+    .await;
+    execute(vec![
+        "snippet",
+        "fixture",
+        "rolling-unknown-fixture",
+        "--schemas",
+        schemas.to_str().unwrap(),
+    ])
+    .await;
+    let pending: Value =
+        serde_json::from_slice(&fs::read(home.join("rolling-local-cli.json")).unwrap()).unwrap();
+    assert_eq!(pending["pending"].as_array().unwrap().len(), 1);
+    let status = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+    assert_eq!(status["external_local_clear"], false);
+    assert_eq!(status["reason"], "local_cli_ownership_unsettled");
+    execute(vec![
+        "snippet",
+        "remove",
+        "rolling-unknown-fixture",
+        "--yes",
+    ])
+    .await;
+    let after: Value =
+        serde_json::from_slice(&fs::read(home.join("rolling-local-cli.json")).unwrap()).unwrap();
+    assert_eq!(after["pending"], pending["pending"]);
     assert!(daemon.finish().await.is_clean());
 }
 
