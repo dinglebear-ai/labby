@@ -767,6 +767,7 @@ async fn run_server(
             .await
             .context("bootstrap live-test static bearer authority")?;
     }
+    let stash_selected = registry.service("stash").is_some();
     let defer_stash_janitor = !startup_effects.can_start_eagerly();
     let file_stash_runtime = initialize_selected_file_stash_runtime(
         &registry,
@@ -776,7 +777,7 @@ async fn run_server(
         background_drain.clone(),
     )
     .await;
-    if defer_stash_janitor && registry.service("stash").is_some() {
+    if defer_stash_janitor && stash_selected {
         let runtime = Arc::clone(&file_stash_runtime);
         startup_effects.start_or_hold(move || runtime.start_janitor());
     }
@@ -1471,6 +1472,7 @@ async fn run_server(
 
     #[cfg(feature = "gateway")]
     let upstream_shutdown = Arc::clone(&gateway_manager);
+    let background_shutdown = background_drain.clone();
     let result = run_http(
         &host,
         port,
@@ -1492,7 +1494,13 @@ async fn run_server(
     )
     .await;
     finish_storage_watch(&storage_watch).await;
-    file_stash_runtime.shutdown().await;
+    let stash_settled = file_stash_runtime.shutdown().await;
+    if stash_selected
+        && !stash_settled
+        && let Some(source) = &background_shutdown
+    {
+        source.mark_unknown();
+    }
     // Last, so that nothing still stopping can reconnect an upstream.
     #[cfg(feature = "gateway")]
     upstream_shutdown.shutdown_upstream_pool().await;
