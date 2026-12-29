@@ -6,7 +6,7 @@
 //! another person named an account. `linked` adds the person's sessions on the
 //! Labbys and devices they are signed in to, which each answer for themselves.
 
-mod linked;
+pub(super) mod linked;
 mod terminal;
 
 use std::collections::{HashMap, HashSet};
@@ -108,7 +108,7 @@ async fn here(
     }
 }
 
-fn forbidden(message: &str) -> ToolError {
+pub(super) fn forbidden(message: &str) -> ToolError {
     ToolError::Forbidden {
         message: message.into(),
         required_scopes: vec!["lab:admin".into()],

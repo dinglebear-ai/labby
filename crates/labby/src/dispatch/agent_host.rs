@@ -639,6 +639,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         requires_admin: true,
         params: &[
             ACCOUNT_ID,
+            LABBY,
             ParamSpec {
                 name: "cursor",
                 ty: "string",
@@ -662,6 +663,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         requires_admin: true,
         params: &[
             ACCOUNT_ID,
+            LABBY,
             ParamSpec {
                 name: "ids",
                 ty: "string[]",
@@ -960,6 +962,16 @@ pub async fn dispatch(
 ) -> Result<Value, ToolError> {
     let accounts = &context.accounts;
     let owner = &context.owner;
+    if matches!(action, "agent_host.chats.list" | "agent_host.chats.import")
+        && let Some(name) = optional_str(&params, "labby")?
+    {
+        if !context.caller.is_admin {
+            return Err(activity::forbidden(
+                "only an administrator can open chats on a linked Labby",
+            ));
+        }
+        return activity::linked::ask(context, name, action, &params).await;
+    }
     match action {
         "help" | "schema" => dispatch_unbound(action, params).await,
         "agent_host.accounts.list" => {

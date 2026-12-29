@@ -26,7 +26,7 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 const MAX_ANSWER: usize = 8 << 20;
 
 /// Ask the Labby or device `name` alone.
-pub(super) async fn ask(
+pub(in crate::dispatch::agent_host) async fn ask(
     context: &AgentHostDispatchContext,
     name: &str,
     action: &str,
@@ -66,7 +66,15 @@ pub(super) async fn ask(
     };
     fields.insert("labby".into(), name.into());
     // In a report `sessions` is a count.
-    for list in ["sessions", "items", "problems", "left_alone", "events"] {
+    for list in [
+        "sessions",
+        "items",
+        "problems",
+        "left_alone",
+        "events",
+        "chats",
+        "results",
+    ] {
         let all = fields.get_mut(list).and_then(Value::as_array_mut);
         for one in all.into_iter().flatten() {
             let Some(one) = one.as_object_mut() else {
@@ -161,7 +169,7 @@ fn answered(name: &str, status: StatusCode, answer: Value) -> Result<Value, Tool
     let message = match (status.as_u16(), kind) {
         // An old one says so to an administrator, and refuses anyone else.
         (_, "unknown_action") => {
-            format!("the Labby `{name}` is too old to record activity: update it")
+            format!("the Labby `{name}` is too old for this action: update it")
         }
         (401, _) => format!("the Labby `{name}` refused your sign-in there: sign in to it again"),
         (403, _) => format!(

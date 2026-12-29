@@ -668,3 +668,25 @@ async fn extreme_times_of_a_linked_labby_are_shown() {
         }
     }
 }
+
+#[tokio::test]
+async fn machine_chats_use_the_callers_link_and_only_one_hop() {
+    let (mut f, den) = with_den(200, &json!({"chats":[{"id":"a","labby":"wrong"}]})).await;
+    let params = json!({"labby":"den","account_id":"machine-1"});
+    let action = "agent_host.chats.list";
+    let page = super::super::dispatch(&f.context, action, params.clone())
+        .await
+        .unwrap();
+    assert_eq!(page["chats"][0]["labby"], "den");
+    f.context.caller.is_admin = false;
+    assert!(
+        super::super::dispatch(&f.context, action, params)
+            .await
+            .is_err()
+    );
+    let requests = den.peer.received_requests().await.unwrap();
+    let mut posts = requests.iter().filter(|r| r.method.as_str() == "POST");
+    let body: Value = posts.next().unwrap().body_json().unwrap();
+    assert_eq!(body["params"], json!({"account_id":"machine-1"}));
+    assert!(posts.next().is_none());
+}
