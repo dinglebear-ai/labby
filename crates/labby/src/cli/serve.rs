@@ -1135,14 +1135,19 @@ async fn run_server(
             .clone()
             .expect("OAuth mode initializes a resource registry");
         let state = if candidate_fenced {
-            labby_auth::state::AuthState::new_candidate_with_resource_registry(
+            labby_auth::state::AuthState::new_candidate_with_resource_registry_and_cleanup_drain(
                 auth_config.clone(),
                 resources,
+                background_drain.clone(),
             )
             .await
         } else {
-            labby_auth::state::AuthState::new_with_resource_registry(auth_config.clone(), resources)
-                .await
+            labby_auth::state::AuthState::new_with_resource_registry_and_cleanup_drain(
+                auth_config.clone(),
+                resources,
+                background_drain.clone(),
+            )
+            .await
         }
         .with_context(|| {
             format!(
@@ -1473,6 +1478,7 @@ async fn run_server(
     #[cfg(feature = "gateway")]
     let upstream_shutdown = Arc::clone(&gateway_manager);
     let background_shutdown = background_drain.clone();
+    let auth_cleanup = oauth_state.clone();
     let result = run_http(
         &host,
         port,
@@ -1493,6 +1499,14 @@ async fn run_server(
         startup_effects,
     )
     .await;
+    if let Some(auth) = auth_cleanup
+        && !auth.shutdown_cleanup().await
+    {
+        tracing::warn!("auth record cleanup settlement not confirmed");
+        if let Some(source) = &background_shutdown {
+            source.mark_unknown();
+        }
+    }
     finish_storage_watch(&storage_watch).await;
     let stash_settled = file_stash_runtime.shutdown().await;
     if stash_selected
