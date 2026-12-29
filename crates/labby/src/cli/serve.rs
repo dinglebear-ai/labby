@@ -870,8 +870,14 @@ async fn run_server(
     if let Some(runtime) = skill_library_runtime.as_ref() {
         let access = Arc::clone(&access_runtime);
         let runtime = Arc::clone(runtime);
-        startup_effects.start_or_hold(move || {
-            crate::dispatch::skill_library::follow_reconciler::start(&access, &runtime);
+        let follow_drain = background_drain.clone();
+        background_workers.launch(&mut startup_effects, move |cancel| {
+            crate::dispatch::skill_library::follow_reconciler::run_owned(
+                cancel,
+                access,
+                runtime,
+                follow_drain,
+            )
         });
     }
     #[cfg(feature = "skills")]
@@ -890,17 +896,24 @@ async fn run_server(
         // Skills from `[[skills.sources]]` git repositories: serve the cached
         // checkouts now, then fetch on each source's interval.
         let on_source_change = Arc::clone(&notify_skills);
+        crate::skills::git_sources::configured_idle(&config.skills, background_drain.as_ref());
+        let git_drain = background_drain.clone();
         if startup_effects.can_start_eagerly() {
             // Ordinary startup preserves prune, cache publication and sync order.
-            crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
+            crate::skills::git_sources::spawn(
+                &config.skills,
+                move || on_source_change(),
+                git_drain,
+            );
         } else {
             // Cached local publication precedes readiness. Cache pruning and
             // remote sync remain held until release, and a rejected local
             // generation cannot qualify candidate startup.
-            let (outcome, launch) =
-                crate::skills::git_sources::prepare_cached_sources(&config.skills, move || {
-                    on_source_change()
-                });
+            let (outcome, launch) = crate::skills::git_sources::prepare_cached_sources(
+                &config.skills,
+                move || on_source_change(),
+                git_drain,
+            );
             if matches!(
                 outcome,
                 Some(crate::skills::registry::LocalRescanOutcome::Rejected(_))

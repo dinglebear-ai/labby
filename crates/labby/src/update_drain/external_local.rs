@@ -131,7 +131,7 @@ struct LocalOwner {
     // Keep the exact installation and registration alive for the process.
     installation: String,
     id: Option<String>,
-    manager_starts: usize,
+    operation_starts: usize,
 }
 
 #[cfg(feature = "gateway")]
@@ -141,14 +141,14 @@ impl LocalOwner {
         // through handoff. Recovery holds the distinct store lock. Neither
         // may overlap the lifetime of an admitted local manager.
         let lease = bridge_lock::BridgeLease::acquire(paths)
-            .context("local CLI ownership deferred; no local manager was started")?;
+            .context("local CLI ownership deferred; no local operation was started")?;
         let installation = identity::installation_id(paths)
-            .context("cannot identify local CLI installation; no local manager was started")?;
+            .context("cannot identify local CLI installation; no local operation was started")?;
         let mut owner = Self {
             lease,
             installation,
             id: None,
-            manager_starts: 0,
+            operation_starts: 0,
         };
         owner.register(paths)?;
         Ok(owner)
@@ -158,7 +158,7 @@ impl LocalOwner {
         ensure!(
             self.lease.root() == paths.root()
                 && identity::existing_installation_id(paths)? == self.installation,
-            "local CLI installation changed; no new local manager was started"
+            "local CLI installation changed; no new local operation was started"
         );
         Ok(())
     }
@@ -169,7 +169,7 @@ impl LocalOwner {
             // A second builder in this process shares the lifetime lock but
             // invalidates single-manager terminal proof, even before it
             // publishes an Arc. Never let one scope settle another.
-            self.manager_starts = self.manager_starts.saturating_add(1);
+            self.operation_starts = self.operation_starts.saturating_add(1);
             return Ok(());
         }
         let id = bridge_lock::with_local_cli_journal(paths, || {
@@ -185,20 +185,21 @@ impl LocalOwner {
             write(paths, &record)?;
             Ok(id)
         })
-        .context("cannot durably register local CLI work; no local manager was started")?;
+        .context("cannot durably register local CLI work; no local operation was started")?;
         self.id = Some(id);
-        self.manager_starts = 1;
+        self.operation_starts = 1;
         Ok(())
     }
 
-    /// Invoked only by the exact local-only manager terminal owner, after it
-    /// has actually disposed of its exclusive manager and all admitted work.
+    /// Invoked only by an exact local-only terminal owner, after it
+    /// has actually disposed of its exclusive manager or completed its scoped
+    /// local store operation and all admitted work.
     /// A record of any other owner is never cleared by this operation.
     fn settle(&mut self, paths: &InstallationPaths) -> Result<()> {
         self.matches(paths)?;
         ensure!(
-            self.manager_starts == 1,
-            "multiple local manager starts lack a single terminal receipt"
+            self.operation_starts == 1,
+            "multiple local operation starts lack a single terminal receipt"
         );
         let id = self.id.as_ref().context("local CLI receipt not active")?;
         bridge_lock::with_local_cli_journal(paths, || {
@@ -213,7 +214,7 @@ impl LocalOwner {
             write(paths, &record)
         })?;
         self.id = None;
-        self.manager_starts = 0;
+        self.operation_starts = 0;
         Ok(())
     }
 }
@@ -221,7 +222,7 @@ impl LocalOwner {
 #[cfg(feature = "gateway")]
 static OWNER: std::sync::Mutex<Option<LocalOwner>> = std::sync::Mutex::new(None);
 
-/// All direct manager construction converges here; the manager is global and
+/// Direct manager construction and scoped direct store operations converge here; the manager is global and
 /// may outlive the command future. Do not clear the receipt on successful
 /// return, cancellation, or process exit without its actual terminal proof.
 #[cfg(feature = "gateway")]
