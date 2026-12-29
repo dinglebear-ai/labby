@@ -30,7 +30,7 @@ pub(crate) async fn build_manager(
     discover_upstreams: bool,
 ) -> Result<Arc<GatewayManager>> {
     build_manager_admitted(config, discover_upstreams, || {
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             let paths = crate::installation::InstallationPaths::resolve()
                 .context("resolve local gateway installation ownership")?;
@@ -844,6 +844,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "gateway/local_owner_tests.rs"]
 mod local_owner_tests;
