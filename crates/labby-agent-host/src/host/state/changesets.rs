@@ -68,7 +68,8 @@ fn new_state() -> ChangesetState {
             "label": "Discard changes",
             "description": "Put the file back as it was in the last commit",
             "scopes": ["resource"],
-            "confirmation": "Discard the uncommitted changes in this file? This cannot be undone.",
+            // One question for all files, and clients show it as it is.
+            "confirmation": "Discard the uncommitted changes in this file? This cannot be undone, and a new file is deleted for good.",
             "icon": "discard",
             "status": "idle",
         }],

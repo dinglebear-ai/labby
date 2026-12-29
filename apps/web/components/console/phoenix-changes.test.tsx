@@ -4,7 +4,7 @@ import React, { act } from 'react'
 import { installTestDom } from '../../lib/testing/dom-install.ts'
 import { __setBrowserSessionStateForTests } from '../../lib/auth/session-store.ts'
 import { OPEN_PHOENIX_EVENT } from '../../lib/command-palette-events.ts'
-import { HostError, addChangeset, changesetFile, scriptedAgentHost, type ScriptedAgentHost } from '../../lib/testing/agent-host-script.ts'
+import { DISCARD, HostError, addChangeset, changesetFile, scriptedAgentHost, type ScriptedAgentHost } from '../../lib/testing/agent-host-script.ts'
 import { PhoenixAgentHost, __setPhoenixHostForTests } from '../../lib/api/phoenix-agent-host.ts'
 installTestDom()
 for (const name of ['self', 'NodeFilter', 'HTMLInputElement'] as const) Object.defineProperty(globalThis, name, { configurable: true, value: name === 'self' ? window : window[name as never] })
@@ -229,7 +229,7 @@ test('discarding asks first, names the file and the folder, and starts on Cancel
   await panel.show('src/main.rs')
   await panel.press('Discard changes…')
   const said = panel.question()!.textContent!
-  assert.match(said, /Discard the changes in main\.rs\?.*This cannot be undone\..*src\/main\.rs.*\/work\/app/)
+  assert.match(said, /Discard the changes in main\.rs\?.*This cannot be undone.*src\/main\.rs.*\/work\/app/)
   assert.equal(document.activeElement?.textContent, 'Cancel')
   await panel.press('Cancel')
   assert.deepEqual([panel.question(), panel.discards()], [null, []])
@@ -238,6 +238,26 @@ test('discarding asks first, names the file and the folder, and starts on Cancel
   assert.deepEqual(panel.discards(), [{ channel: CHANGESET, operationId: 'revert', target: { kind: 'resource', resource: 'file:///work/app/src/main.rs', nonce: 'n1' } }])
   assert.equal(panel.question(), null)
   assert.match(panel.dialog()!.textContent!, /Discarded the changes in src\/main\.rs\./)
+})
+
+test('that a new file is deleted is said once, also for a host that does not say it', async (t) => {
+  const panel = await openPhoenix(t, (host, contents) => {
+    addChangeset(host, [changesetFile('new.txt', { before: false })])
+    contents['file:///work/app/new.txt'] = 'n\n'
+  })
+  await panel.openList()
+  const deletions = async () => {
+    await panel.press('Discard changes…')
+    const said = panel.question()!.textContent!
+    await panel.press('Cancel')
+    return said.match(/deleted/g)?.length
+  }
+  await panel.show('new.txt')
+  assert.equal(await deletions(), 1)
+  const older = { ...DISCARD, confirmation: 'Discard the uncommitted changes in this file? This cannot be undone.' }
+  panel.host.tell(CHANGESET, { type: 'changeset/operationsChanged', operations: [older] })
+  await panel.settle()
+  assert.equal(await deletions(), 1)
 })
 
 test('Escape leaves the question, then the list, then Phoenix, one at a time', async (t) => {

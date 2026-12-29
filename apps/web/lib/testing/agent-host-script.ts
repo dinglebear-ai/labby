@@ -127,7 +127,7 @@ export function changesetFile(path: string, { folder = '/work/app', nonce = 'n1'
   }
 }
 
-export const DISCARD = { id: 'revert', label: 'Discard changes', scopes: ['resource'], confirmation: 'Discard the uncommitted changes in this file? This cannot be undone.', status: 'idle' }
+export const DISCARD = { id: 'revert', label: 'Discard changes', scopes: ['resource'], confirmation: 'Discard the uncommitted changes in this file? This cannot be undone, and a new file is deleted for good.', status: 'idle' }
 
 /** Gives a session of `host` a changeset for `folder`, and returns its URI. */
 export function addChangeset(host: ScriptedAgentHost, files: object[], { session = 'ahp-session:/s1', folder = '/work/app', id = 'c1', status = 'ready', error }: { session?: string; folder?: string; id?: string; status?: string; error?: string } = {}): string {

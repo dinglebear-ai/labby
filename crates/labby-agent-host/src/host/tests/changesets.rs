@@ -165,6 +165,15 @@ async fn a_change_is_listed_with_what_was_there_before() {
     let new = desk.shows("new.txt").await;
     assert_eq!(new["edit"]["diff"], json!({"added": 2, "removed": 0}));
     assert!(new["edit"].get("before").is_none(), "{new}");
+    // One question for every file, so it says what becomes of such a one.
+    let shown = json!({"channel": desk.changeset});
+    let shown = desk.alice.call("subscribe", shown).await;
+    let question = &shown["result"]["snapshot"]["state"]["operations"][0]["confirmation"];
+    let question = question.as_str().unwrap();
+    assert!(
+        question.contains("a new file is deleted for good"),
+        "{question}"
+    );
 
     // What was there before can be read, by who may see the changeset.
     let before = changed["edit"]["before"]["content"]["uri"].clone();

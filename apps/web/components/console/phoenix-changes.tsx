@@ -174,7 +174,7 @@ function DiscardDialog({ host, asked: { folder, file, label, question }, folders
     <AlertDialogContent className="border-aurora-border-strong bg-aurora-panel-strong text-aurora-text-primary">
       <AlertDialogHeader>
         <AlertDialogTitle className="text-base wrap-anywhere">Discard the changes in {visible(file.path.slice(file.path.lastIndexOf('/') + 1))}?</AlertDialogTitle>
-        <AlertDialogDescription className="text-aurora-text-muted">{question}{file.kind === 'new' ? ' It is a new file, so it is deleted.' : ''}</AlertDialogDescription>
+        <AlertDialogDescription className="text-aurora-text-muted">{question}{file.kind === 'new' && !/\bdeleted?\b/i.test(question) ? ' It is a new file, so it is deleted.' : ''}</AlertDialogDescription>
       </AlertDialogHeader>
       <dl className="phoenix-discard-place">
         <dt>File</dt><dd>{visible(file.path)}</dd>
