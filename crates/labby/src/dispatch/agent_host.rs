@@ -1519,6 +1519,12 @@ fn idle_session_inventory(root: &Path) -> bool {
         "usage.sqlite3-shm",
         "usage.sqlite3-journal",
         "usage-waiting.json",
+        // A moved or interrupted session may have durable work even when
+        // the local session index is absent.
+        "unfinished-moves.json",
+        "incoming",
+        "moved",
+        "workspaces",
     ]
     .iter()
     .all(|name| {

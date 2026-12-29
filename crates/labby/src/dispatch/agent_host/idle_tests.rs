@@ -17,11 +17,18 @@ fn only_absence_of_every_session_database_artifact_is_idle() {
         "usage.sqlite3-shm",
         "usage.sqlite3-journal",
         "usage-waiting.json",
+        "unfinished-moves.json",
     ] {
         let path = home.join(name);
         std::fs::write(&path, []).unwrap();
         assert!(!idle_session_inventory(dir.path()));
         std::fs::remove_file(path).unwrap();
+    }
+    for name in ["incoming", "moved", "workspaces"] {
+        let path = home.join(name);
+        std::fs::create_dir(&path).unwrap();
+        assert!(!idle_session_inventory(dir.path()));
+        std::fs::remove_dir(path).unwrap();
     }
     #[cfg(unix)]
     {
