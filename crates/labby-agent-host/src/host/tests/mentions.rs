@@ -194,8 +194,19 @@ async fn ones_own_other_chats_come_after_the_files() {
         let uri = format!("ahp-session:/t{at}");
         chats.push(ready_session(&mut desk.alice, &uri).await);
         let titled = json!({"type": "session/titleChanged", "title": title});
-        desk.alice.dispatch(&uri, at, titled).await;
+        desk.alice.dispatch(&uri, 2 * at, titled).await;
+        let id = format!("t{at}");
+        let chat = chats.last().unwrap();
+        desk.alice.call("subscribe", json!({"channel": chat})).await;
+        desk.alice.dispatch(chat, 2 * at + 1, turn(&id)).await;
+        let done =
+            |m: &Value| action_of(m, "chat/turnComplete") && m["params"]["action"]["turnId"] == id;
+        desk.alice.wait(done).await;
     }
+    // Nothing was said in this one yet that a message could attach.
+    ready_session(&mut desk.alice, "ahp-session:/empty").await;
+    let titled = json!({"type": "session/titleChanged", "title": "Mainly empty"});
+    desk.alice.dispatch("ahp-session:/empty", 8, titled).await;
     let titled = json!({"type": "session/titleChanged", "title": "Main chat"});
     desk.alice.dispatch(SESSION, 9, titled).await;
     let chat = desk.chat.clone();
@@ -262,4 +273,16 @@ async fn a_message_waits_for_the_history_of_the_chat_it_attaches() {
     );
     let seen = |kind: &str| alice.seen.iter().position(|m| action_of(m, kind));
     assert!(seen("chat/isReadChanged").is_none_or(|read| Some(read) > seen("chat/turnStarted")));
+}
+
+/// Nor does Labby know then what was said in it, so it is offered.
+#[tokio::test]
+async fn a_chat_that_was_not_read_since_a_restart_is_offered() {
+    let (_host, _, mut alice, unread) = restarted_with_a_chat("s1").await;
+    let titled = json!({"type": "session/titleChanged", "title": "Earlier"});
+    alice.dispatch("ahp-session:/s1", 1, titled).await;
+    let chat = ready_session(&mut alice, "ahp-session:/s2").await;
+    let found = completed(&mut alice, &chat, "@earl").await;
+    assert_eq!(labels(&found), ["Earlier"]);
+    assert_eq!(found[0]["attachment"]["resource"], unread);
 }

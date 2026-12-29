@@ -249,7 +249,8 @@ impl Core {
     /// The other chats that `conn` may see whose titles have `typed`, in lower
     /// case, with those titles: the ones that start with it before the rest, and
     /// each time the newest first. `channel` is the chat a client writes in, or
-    /// its session.
+    /// its session. Without a finished turn a chat has nothing to attach, but
+    /// that shows only once its history is read.
     pub(in crate::host) fn chats_titled(
         &self,
         conn: ConnId,
@@ -270,6 +271,10 @@ impl Core {
                 continue;
             }
             let entry = self.sessions.get(&chat.session);
+            let is_read = entry.is_none_or(|entry| !entry.unread && !entry.reading);
+            if is_read && chat.state.turns.is_empty() {
+                continue;
+            }
             let session = entry.map_or("", |entry| entry.state.title.as_str());
             let title = Some(chat.state.title.as_str()).filter(|title| !title.is_empty());
             let title = title.unwrap_or(session);
