@@ -25,6 +25,7 @@ pub fn routes(_state: AppState) -> crate::api::route_registry::RouteGroup {
         .route(descriptors.next().unwrap(), post(handle))
         .route(descriptors.next().unwrap(), post(search_tools))
         .route(descriptors.next().unwrap(), post(describe_tool))
+        .route(descriptors.next().unwrap(), post(preview_loadout))
 }
 
 pub(crate) fn descriptors() -> Vec<crate::api::route_registry::RouteDescriptor> {
@@ -42,6 +43,13 @@ pub(crate) fn descriptors() -> Vec<crate::api::route_registry::RouteDescriptor> 
             "POST",
             "/codemode/tools/describe",
             "describe_tool",
+            "gateway",
+            RouteAuth::V1,
+        ),
+        RouteDescriptor::new(
+            "POST",
+            "/loadouts/preview",
+            "preview_loadout",
             "gateway",
             RouteAuth::V1,
         ),
@@ -71,6 +79,44 @@ struct ToolDescribeRequest {
 
 const fn default_tool_search_limit() -> usize {
     50
+}
+
+async fn preview_loadout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth: Option<Extension<AuthContext>>,
+    identity: Option<Extension<VerifiedIdentity>>,
+    Json(file): Json<Value>,
+) -> Result<impl IntoResponse, ApiError> {
+    let started = std::time::Instant::now();
+    let error = |err| private_tool_error(err, "loadouts.preview", started, &headers);
+    let auth = auth.as_ref().map(|value| &value.0);
+    let authority = require_platform_authority(
+        &state,
+        auth,
+        identity.as_ref().map(|value| &value.0),
+        "gateway.loadouts.preview",
+    )
+    .await
+    .map_err(error)?;
+    let manager = state
+        .gateway_manager
+        .as_ref()
+        .ok_or_else(manager_not_wired)
+        .map_err(error)?;
+    authority
+        .validate_before_external_effect()
+        .await
+        .map_err(error)?;
+    let plan = manager
+        .preview_loadout(
+            file,
+            http_oauth_subject(auth, auth.map(|ctx| ctx.sub.as_str())).as_deref(),
+        )
+        .await
+        .map_err(error)?;
+    authority.confirm_current_authority().await.map_err(error)?;
+    Ok(no_referrer(Json(plan)))
 }
 
 async fn search_tools(
@@ -1824,6 +1870,7 @@ mod tests {
     #[tokio::test]
     async fn dedicated_admin_routes_reject_revoked_roles_and_missing_identity() {
         let cases = [
+            ("POST", "/loadouts/preview", json!({})),
             ("POST", "/codemode/tools/search", json!({"query":"ping"})),
             (
                 "POST",

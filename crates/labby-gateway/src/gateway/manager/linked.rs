@@ -209,6 +209,55 @@ impl GatewayManager {
         scope.with_linked_namespaces(linked)
     }
 
+    /// Resolve only the requested namespaces, without opening transports or
+    /// returning upstream config. The link is a route hint, never a new grant.
+    pub async fn preview_loadout(
+        &self,
+        value: serde_json::Value,
+        subject: Option<&str>,
+    ) -> Result<serde_json::Value, ToolError> {
+        let invalid = |message: &str| ToolError::InvalidParam {
+            param: "loadout".into(),
+            message: message.into(),
+        };
+        let file: labby_runtime::gateway_config::LoadoutFile = serde_json::from_value(value)
+            .map_err(|_| invalid("invalid loadout file or unsupported page content"))?;
+        file.validate().map_err(invalid)?;
+        let links = self
+            .linked_view(
+                None,
+                subject,
+                LinkedLookup::Connected(DISCOVERY_WAIT),
+                &BTreeSet::new(),
+            )
+            .await;
+        let cfg = self.config.read().await;
+        let mut local = Vec::new();
+        let mut linked = BTreeMap::new();
+        let mut missing = Vec::new();
+        for server in &file.app.servers {
+            let id = &server.id;
+            if let Some(upstream) = cfg.upstream.iter().find(|u| u.name == *id) {
+                if !upstream.enabled || upstream.priority <= 0.0 {
+                    return Err(invalid(&format!(
+                        "server {id} is disabled; enable it before opening"
+                    )));
+                }
+                local.push(id);
+            } else if let Some(namespace) = links.find(id)? {
+                if !links.listed(&namespace.link, &BTreeSet::new()) {
+                    return Err(invalid(&format!("link for {id} is unavailable")));
+                }
+                linked.insert(id, &namespace.link);
+            } else if links.namespaces.iter().any(|ns| ns.remote == *id) || links.incomplete() {
+                return Err(invalid("linked server list is incomplete or ambiguous"));
+            } else {
+                missing.push(id);
+            }
+        }
+        Ok(serde_json::json!({"file":file,"local":local,"linked":linked,"missing":missing}))
+    }
+
     /// Names of the namespaces behind the links among ALLOWED.
     pub async fn linked_namespace_names(
         &self,

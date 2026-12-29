@@ -11,6 +11,7 @@ import type {
   CodeModeConfig,
   CodeModeConfigInput,
   GatewayLoadout,
+  LoadoutPreview,
   GatewayLoadoutInput,
   GatewayLoadoutPatch,
   GatewayLoadoutStageResult,
@@ -43,7 +44,7 @@ import {
 import { testResultFromProbe } from '../server/gateway-test-result.ts'
 import { gatewayActionUrl } from './gateway-config'
 import { getBrowserSessionContextIdentity, getBrowserSessionEpoch } from '../auth/session-store'
-import { confirmGatewayParams } from './gateway-request'
+import { confirmGatewayParams, gatewayHeaders } from './gateway-request'
 import { stripExposeNonePattern } from './tool-exposure-draft'
 import { performServiceAction, safeFanout, type ServiceActionError } from './service-action-client'
 import { gatewayDegradedWarningCounts, hasGatewayDegradedWarnings } from './gateway-degradation'
@@ -656,6 +657,17 @@ export const gatewayApi = {
       confirmGatewayParams(input),
       signal,
     )
+  },
+
+  async previewLoadout(file: File): Promise<LoadoutPreview> {
+    const response = await fetch(gatewayActionUrl() + '/loadouts/preview', {
+      method: 'POST', credentials: 'include', headers: gatewayHeaders(), body: await file.text(),
+    })
+    if (!response.ok) {
+      const error = await response.json().catch(() => null)
+      throw new GatewayApiError(error?.message ?? 'Cannot read this loadout.', response.status)
+    }
+    return response.json()
   },
 
   async listLoadouts(signal?: AbortSignal): Promise<GatewayLoadout[]> {

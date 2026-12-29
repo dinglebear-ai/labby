@@ -322,6 +322,27 @@ export interface CodeModeConfigInput {
   search_kinds?: CodeModeSearchKind[]
 }
 
+export type LoadoutServer = { id: string } & (
+  | { connect: 'oauth' | 'bearer' }
+  | { connect: 'plugin'; source: string; plugin: string }
+)
+
+export interface LoadoutApp {
+  icon: string
+  theme: string
+  skills: string[]
+  agents: string[]
+  servers: LoadoutServer[]
+  pages: unknown[]
+}
+
+export interface LoadoutPreview {
+  file: { name: string; app: LoadoutApp }
+  local: string[]
+  linked: Record<string, string>
+  missing: string[]
+}
+
 export interface GatewayLoadout {
   name: string
   description?: string | null

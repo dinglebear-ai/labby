@@ -18,6 +18,7 @@ import { useGatewaySnapshots, useGatewayMutations, useLoadouts, useProtectedMcpR
 import type { GatewayLoadout } from '@/lib/types/gateway'
 import { cn, getErrorMessage } from '@/lib/utils'
 import { LOADOUT_CAPABILITIES, LoadoutFormDialog } from '@/components/loadouts/loadout-form-dialog'
+import { OpenLoadout } from '@/components/loadouts/open-loadout'
 import { LoadoutProfileLayout } from '@/components/loadouts/loadout-profile-row'
 import { portableLoadoutFilename, portableLoadoutSource, type LoadoutExportTarget } from '@/components/loadouts/loadout-portability'
 import { useMayOpenPage } from '@/components/auth/page-access'
@@ -107,7 +108,11 @@ export function LoadoutsPage() {
         title="Loadouts"
         sub="Named tool sets you hand to a caller instead of everything. Export them to Claude Code, Codex, Gemini or APM."
         badge={loadouts.length ? { tone: 'success', label: loadouts.length + ' configured' } : undefined}
-        actions={canManage ? <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton> : null}
+        actions={canManage ? <>
+          {session.authority?.capabilities.includes('platform.manage') && !isLoading && !error &&
+            <OpenLoadout loadouts={loadouts} onSave={addLoadout} />}
+          <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton>
+        </> : null}
       />
       {protectedRoutesError ? <OrbitBanner title="Could not verify protected route mounts.">Editing and removal are disabled to prevent applying the wrong update mode. {getErrorMessage(protectedRoutesError, 'Protected routes failed to load')}</OrbitBanner> : null}
       {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Running protected routes still use their startup projections.</OrbitBanner> : null}

@@ -190,6 +190,27 @@ async fn search_and_call_reach_tools_behind_a_linked_labby_by_their_own_names() 
     let ids = search_ids(&client, "safe primitive forge tool").await;
     assert!(ids.contains(&"tracker::forge.safe".to_owned()), "{ids:?}");
 
+    let preview: Value = reqwest::Client::new()
+        .post(format!(
+            "{}/v1/gateway/loadouts/preview",
+            near.connection().base_url
+        ))
+        .bearer_auth(TOKEN)
+        .json(&json!({"name":"Desk","app":{
+            "icon":"box","theme":"ocean","skills":[],"agents":[],"pages":[],
+            "servers":[{"id":"tracker","connect":"bearer"}]
+        }}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(preview["linked"], json!({"tracker":"main"}));
+    assert_eq!(preview["missing"], json!([]));
+
     let answer = run(
         &client,
         "async () => await callTool('tracker::forge.safe', { query: 'hi' })",

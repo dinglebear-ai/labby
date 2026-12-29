@@ -127,8 +127,9 @@ impl LoadoutApp {
         let mut pages = BTreeSet::new();
         for page in &self.pages {
             if !page.tools.iter().all(|tool| {
-                tool.split_once("::")
-                    .is_some_and(|(id, name)| servers.contains(id) && identifier(name))
+                tool.split_once("::").is_some_and(|(id, name)| {
+                    servers.contains(id) && name.len() <= 128 && name.split('.').all(identifier)
+                })
             }) {
                 return Err("page tools must be declared-server::tool names");
             }

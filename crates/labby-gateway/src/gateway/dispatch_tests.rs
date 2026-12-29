@@ -5700,3 +5700,34 @@ async fn host_metrics_dispatch_is_admin_classified_and_has_nullable_measurements
             .requires_admin
     );
 }
+
+#[tokio::test]
+async fn loadout_preview_uses_existing_servers_and_never_changes_config() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .replace_config_for_tests(vec![oauth_upstream_fixture("existing", true)])
+        .await;
+    let before = std::fs::read(&path).ok();
+    let mut file = json!({"name":"Desk","app":{
+        "icon":"box","theme":"ocean","skills":[],"agents":[],"pages":[],
+        "servers":[{"id":"existing","connect":"oauth"},{"id":"new","connect":"bearer"}]
+    }});
+    let plan = manager
+        .preview_loadout(file.clone(), Some("owner"))
+        .await
+        .unwrap();
+    assert_eq!(plan["local"], json!(["existing"]));
+    assert_eq!(plan["missing"], json!(["new"]));
+    assert_eq!(plan["linked"], json!({}));
+    assert!(!plan.to_string().contains("127.0.0.1"));
+    file["app"]["servers"][1]["command"] = json!("never-run");
+    let err = manager
+        .preview_loadout(file, Some("owner"))
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().contains("never-run"));
+    assert_eq!(std::fs::read(&path).ok(), before);
+    assert!(manager.loadout_list().await.is_empty());
+}

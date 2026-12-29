@@ -59,7 +59,10 @@ servers. They grant no permissions. Displaying a page never invokes a tool.
 
 ## Open and read
 
-1. Preview the file on the authenticated gateway. Use enabled local servers
+1. In **Loadouts**, choose **Open file**. The client posts the JSON file
+   to `/v1/gateway/loadouts/preview` with platform management access. It
+   receives the validated `file`, `local` and `missing` ID lists and a
+   `linked` map from server ID to link name. Use enabled local servers
    first, then namespaces the caller sees through connected links. Leave a
    disabled server alone. A linked name uses the existing Code Mode resolver
    under the caller's own authority. Never copy a credential or give a
@@ -70,6 +73,10 @@ servers. They grant no permissions. Displaying a page never invokes a tool.
    On failure, report it and preview again. Already added servers remain and
    do not need another key. Never replace a same-name loadout implicitly.
 3. Save the app with the local selection using `gateway.loadout.add`.
+   When a Team is selected, the loadout stores the app requirements only.
+   Importing does not bind installation credentials to a Team or grant
+   protected routes access to those servers. Use existing Team bindings
+   and the loadout editor to select upstreams for protected routes.
    Clients use authenticated `POST /v1/gateway` with
    `{"action":"gateway.loadout.get","params":{"name":"Arrs"}}` and read
    `app.pages` in order. Each `a2ui` array is ready for the desktop renderer.

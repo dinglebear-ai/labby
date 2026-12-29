@@ -350,6 +350,21 @@ const fn default_code_mode_tool_search_limit() -> usize {
     50
 }
 
+#[derive(ToSchema)]
+pub struct LoadoutFileDoc {
+    pub name: String,
+    /// See docs/design/LOADOUT_FILES.md for the portable A2UI subset.
+    pub app: serde_json::Value,
+}
+
+#[derive(ToSchema)]
+pub struct LoadoutPreviewDoc {
+    pub file: LoadoutFileDoc,
+    pub local: Vec<String>,
+    pub linked: std::collections::BTreeMap<String, String>,
+    pub missing: Vec<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeModeToolDescribeRequest {
@@ -1270,58 +1285,59 @@ pub fn build_app_paths() -> Vec<(String, PathItem)> {
             [],
         ))
         .build();
-    let admin_tool_operation =
-        |summary: &'static str, request_schema: &'static str, response_schema: &'static str| {
-            OperationBuilder::new()
-                .tag("gateway")
-                .summary(Some(summary))
-                .description(Some(
-                    "Private admin browser projection of the live Code Mode catalog.",
-                ))
-                .request_body(Some(
-                    RequestBodyBuilder::new()
-                        .content(
-                            "application/json",
-                            ContentBuilder::new()
-                                .schema(Some(RefOr::Ref(utoipa::openapi::Ref::new(request_schema))))
-                                .build(),
-                        )
-                        .required(Some(Required::True))
-                        .build(),
-                ))
-                .responses(
-                    ResponsesBuilder::new()
-                        .response(
-                            "200",
-                            ResponseBuilder::new()
-                                .description("Code Mode tool discovery result")
-                                .content(
-                                    "application/json",
-                                    ContentBuilder::new()
-                                        .schema(Some(RefOr::Ref(utoipa::openapi::Ref::new(
-                                            response_schema,
-                                        ))))
-                                        .build(),
-                                )
-                                .build(),
-                        )
-                        .response("401", auth_response())
-                        .response("403", agent_error_response("Admin scope required"))
-                        .response("404", agent_error_response("Tool not found"))
-                        .response(
-                            "413",
-                            agent_error_response("Response exceeds the bounded payload limit"),
-                        )
-                        .response("422", agent_error_response("Invalid request"))
-                        .response("500", agent_error_response("Catalog discovery failed"))
-                        .build(),
-                )
-                .security(SecurityRequirement::new::<&str, [&str; 0], &str>(
-                    "bearer_auth",
-                    [],
-                ))
-                .build()
-        };
+    let admin_operation = |summary: &'static str,
+                           description: &'static str,
+                           result: &'static str,
+                           request_schema: &'static str,
+                           response_schema: &'static str| {
+        OperationBuilder::new()
+            .tag("gateway")
+            .summary(Some(summary))
+            .description(Some(description))
+            .request_body(Some(
+                RequestBodyBuilder::new()
+                    .content(
+                        "application/json",
+                        ContentBuilder::new()
+                            .schema(Some(RefOr::Ref(utoipa::openapi::Ref::new(request_schema))))
+                            .build(),
+                    )
+                    .required(Some(Required::True))
+                    .build(),
+            ))
+            .responses(
+                ResponsesBuilder::new()
+                    .response(
+                        "200",
+                        ResponseBuilder::new()
+                            .description(result)
+                            .content(
+                                "application/json",
+                                ContentBuilder::new()
+                                    .schema(Some(RefOr::Ref(utoipa::openapi::Ref::new(
+                                        response_schema,
+                                    ))))
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .response("401", auth_response())
+                    .response("403", agent_error_response("Admin scope required"))
+                    .response("404", agent_error_response("Tool not found"))
+                    .response(
+                        "413",
+                        agent_error_response("Response exceeds the bounded payload limit"),
+                    )
+                    .response("422", agent_error_response("Invalid request"))
+                    .response("500", agent_error_response("Catalog discovery failed"))
+                    .build(),
+            )
+            .security(SecurityRequirement::new::<&str, [&str; 0], &str>(
+                "bearer_auth",
+                [],
+            ))
+            .build()
+    };
 
     vec![
         (
@@ -1337,12 +1353,29 @@ pub fn build_app_paths() -> Vec<(String, PathItem)> {
                 .build(),
         ),
         (
+            "/v1/gateway/loadouts/preview".to_string(),
+            PathItemBuilder::new()
+                .operation(
+                    utoipa::openapi::HttpMethod::Post,
+                    admin_operation(
+                        "Preview a loadout file",
+                        "Validate an app and resolve its server names without changing configuration.",
+                        "Local, linked and missing servers",
+                        "#/components/schemas/LoadoutFileDoc",
+                        "#/components/schemas/LoadoutPreviewDoc",
+                    ),
+                )
+                .build(),
+        ),
+        (
             "/v1/gateway/codemode/tools/search".to_string(),
             PathItemBuilder::new()
                 .operation(
                     utoipa::openapi::HttpMethod::Post,
-                    admin_tool_operation(
+                    admin_operation(
                         "Search live Code Mode tools",
+                        "Private admin browser projection of the live Code Mode catalog.",
+                        "Code Mode tool discovery result",
                         "#/components/schemas/CodeModeToolSearchRequest",
                         "#/components/schemas/CodeModeToolSearchResponseDoc",
                     ),
@@ -1354,8 +1387,10 @@ pub fn build_app_paths() -> Vec<(String, PathItem)> {
             PathItemBuilder::new()
                 .operation(
                     utoipa::openapi::HttpMethod::Post,
-                    admin_tool_operation(
+                    admin_operation(
                         "Describe a live Code Mode tool",
+                        "Private admin browser projection of the live Code Mode catalog.",
+                        "Code Mode tool discovery result",
                         "#/components/schemas/CodeModeToolDescribeRequest",
                         "#/components/schemas/CodeModeToolDescribeResponseDoc",
                     ),
@@ -1844,6 +1879,8 @@ fn server_logs_query_parameters() -> Vec<utoipa::openapi::path::Parameter> {
         ErrorConfirmationRequired,
         AgentErrorRecovery,
         AgentErrorResponse,
+        LoadoutFileDoc,
+        LoadoutPreviewDoc,
         CodeModeToolSearchRequest,
         CodeModeToolDescribeRequest,
         CodeModeToolSafetyDoc,
