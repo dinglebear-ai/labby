@@ -762,6 +762,12 @@ impl UpstreamPool {
             );
             return Ok(false);
         }
+        // Periodic health probes and operator reprobes both need an
+        // actual local owner through listing, reconnect and publication.
+        // Closing admission skips the probe without fabricating a failure.
+        let Ok(_rolling) = self.enter_rolling() else {
+            return Ok(false);
+        };
         if config.oauth.is_some()
             && let Some(subject) = oauth_subject
         {

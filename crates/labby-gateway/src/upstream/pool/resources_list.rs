@@ -573,6 +573,11 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> Vec<ListedUpstreamResource> {
+        // Keep admission through local snapshot publication as well as
+        // the per-peer catalog permit and wire response.
+        let Ok(_rolling) = self.enter_rolling() else {
+            return Vec::new();
+        };
         let observed_peers = self.observe_routable_resource_connections(allowed).await;
         if observed_peers.is_empty() {
             return Vec::new();
@@ -608,10 +613,22 @@ impl UpstreamPool {
                     } else {
                         let started = Instant::now();
                         log_upstream_request_start(event);
-                        match catalog_pagination::list_resources(
-                            &peer,
-                            request_timeout,
-                            MAX_UPSTREAM_RESOURCES,
+                        match super::capability_call::observe_local_rpc(
+                            self,
+                            catalog_pagination::list_resources(
+                                &peer,
+                                request_timeout,
+                                MAX_UPSTREAM_RESOURCES,
+                            ),
+                            |result| {
+                                matches!(
+                                    result,
+                                    Ok(_)
+                                        | Err(catalog_pagination::CatalogPaginationError::Service(
+                                            rmcp::ServiceError::McpError(_)
+                                        ))
+                                )
+                            },
                         )
                         .await
                         {
@@ -770,6 +787,9 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> Vec<ListedUpstreamResourceTemplate> {
+        let Ok(_rolling) = self.enter_rolling() else {
+            return Vec::new();
+        };
         let observed_peers = self.observe_routable_resource_connections(allowed).await;
         if observed_peers.is_empty() {
             return Vec::new();
@@ -794,13 +814,16 @@ impl UpstreamPool {
                     return None;
                 }
                 let result = if peer_declares_resources(&observed.peer) {
-                    catalog_pagination::list_resource_templates_with_budget(
-                        &observed.peer,
-                        remaining,
-                        MAX_UPSTREAM_RESOURCES,
-                        budget,
-                    )
-                    .await
+                    super::capability_call::observe_local_rpc(
+                        self,
+                        catalog_pagination::list_resource_templates_with_budget(
+                            &observed.peer,
+                            remaining,
+                            MAX_UPSTREAM_RESOURCES,
+                            budget,
+                        ),
+                        |result| matches!(result, Ok(_) | Err(catalog_pagination::CatalogPaginationError::Service(rmcp::ServiceError::McpError(_)))),
+                    ).await
                 } else {
                     tracing::debug!(
                         upstream = %observed.upstream(),

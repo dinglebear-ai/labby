@@ -66,6 +66,9 @@ impl UpstreamPool {
         allowed: Option<&BTreeSet<String>>,
         deadline_at: tokio::time::Instant,
     ) -> (Vec<ListedUpstreamPrompt>, HashMap<String, String>) {
+        let Ok(_rolling) = self.enter_rolling() else {
+            return (Vec::new(), HashMap::new());
+        };
         let observed_peers = self.observe_routable_prompt_connections(allowed).await;
 
         // Deliberate bulkhead exception: this is a fan-out aggregation pass
@@ -95,8 +98,24 @@ impl UpstreamPool {
                         );
                     }
                     let result = if peer_declares_prompts(&peer) {
-                        catalog_pagination::list_prompts(&peer, remaining, MAX_UPSTREAM_PROMPTS)
-                            .await
+                        super::capability_call::observe_local_rpc(
+                            self,
+                            catalog_pagination::list_prompts(
+                                &peer,
+                                remaining,
+                                MAX_UPSTREAM_PROMPTS,
+                            ),
+                            |result| {
+                                matches!(
+                                    result,
+                                    Ok(_)
+                                        | Err(catalog_pagination::CatalogPaginationError::Service(
+                                            rmcp::ServiceError::McpError(_)
+                                        ))
+                                )
+                            },
+                        )
+                        .await
                     } else {
                         log_upstream_capability_skipped(UpstreamRequestLog::prompts_list(
                             observed.upstream(),

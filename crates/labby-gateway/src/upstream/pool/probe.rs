@@ -401,8 +401,20 @@ impl UpstreamPool {
         {
             return Heartbeat::Stale;
         }
-        match catalog_pagination::list_tools(&observed.peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-            .await
+        match super::capability_call::observe_local_rpc(
+            self,
+            catalog_pagination::list_tools(&observed.peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS),
+            |result| {
+                matches!(
+                    result,
+                    Ok(_)
+                        | Err(catalog_pagination::CatalogPaginationError::Service(
+                            rmcp::ServiceError::McpError(_)
+                        ))
+                )
+            },
+        )
+        .await
         {
             Ok(tools) => {
                 if !self.publish_observed_tools(&observed, tools).await {

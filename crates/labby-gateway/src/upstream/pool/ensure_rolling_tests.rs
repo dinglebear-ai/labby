@@ -129,3 +129,53 @@ async fn detached_warmup_holds_owner_after_waiter_is_cancelled() {
     .expect("reconciliation ends the actual detached local owner");
     assert!(source.unknown.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn closed_reprobe_or_eager_discovery_does_not_open_transport() {
+    let (pool, source, config, listener) = fixture().await;
+    source.open.store(false, Ordering::SeqCst);
+    assert!(!pool.reprobe_tools_for_upstream(&config).await.unwrap());
+    pool.discover_all(std::slice::from_ref(&config)).await;
+    assert!(!source.unknown.load(Ordering::SeqCst));
+    assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn typed_resource_and_prompt_fanout_honors_admission() {
+    use super::super::testsupport::{StaticCatalogServer, static_catalog_pool_with_server};
+    let server = StaticCatalogServer::default();
+    let resource_calls = server.list_resources_count.clone();
+    let prompt_calls = server.list_prompts_count.clone();
+    let source = Arc::new(Source::default());
+    source.open.store(true, Ordering::SeqCst);
+    let pool = Arc::try_unwrap(static_catalog_pool_with_server("fixture", server).await)
+        .ok()
+        .expect("fixture owned")
+        .with_rolling_source(Some(source.clone()));
+    let resources = pool
+        .list_upstream_resources_with_provenance_allowed(None)
+        .await;
+    assert!(!resources.is_empty());
+    let prompts = pool.list_upstream_prompts(&[]).await;
+    assert!(!prompts.is_empty());
+    assert_eq!(resource_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(source.active.load(Ordering::SeqCst), 0);
+    assert!(!source.unknown.load(Ordering::SeqCst));
+
+    source.open.store(false, Ordering::SeqCst);
+    assert!(
+        pool.list_upstream_resources_with_provenance_allowed(None)
+            .await
+            .is_empty()
+    );
+    assert!(pool.list_upstream_prompts(&[]).await.is_empty());
+    assert_eq!(resource_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
+    assert!(!source.unknown.load(Ordering::SeqCst));
+}
