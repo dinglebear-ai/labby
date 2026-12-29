@@ -91,19 +91,23 @@ pub(crate) fn ensure_encryption_keys(
 ) -> Result<OAuthEncryptionKeyOutcome, ToolError> {
     let expected_mtime = env_merge::snapshot_mtime(env);
     let read = |key| super::settings::env_file_value_by_name(env, key);
-    let process = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    // The service preflight targets the installation on disk, not the invoking shell.
+    let process = |name| {
+        hosted
+            .then(|| std::env::var(name).ok())
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+    };
     let auth = config.auth.as_ref();
-    let mode = if hosted {
-        process("LABBY_AUTH_MODE")
-    } else {
-        None
-    }
-    .or(read("LABBY_AUTH_MODE")?)
-    .or_else(|| auth.and_then(|a| a.mode.clone()));
+    let mode = process("LABBY_AUTH_MODE")
+        .or(read("LABBY_AUTH_MODE")?)
+        .or_else(|| auth.and_then(|a| a.mode.clone()));
     let oauth = mode.is_some_and(|m| m.trim().eq_ignore_ascii_case("oauth"));
-    let db = process("LABBY_AUTH_SQLITE_PATH")
-        .or(read("LABBY_AUTH_SQLITE_PATH")?)
+    let db = hosted
+        .then(|| std::env::var_os("LABBY_AUTH_SQLITE_PATH"))
+        .flatten()
         .map(PathBuf::from)
+        .or(read("LABBY_AUTH_SQLITE_PATH")?.map(PathBuf::from))
         .or_else(|| auth.and_then(|a| a.sqlite_path.clone()))
         .unwrap_or_else(|| env.with_file_name("auth.db"));
     let mut entries = Vec::new();

@@ -3271,7 +3271,10 @@ fn config_lock_path(path: &Path) -> PathBuf {
     lock
 }
 
-/// Variables supplied outside .env, excluding identical service manager copies.
+/// Names of the variables the process environment already carried when the
+/// first `load_dotenv` ran. dotenvy never overrides an existing variable, so
+/// these came from outside `.env` (a service manager, a container spec, the
+/// shell) and win over the file for the lifetime of the process.
 static PROCESS_ENV_KEYS_BEFORE_DOTENV: OnceLock<BTreeSet<String>> = OnceLock::new();
 
 /// Whether `key` was set in the process environment before `.env` was loaded,
@@ -3309,7 +3312,8 @@ pub(crate) fn remove_dotenv_from_child_environment(command: &mut std::process::C
 /// reconnects the upstream on reload without a restart. A key whose inherited
 /// value differs, or that the file does not hold, is a real external override
 /// and stays authoritative until restart.
-fn external_environment_keys(
+#[cfg(feature = "gateway")]
+fn gateway_external_credential_keys(
     external_keys: &BTreeSet<String>,
     dotenv_paths: &[PathBuf],
     process_value: impl Fn(&str) -> Option<String>,
@@ -3341,15 +3345,18 @@ fn external_environment_keys(
 pub fn load_dotenv() -> Result<()> {
     // Names only, never values: the settings surface uses this to tell an
     // externally managed variable from one `.env` supplied.
-    let dotenv_paths = paths::dotenv_candidates()?;
     let external_keys = PROCESS_ENV_KEYS_BEFORE_DOTENV.get_or_init(|| {
-        let inherited = std::env::vars_os()
+        std::env::vars_os()
             .filter_map(|(key, _)| key.into_string().ok())
-            .collect();
-        external_environment_keys(&inherited, &dotenv_paths, |key| std::env::var(key).ok())
+            .collect()
     });
+    let dotenv_paths = paths::dotenv_candidates()?;
     #[cfg(feature = "gateway")]
-    labby_gateway::upstream::auth::register_external_environment_keys(external_keys.clone());
+    labby_gateway::upstream::auth::register_external_environment_keys(
+        gateway_external_credential_keys(external_keys, &dotenv_paths, |key| {
+            std::env::var(key).ok()
+        }),
+    );
     #[cfg(not(feature = "gateway"))]
     let _ = external_keys;
     // Candidates are ordered from authoritative installation state to the
@@ -3753,7 +3760,7 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             "DUP_TOKEN" => Some("second".to_string()),
             _ => None,
         };
-        let kept = external_environment_keys(&external, &[env_path], process);
+        let kept = gateway_external_credential_keys(&external, &[env_path], process);
         let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
         assert_eq!(kept, ["DUP_TOKEN", "ONLY_IN_PROCESS", "OVERRIDDEN_TOKEN"]);
     }

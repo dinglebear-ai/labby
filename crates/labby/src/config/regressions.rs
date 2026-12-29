@@ -23,7 +23,7 @@ fn external_credential_scan_ends_when_the_env_path_cannot_be_read() {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let external = BTreeSet::from(["EXAMPLE_TOKEN".to_string()]);
-        let kept = external_environment_keys(&external, &[env_path], |_| None);
+        let kept = gateway_external_credential_keys(&external, &[env_path], |_| None);
         tx.send(kept == external)
     });
     assert_eq!(
