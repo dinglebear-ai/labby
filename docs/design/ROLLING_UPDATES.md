@@ -353,6 +353,17 @@ Qualification order:
    Code Mode also needs an installation-wide ownership contract for local
    CLI gateway/snippet/skill manager fallback and parked inline continuations;
    daemon-local empty counters cannot prove those are absent.
+   The direct CLI manager can open and use shared durable stores independently
+   of the running daemon, including while its generation is known. The
+   generation journal assumes one lifecycle owner; observing Open is not
+   equivalent to withdrawing that daemon's in-memory proof, and a shared
+   transition lock alone cannot invalidate work after the CLI process exits.
+   Completing this source requires a daemon-coordinated durable owner
+   registration/invalidation contract shared by all local execution paths,
+   held until actual settlement. The alternative of refusing concurrent
+   local fallbacks would change existing behavior and is not implemented.
+   Until that choice has a real supported contract, this source remains
+   unqualified.
    The private gate now verifies exclusive admission on the actual private
    bridge inode (a read lock is refused with WouldBlock), and the ordinary
    maintenance path itself acquires that owner. The local shared inbox is
