@@ -58,4 +58,8 @@ test('an answer stays only while the rest of the message is unchanged and the wo
   assert.deepEqual(fits('/r it', typed('/r it', 5)), [])
   assert.deepEqual(fits('/r', typed('see /r', 6)), [])
   assert.deepEqual(fits('/r', typed('')), [])
+  // The host also finds a file by letters of its name, after all others.
+  const file = (label: string) => ({ ...item(label), label, kind: 'document', attachment: { type: 'resource', uri: `file:///${label}`, label } as never })
+  const files = [file('src/attached_tests.rs'), file('src/attst.rs'), file('src/other.rs')]
+  assert.deepEqual(stillFitting(files, typed('@a'), typed('@attst')).map(({ label }) => label), ['src/attst.rs', 'src/attached_tests.rs'])
 })

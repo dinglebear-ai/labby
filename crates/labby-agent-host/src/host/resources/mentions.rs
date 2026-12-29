@@ -321,9 +321,19 @@ fn rank(path: &str, typed: &str) -> Option<u8> {
         Some(0)
     } else if name.contains(typed) {
         Some(1)
+    } else if path.contains(typed) {
+        Some(2)
     } else {
-        path.contains(typed).then_some(2)
+        // In a whole path almost any letters are somewhere.
+        let place = if typed.contains('/') { path } else { name };
+        has_in_order(place, typed).then_some(3)
     }
+}
+
+/// Whether `text` has all letters of `typed` in their order.
+fn has_in_order(text: &str, typed: &str) -> bool {
+    let mut letters = text.chars();
+    typed.chars().all(|wanted| letters.any(|c| c == wanted))
 }
 
 /// A folder of the chat, with what its names are shown under.

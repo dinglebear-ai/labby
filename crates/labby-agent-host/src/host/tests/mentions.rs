@@ -126,6 +126,19 @@ async fn files_come_by_their_names_and_then_by_their_paths() {
         found[0]["attachment"]["uri"],
         file_uri(&desk.top.join("more docs/manual.md"))
     );
+    // Letters in their order are enough, after names that have the text.
+    let found = completed(&mut desk.alice, &chat, "@mnual").await;
+    assert_eq!(labels(&found), ["more docs/manual.md"]);
+    let found = completed(&mut desk.alice, &chat, "@man").await;
+    assert_eq!(
+        labels(&found),
+        [
+            "more docs/manual.md",
+            "domain.rs",
+            "src/mainly",
+            "src/main.rs"
+        ]
+    );
     let none = completed(&mut desk.alice, &chat, "@nothing").await;
     assert_eq!(none, Vec::<Value>::new());
 }

@@ -112,6 +112,16 @@ fn names_that_start_with_the_text_come_first() {
     assert_eq!(rank("src/main.rs", "mian"), None);
 }
 
+#[test]
+fn letters_in_order_come_last() {
+    assert_eq!(rank("src/attached_tests.rs", "attst"), Some(3));
+    assert_eq!(rank("src/attached_tests.rs", "s/atts"), Some(3));
+    // Without a slash they are all of the name.
+    assert_eq!(rank("src/attached_tests.rs", "srcatt"), None);
+    assert_eq!(rank("src/attached_tests.rs", "tsta"), None);
+    assert_eq!(rank("src/größe_neu.rs", "gßn"), Some(3));
+}
+
 /// Half a million files, as in the largest repositories people have.
 #[test]
 fn a_huge_folder_is_searched_quickly() {

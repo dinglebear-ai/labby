@@ -64,18 +64,30 @@ export function continuesWord(item: PhoenixCompletion, text: string): boolean {
 /**
  * The items of an answer for `asked` that still fit `now`, so the menu stays
  * up between a key and its own answer. They fit while only their word changed
- * and still names them, in the host's order: names that start with it first.
+ * and still names them, in the host's order: names that start with it first,
+ * and files that only have its letters in that order last.
  */
 export function stillFitting(items: PhoenixCompletion[], asked: TypedMessage, now: TypedMessage): PhoenixCompletion[] {
   if (asked.text === now.text && asked.offset === now.offset) return items
   const delta = now.text.length - asked.text.length
   const name = (text: string) => text.toLowerCase().replace(/^[/@]/, '')
-  const place = (item: PhoenixCompletion) => name(item.label).indexOf(name(now.text.slice(item.start, now.offset)))
+  const place = (item: PhoenixCompletion) => {
+    const typed = name(now.text.slice(item.start, now.offset))
+    const at = name(item.label).indexOf(typed)
+    return at < 0 && item.attachment?.type === 'resource' && hasInOrder(name(item.label), typed) ? Infinity : at
+  }
   const fitting = items
     .filter((item) => now.offset > item.start && now.offset <= item.end + delta
       && now.text.slice(0, item.start) === asked.text.slice(0, item.start)
       && now.text.slice(item.end + delta) === asked.text.slice(item.end)
       && place(item) >= 0)
     .map((item) => ({ ...item, end: item.end + delta }))
-  return [...fitting.filter((item) => place(item) === 0), ...fitting.filter((item) => place(item) > 0)]
+  const rank = (item: PhoenixCompletion) => [0, Infinity].indexOf(place(item))
+  return [0, -1, 1].flatMap((wanted) => fitting.filter((item) => rank(item) === wanted))
+}
+
+/** Whether `text` has every letter of `letters`, in their order. */
+function hasInOrder(text: string, letters: string): boolean {
+  let at = 0
+  return [...letters].every((letter) => (at = text.indexOf(letter, at) + 1) > 0)
 }
