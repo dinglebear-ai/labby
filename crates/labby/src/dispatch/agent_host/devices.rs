@@ -403,7 +403,14 @@ impl Devices {
         match action {
             "agent_host.devices.check" => self.check(owner, destination(params)?, linked).await,
             "agent_host.devices.hosts" => {
-                let hosts = labby_gateway::gateway::ssh_hosts()?;
+                let mut hosts = labby_gateway::gateway::ssh_hosts()?;
+                if let Ok(Some(network)) = crate::dispatch::setup::tailnet().await {
+                    for peer in network.peers {
+                        if valid_name(&peer.name) && !hosts.contains(&peer.name) {
+                            hosts.push(peer.name);
+                        }
+                    }
+                }
                 Ok(json!({ "hosts": self.new_hosts(owner, hosts, linked).await }))
             }
             "agent_host.devices.list" => Ok(self.list(owner)),

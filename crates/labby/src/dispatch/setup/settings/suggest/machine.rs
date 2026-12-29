@@ -14,12 +14,12 @@ const PORTS_TRIED: usize = 40;
 const PORTS_OFFERED: usize = 4;
 const LOOKUP: Duration = Duration::from_secs(2);
 
-pub(super) struct Tailnet {
+pub(in crate::dispatch) struct Tailnet {
     pub own_name: String,
     pub peers: Vec<Peer>,
 }
 
-pub(super) struct Peer {
+pub(in crate::dispatch) struct Peer {
     pub name: String,
     pub address: IpAddr,
     pub online: bool,
@@ -27,7 +27,7 @@ pub(super) struct Peer {
 }
 
 /// This machine's Tailscale network; `None` when it has no Tailscale.
-pub(super) async fn tailnet() -> Result<Option<Tailnet>, String> {
+pub(in crate::dispatch) async fn tailnet() -> Result<Option<Tailnet>, String> {
     let executable = PathBuf::from("tailscale");
     if !on_path(&executable) {
         return Ok(None);

@@ -15,7 +15,7 @@ use crate::dispatch::setup::{backups, credentials};
 
 mod check;
 mod folders;
-mod machine;
+pub(in crate::dispatch) mod machine;
 mod refused;
 #[cfg(test)]
 mod tests;
