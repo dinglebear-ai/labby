@@ -169,3 +169,23 @@ test('a gateway without sign-in says why there is nothing to manage', async () =
     assert.equal(document.querySelector('form'), null)
   } finally { await page.unmount() }
 })
+
+test('one relay machine choice fills in the name and address', async () => {
+  const page = await open([], call => {
+    if (call.action === 'settings.suggest' && call.params.key === 'oauth_relay.target') {
+      return Response.json({ choices: [{ value: '100.99.0.42', label: 'devhost' }] })
+    }
+  })
+  try {
+    const select = document.querySelector('form select')
+    assert.ok(select)
+    await act(async () => {
+      select.value = '0'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    assert.equal(page.value('relay-name'), 'devhost')
+    assert.equal(page.value('relay-target'), '100.99.0.42')
+    await page.submit()
+    assert.deepEqual(page.sent('add'), [{ machine_id: 'devhost', target: '100.99.0.42' }])
+  } finally { await page.unmount() }
+})

@@ -40,7 +40,11 @@ test('credentials render only metadata and require confirmation before removal',
   const { renderClient } = await import('@/lib/testing/dom-test-utils')
   const { CredentialsSettingsPage } = await import('./credentials-settings-page')
   const calls: string[] = []
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    if (String(url).includes('/gateway/oauth/clear')) {
+      calls.push(String(url).split('/gateway/')[1])
+      return Response.json({ ok: true })
+    }
     calls.push(JSON.parse(String(init.body)).action)
     return Response.json({ credentials: [{
       id: 'one', name: 'Calendar', owner: 'Alex', state: 'ok', used_by: ['Planner'], value: 'must never render',
@@ -54,4 +58,8 @@ test('credentials render only metadata and require confirmation before removal',
   await act(async () => view.container.querySelector('button')!.click())
   assert.match(document.body.textContent ?? '', /Planner will need a new sign-in/)
   assert.deepEqual(calls, ['credentials.list'])
+  const remove = [...document.querySelectorAll<HTMLButtonElement>('[role=alertdialog] button')].find(button => button.textContent === 'Remove')
+  assert.ok(remove)
+  await act(async () => remove.click())
+  assert.deepEqual(calls, ['credentials.list', 'oauth/clear?upstream=Planner&confirm=true', 'credentials.list'])
 })
