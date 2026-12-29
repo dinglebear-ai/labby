@@ -51,6 +51,23 @@ pub enum StoredChatQuery<'a> {
     Ids(&'a [String]),
 }
 
+/// What the agent reports about a session outside this host.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatStatus {
+    /// A writer has the session open.
+    Running,
+    /// The agent needs input or approval.
+    Waiting,
+    /// The last turn finished successfully.
+    Done,
+    /// The last turn failed or was interrupted.
+    Failed,
+    /// The agent supplied no conclusive status.
+    #[default]
+    Unknown,
+}
+
 /// A chat as its agent lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredChat {
@@ -64,6 +81,8 @@ pub struct StoredChat {
     pub updated_at: Option<jiff::Timestamp>,
     /// The agent has it in its archive.
     pub archived: bool,
+    /// Observed state, independent of the archive flag.
+    pub status: ChatStatus,
 }
 
 /// Some of the chats an agent has.
@@ -244,6 +263,7 @@ fn read(provider: ProviderKind, answer: &Value) -> Result<StoredChats> {
                 .as_str()
                 .and_then(|at| at.parse::<jiff::Timestamp>().ok())
                 .filter(|at| i64::try_from(at.as_nanosecond()).is_ok()),
+            status: ChatStatus::Unknown,
             archived: row.pointer(&format!("{EXTENSION}/archived")) == Some(&json!(true)),
         })
     };

@@ -8,6 +8,7 @@ const CLAUDE: ProviderKind = ProviderKind::Claude;
 
 fn chat(id: &str, archived: bool) -> StoredChat {
     StoredChat {
+        status: Default::default(),
         id: id.into(),
         folder: "/work/app".into(),
         title: Some(format!("Chat {id}")),

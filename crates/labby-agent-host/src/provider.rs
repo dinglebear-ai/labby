@@ -114,7 +114,7 @@ pub(crate) const OFFERS_METHOD: &str = "_labby/offers";
 
 use client_tools::ClientTools;
 use process::{AdapterProcess, Follow, Lease};
-pub use stored::{StoredChat, StoredChatQuery, StoredChats};
+pub use stored::{ChatStatus, StoredChat, StoredChatQuery, StoredChats};
 
 /// Shuts an adapter down unless initialisation finished, including when the
 /// starting future is dropped mid-initialize.

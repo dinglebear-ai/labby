@@ -197,6 +197,7 @@ async fn a_setting_alone_starts_no_new_session() {
 /// Adds the agent session `id` to Labby as a chat from outside it.
 async fn import(host: &TestHost, provider: &Provider, owner: &str, id: &str) -> bool {
     *provider.1.stored.lock().unwrap() = vec![crate::provider::StoredChat {
+        status: Default::default(),
         id: id.to_owned(),
         folder: "/tmp/work".into(),
         title: None,
@@ -311,6 +312,7 @@ async fn a_copy_that_failed_to_start_is_not_another_persons_to_take() {
     // Whether Carol finds a chat last used then in the list, and can add it.
     let gets = async |id: &str, used| {
         *provider.1.stored.lock().unwrap() = vec![crate::provider::StoredChat {
+            status: Default::default(),
             id: id.to_owned(),
             folder: "/tmp/work".into(),
             title: None,

@@ -2232,6 +2232,7 @@ async fn stored_chats_have_a_process_of_their_own() {
     let page = ask(page).await.unwrap();
     assert_eq!(page.next_cursor.as_deref(), Some("p2"));
     let chat = |id: &str, archived| StoredChat {
+        status: Default::default(),
         id: id.into(),
         folder: "/work".into(),
         title: Some("A".into()),

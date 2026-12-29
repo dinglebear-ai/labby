@@ -43,14 +43,19 @@ pub(super) fn config_dir(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf
 /// Whether a live Claude Code that `adapter` did not start has `session` open.
 /// Reads files, and runs `ps` where there is no `/proc`.
 pub(crate) fn held_elsewhere(config: &Path, session: &str, adapter: Option<u32>) -> bool {
+    writer(config, session, adapter).is_some()
+}
+
+/// The live writer's own status, when present.
+pub(super) fn writer(config: &Path, session: &str, adapter: Option<u32>) -> Option<Value> {
     let records = records(&config.join("sessions"), session);
     if records.is_empty() {
-        return false;
+        return None;
     }
     let processes = system::Processes::read();
     records
-        .iter()
-        .any(|(pid, record)| is_other(*pid, record, adapter, &processes))
+        .into_iter()
+        .find_map(|(pid, record)| is_other(pid, &record, adapter, &processes).then_some(record))
 }
 
 /// The records of `session`, with the process each one is of.

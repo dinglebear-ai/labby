@@ -298,6 +298,8 @@ struct SessionLine {
     #[serde(default)]
     outside: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<labby_agent_host::provider::ChatStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<std::path::PathBuf>,
     /// The Labby it is on; `None` for this one.
     #[serde(default)]
@@ -553,6 +555,7 @@ async fn sessions(
                     }
                     let mut item = line(context, None, None, Some(chat.id));
                     item.outside = true;
+                    item.status = Some(chat.status);
                     item.yours = true;
                     item.folder = Some(chat.folder);
                     item.title = chat.title;
@@ -642,6 +645,7 @@ fn line(
     let account = |record: &SessionRecord| Some(record.account.as_ref()?.as_str().to_owned());
     SessionLine {
         outside: false,
+        status: None,
         folder: None,
         session: (record.as_ref().map(|one| one.id.as_str().to_owned()))
             .or(id)

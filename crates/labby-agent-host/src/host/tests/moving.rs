@@ -2319,6 +2319,7 @@ async fn a_chat_that_arrives_is_not_imported_meanwhile() {
     let mut there = mac.client().await;
     let id = copy(&mut here, &mut there, &mac.uri_of()).await;
     *mac.provider.1.stored.lock().unwrap() = vec![crate::provider::StoredChat {
+        status: Default::default(),
         id: AGENT.into(),
         folder: mac.project(),
         title: None,

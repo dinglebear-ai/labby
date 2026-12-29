@@ -38,6 +38,8 @@ pub struct ListedChat {
     pub updated_at: Option<jiff::Timestamp>,
     /// The agent has it in its archive.
     pub archived: bool,
+    /// Current state when discovered outside the host.
+    pub status: crate::provider::ChatStatus,
     /// The AHP URI of the session it is in.
     pub session: Option<String>,
 }
@@ -199,6 +201,7 @@ where
                 title: chat.title,
                 updated_at: chat.updated_at,
                 archived: chat.archived,
+                status: chat.status,
                 session,
             });
         }
