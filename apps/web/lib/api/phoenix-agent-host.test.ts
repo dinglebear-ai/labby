@@ -51,6 +51,20 @@ test('a finished turn reads as the user message, its streamed answer and its too
   assert.deepEqual(view.approvals, [])
 })
 
+test('a message reads as its writer wrote it, without the context an app added for the agent', () => {
+  const added = "\n\nContext for this turn, from Desk (not the person's words):\nThe open issue is 7."
+  const end = '\n\nEnd of the context from Desk.'
+  const said = (text: string) => projectAgentHostChat({
+    resource: 'ahp-chat:/c1',
+    turns: [{ id: 't1', startedAt, state: 'complete', message: { text }, responseParts: [] }],
+  } as AgentHostChat).messages[0]?.text
+  assert.equal(said(`Say hi${added}`), 'Say hi')
+  assert.equal(said(`Say hi${added}${end}\n\nAnd bye`), 'Say hi\n\nAnd bye')
+  assert.equal(said(`Say hi\n\nEarlier conversation (context only):\nHello${added}${end}`), 'Say hi')
+  const asked = "What is Context for this turn, from Desk (not the person's words):?"
+  assert.equal(said(asked), asked)
+})
+
 test('turns without a start time keep their place and claim no time', () => {
   const turn = (id: string, startedAt?: string) => ({ id, ...(startedAt ? { startedAt } : {}), state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} done` }] })
   const view = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('old'), turn('now', startedAt), turn('elsewhere')] })
