@@ -29,6 +29,30 @@ pub(crate) async fn build_manager(
     config: &LabConfig,
     discover_upstreams: bool,
 ) -> Result<Arc<GatewayManager>> {
+    build_manager_admitted(config, discover_upstreams, || {
+        #[cfg(unix)]
+        {
+            let paths = crate::installation::InstallationPaths::resolve()
+                .context("resolve local gateway installation ownership")?;
+            crate::update_drain::external_local::ensure_owner(&paths)
+                .context("establish local gateway process ownership")?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn build_manager_admitted(
+    config: &LabConfig,
+    discover_upstreams: bool,
+    admit: impl FnOnce() -> Result<()> + Send,
+) -> Result<Arc<GatewayManager>> {
+    // Local manager construction itself opens persistent stores. Establish
+    // process-lifetime ownership before config/OAuth/SQLite/runtime work,
+    // rather than at runner checkout or when a command finally executes.
+    // Explicit remote and Team-authoritative routes never construct this
+    // local manager and are not redirected here by an admission refusal.
+    admit()?;
     let auth_config = resolve_auth_for_config(config)?;
     let upstream_oauth_key = std::env::var("LABBY_OAUTH_ENCRYPTION_KEY").ok();
     let upstream_oauth_runtime = crate::oauth::upstream::runtime::build_upstream_oauth_runtime(
@@ -819,3 +843,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "gateway/local_owner_tests.rs"]
+mod local_owner_tests;
