@@ -213,7 +213,8 @@ pub(super) fn providers(
                 .or_else(|| file.public_url.clone())
                 .or_else(|| config.public_urls().app)
                 .and_then(|value| Url::parse(&value).ok())
-        });
+        })
+        .filter(super::settings::is_public_address);
     let used = resolved.as_ref().ok().and_then(provider_in_use);
     let providers = InboundProviderKind::ALL
         .into_iter()
@@ -238,7 +239,9 @@ pub(super) fn providers(
                 description,
                 state: state(used == Some(kind), &settings),
                 settings,
-                return_address: return_address.map(String::from),
+                return_address: return_address
+                    .filter(super::settings::is_public_address)
+                    .map(String::from),
                 return_address_setting: own_return_address.is_some().then_some(GOOGLE_CALLBACK_URL),
                 warning,
             }

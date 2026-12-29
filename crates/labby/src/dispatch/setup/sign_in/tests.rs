@@ -148,3 +148,14 @@ fn settings_labby_refuses_are_reported_as_the_problem() {
     assert!(!answer.browser_sign_in);
     assert!(answer.problem.unwrap().contains("LABBY_PUBLIC_URL"));
 }
+
+#[test]
+fn invalid_public_and_callback_addresses_are_not_echoed() {
+    for name in ["LABBY_PUBLIC_URL", GOOGLE_CALLBACK_URL] {
+        let answer = providers(
+            &LabConfig::default(),
+            &variables(&[(name, "https://hidden@example.org/callback?hidden#hidden")]),
+        );
+        assert!(!serde_json::to_string(&answer).unwrap().contains("hidden"));
+    }
+}

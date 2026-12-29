@@ -1112,6 +1112,15 @@ pub(crate) fn is_bind_host(value: &str) -> bool {
         )
 }
 
+pub(super) fn is_public_address(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 fn validate_string_field(field: &SettingsFieldSpec, value: &str) -> Result<(), ToolError> {
     if matches!(field.key, "LABBY_MCP_HTTP_HOST" | "mcp.host") && !is_bind_host(value) {
         return Err(invalid_field(
@@ -1130,13 +1139,7 @@ fn validate_string_field(field: &SettingsFieldSpec, value: &str) -> Result<(), T
     if field.control == SettingsControl::Url && !value.is_empty() {
         let parsed = url::Url::parse(value)
             .map_err(|_| invalid_field(field, "must be a valid HTTP or HTTPS URL"))?;
-        if !matches!(parsed.scheme(), "http" | "https")
-            || !parsed.has_host()
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
+        if !is_public_address(&parsed) {
             return Err(invalid_field(
                 field,
                 "must be an HTTP or HTTPS URL without credentials, query, or fragment",
@@ -1160,14 +1163,7 @@ fn validate_string_list_field(
         if field.key == "api.cors_origins" {
             let parsed = url::Url::parse(value)
                 .map_err(|_| invalid_field(field, "entries must be HTTP or HTTPS origins"))?;
-            if !matches!(parsed.scheme(), "http" | "https")
-                || !parsed.has_host()
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.path() != "/"
-                || parsed.query().is_some()
-                || parsed.fragment().is_some()
-            {
+            if !is_public_address(&parsed) || parsed.path() != "/" {
                 return Err(invalid_field(
                     field,
                     "entries must be HTTP or HTTPS origins without a path, credentials, query, or fragment",

@@ -133,18 +133,21 @@ impl Known {
             .or_else(|| self.config.auth.as_ref()?.public_url.clone())
             .or_else(|| self.config.public_urls().app)
             .and_then(|value| Url::parse(&value).ok())
+            .filter(super::is_public_address)
     }
 
     fn client_address(&self) -> Option<Url> {
         self.env("LABBY_MCP_GATEWAY_URL")
             .or_else(|| self.config.public_urls().mcp_gateway)
             .and_then(|value| Url::parse(&value).ok())
+            .filter(super::is_public_address)
     }
 
     /// Where Google sends people back to, when that was set by hand.
     fn google_return_address(&self) -> Option<Url> {
         self.env("LABBY_GOOGLE_CALLBACK_URL")
             .and_then(|value| Url::parse(&value).ok())
+            .filter(super::is_public_address)
     }
 }
 
