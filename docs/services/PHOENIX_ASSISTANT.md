@@ -159,6 +159,8 @@ What needs the host meanwhile says that Phoenix could not connect to it.
   with the reason, and does not go back to the composer.
 - Guidance with a mention that the host refuses after another chat was opened comes back to
   the composer, with the reason, once its own chat is open again.
+  When the host says nothing for 15 seconds, it comes back too, and Phoenix says that it may
+  have arrived all the same.
 - An answer to an approval or a question is not sent again: the approval comes back with
   the reason, and goes again if the host turns out to have the answer.
 
