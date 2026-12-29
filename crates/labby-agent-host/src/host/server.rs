@@ -642,7 +642,10 @@ where
     /// ignored.
     pub fn set_private_folder(&self, folder: PathBuf) {
         #[cfg(unix)]
-        super::resources::changesets::git::clear_left_behind(&folder);
+        {
+            super::resources::changesets::git::clear_left_behind(&folder);
+            super::terminal::integration::clear_left_behind(&folder);
+        }
         drop(self.inner.private.set(folder));
     }
 
@@ -1185,7 +1188,8 @@ where
             if method == "createTerminal" {
                 let workspace =
                     |id: &str| workspace_of(inner.workspaces.get()?, &SessionId::new(id));
-                return super::terminal::create(&inner.dispatcher, conn, raw, workspace)
+                let private = inner.private.get().cloned();
+                return super::terminal::create(&inner.dispatcher, conn, raw, workspace, private)
                     .await
                     .map(|()| Value::Null);
             }

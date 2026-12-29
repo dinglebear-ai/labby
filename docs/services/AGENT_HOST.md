@@ -706,6 +706,7 @@ Everything lives under `<root>/agent-host/`:
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself; its `tmp/` and `.tmp/` are not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
+| `shells/` | the startup file of each open terminal's shell, see [Commands and folder](#commands-and-folder) |
 | `incoming/<session id in hex>/` | the copy of a session that is [moving here](#moving-a-session), until it is in place. One whose move broke off halfway goes with the next move to this Labby; a complete one stays until its move is finished |
 | `unfinished-moves.json` | the moves asked for on this Labby whose session may be on neither machine, until they are finished |
 | `moved/<session id in hex>.json`, `.files/` | which move a session left with, where its old history is, and its own folder |
@@ -739,7 +740,8 @@ code:
 | Terminals | 16 for one owner, with exited ones | `N terminals are open, the limit; close one before opening another` |
 | Terminal title, terminal claim | 4,096 bytes each | the request or action is refused |
 | Terminal size | 1 to 2,000 columns and rows | the request or resize is refused |
-| Terminal output kept | 256 to 512 KiB | the oldest lines go; a client that opens the terminal later does not see them |
+| Terminal output kept | 256 to 512 KiB, with 256 bytes more for each command | the oldest commands and lines go; a client that opens the terminal later does not see them |
+| One mark of a shell | 16 KiB | the rest of it is not read, nor shown |
 | Terminal input nobody reads | 1 MiB | `the program in the terminal is not reading its input` |
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
 | Unwatched terminal | 30 minutes, checked as often as the idle stop | a terminal that a client holds and nobody is subscribed to is closed |
@@ -868,7 +870,8 @@ runs on Linux or macOS.
   own environment. It starts in `cwd`, else in the folder of the session that
   claims it, else in the user's home folder.
 - **What clients see.** Output comes at most 100 times a second, in pieces of
-  up to 64 KiB, and shell-integration marks (OSC 133 and 633) are taken out.
+  up to 64 KiB, and shell-integration marks (OSC 7, 133 and 633) are taken out:
+  see [Commands and folder](#commands-and-folder). All other sequences stay.
   What is typed is confirmed only to the client that typed it, and Labby
   neither logs nor keeps it. What the program prints, everybody subscribed
   sees. A client that reconnects and missed output gets a snapshot.
@@ -886,8 +889,45 @@ runs on Linux or macOS.
   Labby. An exited terminal stays listed, with its exit code, until it is
   closed.
 
-The title and folder that a program sets with escape sequences are not
-followed, and commands are not detected (`terminal/commandExecuted`).
+The title that a program sets with escape sequences is not followed.
+
+### Commands and folder
+
+A shell that marks its output tells a client which commands ran
+(`terminal/commandExecuted` and `terminal/commandFinished`, with the exit code and
+the time it took) and which folder it is in (`terminal/cwdChanged`). The output of
+a command is in a `command` part of its own, in the snapshot too.
+`supportsCommandDetection` says whether the shell does so.
+
+- **bash (4.4 or later) and zsh** get what that takes from Labby. The shell
+  starts with a file of Labby's, in a new folder under `agent-host/shells/` for
+  each terminal, that reads the person's own startup files in the usual order and
+  then adds a hook before and one after each command. Nothing is written into the
+  home folder. The prompt, the history, `$?` and the person's own hooks stay as
+  they are, and the programs that the shell starts have none of it.
+- **Another shell** can write the marks itself, as fish does. One that does not
+  shows its output as one text, as before.
+- **It starts plain** when Labby has no folder of its own, others can write to
+  that folder, or it is the bash that macOS comes with. It also stays plain when
+  the startup files start another shell in its place, export or lock
+  `PROMPT_COMMAND` or `PS0`, or set zsh's `precmd_functions` anew instead of
+  adding to it.
+- **Programs can print marks too.** Those of Labby's hooks are signed with a
+  secret of the terminal, and once one came, no other counts, so a program cannot
+  end its own command, start another or name a folder. All are still taken out of
+  the output. The secret is not in the environment of what the shell starts, but
+  a program of the same user can read it out of the shell itself. A
+  shell with marks of its own signs none: what it says is then no more certain
+  than its output. A folder is only taken over when it is an absolute path that is
+  there on this machine, and an OSC 7 that names another machine is not.
+- **What a command line can lack.** bash takes it from its history. A line that
+  the history leaves out, such as one that starts with a space under
+  `HISTCONTROL=ignorespace`, has an empty `commandLine`. So has a line that repeats
+  the last one under `ignoreboth`, as bash does not say which of the two it was. A
+  very long line is cut to 3,000 characters or bytes.
+- **When it stops.** A command that takes the shell's place, such as `exec zsh` or
+  `exit`, ends without an exit code, when the terminal does. Marks of a shell
+  inside the shell, or on another machine over `ssh`, do not count.
 
 ## Linked Labbys
 

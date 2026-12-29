@@ -4,12 +4,22 @@
 //! everything started from it can be found again and stopped with it. One task
 //! follows each shell: it hands output on no faster than the clients that
 //! watch it take it, says when the shell exits, and then stops what is left.
+//! What the shell says of its folder and its commands comes in that output, in
+//! the order of the rest (`terminal/marks.rs`).
+
+use std::ffi::OsString;
+use std::path::PathBuf;
 
 use ahp_types::commands::CreateTerminalParams;
 use serde_json::Value;
 
 use super::server::Dispatcher;
 use super::state::{ConnId, RpcError};
+
+#[cfg(unix)]
+pub(super) mod integration;
+#[cfg_attr(not(unix), allow(dead_code))]
+mod marks;
 
 #[cfg(unix)]
 pub(super) use unix::Shell;
@@ -22,25 +32,55 @@ const FRAME: usize = 64 * 1024;
 /// Most typed bytes that wait for a program that does not read them.
 const MAX_UNREAD_INPUT: usize = 1 << 20;
 
+/// The shell that terminals run, and whose.
+#[derive(Debug, Clone)]
+pub(super) struct Login {
+    pub(super) program: PathBuf,
+    pub(super) home: Option<OsString>,
+}
+
+impl Default for Login {
+    /// The login shell of the user Labby runs as.
+    fn default() -> Self {
+        if cfg!(test) {
+            // The tests need a shell whose language they know, and do not wait
+            // for the start files of whoever runs them.
+            return Self {
+                program: "/bin/sh".into(),
+                home: Some(std::env::temp_dir().into()),
+            };
+        }
+        let program = std::env::var_os("SHELL").filter(|shell| !shell.is_empty());
+        Self {
+            program: program.map_or_else(|| "/bin/sh".into(), Into::into),
+            home: std::env::var_os("HOME"),
+        }
+    }
+}
+
 /// Open a terminal for a client. `workspace` is the folder of a session that
-/// named none.
+/// named none, and `private` Labby's own.
 pub(super) async fn create(
     dispatcher: &Dispatcher,
     conn: ConnId,
     raw: &Value,
-    workspace: impl Fn(&str) -> Option<std::path::PathBuf>,
+    workspace: impl Fn(&str) -> Option<PathBuf>,
+    private: Option<PathBuf>,
 ) -> Result<(), RpcError> {
     use ahp_types::errors::json_rpc_error_codes as rpc_codes;
 
     let invalid = |message: String| super::state::rpc_error(rpc_codes::INVALID_PARAMS, message);
     let params: CreateTerminalParams = serde_json::from_value(raw.clone())
         .map_err(|error| invalid(format!("invalid params: {error}")))?;
-    let mut plan = dispatcher.lock().plan_terminal(conn, params)?;
+    let (mut plan, login) = {
+        let core = dispatcher.lock();
+        (core.plan_terminal(conn, params)?, core.login.clone())
+    };
     let folder = plan
         .folder
         .take()
         .or_else(|| plan.session().and_then(workspace))
-        .or_else(|| std::env::var_os("HOME").map(Into::into))
+        .or_else(|| login.home.clone().map(Into::into))
         .unwrap_or_else(|| "/".into());
     if !tokio::fs::metadata(&folder)
         .await
@@ -52,7 +92,8 @@ pub(super) async fn create(
         )));
     }
     plan.set_folder(&folder);
-    let (shell, follower) = Shell::start(&folder, plan.size).map_err(|error| {
+    let started = Shell::start(&login, &folder, plan.size, private.as_deref());
+    let (shell, follower) = started.map_err(|error| {
         super::state::rpc_error(
             rpc_codes::INTERNAL_ERROR,
             format!("could not start a shell: {error}"),
@@ -62,104 +103,6 @@ pub(super) async fn create(
     let (inc, open) = dispatcher.lock().add_terminal(conn, &plan, shell)?;
     follower.spawn(dispatcher.clone(), plan.uri, inc, open);
     Ok(())
-}
-
-/// Turns what a program writes into text for `terminal/data`: whole characters
-/// only, and without the marks that shell integration leaves for a terminal
-/// (OSC 133 and 633), which AHP keeps out of the data.
-#[derive(Default)]
-struct Decoder {
-    /// The start of a character or a mark whose rest has not come yet.
-    held: Vec<u8>,
-}
-
-impl Decoder {
-    fn text(&mut self, bytes: &[u8]) -> String {
-        self.held.extend_from_slice(bytes);
-        let held = std::mem::take(&mut self.held);
-        let mut kept = Vec::with_capacity(held.len());
-        let mut rest = held.as_slice();
-        while let Some(at) = rest.iter().position(|byte| *byte == 0x1b) {
-            kept.extend_from_slice(&rest[..at]);
-            rest = &rest[at..];
-            match mark(rest) {
-                Mark::Whole(length) => rest = &rest[length..],
-                Mark::Started => {
-                    // What a mark says is not needed, only how it goes on.
-                    self.held = rest[..rest.len().min(MARK_START)].to_vec();
-                    if rest.len() > MARK_START && rest.ends_with(b"\x1b") {
-                        self.held.push(0x1b);
-                    }
-                    rest = &[];
-                }
-                Mark::No => {
-                    kept.push(rest[0]);
-                    rest = &rest[1..];
-                }
-            }
-        }
-        kept.extend_from_slice(rest);
-        if self.held.is_empty() {
-            let whole = kept.len() - unfinished(&kept);
-            self.held = kept.split_off(whole);
-        }
-        String::from_utf8_lossy(&kept).into_owned()
-    }
-
-    /// What was held back when the output ended, but for a mark.
-    fn end(&mut self) -> String {
-        let held = std::mem::take(&mut self.held);
-        if held.len() >= MARK_START {
-            return String::new();
-        }
-        String::from_utf8_lossy(&held).into_owned()
-    }
-}
-
-/// How many bytes tell a mark from other sequences.
-const MARK_START: usize = 6;
-
-enum Mark {
-    No,
-    Started,
-    Whole(usize),
-}
-
-/// Whether `bytes`, which start with an escape, start with a shell mark.
-fn mark(bytes: &[u8]) -> Mark {
-    const MARKS: [&[u8; MARK_START]; 2] = [b"\x1b]133;", b"\x1b]633;"];
-    if MARKS.iter().any(|mark| mark.starts_with(bytes)) {
-        return Mark::Started;
-    }
-    if !MARKS.iter().any(|mark| bytes.starts_with(*mark)) {
-        return Mark::No;
-    }
-    let end = bytes.iter().enumerate().skip(1).find_map(|(at, byte)| {
-        match (byte, bytes.get(at + 1)) {
-            (0x07, _) => Some(Mark::Whole(at + 1)),
-            (0x1b, Some(b'\\')) => Some(Mark::Whole(at + 2)),
-            // Another escape ends it unfinished, as terminals have it.
-            (0x1b, Some(_)) => Some(Mark::Whole(at)),
-            _ => None,
-        }
-    });
-    end.unwrap_or(Mark::Started)
-}
-
-/// How many bytes at the end of `bytes` start a character without ending it.
-fn unfinished(bytes: &[u8]) -> usize {
-    (1..=bytes.len().min(3))
-        .find(|back| bytes[bytes.len() - back] & 0b1100_0000 != 0b1000_0000)
-        .filter(|back| {
-            let length = match bytes[bytes.len() - back] {
-                0b1100_0000..=0b1101_1111 => 2,
-                0b1110_0000..=0b1110_1111 => 3,
-                0b1111_0000..=0b1111_0111 => 4,
-                _ => 1,
-            };
-            *back < length
-        })
-        .unwrap_or(0)
 }
 
 #[cfg(unix)]
@@ -173,11 +116,15 @@ mod unix {
     use pty_process::{OwnedReadPty, OwnedWritePty, Size};
     use rustix::process::{Pid, Signal};
     use rustix::termios::Winsize;
+    use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::process::Child;
     use tokio::sync::{mpsc, oneshot};
 
-    use super::{Decoder, Dispatcher, FRAME, MAX_UNREAD_INPUT};
+    use super::integration::{Integration, SECRET};
+    use super::marks::{Reader, Step};
+    use super::{Dispatcher, FRAME, Login, MAX_UNREAD_INPUT};
+    use crate::host::dispatchable::file_uri;
 
     /// The least time between two `terminal/data` of one terminal.
     const PACE: Duration = Duration::from_millis(10);
@@ -185,6 +132,8 @@ mod unix {
     const GRACE: Duration = Duration::from_secs(1);
     /// How long what a shell printed last may take to arrive after its exit.
     const LAST_OUTPUT: Duration = Duration::from_secs(1);
+    /// How long the disk may take to say whether a folder is there.
+    const FOLDER_WAIT: Duration = Duration::from_millis(200);
 
     /// The host's hold on a running shell. Dropping it closes the terminal.
     pub(in crate::host) struct Shell {
@@ -203,6 +152,9 @@ mod unix {
         input: mpsc::UnboundedReceiver<Vec<u8>>,
         unread: Arc<AtomicUsize>,
         closed: oneshot::Receiver<()>,
+        reader: Reader,
+        /// Its files stay as long as the shell.
+        integration: Option<Integration>,
     }
 
     /// A shell process. Dropping it stops the shell and all it started.
@@ -212,15 +164,22 @@ mod unix {
     }
 
     impl Shell {
-        /// Start the login shell of the user Labby runs as in `folder`.
+        /// Start a login shell in `folder`. It tells of its commands when
+        /// Labby has a folder of its own, `private`, for what that takes.
         pub(in crate::host) fn start(
+            login: &Login,
             folder: &Path,
             (columns, rows): (u16, u16),
+            private: Option<&Path>,
         ) -> Result<(Self, Follower), String> {
-            let program = std::env::var_os("SHELL")
-                // The tests need a shell whose language they know.
-                .filter(|shell| !shell.is_empty() && !cfg!(test))
-                .unwrap_or_else(|| "/bin/sh".into());
+            let home = login.home.as_deref().map(Path::new);
+            let integration = home
+                .zip(private)
+                .and_then(|(home, private)| Integration::of(&login.program, home, private));
+            let given = integration.as_ref();
+            let args = given.map_or(&["-l"][..], |given| given.args);
+            let secret = given.map(|given| given.secret.clone());
+            let env = given.into_iter().flat_map(|given| given.env.clone());
             let failed = |error: pty_process::Error| error.to_string();
             let (terminal, inside) = pty_process::open().map_err(failed)?;
             terminal.resize(Size::new(rows, columns)).map_err(failed)?;
@@ -231,14 +190,15 @@ mod unix {
             take_ignored_signals();
             // Labby's own environment holds its secrets, so only what an agent
             // gets of it goes in.
-            let child = pty_process::Command::new(&program)
-                .arg("-l")
+            let child = pty_process::Command::new(&login.program)
+                .args(args)
                 .current_dir(folder)
                 .env_clear()
                 .envs(crate::provider::inherited_env(std::env::vars()))
                 .env("TERM", "xterm-256color")
-                // Nor do they wait for the start files of whoever runs them.
-                .envs(cfg!(test).then(|| ("HOME", std::env::temp_dir())))
+                .envs(login.home.iter().map(|home| ("HOME", home)))
+                .envs(env)
+                .envs(secret.iter().map(|secret| (SECRET, secret)))
                 .kill_on_drop(true)
                 .spawn(inside)
                 .map_err(failed)?;
@@ -264,6 +224,8 @@ mod unix {
                 input: typed,
                 unread,
                 closed,
+                reader: Reader::new(folder, secret),
+                integration,
             };
             Ok((shell, follower))
         }
@@ -347,13 +309,14 @@ mod unix {
                 input,
                 unread,
                 closed,
+                mut reader,
+                integration,
             } = self;
             let typing = tokio::spawn(type_all(keyboard, input, unread));
             tokio::spawn(async move {
-                let mut decoder = Decoder::default();
                 let exited = tokio::select! {
                     _ = closed => None,
-                    code = run(&mut shell, &mut output, &mut decoder, &dispatcher, &uri, inc) => {
+                    code = run(&mut shell, &mut output, &mut reader, &dispatcher, &uri, inc) => {
                         Some(code)
                     }
                 };
@@ -362,6 +325,7 @@ mod unix {
                     dispatcher.lock().terminal_exited(&uri, inc, code);
                 }
                 shell.stop().await;
+                drop(integration);
                 drop(open);
             });
         }
@@ -372,7 +336,7 @@ mod unix {
     async fn run(
         shell: &mut Running,
         output: &mut OwnedReadPty,
-        decoder: &mut Decoder,
+        reader: &mut Reader,
         dispatcher: &Dispatcher,
         uri: &str,
         inc: u64,
@@ -385,8 +349,7 @@ mod unix {
                 read = read(output, &mut frame) => match read {
                     0 => break shell.child.wait().await,
                     read => {
-                        let text = decoder.text(&frame[..read]);
-                        dispatcher.show_output(uri, inc, text).await;
+                        show(dispatcher, uri, inc, reader.read(&frame[..read])).await;
                         tokio::time::sleep(PACE).await;
                     }
                 },
@@ -397,11 +360,29 @@ mod unix {
         let deadline = tokio::time::Instant::now() + LAST_OUTPUT;
         while let Ok(read @ 1..) = tokio::time::timeout_at(deadline, read(output, &mut frame)).await
         {
-            let text = decoder.text(&frame[..read]);
-            dispatcher.show_output(uri, inc, text).await;
+            show(dispatcher, uri, inc, reader.read(&frame[..read])).await;
         }
-        dispatcher.show_output(uri, inc, decoder.end()).await;
+        show(dispatcher, uri, inc, reader.end()).await;
         status.ok().and_then(|status| status.code()).map(i64::from)
+    }
+
+    /// Hand on what the output says, in order.
+    async fn show(dispatcher: &Dispatcher, uri: &str, inc: u64, steps: Vec<Step>) {
+        for step in steps {
+            let action = match step {
+                Step::Action(action) => action,
+                Step::Folder(folder) => {
+                    // Any program can name one, and a shell can be in one that
+                    // is only on the machine it was opened on from here.
+                    let found = tokio::time::timeout(FOLDER_WAIT, tokio::fs::metadata(&folder));
+                    if !matches!(found.await, Ok(Ok(found)) if found.is_dir()) {
+                        continue;
+                    }
+                    json!({"type": "terminal/cwdChanged", "cwd": file_uri(&folder)})
+                }
+            };
+            dispatcher.show_terminal(uri, inc, action).await;
+        }
     }
 
     /// Read what there is, at least a byte and at most a frame; 0 at the end.
@@ -563,7 +544,7 @@ mod unsupported {
 
     use tokio::sync::mpsc;
 
-    use super::Dispatcher;
+    use super::{Dispatcher, Login};
 
     /// Labby opens a pseudo-terminal only on Unix.
     pub(in crate::host) struct Shell(std::convert::Infallible);
@@ -571,7 +552,12 @@ mod unsupported {
     pub(in crate::host) struct Follower(std::convert::Infallible);
 
     impl Shell {
-        pub(in crate::host) fn start(_: &Path, _: (u16, u16)) -> Result<(Self, Follower), String> {
+        pub(in crate::host) fn start(
+            _: &Login,
+            _: &Path,
+            _: (u16, u16),
+            _: Option<&Path>,
+        ) -> Result<(Self, Follower), String> {
             Err("terminals work only when Labby runs on Linux or macOS".to_owned())
         }
 
@@ -592,59 +578,5 @@ mod unsupported {
         pub(in crate::host) fn spawn(self, _: Dispatcher, _: String, _: u64, _: mpsc::Sender<()>) {
             match self.0 {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Decoder;
-
-    /// What is shown of `output`, whole and in pieces of every size.
-    fn shown(output: &[u8]) -> String {
-        let whole = {
-            let mut decoder = Decoder::default();
-            decoder.text(output) + &decoder.end()
-        };
-        for size in 1..output.len() {
-            let mut decoder = Decoder::default();
-            let mut text: String = output.chunks(size).map(|part| decoder.text(part)).collect();
-            text += &decoder.end();
-            assert_eq!(text, whole, "in pieces of {size}");
-        }
-        whole
-    }
-
-    #[test]
-    fn characters_and_colors_come_through_whole() {
-        assert_eq!(
-            shown("ü €\x1b[31m🦀\x1b]0;title\x07\r\n".as_bytes()),
-            "ü €\x1b[31m🦀\x1b]0;title\x07\r\n"
-        );
-        assert_eq!(shown(b"a\xffb"), "a\u{fffd}b");
-        assert_eq!(shown(b"end\x1b"), "end\x1b");
-    }
-
-    #[test]
-    fn shell_marks_are_left_out() {
-        assert_eq!(
-            shown(b"\x1b]133;A\x07$ \x1b]133;B\x1b\\ls\x1b]633;E;ls\x07\r\n"),
-            "$ ls\r\n"
-        );
-        assert_eq!(shown(b"\x1b]133;A\x1b[0mx"), "\x1b[0mx");
-        assert_eq!(shown(b"\x1b]1337;File=x\x07"), "\x1b]1337;File=x\x07");
-    }
-
-    #[test]
-    fn a_long_mark_is_left_out_and_not_kept() {
-        let mut decoder = Decoder::default();
-        assert_eq!(decoder.text(b"a\x1b]633;E;"), "a");
-        for _ in 0..100 {
-            assert_eq!(decoder.text(&[b'x'; 1024]), "");
-            assert!(decoder.held.len() <= 7);
-        }
-        assert_eq!(decoder.text(b"\x1b"), "");
-        assert_eq!(decoder.text(b"\\b"), "b");
-        assert_eq!(decoder.text(b"\x1b]133;D"), "");
-        assert_eq!(decoder.end(), "");
     }
 }

@@ -1,6 +1,8 @@
 //! What the list of sessions says of their folders: the project, and how much
 //! is changed there. These run the real `git`.
 
+#![allow(clippy::panic)] // a test's own failure
+
 use std::path::Path;
 
 use super::*;
@@ -153,6 +155,37 @@ async fn a_worktree_belongs_to_its_repository_and_a_plain_folder_to_itself() {
     alice.dispatch(&chat, 3, turn("t3")).await;
     let made = |entry: &Value| entry["changes"] == counts(1, 1, 0);
     listed(&mut alice, "ahp-session:/s2", made).await;
+}
+
+/// After a restart the project shows again at once, and nothing that ran before
+/// is said to run.
+#[tokio::test]
+async fn a_restored_session_has_its_project_and_no_activity() {
+    let (_keep, top) = repository();
+    let (first, store, ..) = host(Limits::default());
+    let mut alice = Client::new(&first, "alice");
+    alice.initialize("c1").await;
+    let chat = session(&mut alice, "ahp-session:/s1", &[&top]).await;
+    let mut start = turn("t1");
+    start["message"]["text"] = json!("hold");
+    alice.dispatch(&chat, 1, start).await;
+    let busy = |entry: &Value| entry["activity"] == "Thinking";
+    listed(&mut alice, "ahp-session:/s1", busy).await;
+    drop((alice, first));
+
+    let again = Host::new(
+        Limits::default(),
+        store,
+        Provider::default(),
+        Accounts,
+        Recorder::default(),
+    );
+    let mut alice = Client::new(&again, "alice");
+    alice.initialize("c1").await;
+    let named = |entry: &Value| entry["project"]["uri"] == file_uri(&top);
+    let entry = listed(&mut alice, "ahp-session:/s1", named).await;
+    assert!(entry.get("activity").is_none(), "{entry}");
+    assert!(entry.get("changes").is_none(), "{entry}");
 }
 
 #[tokio::test]

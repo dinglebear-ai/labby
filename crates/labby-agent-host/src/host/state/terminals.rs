@@ -19,7 +19,7 @@ use ahp_types::state::{
     RootState, TerminalClaim, TerminalContentPart, TerminalInfo, TerminalLifecycleState,
     TerminalState,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::super::dispatchable::{Kind, file_uri, kind_of, session_id_of, uri_path};
@@ -390,7 +390,9 @@ impl Core {
             terminal.watched = Instant::now();
         }
         match action {
-            StateAction::TerminalData(_) => trim(&mut terminal.state.content),
+            StateAction::TerminalData(_) | StateAction::TerminalCommandExecuted(_) => {
+                trim(&mut terminal.state.content);
+            }
             StateAction::TerminalResized(resized) => {
                 if let Some(shell) = &terminal.shell
                     && let Ok(size) = size(resized.cols, resized.rows)
@@ -497,33 +499,63 @@ impl Core {
     }
 }
 
-/// Cut the oldest output once there is twice the scrollback, at a line's end
-/// where there is one near.
-fn trim(content: &mut [TerminalContentPart]) {
-    // The host announces no commands, so all output is in one part.
-    let [TerminalContentPart::Unclassified(part)] = content else {
-        return;
-    };
-    if part.value.len() <= 2 * SCROLLBACK {
+/// What a part of the content takes besides its text.
+const PART: usize = 256;
+
+fn weight(part: &TerminalContentPart) -> usize {
+    PART + match part {
+        TerminalContentPart::Unclassified(part) => part.value.len(),
+        TerminalContentPart::Command(command) => command.command_line.len() + command.output.len(),
+        TerminalContentPart::Unknown(_) => 0,
+    }
+}
+
+/// Cut the oldest output once there is twice the scrollback: whole parts, and
+/// then the start of the oldest that is left. The last part stays, as a
+/// command that runs is in it.
+fn trim(content: &mut Vec<TerminalContentPart>) {
+    let mut all: usize = content.iter().map(weight).sum();
+    if all <= 2 * SCROLLBACK {
         return;
     }
-    let from = part.value.ceil_char_boundary(part.value.len() - SCROLLBACK);
-    let near = part.value[from..].bytes().take(4096);
+    let mut gone = 0;
+    for part in &content[..content.len() - 1] {
+        if all - weight(part) < SCROLLBACK {
+            break;
+        }
+        all -= weight(part);
+        gone += 1;
+    }
+    content.drain(..gone);
+    match content.first_mut() {
+        Some(TerminalContentPart::Unclassified(part)) => cut(&mut part.value, all),
+        Some(TerminalContentPart::Command(command)) => cut(&mut command.output, all),
+        _ => {}
+    }
+}
+
+/// Cut the start of `text`, of a content that takes `all`, down to the
+/// scrollback, at a line's end where there is one near.
+fn cut(text: &mut String, all: usize) {
+    let over = all.saturating_sub(SCROLLBACK).min(text.len());
+    if over == 0 {
+        return;
+    }
+    let from = text.ceil_char_boundary(over);
+    let near = text[from..].bytes().take(4096);
     let line = near
         .enumerate()
         .find_map(|(at, byte)| (byte == b'\n').then_some(at + 1))
         .unwrap_or(0);
-    part.value.drain(..from + line);
+    text.drain(..from + line);
 }
 
 impl Dispatcher {
-    /// Add output to a terminal, once the clients that watch it have taken
-    /// most of what came before. One that does not for [`PATIENCE`] is
-    /// dropped, so that it cannot hold up the others.
-    pub(in crate::host) async fn show_output(&self, uri: &str, inc: u64, text: String) {
-        if text.is_empty() {
-            return;
-        }
+    /// Give a terminal's clients an action that its output stands for, once
+    /// they have taken most of what came before. One that does not for
+    /// [`PATIENCE`] is dropped, so that it cannot hold up the others.
+    pub(in crate::host) async fn show_terminal(&self, uri: &str, inc: u64, news: Value) {
+        let news = action(news);
         let deadline = Instant::now() + PATIENCE;
         loop {
             {
@@ -536,10 +568,7 @@ impl Dispatcher {
                     for conn in behind {
                         core.drop_client(conn, "does not take a terminal's output");
                     }
-                    core.commit_internal(
-                        uri,
-                        action(json!({"type": "terminal/data", "data": text})),
-                    );
+                    core.commit_internal(uri, news);
                     return;
                 }
             }
@@ -579,7 +608,10 @@ impl Core {
         self.terminals.insert(uri.to_owned(), entry);
     }
 
-    pub(in crate::host) fn terminal_state(&self, uri: &str) -> Option<serde_json::Value> {
+    pub(in crate::host) fn terminal_state(&self, uri: &str) -> Option<Value> {
         self.terminals.get(uri).map(|t| super::to_value(&t.state))
     }
 }
+
+#[cfg(test)]
+mod tests;

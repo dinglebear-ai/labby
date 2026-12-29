@@ -46,6 +46,7 @@ use super::dispatchable::{
     type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
+use super::terminal::Login;
 use super::window::{Incoming, Out, Windows};
 use super::{Chore, GoBack, Job, Limits, Reopen, Rewind, Unset};
 use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
@@ -489,6 +490,7 @@ pub(super) struct Core {
     /// What they are read from, until something does them.
     chores_waiting: Option<mpsc::UnboundedReceiver<Chore>>,
     terminals: HashMap<String, TerminalEntry>,
+    pub(super) login: Login,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
     /// The serverSeq of the last change to each owner's number of sessions.
@@ -601,6 +603,7 @@ impl Core {
             chores,
             chores_waiting: Some(waiting),
             terminals: HashMap::new(),
+            login: Login::default(),
             terminals_changed: HashMap::new(),
             sessions_changed: HashMap::new(),
             models_shown: HashMap::new(),
