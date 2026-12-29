@@ -33,22 +33,126 @@ const EXPIRED_RECORD_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
 const EXPIRED_RECORD_CLEANUP_BATCH: u32 = 256;
 const EXPIRED_RECORD_CLEANUP_MAX_BATCHES: u32 = 16;
 
+#[cfg(feature = "upstream-oauth-rmcp")]
+type CleanupSource = Arc<dyn labby_runtime::RuntimeDrainSource>;
+#[cfg(not(feature = "upstream-oauth-rmcp"))]
+type CleanupSource = Arc<()>;
+#[cfg(feature = "upstream-oauth-rmcp")]
+type CleanupLease = Arc<dyn labby_runtime::RuntimeDrainLease>;
+#[cfg(not(feature = "upstream-oauth-rmcp"))]
+type CleanupLease = Arc<()>;
+
+enum CleanupJoin {
+    Running(tokio::task::JoinHandle<()>),
+    Settled(bool),
+}
+
 struct CleanupTask {
-    abort: tokio::task::AbortHandle,
+    stop: tokio::sync::watch::Sender<bool>,
+    join: Arc<tokio::sync::Mutex<CleanupJoin>>,
 }
 
 impl Drop for CleanupTask {
     fn drop(&mut self) {
-        self.abort.abort();
+        // Never abort an admitted SQLite batch. The explicit hosted owner
+        // joins through actual exit; ordinary Drop still signals idle stop.
+        let _sent = self.stop.send(true);
     }
 }
 
+struct CleanupOwner {
+    task: Option<CleanupTask>,
+    stopped: bool,
+    drain: Option<CleanupSource>,
+}
+
+impl CleanupOwner {
+    fn new(store: SqliteStore, deferred: bool, drain: Option<CleanupSource>) -> Self {
+        let task = (!deferred).then(|| {
+            spawn_expired_record_cleanup_mode(
+                store,
+                EXPIRED_RECORD_CLEANUP_INTERVAL,
+                EXPIRED_RECORD_CLEANUP_BATCH,
+                false,
+                drain.clone(),
+            )
+        });
+        Self {
+            task,
+            stopped: false,
+            drain,
+        }
+    }
+}
+
+/// A bounded cleanup pass owns its admission until the actual transaction
+/// closure returns. The blocking worker receives a clone as a second owner.
+struct CleanupWork {
+    #[cfg(feature = "upstream-oauth-rmcp")]
+    source: Option<CleanupSource>,
+    lease: Option<CleanupLease>,
+    #[cfg(feature = "upstream-oauth-rmcp")]
+    complete: bool,
+}
+
+impl CleanupWork {
+    #[cfg_attr(
+        not(feature = "upstream-oauth-rmcp"),
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "the hosted feature may refuse admission"
+        )
+    )]
+    fn enter(source: &Option<CleanupSource>) -> Option<Self> {
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        let lease = match source {
+            Some(source) => Some(source.enter()?),
+            None => None,
+        };
+        #[cfg(not(feature = "upstream-oauth-rmcp"))]
+        let lease = {
+            let _ = source;
+            None
+        };
+        Some(Self {
+            #[cfg(feature = "upstream-oauth-rmcp")]
+            source: source.clone(),
+            lease,
+            #[cfg(feature = "upstream-oauth-rmcp")]
+            complete: false,
+        })
+    }
+
+    fn finish(&mut self, settled: bool) {
+        #[cfg(feature = "upstream-oauth-rmcp")]
+        {
+            self.complete = settled;
+        }
+        #[cfg(not(feature = "upstream-oauth-rmcp"))]
+        {
+            let _ = settled;
+        }
+    }
+}
+
+#[cfg(feature = "upstream-oauth-rmcp")]
+impl Drop for CleanupWork {
+    fn drop(&mut self) {
+        if !self.complete
+            && let Some(source) = &self.source
+        {
+            source.mark_unknown();
+        }
+    }
+}
+
+#[cfg(test)]
 fn spawn_expired_record_cleanup(
     store: SqliteStore,
     interval: Duration,
     batch_limit: u32,
 ) -> CleanupTask {
-    spawn_expired_record_cleanup_mode(store, interval, batch_limit, false)
+    spawn_expired_record_cleanup_mode(store, interval, batch_limit, false, None)
 }
 
 fn spawn_expired_record_cleanup_mode(
@@ -56,21 +160,48 @@ fn spawn_expired_record_cleanup_mode(
     interval: Duration,
     batch_limit: u32,
     initial_cleanup: bool,
+    drain: Option<CleanupSource>,
 ) -> CleanupTask {
+    let (stop, mut stopping) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
-        if initial_cleanup && let Err(error) = store.cleanup_expired_bounded(batch_limit).await {
-            warn!(kind = error.kind(), "deferred auth record cleanup failed");
+        if initial_cleanup
+            && !*stopping.borrow()
+            && let Some(mut work) = CleanupWork::enter(&drain)
+        {
+            match store
+                .cleanup_expired_bounded_retaining(batch_limit, work.lease.clone())
+                .await
+            {
+                Ok(_) => work.finish(true),
+                Err(error) => warn!(kind = error.kind(), "deferred auth record cleanup failed"),
+            }
         }
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                biased;
+                changed = stopping.changed() => {
+                    if changed.is_err() || *stopping.borrow() { break; }
+                    continue;
+                }
+                _ = ticker.tick() => {}
+            }
+            let Some(mut work) = CleanupWork::enter(&drain) else {
+                continue;
+            };
             let started = Instant::now();
             let mut deleted_rows = 0_u64;
             let mut batches = 0_u32;
             let mut hit_batch_cap = false;
             let cleanup_result = loop {
-                match store.cleanup_expired_bounded(batch_limit).await {
+                if *stopping.borrow() {
+                    break Ok(());
+                }
+                match store
+                    .cleanup_expired_bounded_retaining(batch_limit, work.lease.clone())
+                    .await
+                {
                     Ok(0) => break Ok(()),
                     Ok(deleted) => {
                         deleted_rows = deleted_rows.saturating_add(deleted);
@@ -83,6 +214,7 @@ fn spawn_expired_record_cleanup_mode(
                     Err(error) => break Err(error),
                 }
             };
+            work.finish(cleanup_result.is_ok());
             match cleanup_result {
                 Ok(()) if deleted_rows == 0 => debug!(
                     crate_name = "labby-auth",
@@ -124,7 +256,8 @@ fn spawn_expired_record_cleanup_mode(
         }
     });
     CleanupTask {
-        abort: task.abort_handle(),
+        stop,
+        join: Arc::new(tokio::sync::Mutex::new(CleanupJoin::Running(task))),
     }
 }
 
@@ -347,7 +480,7 @@ pub struct AuthState {
     pub signing_keys: Arc<SigningKeys>,
     pub inbound_provider: Arc<InboundProviderRuntime>,
     pub inbound_provider_generation: i64,
-    cleanup_task: Arc<std::sync::Mutex<Option<CleanupTask>>>,
+    cleanup_task: Arc<std::sync::Mutex<CleanupOwner>>,
     resource_registry: ResourceRegistry,
     authorize_limiter: PerIpRateLimiter,
     callback_limiter: PerIpRateLimiter,
@@ -457,7 +590,7 @@ impl AuthState {
         config: AuthConfig,
         resource_registry: ResourceRegistry,
     ) -> Result<Self, AuthError> {
-        Self::new_with_resource_registry_mode(config, resource_registry, false).await
+        Self::new_with_resource_registry_mode(config, resource_registry, false, None).await
     }
 
     /// Initialize from the candidate caller's verified local recovery
@@ -467,13 +600,35 @@ impl AuthState {
         config: AuthConfig,
         resource_registry: ResourceRegistry,
     ) -> Result<Self, AuthError> {
-        Self::new_with_resource_registry_mode(config, resource_registry, true).await
+        Self::new_with_resource_registry_mode(config, resource_registry, true, None).await
+    }
+
+    /// Hosted startup binds the cleanup worker to its process work source
+    /// before the eager periodic task can start.
+    #[cfg(feature = "upstream-oauth-rmcp")]
+    pub async fn new_with_resource_registry_and_cleanup_drain(
+        config: AuthConfig,
+        resource_registry: ResourceRegistry,
+        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) -> Result<Self, AuthError> {
+        Self::new_with_resource_registry_mode(config, resource_registry, false, drain).await
+    }
+
+    /// Candidate startup retains the same source for release-time cleanup.
+    #[cfg(feature = "upstream-oauth-rmcp")]
+    pub async fn new_candidate_with_resource_registry_and_cleanup_drain(
+        config: AuthConfig,
+        resource_registry: ResourceRegistry,
+        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) -> Result<Self, AuthError> {
+        Self::new_with_resource_registry_mode(config, resource_registry, true, drain).await
     }
 
     async fn new_with_resource_registry_mode(
         config: AuthConfig,
         resource_registry: ResourceRegistry,
         candidate: bool,
+        cleanup_drain: Option<CleanupSource>,
     ) -> Result<Self, AuthError> {
         if !matches!(config.mode, AuthMode::OAuth) {
             return Err(AuthError::Config(format!(
@@ -703,13 +858,11 @@ impl AuthState {
         let native_poll_limiter = PerIpRateLimiter::new(config.authorize_requests_per_minute);
         let register_limiter = PerIpRateLimiter::new(config.register_requests_per_minute);
         let token_limiter = PerIpRateLimiter::new(config.token_requests_per_minute);
-        let cleanup_task = Arc::new(std::sync::Mutex::new((!candidate).then(|| {
-            spawn_expired_record_cleanup(
-                store.clone(),
-                EXPIRED_RECORD_CLEANUP_INTERVAL,
-                EXPIRED_RECORD_CLEANUP_BATCH,
-            )
-        })));
+        let cleanup_task = Arc::new(std::sync::Mutex::new(CleanupOwner::new(
+            store.clone(),
+            candidate,
+            cleanup_drain,
+        )));
         Ok(Self {
             config: Arc::new(config),
             store,
@@ -756,18 +909,66 @@ impl AuthState {
     /// Start deferred ordinary cleanup once the candidate has been released.
     /// Existing eager states already own the task; calling this is a no-op.
     pub fn start_deferred_cleanup(&self) {
-        let mut task = self
+        let mut owner = self
             .cleanup_task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if task.is_none() {
-            *task = Some(spawn_expired_record_cleanup_mode(
+        if !owner.stopped && owner.task.is_none() {
+            owner.task = Some(spawn_expired_record_cleanup_mode(
                 self.store.clone(),
                 EXPIRED_RECORD_CLEANUP_INTERVAL,
                 EXPIRED_RECORD_CLEANUP_BATCH,
                 true,
+                owner.drain.clone(),
             ));
         }
+    }
+
+    /// Permanently stop this state's cleanup worker and join its actual task.
+    /// Cancellation of a waiter never consumes the join handle; a later
+    /// caller can finish the same join. False means settlement is unproven.
+    pub async fn shutdown_cleanup(&self) -> bool {
+        self.shutdown_cleanup_with_timeout(Duration::from_secs(5))
+            .await
+    }
+
+    async fn shutdown_cleanup_with_timeout(&self, timeout: Duration) -> bool {
+        let join = {
+            let mut owner = self
+                .cleanup_task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owner.stopped = true;
+            owner.task.as_ref().map(|task| {
+                let _sent = task.stop.send(true);
+                Arc::clone(&task.join)
+            })
+        };
+        let Some(join) = join else { return true };
+        let settled = tokio::time::timeout(timeout, async {
+            let mut state = join.lock().await;
+            let settled = match &mut *state {
+                CleanupJoin::Running(task) => task.await.is_ok(),
+                CleanupJoin::Settled(settled) => *settled,
+            };
+            *state = CleanupJoin::Settled(settled);
+            settled
+        })
+        .await
+        .unwrap_or(false);
+        if !settled {
+            #[cfg(feature = "upstream-oauth-rmcp")]
+            if let Some(source) = self
+                .cleanup_task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain
+                .as_ref()
+            {
+                source.mark_unknown();
+            }
+        }
+        settled
     }
 
     /// Replace the extra OAuth resource audiences accepted by `/authorize` and `/token`.
@@ -1021,11 +1222,11 @@ impl AuthState {
         let native_poll_limiter = PerIpRateLimiter::new(config.authorize_requests_per_minute);
         let register_limiter = PerIpRateLimiter::new(config.register_requests_per_minute);
         let token_limiter = PerIpRateLimiter::new(config.token_requests_per_minute);
-        let cleanup_task = Arc::new(std::sync::Mutex::new(Some(spawn_expired_record_cleanup(
+        let cleanup_task = Arc::new(std::sync::Mutex::new(CleanupOwner::new(
             store.clone(),
-            EXPIRED_RECORD_CLEANUP_INTERVAL,
-            EXPIRED_RECORD_CLEANUP_BATCH,
-        ))));
+            false,
+            None,
+        )));
         Self {
             config: Arc::new(config),
             store,

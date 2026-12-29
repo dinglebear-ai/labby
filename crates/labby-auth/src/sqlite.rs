@@ -1110,8 +1110,19 @@ impl SqliteStore {
     /// The fixed table set gives the operation a hard upper bound while ensuring
     /// a busy table cannot starve cleanup of the tables that follow it.
     pub async fn cleanup_expired_bounded(&self, limit: u32) -> Result<u64, AuthError> {
+        self.cleanup_expired_bounded_retaining(limit, ()).await
+    }
+
+    /// Retain an optional runtime owner inside the actual blocking SQLite
+    /// closure, even if its async waiter is canceled.
+    pub(crate) async fn cleanup_expired_bounded_retaining<T: Send + 'static>(
+        &self,
+        limit: u32,
+        retained: T,
+    ) -> Result<u64, AuthError> {
         let now = now_unix();
         self.with_conn(move |conn| {
+            let _retained = retained;
             let transaction = conn.transaction().map_err(sqlite_error)?;
             let mut total: u64 = 0;
             for (table, key) in [
