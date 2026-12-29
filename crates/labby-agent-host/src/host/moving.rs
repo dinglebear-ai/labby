@@ -904,7 +904,13 @@ where
                 .collect(),
             files: entries.clone(),
         };
-        let extras: Vec<_> = leaving.iter().map(|chat| &chat.extras).collect();
+        let extras = leaving.iter().map(|chat| SessionExtras {
+            // An older Labby refuses what it does not know, and this can be
+            // learnt again.
+            own_names: crate::OwnNames::default(),
+            ..chat.extras.clone()
+        });
+        let extras: Vec<_> = extras.collect();
         let offer = json!({"manifest": manifest, "extras": extras, "skipped": skipped});
         if offer.to_string().len() > OFFER_BYTES {
             return Err(refused(

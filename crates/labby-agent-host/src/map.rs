@@ -2210,16 +2210,17 @@ impl AcpMapper {
             dispatcher.keep_settings(&dispatcher.session_uri(session), &chosen);
             return Ok(());
         }
-        let mut asks = value.clone();
-        if let Some(why) = config::refusal(&config, key, value) {
+        let asks = if let Some(why) = config::refusal(&config, key, value) {
             // It can be the agent's own name for one that it offers.
             self.recall_names(dispatcher, session);
             let known = self.with(session, |live| live.names.asked_for(key, value));
             let offered = |asks: &Value| config::refusal(&config, key, asks).is_none();
-            asks = known
+            known
                 .filter(offered)
-                .ok_or_else(|| Unsettled::new(How::NotListed, why))?;
-        }
+                .ok_or_else(|| Unsettled::new(How::NotListed, why))?
+        } else {
+            value.clone()
+        };
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(Unsettled::new(How::NoAnswer, NO_ANSWER));

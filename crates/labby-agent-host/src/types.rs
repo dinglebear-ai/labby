@@ -535,6 +535,7 @@ impl fmt::Debug for SessionExtras {
             .field("approve_mcp_servers", &self.approve_mcp_servers)
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
+            .field("own_names", &(self.own_names != crate::OwnNames::default()))
             .field("config", &self.config.is_some())
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)
