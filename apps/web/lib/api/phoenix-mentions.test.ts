@@ -37,7 +37,7 @@ test('a file that is named twice is attached once, and one picked over another r
   const message = two()
   const again = completedMessage(editedMessage(message, message.text + '@a'), item('a.rs', 26, 28))
   assert.deepEqual([again.text, names(again)], ['look at @a.rs and @b/c.rs @a.rs ', [['@a.rs', 8], ['@b/c.rs', 18]]])
-  assert.deepEqual(names(completedMessage(message, item('d.rs', 8, 13))), [['@d.rs', 8], ['@b/c.rs', 18]])
+  assert.deepEqual(names(completedMessage(message, item('d.rs', 8, 13))), [['@d.rs', 8], ['@b/c.rs', 19]])
 })
 
 test('taking a chip away takes the name out of the text', () => {

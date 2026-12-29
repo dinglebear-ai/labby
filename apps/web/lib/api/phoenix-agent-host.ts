@@ -4,7 +4,7 @@
 // only keeps one connection, mirrors the root, session and chat channels, and
 // answers the calls Phoenix's panel makes.
 import { listAgentSessionMoves, type AgentSessionMove } from './agent-moves-client.ts'
-import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type ChangesetOperationTargetKind, type CompletionItemKind, type ContentEncoding, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
+import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type ChangesetOperationTargetKind, type CompletionItemKind, type ContentEncoding, type SessionSummary, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
 import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
@@ -99,6 +99,23 @@ const refusalCode = (reason: unknown): number | undefined => {
 
 /** What the host said, without the client's note that it was a call. */
 const saidBy = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason)).replace(/^RPC error -?\d+: /, '')
+
+/** A chat as the list shows it. */
+function listed(summary: SessionSummary): PhoenixSessionSummary {
+  const { resource, title, provider, status, activity, changes, project } = summary
+  const running = Boolean(Number(status) & IN_PROGRESS)
+  return {
+    session_id: resource,
+    title: title || 'Phoenix',
+    preview: '',
+    model: provider,
+    message_count: 0,
+    turn_status: running ? 'in_progress' : 'ready',
+    ...(running && activity ? { activity } : {}),
+    ...(changes?.files ? { changes: { files: changes.files, added: changes.additions ?? 0, removed: changes.deletions ?? 0 } } : {}),
+    ...(project?.displayName ? { project: project.displayName } : {}),
+  }
+}
 
 function uuid(): string {
   return globalThis.crypto.randomUUID()
@@ -206,6 +223,9 @@ export class PhoenixAgentHost {
   private shutdowns = 0
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
+  /** The sessions as they were last listed, with what the host said of them since. */
+  private known = new Map<string, SessionSummary>()
+  private knownViews: ReadonlyMap<string, PhoenixSessionSummary> = new Map()
   /** Guidance whose answer from the host is waited for, by its id. */
   private readonly steered = new Map<string, (rejectionReason?: string) => void>()
   private triggers = ['/']
@@ -484,7 +504,7 @@ export class PhoenixAgentHost {
         else if (event.type === 'sessionRemoved') {
           this.gone.add(event.params.session)
           this.sessionClosed(event.params.session)
-        }
+        } else if (event.type === 'sessionSummaryChanged') this.noteSummary(event.params.session, event.params.changes)
       }
     } catch (error) {
       failure = error
@@ -499,6 +519,20 @@ export class PhoenixAgentHost {
       this.recover()
     }
     this.changed()
+  }
+
+  private noteSummary(sessionId: string, changes: Partial<SessionSummary>) {
+    const before = this.known.get(sessionId)
+    if (!before) return
+    const now = { ...before, ...changes, resource: sessionId }
+    this.known.set(sessionId, now)
+    this.knownViews = new Map(this.knownViews).set(sessionId, listed(now))
+    this.changed()
+  }
+
+  /** The listed sessions as they are by now. The same object until one differs. */
+  summaries(): ReadonlyMap<string, PhoenixSessionSummary> {
+    return this.knownViews
   }
 
   // The host closes a session without an action that ends its turn.
@@ -594,12 +628,14 @@ export class PhoenixAgentHost {
     // The session lists what every chat of it waits for, so the others need no subscription. A closed one waits for nothing.
     const others = !this.removed.has(sessionId) && state?.inputNeeded?.some((request) => request.chat !== chatUri) ? state as unknown as AgentHostSession : undefined
     const unread = unreadHistory(state?._meta)
+    // The chat's own word on it counts, since the session can have others that work.
+    const activity = chat?.activeTurn ? chat.activity ?? state?.activity : undefined
     const known = chat && this.views.get(chat)
-    if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats && known.session.unread === unread) return known.session
+    if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats && known.session.unread === unread && known.session.activity === activity) return known.session
     const view = known?.view ?? this.view(chatUri)
     const provider = state?.provider
     const { approvals, inputs } = others ? projectAgentHostWaits(others, view) : view
-    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running, ...(unread ? { unread } : {}) }
+    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running, ...(unread ? { unread } : {}), ...(activity ? { activity } : {}) }
     if (chat) this.views.set(chat, { view, others, session })
     return session
   }
@@ -651,16 +687,17 @@ export class PhoenixAgentHost {
 
   async list(): Promise<PhoenixSessionList> {
     const client = await this.connection()
-    const sessions: PhoenixSessionSummary[] = []
+    const known = new Map<string, SessionSummary>()
     let cursor: string | undefined
     do {
       const page = await client.request('listSessions', { channel: ROOT, limit: 100, cursor })
-      for (const item of page.items) {
-        sessions.push({ session_id: item.resource, title: item.title || 'Phoenix', preview: '', model: item.provider, message_count: 0, turn_status: (Number(item.status) & IN_PROGRESS) ? 'in_progress' : 'ready' })
-      }
+      for (const item of page.items) known.set(item.resource, item)
       cursor = page.nextCursor
     } while (cursor)
-    return { sessions }
+    this.known = known
+    this.knownViews = new Map([...known].map(([id, summary]) => [id, listed(summary)]))
+    this.changed()
+    return { sessions: [...this.knownViews.values()] }
   }
 
   /** `model` is the agent to start, as `models` lists it, and `config` its settings. */
@@ -981,6 +1018,8 @@ export class PhoenixAgentHost {
     this.settingErrors.clear()
     this.configSeq.clear()
     this.settingViews.clear()
+    this.known.clear()
+    this.knownViews = new Map()
     this.providers = undefined
     this.mirror = new AhpStateMirror()
     this.failure = new Error('Phoenix closed its agent host connection')
@@ -991,7 +1030,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'completionTriggers' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'summaries' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'completionTriggers' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
 
 let shared: { identity: string; hosts: Map<string, PhoenixAgentHost> } | undefined
 let testHost: PhoenixHost | ((machine: string) => PhoenixHost) | undefined

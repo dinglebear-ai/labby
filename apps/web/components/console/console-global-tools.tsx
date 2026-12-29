@@ -18,8 +18,8 @@ import { phoenixContextWindow, phoenixTotalTokens } from './phoenix-event-timeli
 import { accessMode, PhoenixAgentPicker, useAgentChoices, type KeptPicks } from './phoenix-agent-settings'
 import { PhoenixAgentQuestion } from './phoenix-agent-question'
 import { CompletionIcon, PhoenixCompletionMenu, usePhoenixCompletions } from './phoenix-completions'
-import { PhoenixApprovalCard } from './phoenix-approval-card'
-import { PhoenixChanges } from './phoenix-changes'
+import { PhoenixApprovalCard, visible } from './phoenix-approval-card'
+import { ChangedLines, PhoenixChanges } from './phoenix-changes'
 import { PhoenixConversation } from './phoenix-conversation'
 import { PhoenixMachineAway, PhoenixMachinePicker } from './phoenix-machines'
 import { PhoenixMoveMenu, usePhoenixMoves } from './phoenix-move'
@@ -36,6 +36,16 @@ const REDRAW_MS = 100
 
 /** Two chats of a session can use one id, and a call can ask twice: to run, and to give the agent its result. */
 const askId = (sessionId: string | undefined, ask: PhoenixPendingApproval | PhoenixPendingInput) => [sessionId, ask.asker?.chat, 'toolCallId' in ask ? ask.toolCallId : ask.requestId, 'result' in ask ? 'result' : ''].join(' ')
+
+/** Under the title of a chat in the list: its project, and what its agent does or has changed. */
+function ThreadDetails({ thread }: { thread?: PhoenixSessionSummary }) {
+  const { project, activity, changes } = thread ?? {}
+  if (!project && !activity && !changes) return null
+  return <span className="phoenix-meta flex min-w-0 items-center gap-1.5">
+    <span className="truncate">{[project, activity].filter((text) => text !== undefined).map(visible).join(' · ')}</span>
+    {changes ? <ChangedLines added={changes.added} removed={changes.removed}/> : null}
+  </span>
+}
 
 /** What Phoenix keeps of one machine while it shows the chats of another. */
 interface KeptPanel extends KeptPicks { sessionId?: string; title?: string; model?: string; draft?: MarkedMessage; attachments?: PhoenixAttachment[] }
@@ -101,6 +111,8 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
   const [workflowNotice, setWorkflowNotice] = useState<string>()
   const [copiedIndex, setCopiedIndex] = useState<number>()
   const [newThreadOnSend, setNewThreadOnSend] = useState(false)
+  const agentHost = useMemo(() => phoenixAgentHost(String(identity ?? ''), machine), [identity, machine])
+  const summaries = useSyncExternalStore(useCallback((listener: () => void) => agentHost.onChange(listener), [agentHost]), () => agentHost.summaries(), () => agentHost.summaries())
   const [title, setTitle] = useState(kept.title ?? 'Phoenix')
   useEffect(() => { Object.assign(kept, { sessionId, title, model, draft, attachments }) })
   const [editingTitle, setEditingTitle] = useState(false)
@@ -114,7 +126,6 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
   const [threadHistory, setThreadHistory] = useState<PhoenixSessionSummary[]>([])
   // Until the host has listed the threads, an empty list says nothing.
   const [threadsRead, setThreadsRead] = useState<{ error?: string }>()
-  const agentHost = useMemo(() => phoenixAgentHost(String(identity ?? ''), machine), [identity, machine])
   const composerRef = useRef<HTMLFormElement>(null)
   const agentChoices = useAgentChoices(open ? agentHost : undefined, model, newThreadOnSend ? undefined : sessionId, kept)
   const completions = usePhoenixCompletions(open ? agentHost : undefined, newThreadOnSend ? undefined : sessionId, input, draft.mentions, (item) => write(completedMessage(draft, item)))
@@ -124,6 +135,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
   const approvals = listed.filter((approval) => !answering.includes(askId(sessionId, approval)))
   const [inputs, setInputs] = useState<PhoenixPendingInput[]>([])
   const [unread, setUnread] = useState<string>()
+  const [activity, setActivity] = useState<string>()
   const [hostFolder, setHostFolder] = useState(() => agentHostWorkingFolder(machine))
   const shownRef = useRef<PhoenixSession | undefined>(undefined)
   const showSession = (current: PhoenixSession, transcript = true) => {
@@ -131,6 +143,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     setListed(current.approvals ?? [])
     setInputs(current.inputs ?? [])
     setUnread(current.unread)
+    setActivity(current.activity)
     if (!transcript) return
     setMessages(current.messages)
     setEvents(current.events ?? [])
@@ -836,7 +849,9 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
 
   /** Shows the chats of another machine, with one of them open if it is named. */
   const showMachine = (name: string, chat?: { sessionId: string; title: string }) => {
-    if (pendingSendRef.current?.starting) return setWorkflowNotice('Your new chat is still starting. Choose another machine once it runs.')
+    const pending = pendingSendRef.current
+    // Leaving ends the connection to a linked machine, and what has not gone over it yet would be lost.
+    if (pending && (pending.starting || !agentHost.online())) return setWorkflowNotice('Your message is still on its way. Choose another machine once the agent has it.')
     onMachine(name, chat)
   }
 
@@ -867,7 +882,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
         <Button data-visible-label variant="ghost" size="icon" className="size-11 min-w-11 sm:size-8 sm:min-w-8" aria-label="Close Phoenix panel" title="Close — ⌘J" onClick={() => void closePanel()}><X size={17}/></Button>
       </div>
     </header>
-    {threadMenuOpen && <section ref={headerMenuRef} aria-label="Phoenix threads" className="phoenix-menu"><div className="flex items-center justify-between px-2 py-1.5"><h3 className="text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Threads</h3><button type="button" onClick={startNewThread} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-bold text-aurora-accent-strong hover:bg-aurora-hover-bg"><span aria-hidden>+</span>New</button></div>{session.status === 'authenticated' ? <PhoenixMachinePicker machine={machine} onMachine={(name) => showMachine(name)}/> : null}<div className="max-h-56 overflow-y-auto">{threadsRead?.error ? <p role="alert" className="px-2 py-2 text-xs text-aurora-status-error">{threadsRead.error}</p> : threadHistory.length === 0 ? <p className="px-2 py-5 text-center text-xs text-aurora-text-muted">{noThreads}</p> : null}{threadHistory.map((thread) => <div key={thread.session_id} className="group/thread flex items-center rounded-lg hover:bg-aurora-hover-bg"><button type="button" aria-current={thread.session_id === sessionId ? 'true' : undefined} onClick={() => void switchThread(thread.session_id)} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left aria-[current=true]:bg-aurora-accent-pink/10"><span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-accent-pink/30 text-aurora-accent-pink"><PhoenixMark/></span><span className="min-w-0 flex-1 truncate text-xs font-semibold">{thread.title}</span></button><button type="button" aria-label={`Close ${thread.title}`} title="Close thread" disabled={sending && thread.session_id === sessionId} onClick={() => void closeThread(thread.session_id)} className="mr-1 grid size-7 place-items-center rounded-lg text-aurora-text-muted opacity-0 hover:bg-aurora-hover-bg hover:text-aurora-status-error group-hover/thread:opacity-100 focus-visible:opacity-100 disabled:opacity-30"><X size={13}/></button></div>)}</div></section>}
+    {threadMenuOpen && <section ref={headerMenuRef} aria-label="Phoenix threads" className="phoenix-menu"><div className="flex items-center justify-between px-2 py-1.5"><h3 className="text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Threads</h3><button type="button" onClick={startNewThread} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-bold text-aurora-accent-strong hover:bg-aurora-hover-bg"><span aria-hidden>+</span>New</button></div>{session.status === 'authenticated' ? <PhoenixMachinePicker machine={machine} onMachine={(name) => showMachine(name)}/> : null}<div className="max-h-56 overflow-y-auto">{threadsRead?.error ? <p role="alert" className="px-2 py-2 text-xs text-aurora-status-error">{threadsRead.error}</p> : threadHistory.length === 0 ? <p className="px-2 py-5 text-center text-xs text-aurora-text-muted">{noThreads}</p> : null}{threadHistory.map((thread) => <div key={thread.session_id} className="group/thread flex items-center rounded-lg hover:bg-aurora-hover-bg"><button type="button" aria-current={thread.session_id === sessionId ? 'true' : undefined} onClick={() => void switchThread(thread.session_id)} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left aria-[current=true]:bg-aurora-accent-pink/10"><span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-accent-pink/30 text-aurora-accent-pink"><PhoenixMark/></span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold">{thread.title}</span><ThreadDetails thread={summaries.get(thread.session_id)}/></span></button><button type="button" aria-label={`Close ${thread.title}`} title="Close thread" disabled={sending && thread.session_id === sessionId} onClick={() => void closeThread(thread.session_id)} className="mr-1 grid size-7 place-items-center rounded-lg text-aurora-text-muted opacity-0 hover:bg-aurora-hover-bg hover:text-aurora-status-error group-hover/thread:opacity-100 focus-visible:opacity-100 disabled:opacity-30"><X size={13}/></button></div>)}</div></section>}
     {moveOpen && available && (sessionId || moves.open.length > 0) ? <PhoenixMoveMenu key={sessionId ?? ''} menuRef={headerMenuRef} session={sessionId} title={threadHistory.find((thread) => thread.session_id === sessionId)?.title || 'This chat'} working={sending || approvals.length > 0 || inputs.length > 0} from={machine} moves={moves}/> : null}
     {settingsOpen && <section ref={headerMenuRef} aria-label="Phoenix settings menu" className="phoenix-menu p-3"><h3 className="mb-2 text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Phoenix settings</h3><div className="space-y-2 text-xs"><div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Runtime</span><strong>{machine ? `Agent host on ${machine}` : 'Labby agent host'}</strong></div>{access ? <div className="flex justify-between gap-4"><span className="text-aurora-text-muted">Access</span><strong className="min-w-0 text-right [overflow-wrap:anywhere]">{access}</strong></div> : null}<label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Working folder on {machine || 'the host'}</span><Input aria-label={`Working folder on ${machine || 'the host'}`} placeholder="/path/to/project" value={hostFolder} onChange={(event) => { setHostFolder(event.target.value); setAgentHostWorkingFolder(event.target.value, machine) }}/></label></div>{mayOpenPage(session, '/settings/') ? <Link href="/settings/" onClick={() => { setSettingsOpen(false); if (!docks) setOpen(false) }} className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-3 py-2 text-xs font-bold text-aurora-text-primary hover:border-aurora-accent-primary"><Settings size={13}/>Open Labby settings</Link> : null}</section>}
     {connecting ? <div role="status" className="m-auto flex items-center gap-2 rounded-[11px] border border-aurora-accent-pink/30 bg-aurora-accent-pink/[.06] px-4 py-3 text-[11.5px] font-bold text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span>Connecting to Phoenix</div> : available ? <>
@@ -878,7 +893,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
         {inputs.map((request) => <PhoenixAgentQuestion key={askId(sessionId, request)} request={request} problem={unanswered?.id === askId(sessionId, request) ? unanswered.reason : undefined} onAnswer={(response, answers) => void answerInput(request, response, answers)}/>)}
         {workflowNotice && <p role="status" className="phoenix-notice">{workflowNotice}</p>}
         {movedChat && movedChat.notice === workflowNotice ? <Button data-visible-label size="sm" variant="outline" className="self-start" onClick={() => showMachine(movedChat.machine, { sessionId: movedChat.sessionId, title: movedChat.title })}>{`Open it on ${movedChat.machine || 'this machine'}`}</Button> : null}
-        {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="text-[11.5px] font-bold">Working</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
+        {sending && <div role="status" className="flex shrink-0 items-center gap-[9px] text-aurora-accent-pink"><span className="motion-safe:animate-pulse"><PhoenixMark/></span><span className="min-w-0 truncate text-[11.5px] font-bold">Working{activity ? <span className="font-medium text-aurora-text-muted"> · {visible(activity)}</span> : null}</span><span className="flex gap-[3px]">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-aurora-accent-pink motion-safe:animate-[phoenixDot_1.1s_ease-in-out_infinite]" style={{ animationDelay: `${dot * .18}s` }}/>)}</span></div>}
       </div>
       {missed >= 0 && <Button data-visible-label size="sm" variant="outline" className="mx-3.5 mb-2 shrink-0 self-center" onClick={showMissed}><ArrowDownUp aria-hidden size={13}/>{cards[missed].label}</Button>}
       <div aria-label="Suggested prompts" className="phoenix-suggest">{suggestions.map((suggestion) => <button key={suggestion} type="button" disabled={sending} onClick={() => void sendTurn(suggestion)} className="phoenix-chip">{suggestion}</button>)}</div>

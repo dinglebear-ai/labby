@@ -35,11 +35,13 @@ export function scriptedAgentHost() {
     channels: {} as Record<string, unknown>,
     /** Answers to requests. One that throws a `HostError` refuses. */
     answers: {} as Record<string, (params: Params) => unknown>,
-    away: false,
+    /** Whether a new connection is refused, or never answered. */
+    away: false as boolean | 'silent',
     opened: 0,
     chatOf,
     open: async (): Promise<AgentHostClient> => {
       host.opened += 1
+      if (host.away === 'silent') await new Promise(() => undefined)
       if (host.away) throw new Error('refused')
       const [near, end] = InMemoryTransport.pair()
       far = end

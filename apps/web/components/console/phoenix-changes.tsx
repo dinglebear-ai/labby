@@ -48,7 +48,7 @@ function usePageVisible(): boolean {
 }
 
 /** The lines that came and went, with their signs. */
-function Lines({ added, removed }: { added: number; removed: number }) {
+export function ChangedLines({ added, removed }: { added: number; removed: number }) {
   return <span className="phoenix-change-lines">
     <span data-line="added"><span aria-hidden>+{added.toLocaleString()}</span><span className="sr-only">{count(added, 'line')} added, </span></span>
     <span data-line="removed"><span aria-hidden>−{removed.toLocaleString()}</span><span className="sr-only">{removed.toLocaleString()} removed</span></span>
@@ -71,7 +71,7 @@ export function PhoenixChanges({ host, sessionId }: { host: PhoenixHost; session
     <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)} className="phoenix-changes-entry">
       <FileDiff aria-hidden/>
       {totals.files > 0
-        ? <><span>{count(totals.files, 'file')} changed</span><Lines {...totals}/></>
+        ? <><span>{count(totals.files, 'file')} changed</span><ChangedLines {...totals}/></>
         : <span>{!folders || folders.some(isLooking) ? 'Looking for file changes…' : folders.some(reasonOf) ? 'File changes could not be read' : 'No file changes'}</span>}
     </button>
     <ChangesDialog host={host} folders={folders} online={online} open={open} onOpenChange={setOpen}/>
@@ -128,7 +128,7 @@ function FolderChanges({ host, folder, online, shown, onShow, onDiscard }: { hos
           <ChevronRight aria-hidden/>
           <FilePath path={file.path}/>
           <span className="phoenix-change-kind" data-kind={file.kind}>{KINDS[file.kind]}</span>
-          {file.added === undefined || file.removed === undefined ? null : <Lines added={file.added} removed={file.removed}/>}
+          {file.added === undefined || file.removed === undefined ? null : <ChangedLines added={file.added} removed={file.removed}/>}
         </button>
         {isShown ? <div className="phoenix-change-detail">
           <ChangedText host={host} file={file}/>

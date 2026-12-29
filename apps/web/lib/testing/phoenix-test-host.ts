@@ -2,6 +2,7 @@
 // tests can answer, delay or fail each one by its action name.
 import { performServiceAction } from '../api/service-action-client.ts'
 import { PhoenixApiError } from '../api/phoenix-client.ts'
+import type { PhoenixSessionSummary } from '../api/phoenix-client.ts'
 import { __setPhoenixHostForTests, type PhoenixHost } from '../api/phoenix-agent-host.ts'
 
 function call<T>(action: string, params: object = {}) {
@@ -15,6 +16,8 @@ function call<T>(action: string, params: object = {}) {
   })
 }
 
+const NO_SUMMARIES: ReadonlyMap<string, PhoenixSessionSummary> = new Map()
+
 /** Methods can be replaced by a test, which then restores them. */
 export const phoenixTestHost: PhoenixHost = {
   status: () => call('phoenix.status'),
@@ -27,6 +30,7 @@ export const phoenixTestHost: PhoenixHost = {
   send: (sessionId, input, attachments = []) => call('phoenix.turn.send', { session_id: sessionId, input, attachments }),
   interrupt: (sessionId) => call('phoenix.turn.interrupt', { session_id: sessionId }),
   steer: (sessionId, input, attachments = []) => call('phoenix.turn.steer', { session_id: sessionId, input, attachments }),
+  summaries: () => NO_SUMMARIES,
   release: async () => undefined,
   confirm: async () => undefined,
   answerInput: async () => undefined,

@@ -103,7 +103,7 @@ function PhoenixToolCalls({ events }: { events: PhoenixEvent[] }) {
       return <div key={call.id} data-phoenix-call={call.status ?? 'unknown'} className="phoenix-call" title={call.server ? call.server + ' · ' + call.name : call.name}>
         <span aria-hidden className={failed ? 'orbit-dot orbit-dot-error' : 'orbit-dot orbit-dot-pink'}/>
         <span className="phoenix-call-name">{call.name}{call.args ? ' ' + call.args : ''}</span>
-        <span className="phoenix-meta">{[failed ? 'failed' : undefined, timing].filter(Boolean).join(' · ')}</span>
+        <span className="phoenix-meta">{[failed ? 'failed' : undefined, call.exitCode ? `exit ${call.exitCode}` : undefined, timing].filter(Boolean).join(' · ')}</span>
       </div>
     })}
   </section>

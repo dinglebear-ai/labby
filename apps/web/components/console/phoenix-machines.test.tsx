@@ -205,5 +205,19 @@ test('a chat that is still starting keeps Phoenix on its machine', async (t) => 
   await panel.press('Send message')
   await panel.go('attic')
   assert.equal(panel.where(), undefined)
-  assert.match(panel.text(), /Your new chat is still starting/)
+  assert.match(panel.text(), /Your message is still on its way/)
+})
+
+test('a message that waits for a dropped connection keeps Phoenix on its machine', async (t) => {
+  const panel = await openPhoenix(t)
+  await panel.go('attic')
+  await panel.go('Same id')
+  panel.hosts.attic.away = 'silent'
+  panel.hosts.attic.drop()
+  await panel.settle()
+  await panel.write('do not lose this')
+  await panel.press('Send message')
+  await panel.go('This machine')
+  assert.equal(panel.where(), 'On attic')
+  assert.match(panel.text(), /Your message is still on its way/)
 })

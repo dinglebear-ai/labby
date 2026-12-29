@@ -32,6 +32,7 @@ type TurnLike = {
 export type AgentHostChat = {
   resource: string
   title?: string
+  activity?: string
   turns: TurnLike[]
   activeTurn?: TurnLike
   _meta?: Record<string, unknown>
@@ -161,6 +162,13 @@ function errorText(part: Part): string {
   return text(error.message) ?? 'The agent reported an error'
 }
 
+/** What the program of a finished command ended with, which the agent host writes at the end of its output. */
+function exitCode({ content }: ToolCall): number | undefined {
+  const last = Array.isArray(content) ? (content as Array<{ type?: unknown; text?: unknown }>).findLast(({ type }) => type === 'text')?.text : undefined
+  const code = typeof last === 'string' ? /\[exit code (-?\d+)\]\s*$/.exec(last)?.[1] : undefined
+  return code === undefined ? undefined : Number(code)
+}
+
 const FINISHED = new Set(['completed', 'cancelled'])
 
 function userText(turn: TurnLike): string {
@@ -276,6 +284,7 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
       const input = parseInput(call.toolInput)
       // A failed tool still completes in AHP, with success false and an error.
       const failed = call.status === 'completed' && call.success === false
+      const code = call.status === 'completed' ? exitCode(call) : undefined
       push(FINISHED.has(call.status) ? 'item/completed' : 'item/started', {
         item: {
           type: 'dynamicToolCall',
@@ -283,6 +292,7 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
           tool: call.displayName || call.toolName,
           status: failed ? 'failed' : call.status,
           arguments: input,
+          ...(code ? { exitCode: code } : {}),
         },
       })
       if (failed) {
