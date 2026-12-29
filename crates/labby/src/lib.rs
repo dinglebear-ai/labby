@@ -63,6 +63,8 @@ pub mod observability;
 #[cfg(feature = "gateway")]
 pub(crate) mod openapi_registration;
 pub mod output;
+#[cfg(feature = "skills")]
+pub(crate) mod plugin_layout;
 #[allow(unreachable_pub)]
 pub mod process;
 #[allow(unreachable_pub)]

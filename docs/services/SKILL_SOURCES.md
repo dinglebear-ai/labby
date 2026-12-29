@@ -1,7 +1,7 @@
 ---
 title: "Skill Sources Service"
 created: "2026-12-11"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # Skill Sources Service
@@ -17,7 +17,7 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 
 | Action | Effect |
 | --- | --- |
-| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), and every skill in the commit with its description, `skill://` URI, and whether it is served, shadowed by an earlier source, or invalid (not served, with the reason) |
+| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, shadowed by another source, or invalid (not served, with the reason) |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
 | `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it |
@@ -28,13 +28,53 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 whole file before writing. The running daemon applies the change immediately;
 the config watcher applies the same edit when it is made by hand.
 
+## Where skills are found
+
+A source with a `path` serves the skill folders directly under that path, and
+nothing else. An empty `path` is the top level of the repository.
+
+Without a `path`, Labby checks every place below and serves what it finds in all
+of them. A skill is a folder with a `SKILL.md`.
+
+| Order | Place |
+| --- | --- |
+| 1 | `skills/`, or the top-level folders of a repository without `skills/` |
+| 2 | Groups inside `skills/`: `.curated`, `.system`, `.experimental`, then `skills/<group>/` by name |
+| 3 | Plugins listed in `.claude-plugin/marketplace.json`, then `.agents/plugins/marketplace.json`, then `.claude-plugin/plugin.json`: the `skills/` of each plugin and the `skills` paths of its entry and `plugin.json` |
+| 4 | `plugin/skills/` |
+| 5 | `dist/plugins/*/skills/`, `plugins/*/skills/`, `plugins/*/.apm/skills/` |
+| 6 | `.agents/skills/`, `.claude/skills/`, then every other `.<tool>/skills/` by name |
+| 7 | `<tool>-plugin/skills/` by name |
+
+Plugins that a marketplace lists from another repository are not fetched; add
+that repository as its own source. Symlinks are never followed. A `SKILL.md` at
+the top level of the repository itself is not served. At most 256 folders are
+scanned for one source.
+
+**One skill, several folders.** Repositories often hold one copy of a skill per
+tool, and those copies usually differ. Each name is served once, from the first
+folder in the order above whose copy is valid. The order depends only on the
+files of the commit, so a fetch without a new commit never changes the choice.
+`skill_sources.list` names the folder in use and every copy that was skipped,
+says whether its `SKILL.md` is the same, and shows its description when that
+differs, because two different skills can share a name. To serve another copy,
+set `path` to its folder.
+
+**Main and extra folders.** When step 1 finds a skill, its folder is the main
+one and every other folder is extra. When it finds none, as in a marketplace,
+all folders are main. The main folders of every source are read before any extra
+folder, in the order the sources are listed, so what a repository keeps outside
+`skills/` never replaces a skill from another source's main folders.
+
 ## Limits
 
 All sources share the [first-party limits](./SKILLS.md#storage-and-recovery)
 with bundled Skills, `$LABBY_HOME/skills`, and active Artifact Skills. Sources
 are admitted after those, in configured order. A source that breaks a limit is
 refused whole: every other source that fits is still served, and a later source
-may provide a name the refused one also has.
+may provide a name the refused one also has. An extra folder that breaks a limit
+is left out by itself, with the reason next to that folder in
+`skill_sources.list`; the rest of its source is served.
 
 What a refused source serves depends on what no longer fits:
 

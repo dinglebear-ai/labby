@@ -55,6 +55,24 @@ async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncO
     Ok(outcome)
 }
 
+/// The folder a source's skills are looked up in first.
+fn cached_root(home: &Path, source: &GitSkillSourceConfig) -> Option<SkillRoot> {
+    cached_folders(home, source)?.into_iter().next()
+}
+
+/// The report for a source whose only folder is `root`.
+fn source_skills(
+    source: &str,
+    root: &Path,
+    taken: &mut std::collections::BTreeSet<String>,
+    live: &Live<'_>,
+) -> Vec<SourceSkill> {
+    let root = SkillRoot::checkout(root.to_path_buf(), source, ".");
+    let mut listed = Vec::new();
+    list_folder(source, &root, &mut listed, taken, live);
+    listed.into_iter().map(Listed::finish).collect()
+}
+
 fn names(root: &SkillRoot) -> Vec<String> {
     super::super::local::load_skill_roots_bounded(std::slice::from_ref(root), None)
         .unwrap()
@@ -172,10 +190,11 @@ fn repository_root_scans_skip_non_skill_directories_quietly() {
         &skill_md("delta", "root level"),
     );
     let loaded = super::super::local::load_skill_roots_bounded(
-        &[SkillRoot {
-            path: checkout.path().to_path_buf(),
-            source: Some("team".into()),
-        }],
+        &[SkillRoot::checkout(
+            checkout.path().to_path_buf(),
+            "team",
+            ".",
+        )],
         None,
     )
     .unwrap();
@@ -198,10 +217,7 @@ fn an_operator_skill_wins_over_a_source_skill_of_the_same_name() {
     let loaded = super::super::local::load_skill_roots_bounded(
         &[
             SkillRoot::operator(operator.path().to_path_buf()),
-            SkillRoot {
-                path: checkout.path().to_path_buf(),
-                source: Some("team".into()),
-            },
+            SkillRoot::checkout(checkout.path().to_path_buf(), "team", "."),
         ],
         None,
     )
@@ -318,6 +334,7 @@ fn source_skills_report_description_shadowing_and_invalid_skills() {
         skill: skill.into(),
         reason: "frontmatter: missing".into(),
         source: Some(source.into()),
+        folder: Some(".".into()),
     };
     // `gamma` is invalid only in another source, so this copy is served.
     let rejected = vec![rejection("broken", "team"), rejection("gamma", "other")];
@@ -340,8 +357,8 @@ fn source_skills_report_description_shadowing_and_invalid_skills() {
     // A refused source serves none of its skills and claims no names.
     let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
     let mut loaded = super::super::local::LocalSkillLoad::default();
-    loaded.refuse_source(
-        "team",
+    loaded.refuse(
+        super::super::local::SourceUnit::main("team"),
         super::super::local::LocalLoadLimit {
             kind: "aggregate_bytes",
             limit: 10,
@@ -593,6 +610,158 @@ async fn a_restart_serves_the_sources_that_fit_and_reports_the_others() {
     assert!(live(&runtime, "big-a") && live(&runtime, "big-b"));
     assert!(!live(&runtime, "beta"), "a later source gives way");
     assert!(runtime.statuses()[0].last_error.is_some());
+    assert_truthful(&runtime);
+}
+
+/// Commit `files` as the whole tree of a remote.
+fn commit_files(remote: &Path, files: &[(&str, &str)]) {
+    run(remote, &["rm", "-r", "--quiet", "--ignore-unmatch", "."]);
+    for (path, body) in files {
+        write(&remote.join(path), body);
+    }
+    run(remote, &["add", "-A", "--force"]);
+    run(remote, &["commit", "--quiet", "-m", "tree"]);
+}
+
+#[tokio::test]
+async fn a_repository_without_a_path_serves_each_skill_once_and_reports_the_copies() {
+    let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
+    let design = skill_md("design", "for one tool");
+    let other = skill_md("design", "for another tool");
+    let helper = skill_md("helper", "helps");
+    commit_files(
+        remote.path(),
+        &[
+            ("plugin/skills/design/SKILL.md", design.as_str()),
+            (".claude/skills/design/SKILL.md", design.as_str()),
+            (".agents/skills/design/SKILL.md", other.as_str()),
+            (".agents/skills/helper/SKILL.md", "no frontmatter"),
+            (".cursor/skills/helper/SKILL.md", helper.as_str()),
+            ("tests/fixtures/.claude/skills/fixture/SKILL.md", "x"),
+        ],
+    );
+    let source = source(remote.path());
+    let runtime = runtime(home.path(), std::slice::from_ref(&source), 5);
+    runtime.sync("team").await.unwrap().unwrap();
+    assert_truthful(&runtime);
+    let status = runtime.statuses().remove(0);
+    assert_eq!(status.last_error, None);
+    let folders = status
+        .folders
+        .iter()
+        .map(|folder| (folder.path.as_str(), folder.skills))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        folders,
+        [
+            ("plugin/skills", 1),
+            (".agents/skills", 2),
+            (".claude/skills", 1),
+            (".cursor/skills", 1)
+        ]
+    );
+    let [design, helper] = status.skills.as_slice() else {
+        panic!("two skills: {:?}", status.skills);
+    };
+    assert_eq!(
+        (design.folder.as_str(), design.status),
+        ("plugin/skills", "served")
+    );
+    let copies = design
+        .copies
+        .iter()
+        .map(|copy| {
+            (
+                copy.folder.as_str(),
+                copy.same_skill_md,
+                copy.description.as_deref(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        copies,
+        [
+            (".agents/skills", false, Some("for another tool")),
+            (".claude/skills", true, None)
+        ]
+    );
+    // The first copy of `helper` is broken, so the next one is used.
+    assert_eq!(
+        (helper.folder.as_str(), helper.status),
+        (".cursor/skills", "served")
+    );
+    assert_eq!(helper.copies[0].folder, ".agents/skills");
+    let reason = helper.copies[0].reason.as_deref();
+    assert!(reason.is_some_and(|reason| reason.contains("frontmatter")));
+}
+
+#[tokio::test]
+async fn extra_folders_never_displace_what_another_source_keeps_in_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let (first, second) = (upstream(), upstream());
+    let ours = skill_md("release", "how the first repository releases");
+    let theirs = skill_md("release", "a skill the second repository offers");
+    let alpha = skill_md("alpha", "x");
+    commit_files(
+        first.path(),
+        &[
+            ("skills/alpha/SKILL.md", alpha.as_str()),
+            (".claude/skills/release/SKILL.md", ours.as_str()),
+        ],
+    );
+    commit_files(
+        second.path(),
+        &[("skills/release/SKILL.md", theirs.as_str())],
+    );
+    let mut sources = [source(first.path()), source(second.path())];
+    sources[0].name = "first".into();
+    sources[1].name = "second".into();
+    for source in &sources {
+        sync_source(home.path(), source).await.unwrap();
+    }
+    // Room for exactly what `skills/` of both holds.
+    let runtime = runtime(home.path(), &sources, 2);
+    runtime.republish().await.unwrap();
+    let statuses = runtime.statuses();
+    assert_eq!(statuses[1].skills[0].status, "served");
+    let release = &statuses[0].skills[1];
+    assert_eq!(
+        (release.name.as_str(), release.status),
+        ("release", "shadowed")
+    );
+    assert!(statuses.iter().all(|status| status.last_error.is_none()));
+}
+
+#[tokio::test]
+async fn an_extra_folder_without_room_is_reported_and_returns_at_the_next_sync() {
+    let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
+    let skill = |name| skill_md(name, "x");
+    let (alpha, beta) = (skill("alpha"), skill("beta"));
+    commit_files(
+        remote.path(),
+        &[
+            ("skills/alpha/SKILL.md", alpha.as_str()),
+            (".claude/skills/alpha/SKILL.md", alpha.as_str()),
+            (".claude/skills/beta/SKILL.md", beta.as_str()),
+        ],
+    );
+    let mine = home.path().join("skills/mine");
+    write(&mine.join("SKILL.md"), &skill("mine"));
+    let source = source(remote.path());
+    let runtime = runtime(home.path(), std::slice::from_ref(&source), 2);
+    runtime.sync("team").await.unwrap().unwrap();
+    assert!(live(&runtime, "alpha") && !live(&runtime, "beta"));
+    assert_truthful(&runtime);
+    let status = runtime.statuses().remove(0);
+    assert_eq!(status.last_error, None, "the source itself is served");
+    assert_eq!(status.folders[0].reason, None);
+    let reason = status.folders[1].reason.as_deref().unwrap();
+    assert!(reason.contains("active_skills limit"), "{reason}");
+    assert_eq!(status.skills[1].reason.as_deref(), Some(reason));
+
+    std::fs::remove_dir_all(&mine).unwrap();
+    assert_eq!(runtime.sync("team").await, Some(Ok(SyncOutcome::Unchanged)));
+    assert!(live(&runtime, "beta"));
     assert_truthful(&runtime);
 }
 

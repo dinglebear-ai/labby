@@ -1,15 +1,40 @@
 import { skillSourcesActionUrl } from './gateway-config'
 import { performServiceAction, type ServiceActionError } from './service-action-client'
 
-/** One skill folder in a source's served commit. */
+/** A copy of a skill in another folder of the same source, which is not used. */
+export interface SkillCopy {
+  folder: string
+  /** Whether its SKILL.md is the same file. A build for another tool usually differs, and so does a different skill. */
+  same_skill_md: boolean
+  /** Its description, when that differs from the one in use. */
+  description?: string
+  /** Why it could not be served, when it was tried. */
+  reason?: string
+}
+
+/** One folder of a source's served commit that holds skills. */
+export interface SourceFolder {
+  /** Path in the repository; `.` is its top level. */
+  path: string
+  /** Skills in it, including copies of ones in earlier folders. */
+  skills: number
+  /** Why nothing of this folder is served, if it was left out. */
+  reason?: string
+}
+
+/** One skill in a source's served commit. */
 export interface SourceSkill {
   name: string
+  /** Folder the copy in use is in. Absent from a Labby that serves one folder per source. */
+  folder?: string
   description?: string
   /** `skill://` URI clients load it by. */
   uri: string
   /** `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
   status: 'served' | 'shadowed' | 'invalid'
   reason?: string
+  /** Copies in other folders, in order of preference. */
+  copies?: SkillCopy[]
 }
 
 /** One skill's `SKILL.md` and file list, as `skill_sources.read` returns it. */
@@ -30,6 +55,8 @@ export interface SkillSource {
   interval_secs: number
   /** Commit currently served, once a fetch has succeeded. */
   commit?: string
+  /** Folders of the served commit that hold skills, in order of preference. */
+  folders?: SourceFolder[]
   /** Skills in the served commit. */
   skills: SourceSkill[]
   syncing: boolean
@@ -71,10 +98,11 @@ const MOCK_SOURCES: SkillSource[] = [
     ref: 'main',
     interval_secs: 300,
     commit: '4f2c9a1e0b7d3c5a8e6f1b2d9c0a7e3f5b8d1c2a',
+    folders: [{ path: 'skills', skills: 2 }, { path: '.claude/skills', skills: 2 }],
     skills: [
-      { name: 'code-review', description: 'Review a diff for correctness bugs and risky changes.', uri: 'skill://labby/code-review/SKILL.md', status: 'served' },
-      { name: 'release-notes', description: 'Draft release notes from merged pull requests.', uri: 'skill://labby/release-notes/SKILL.md', status: 'served' },
-      { name: 'triage', description: 'Label and route new issues.', uri: 'skill://labby/triage/SKILL.md', status: 'shadowed', reason: 'a skill with the same name from an earlier source is served' },
+      { name: 'code-review', description: 'Review a diff for correctness bugs and risky changes.', folder: 'skills', uri: 'skill://labby/code-review/SKILL.md', status: 'served', copies: [{ folder: '.claude/skills', same_skill_md: false }] },
+      { name: 'release-notes', description: 'Draft release notes from merged pull requests.', folder: '.claude/skills', uri: 'skill://labby/release-notes/SKILL.md', status: 'served' },
+      { name: 'triage', description: 'Label and route new issues.', folder: 'skills', uri: 'skill://labby/triage/SKILL.md', status: 'shadowed', reason: 'a skill with the same name from an earlier source is served' },
     ],
     syncing: false,
     last_attempt_at: new Date(Date.now() - 120_000).toISOString(),

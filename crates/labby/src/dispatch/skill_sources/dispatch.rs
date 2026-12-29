@@ -162,7 +162,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 url: params.url.trim().to_string(),
                 git_ref: blank_to_none(params.git_ref),
                 // An explicit empty path selects the repository root; only an
-                // omitted path means "skills/ when present".
+                // omitted path searches for skill folders.
                 path: params.path.map(|path| path.trim().to_string()),
                 interval_secs: params.interval_secs,
             };

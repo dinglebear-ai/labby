@@ -343,23 +343,27 @@ Labby can serve skills straight from git repositories and keep them current:
 name = "team"                                   # lowercase letters, digits, '-'
 url = "https://github.com/acme/agent-skills.git"
 ref = "main"          # optional; default: the remote's default branch
-path = "skills"       # optional; default: skills/ when present, else the repo root
+path = "skills"       # optional; default: every folder that commonly holds skills
 interval_secs = 300   # optional; default 300, minimum 30
 ```
 
 The daemon fetches each source with the host's `git` (shallow, no tags, no
-submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves every
-directory under `path` that holds a `SKILL.md`, with the same loader, limits,
-and publication as `$LABBY_HOME/skills`. A new commit is published without a
+submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves its skills with
+the same loader, limits, and publication as `$LABBY_HOME/skills`. With a `path`,
+those are the directories directly under it that hold a `SKILL.md`. Without one,
+Labby checks [every known place](../services/SKILL_SOURCES.md#where-skills-are-found)
+and serves each skill it finds once. A new commit is published without a
 restart and reaches clients as `notifications/resources/list_changed`; skills
 removed upstream disappear. Skills from git sources share the `skill://labby/`
 namespace: a skill in `$LABBY_HOME/skills` wins a name collision, then
-sources in the order they are listed.
+sources in the order they are listed. Folders found besides a repository's
+`skills/` come after the main folders of every source.
 
 The limits are shared and spent in the same order, so list the sources that
 matter most first. A source that breaks a limit is refused whole, with the
 reason in its status; it takes nothing from `$LABBY_HOME/skills`, active
-Artifact Skills, or the sources listed before it. See
+Artifact Skills, or the sources listed before it. A folder found besides
+`skills/` that breaks one is left out by itself. See
 [Limits](../services/SKILL_SOURCES.md#limits).
 
 Credentials come from the host's git setup, such as a credential helper or SSH

@@ -6,7 +6,7 @@
 //! name = "team"
 //! url = "https://github.com/acme/agent-skills.git"
 //! ref = "main"          # optional; default is the remote's default branch
-//! path = "skills"       # optional; default is `skills/` when present, else the repo root
+//! path = "skills"       # optional; default is every folder that commonly holds skills
 //! interval_secs = 300   # optional; how often to fetch
 //! ```
 
@@ -43,7 +43,9 @@ pub struct GitSkillSourceConfig {
     /// Branch, tag, or commit to follow. Omit to follow the remote's default branch.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
-    /// Directory inside the repository that holds one folder per skill.
+    /// Directory inside the repository that holds one folder per skill, and
+    /// the only one served. Omit to find the repository's skill folders; empty
+    /// for its top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Seconds between fetches.

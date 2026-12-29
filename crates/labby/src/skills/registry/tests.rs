@@ -825,10 +825,7 @@ fn git_source_roots_publish_after_the_operator_directory() {
     ));
     assert!(!names(&manager.generation()).contains(&GIT_URI.to_string()));
 
-    let roots = vec![SkillRoot {
-        path: checkout.path().to_path_buf(),
-        source: Some("team".into()),
-    }];
+    let roots = vec![git_root(checkout.path(), "team")];
     assert!(manager.set_source_roots(roots.clone()));
     assert!(!manager.set_source_roots(roots));
     assert!(matches!(
@@ -993,10 +990,7 @@ fn deactivation_that_restores_an_oversized_directory_skill_is_refused() {
 }
 
 fn git_root(path: &Path, source: &str) -> SkillRoot {
-    SkillRoot {
-        path: path.to_path_buf(),
-        source: Some(source.into()),
-    }
+    SkillRoot::checkout(path.to_path_buf(), source, ".")
 }
 
 /// A manager that has room for `extra` skills beside the bundled ones.
@@ -1166,4 +1160,37 @@ fn a_scan_the_operator_skills_do_not_fit_is_reported_until_one_does() {
     manager.rescan_local_skills();
     assert_eq!(manager.stalled(), None);
     assert!(serves(&manager, "mine"));
+}
+
+#[test]
+fn an_extra_folder_gives_way_to_artifacts_without_its_source() {
+    let operator = tempfile::tempdir().unwrap();
+    let checkout = tempfile::tempdir().unwrap();
+    write_skill(&checkout.path().join("skills"), "main", "x");
+    write_skill(&checkout.path().join("more"), "more-a", "x");
+    write_skill(&checkout.path().join("more"), "more-b", "x");
+    let manager = manager_with_room(operator.path(), 3);
+    let coordinator = manager.activation_coordinator(0);
+    assert!(coordinator.reconcile(with_artifact(&manager.generation(), "active"), 0));
+    let roots = vec![
+        SkillRoot::checkout(checkout.path().join("skills"), "team", "skills"),
+        SkillRoot {
+            extra: true,
+            ..SkillRoot::checkout(checkout.path().join("more"), "team", "more")
+        },
+    ];
+    // The scan alone fits; beside the Artifact the extra folder does not.
+    assert!(matches!(
+        manager.publish_source_update(roots, "team"),
+        LocalRescanOutcome::Published { .. }
+    ));
+    assert!(serves(&manager, "main") && serves(&manager, "active"));
+    assert!(!serves(&manager, "more-a") && !serves(&manager, "more-b"));
+    let generation = manager.generation();
+    let refusal = generation
+        .rejected
+        .iter()
+        .find(|rejection| rejection.skill == "<source:team>")
+        .expect("the folder is reported");
+    assert_eq!(refusal.folder.as_deref(), Some("more"));
 }

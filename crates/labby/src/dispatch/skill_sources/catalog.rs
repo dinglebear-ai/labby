@@ -34,7 +34,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "skill_sources.list",
-        description: "List git skill sources with the commit, skills, and sync status of each",
+        description: "List git skill sources with the commit, skill folders, skills, skipped copies, and sync status of each",
         destructive: false,
         requires_admin: true,
         params: &[],
@@ -100,7 +100,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "path",
                 ty: "string",
                 required: false,
-                description: "Directory in the repository holding one folder per skill; omit for skills/ when present, else the root; an empty string always scans the root",
+                description: "The one directory to serve, holding one folder per skill; omit to find every skill folder (skills/, plugins, .agents, .claude, and other tools) and serve each skill once; an empty string scans only the root",
             },
             ParamSpec {
                 name: "interval_secs",

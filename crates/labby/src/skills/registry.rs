@@ -27,7 +27,7 @@ use super::admission::{AdmissionTotals, AdmissionViolation};
 use super::local::load_local_skills_bounded;
 use super::local::{
     LocalLoadCounters, LocalLoadLimit, LocalLoadLimits, LocalSkill, LocalSkillRejection, SkillRoot,
-    load_skill_roots_bounded,
+    SourceUnit, load_skill_roots_bounded, source_rejection_key,
 };
 #[cfg(test)]
 use super::providers::CollisionRejection;
@@ -453,8 +453,9 @@ impl FirstPartyGenerationManager {
     /// hold it. Rescans run one at a time.
     ///
     /// Git sources are admitted in order after the operator directory and the
-    /// active Artifacts. One that breaks a limit is refused whole and listed in
-    /// the generation's rejections; the rest is published.
+    /// active Artifacts. One that breaks a limit is refused whole, or only the
+    /// extra folder that breaks it, and listed in the generation's rejections;
+    /// the rest is published.
     pub(crate) fn rescan_local_skills(&self) -> LocalRescanOutcome {
         let _serial = self.serialize_rescans();
         self.rescan_serialized(None)
@@ -501,17 +502,14 @@ impl FirstPartyGenerationManager {
     }
 
     fn rescan_serialized(&self, required: Option<&str>) -> LocalRescanOutcome {
-        // Sources that fit the scan but not beside the active Artifacts. Each
-        // round adds at least one, so the loop ends. Scanning again lets a
-        // later source provide a name the refused one had taken.
-        let mut refused = BTreeMap::<String, LocalLoadLimit>::new();
+        // Sources, or extra folders of one, that fit the scan but not beside
+        // the active Artifacts. Each round adds at least one, so the loop ends.
+        // Scanning again lets a later source provide a name the refused one had
+        // taken.
+        let mut refused = BTreeMap::<SourceUnit, LocalLoadLimit>::new();
         loop {
             let mut roots = self.roots();
-            roots.retain(|root| {
-                root.source
-                    .as_ref()
-                    .is_none_or(|source| !refused.contains_key(source))
-            });
+            roots.retain(|root| !refused.keys().any(|unit| unit.covers(root)));
             let mut loaded = match scan_local_skills(&roots, self.limits) {
                 Ok(loaded) => loaded,
                 Err((rejection, _)) => {
@@ -519,10 +517,12 @@ impl FirstPartyGenerationManager {
                     return LocalRescanOutcome::Rejected(rejection);
                 }
             };
-            for (source, limit) in &refused {
-                loaded.refuse_source(source, limit.clone());
+            for (unit, limit) in &refused {
+                loaded.refuse(unit.clone(), limit.clone());
             }
-            if let Some(limit) = required.and_then(|source| loaded.refused.get(source)) {
+            if let Some(limit) =
+                required.and_then(|source| loaded.refused.get(&SourceUnit::main(source)))
+            {
                 return LocalRescanOutcome::Rejected(limit.into());
             }
             match self.local.republish(loaded, &roots, self.limits) {
@@ -533,7 +533,7 @@ impl FirstPartyGenerationManager {
                     });
                     return outcome;
                 }
-                Republished::Refuse(sources) => refused.extend(sources),
+                Republished::Refuse(units) => refused.extend(units),
             }
         }
     }
@@ -881,9 +881,9 @@ pub(crate) enum LocalRescanOutcome {
 /// What became of one scan handed to [`LocalSkillPublication::republish`].
 enum Republished {
     Done(LocalRescanOutcome),
-    /// Nothing was published: these git sources do not fit beside the active
-    /// Artifacts and must be left out of the scan.
-    Refuse(BTreeMap<String, LocalLoadLimit>),
+    /// Nothing was published: these parts of git sources do not fit beside the
+    /// active Artifacts and must be left out of the scan.
+    Refuse(BTreeMap<SourceUnit, LocalLoadLimit>),
 }
 
 /// The single place a first-party generation becomes visible to readers.
@@ -947,10 +947,9 @@ impl LocalSkillPublication {
         };
         let candidate = rebase_onto_layer(&layer, Arc::clone(&current));
         if let Some(violation) = violation_of(&candidate.providers, caps) {
-            let refused =
-                sources_over_limit(&loaded.skills, &loaded.skill_sources, roots, |skills| {
-                    violation_of(&beside_artifacts(&current.providers, skills), caps)
-                });
+            let refused = units_over_limit(&loaded.skills, &loaded.skill_units, roots, |skills| {
+                violation_of(&beside_artifacts(&current.providers, skills), caps)
+            });
             if refused.is_empty() {
                 // The operator directory itself does not fit.
                 return Republished::Done(LocalRescanOutcome::Rejected(RefreshRejection::Limit {
@@ -967,11 +966,16 @@ impl LocalSkillPublication {
         };
         for rejection in &layer.rejected {
             if let Some(source) = &rejection.source
-                && loaded.refused.contains_key(source)
+                && rejection.skill == source_rejection_key(source)
+                && loaded.refused.contains_key(&SourceUnit {
+                    source: source.clone(),
+                    folder: rejection.folder.clone(),
+                })
                 && !previous.rejected.contains(rejection)
             {
                 tracing::warn!(
                     source = %source,
+                    folder = rejection.folder.as_deref(),
                     reason = %rejection.reason,
                     "refused a git skill source"
                 );
@@ -1015,35 +1019,44 @@ fn beside_artifacts(
     .with_artifact_skills(artifacts)
 }
 
-/// Admit git sources one by one, in root order, on top of the operator's own
-/// skills and return those that break a limit. Empty when the operator's own
-/// skills already do.
-fn sources_over_limit(
+/// Admit git sources and their extra folders one by one, in root order, on top
+/// of the operator's own skills and return those that break a limit. Empty when
+/// the operator's own skills already do.
+fn units_over_limit(
     skills: &BTreeMap<String, LocalSkill>,
-    skill_sources: &BTreeMap<String, String>,
+    skill_units: &BTreeMap<String, SourceUnit>,
     roots: &[SkillRoot],
     violation: impl Fn(Vec<LocalSkill>) -> Option<AdmissionViolation>,
-) -> BTreeMap<String, LocalLoadLimit> {
-    let from = |source: Option<&String>| {
+) -> BTreeMap<SourceUnit, LocalLoadLimit> {
+    let from = |unit: Option<&SourceUnit>| {
         skills
             .iter()
-            .filter(|(name, _)| skill_sources.get(*name) == source)
+            .filter(|(name, _)| skill_units.get(*name) == unit)
             .map(|(_, skill)| skill.clone())
             .collect::<Vec<_>>()
     };
-    let mut refused = BTreeMap::new();
+    let mut refused = BTreeMap::<SourceUnit, LocalLoadLimit>::new();
     let mut admitted = from(None);
     if violation(admitted.clone()).is_some() {
         return refused;
     }
-    for source in roots.iter().filter_map(|root| root.source.as_ref()) {
+    let mut seen = std::collections::BTreeSet::new();
+    for root in roots {
+        let Some(unit) = root.unit() else { continue };
+        if refused.keys().any(|refused| refused.covers(root)) || !seen.insert(unit.clone()) {
+            continue;
+        }
+        let added = from(Some(&unit));
+        if added.is_empty() {
+            continue;
+        }
         let mut next = admitted.clone();
-        next.extend(from(Some(source)));
+        next.extend(added);
         match violation(next.clone()) {
             None => admitted = next,
             Some(violation) => {
                 refused.insert(
-                    source.clone(),
+                    unit,
                     LocalLoadLimit {
                         kind: violation.kind,
                         limit: violation.limit,
@@ -1107,6 +1120,7 @@ fn rebase_onto_layer(
                     skill: name,
                     reason: "active_skill_collision".into(),
                     source: None,
+                    folder: None,
                 };
                 if !rejected.contains(&rejection) {
                     rejected.push(rejection);
@@ -1302,6 +1316,7 @@ pub(crate) fn project_artifact_generation_cached(
             skill: skill.into(),
             reason: reason.into(),
             source: None,
+            folder: None,
         };
         if !rejected.contains(&rejection) {
             rejected.push(rejection.clone());

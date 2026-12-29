@@ -14,6 +14,8 @@ pub(crate) mod aggregate;
 pub(crate) mod code_mode;
 #[cfg(feature = "skills")]
 pub(crate) mod directory;
+#[cfg(feature = "skills")]
+pub(crate) mod discovery;
 pub(crate) mod facade;
 #[cfg(feature = "skills")]
 pub(crate) mod git_sources;
