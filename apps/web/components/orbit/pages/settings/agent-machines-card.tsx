@@ -20,6 +20,8 @@ import {
   type AgentRelayStatus,
   type JoinedLabby,
 } from '@/lib/api/agent-relay-client'
+import { setupApi } from '@/lib/api/setup-client'
+import { hasMockDataAuthMode } from '@/lib/auth/auth-mode'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
@@ -50,6 +52,7 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
   const [restored] = useState(() => readKeptDraft<FormDraft>(DRAFT_KEY))
   const [form, setForm] = useState<'invite' | 'join' | undefined>(restored?.form)
   const [name, setName] = useState(restored?.form === 'invite' ? restored.text : '')
+  const [choices, setChoices] = useState<string[]>([])
   const [opensChats, setOpensChats] = useState(false)
   const [invite, setInvite] = useState<AgentJoinCode>()
   const [address, setAddress] = useState(restored?.form === 'join' ? restored.text : '')
@@ -230,7 +233,18 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
                 layout="stacked"
                 label="Machine name"
                 htmlFor="agent-machine-name"
-                control={<><Input list="agent-machine-name-choices" id="agent-machine-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setName(event.target.value)} /><datalist id="agent-machine-name-choices"><option value="laptop" /><option value="desktop" /><option value="build" /></datalist></>}
+                description="Choose a known machine or give it a short name such as laptop."
+                control={<>
+                  <Input list="agent-machine-name-choices" id="agent-machine-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64}
+                    autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy}
+                    onFocus={() => {
+                      if (hasMockDataAuthMode()) return
+                      void setupApi.suggest('machines').then(result => setChoices(result.choices.map(item => item.label)),
+                        reason => setError(getErrorMessage(reason, 'Could not list machines.')))
+                    }}
+                    onChange={(event) => setName(event.target.value)} />
+                  <datalist id="agent-machine-name-choices">{choices.map(choice => <option key={choice} value={choice} />)}</datalist>
+                </>}
               />
               <SettingsRow
                 label="Let it open chats here"
@@ -253,7 +267,7 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
                 label="Its address"
                 htmlFor="agent-join-address"
                 description="Only when the code does not start with an address."
-                control={<Input id="agent-join-address" style={SETTINGS_CONTROL_STYLE} value={address} placeholder="https://labby.example" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setAddress(event.target.value)} />}
+                control={<Input id="agent-join-address" type="url" style={SETTINGS_CONTROL_STYLE} value={address} placeholder="https://labby.example" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setAddress(event.target.value)} />}
               />
               <SettingsRow
                 label="Let it open chats here"

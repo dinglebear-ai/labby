@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { agentHostAction, listAgentPools, type AgentPool, type AgentAccount } from '@/lib/api/agent-accounts-client'
+import { hasMockDataAuthMode } from '@/lib/auth/auth-mode'
 import { setupApi } from '@/lib/api/setup-client'
 import { folderUri, openBrowserClient, type AgentHostClient } from '@/lib/api/phoenix-agent-host'
 import { getErrorMessage } from '@/lib/utils'
@@ -224,8 +225,9 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
       <label className="hs-setting-title mx-4 grid gap-1">Name<Input required name="title" list="automation-names" pattern=".*\S.*" defaultValue={original?.title} /></label>
       <label className="hs-setting-title mx-4 grid gap-1">Message<Textarea required name="message" placeholder="Summarize changes since yesterday and list open questions." defaultValue={original?.message.text} /></label>
       <label className="hs-setting-title mx-4 grid gap-1">Working folder on the gateway<Input name="folder" list="automation-folders" onFocus={() => {
+        if (hasMockDataAuthMode()) return
         void setupApi.folders().then(result => setFolders(result.folders.map(item => item.path)),
-          () => setError('Could not list gateway folders. Enter an absolute path.'))
+          reason => setError(getErrorMessage(reason, 'Could not list gateway folders. Enter an absolute path.')))
       }} placeholder="/home/user/project" defaultValue={original?.session.workingDirectories?.[0]} /></label>
       <datalist id="automation-names"><option value="Daily summary" /><option value="Weekly review" /></datalist>
       <datalist id="automation-folders">{folders.map(path => <option key={path} value={path} />)}</datalist>
