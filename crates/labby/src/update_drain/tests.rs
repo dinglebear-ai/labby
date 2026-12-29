@@ -751,3 +751,70 @@ fn explicit_unknown_cannot_be_cleared_by_accounting_again() {
     assert!(!owners[0].mark_accounted());
     assert_eq!(prepare(&gate, "candidate").active_work, ActiveWork::Unknown);
 }
+
+#[test]
+fn reversible_transport_dispatch_preserves_admitted_work_but_withdraws_proof() {
+    let (gate, owners) = fully_accounted_fixture();
+    let owner = &owners[0];
+    let prior = owner.enter().unwrap();
+    assert_eq!(prepare(&gate, "candidate").phase, Phase::Draining);
+    assert!(owner.enter().is_none());
+    let actual = owner
+        .enter_transport()
+        .expect("queued send remains possible");
+    drop(prior);
+    assert_eq!(status(&gate, "candidate").active_work, ActiveWork::Unknown);
+    assert_eq!(gate.inner.lock().unwrap().sources[&owner.source].active, 1);
+    drop(actual);
+    assert_eq!(status(&gate, "candidate").active_work, ActiveWork::Unknown);
+    assert_eq!(cancel(&gate, "candidate").phase, Phase::Open);
+    assert!(owner.enter_transport().is_some());
+    assert!(!owner.mark_accounted());
+}
+
+#[test]
+fn actual_transport_admission_and_commit_are_serialized() {
+    use std::sync::Barrier;
+    let (gate, mut owners) = fully_accounted_fixture();
+    let owner = Arc::new(owners.pop().unwrap());
+    let digest = "a".repeat(64);
+    let old = "b".repeat(64);
+    assert_eq!(
+        gate.observe(
+            Command::Prepare {
+                id: "candidate".into(),
+                candidate_sha256: digest.clone(),
+                timeout_ms: 1000,
+            },
+            Some(old.clone()),
+        )
+        .phase,
+        Phase::Drained,
+    );
+    let barrier = Arc::new(Barrier::new(2));
+    let worker = std::thread::spawn({
+        let owner = owner.clone();
+        let barrier = barrier.clone();
+        move || {
+            barrier.wait();
+            owner.enter_transport()
+        }
+    });
+    barrier.wait();
+    let committed = gate.observe(
+        Command::Commit {
+            id: "candidate".into(),
+            candidate_sha256: digest,
+        },
+        Some(old),
+    );
+    let admitted = worker.join().unwrap();
+    if admitted.is_some() {
+        assert_eq!(committed.phase, Phase::Unsupported);
+        assert_eq!(status(&gate, "candidate").active_work, ActiveWork::Unknown);
+        drop(admitted);
+    } else {
+        assert_eq!(committed.phase, Phase::Committed);
+        assert!(owner.enter_transport().is_none());
+    }
+}

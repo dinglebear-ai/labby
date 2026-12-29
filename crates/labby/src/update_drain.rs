@@ -1137,6 +1137,39 @@ impl SourceRegistration {
         })
     }
 
+    /// The actual RMCP transport can register a queued request after its
+    /// higher-level caller obtained admission. During a reversible fence we
+    /// cannot prove that this send belongs to that prior caller, so preserve
+    /// the operation while atomically withdrawing update proof and counting
+    /// actual transport work. Commit and late send share the same mutex.
+    fn enter_transport(&self) -> Option<SourceLease> {
+        let mut inner = self.gate.inner.lock().ok()?;
+        DrainGate::expire(&mut inner);
+        if self.gate.quarantine.is_some() && !inner.released
+            || inner
+                .transaction
+                .as_ref()
+                .is_some_and(|transaction| transaction.committed)
+        {
+            return None;
+        }
+        let reversible = inner.transaction.is_some();
+        let state = inner.sources.get_mut(&self.source)?;
+        if !state.registered {
+            return None;
+        }
+        if reversible {
+            state.accounted = false;
+            state.unknown = true;
+            state.shutdown_settled = false;
+        }
+        state.active = state.active.checked_add(1)?;
+        Some(SourceLease {
+            gate: Arc::clone(&self.gate),
+            source: self.source,
+        })
+    }
+
     /// Withdraw proof if observation becomes incomplete. Existing leases
     /// continue to count, but absence of more work is no longer authoritative.
     pub(crate) fn mark_unknown(&self) {
@@ -1195,6 +1228,11 @@ impl labby_runtime::RuntimeDrainLease for SourceLease {}
 impl labby_runtime::RuntimeDrainSource for SourceRegistration {
     fn enter(&self) -> Option<Arc<dyn labby_runtime::RuntimeDrainLease>> {
         SourceRegistration::enter(self)
+            .map(|lease| -> Arc<dyn labby_runtime::RuntimeDrainLease> { Arc::new(lease) })
+    }
+
+    fn enter_transport(&self) -> Option<Arc<dyn labby_runtime::RuntimeDrainLease>> {
+        SourceRegistration::enter_transport(self)
             .map(|lease| -> Arc<dyn labby_runtime::RuntimeDrainLease> { Arc::new(lease) })
     }
 
