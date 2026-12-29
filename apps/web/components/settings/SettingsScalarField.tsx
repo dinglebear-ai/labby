@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 
-import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
+import { setupApi, type SettingsFieldSpec, type SettingsState } from '@/lib/api/setup-client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -28,12 +28,14 @@ export function SettingsScalarField({
   value,
   state,
   error,
+  check,
   onChange,
 }: {
   field: SettingsFieldSpec
   value: unknown
   state: SettingsState
   error?: string
+  check?: { ok: boolean; says: string }
   onChange: (key: string, value: unknown) => void
 }): React.ReactElement {
   // A parsed list has no place for a line just started, so the typed text is
@@ -53,6 +55,9 @@ export function SettingsScalarField({
   const inputValue = field.secret ? (typeof value === 'string' ? value : '') : valueAsInputString(value)
   const [custom, setCustom] = useState(false)
   const showCustom = field.custom && (custom || (inputValue !== '' && !field.options.some((option) => option.value === inputValue)))
+  const [choices, setChoices] = useState<Awaited<ReturnType<typeof setupApi.suggest>>>()
+  const [loading, setLoading] = useState(false)
+  const [replacing, setReplacing] = useState(false)
   const source = state.sources[field.key]
   const envOverride = source?.overridden_by_env
   const isEnvShadowedConfig = field.backend === 'config_toml' && Boolean(envOverride)
@@ -79,6 +84,58 @@ export function SettingsScalarField({
     'aria-describedby': describedBy,
   }
 
+  const pathQuery = field.picks === 'folder' || field.picks === 'file' || field.picks === 'program'
+    ? inputValue || undefined : undefined
+  useEffect(() => {
+    if (!field.suggests || disabled || field.secret) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      setLoading(true)
+      setupApi.suggest(field.key, pathQuery, controller.signal).then(
+        result => { if (!controller.signal.aborted) setChoices(result) },
+        reason => { if (!controller.signal.aborted) setChoices({ choices: [], more: false, problem: reason.message }) },
+      ).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    }, 250)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [field.key, field.suggests, field.secret, pathQuery, disabled])
+
+  const list = field.control === 'string_list'
+  const items = Array.isArray(value) ? value : []
+  const suggestions = choices?.choices?.filter(choice => !(list && items.includes(choice.value))) ?? []
+  function choose(next: string | number | null) {
+    if (list) {
+      setTypedList(null)
+      onChange(field.key, parseFieldInput(field, [...items, next].join('\n')))
+    } else {
+      setCustom(false)
+      onChange(field.key, next)
+    }
+  }
+
+  const picker = !disabled && !field.secret && (
+    <div className="flex flex-wrap items-center gap-2">
+      {suggestions.length > 0 && (
+        <Select value="" onValueChange={index => choose(suggestions[Number(index)].value)}>
+          <SelectTrigger aria-label={`Choices for ${field.label}`} style={SETTINGS_CONTROL_STYLE}>
+            <SelectValue placeholder={list ? 'Add from suggestions' : 'Choose a suggested value'} />
+          </SelectTrigger>
+          <SelectContent>
+            {suggestions.map((item, index) => <SelectItem key={index} value={String(index)}>
+              {item.label}{item.detail && item.detail !== item.label ? ' · ' + item.detail : ''}
+            </SelectItem>)}
+          </SelectContent>
+        </Select>
+      )}
+      {loading && <span role="status">Looking for choices…</span>}
+      {choices?.problem && <span role="status">{choices.problem}</span>}
+      {choices?.more && <span>Type more to narrow the list.</span>}
+      {list && Array.isArray(field.default) && field.default.filter(item => !items.includes(item)).map(item =>
+        <Button key={item} variant="outline" size="sm" onClick={() => choose(item)}>Add {item}</Button>)}
+      {!field.suggests && field.example && !['[]', 'null'].includes(field.example) && ['url', 'text', 'string_list'].includes(field.control) &&
+        <Button type="button" variant="outline" size="sm" onClick={() => choose(field.example)}>Use example · {field.example}</Button>}
+    </div>
+  )
+
   // Read-only primitives render as the mock's muted `code` value; structured
   // values still need the JSON dump.
   const isPrimitive =
@@ -87,12 +144,17 @@ export function SettingsScalarField({
     typeof value === 'string' ||
     typeof value === 'number' ||
     typeof value === 'boolean'
-  const stacked = field.custom || Boolean(field.presets?.length) || field.control === 'url' || field.secret ||
+  const stacked = field.suggests || field.custom || Boolean(field.presets?.length) || field.control === 'url' || field.secret ||
     field.control === 'text' ||
     field.control === 'string_list' ||
     (field.control === 'read_only' && !isPrimitive)
 
   function renderControl(): React.ReactNode {
+    if (field.secret && field.control !== 'read_only' && !replacing) {
+      return <Button type="button" variant="outline" disabled={disabled} onClick={() => setReplacing(true)}>
+        {secretConfigured ? 'Replace' : 'Set'} {field.label}
+      </Button>
+    }
     switch (field.control) {
       case 'bool':
         return (
@@ -133,6 +195,7 @@ export function SettingsScalarField({
         return (
           <Textarea
             {...controlProps}
+            placeholder="Add from the list or enter one value per line"
             value={typedList && typedList.value === value ? typedList.text : inputValue}
             className="w-full font-mono"
             style={SETTINGS_MULTILINE_CONTROL_STYLE}
@@ -174,7 +237,8 @@ export function SettingsScalarField({
             list={logFilter ? `${id}-levels` : undefined}
             required={field.required}
             value={inputValue}
-            placeholder={field.secret && secretConfigured ? 'Configured ••••••••' : field.example ?? undefined}
+            autoComplete={field.secret ? 'new-password' : 'off'}
+            placeholder={field.secret ? 'Paste the new value' : field.example ?? (field.control === 'number' ? 'Default' : field.label)}
             className={stacked ? 'w-full' : undefined}
             style={
               stacked && field.control !== 'number'
@@ -212,7 +276,8 @@ export function SettingsScalarField({
   const description = (
     <span id={descriptionId}>
       {field.description}
-      {field.effect ? <span className="block mt-1">{field.effect}</span> : null}
+      {field.where && <span className="block mt-1">{field.where.says}</span>}
+      {field.effect && field.effect !== field.description ? <span className="block mt-1">{field.effect}</span> : null}
       {field.operator_only ? <span className="block mt-1">Only the operator can change this.</span> : null}
       {logFilter ? <span style={{ display: 'block', marginTop: 4 }}>Levels: {logLevels.join(', ')}. Set one level for everything, or use component=level entries separated by commas.</span> : null}
       {field.control === 'number' && (field.min !== null || field.max !== null) ? (
@@ -232,6 +297,7 @@ export function SettingsScalarField({
             : `${envOverride} currently overrides this config.toml value. Edit the env var or remove the override first.`}
         </span>
       ) : null}
+      {check && <span className="block mt-1" role={check.ok ? 'status' : 'alert'}>{check.says}</span>}
       {error ? (
         <span
           id={errorId}
@@ -251,7 +317,8 @@ export function SettingsScalarField({
       label={field.label}
       description={description}
       meta={meta}
-      control={renderControl()}
+      control={field.control === 'read_only' || field.control === 'bool' ? renderControl() :
+        <div className="grid min-w-0 gap-2">{picker}{renderControl()}</div>}
     />
   )
 }

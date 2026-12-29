@@ -48,6 +48,7 @@ export function SettingsScalarSection({
   const [confirmed, setConfirmed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>(restored.warnings)
+  const [checks, setChecks] = useState<Record<string, { ok: boolean; says: string }>>({})
   const savingRef = useRef(false)
   // Fields edited since the running save was sent: its answer must not replace that text.
   const editedWhileSavingRef = useRef(new Set<string>())
@@ -72,8 +73,31 @@ export function SettingsScalarSection({
     setErrors({})
   }, [initialValues, state.sources])
 
+  const toCheck = useMemo(() => fields.filter(field =>
+    changedKeys.has(field.key) && !field.secret && field.checks !== undefined &&
+    (field.checks || ['text', 'url', 'string_list'].includes(field.control)) &&
+    !state.sources[field.key]?.overridden_by_env
+  ), [changedKeys, fields, state.sources])
+
+  useEffect(() => {
+    if (!toCheck.length) return
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      const errors = collectFieldInputErrors(fields, changedKeys, values)
+      for (const { key } of toCheck) {
+        if (controller.signal.aborted) return
+        const value = values[key]
+        const result = errors[key] ? { ok: false, says: errors[key] }
+          : await setupApi.check(key, value, controller.signal).catch(reason => ({ ok: false, says: reason.message }))
+        if (!controller.signal.aborted) setChecks(previous => ({ ...previous, [key]: result }))
+      }
+    }, 350)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [toCheck, fields, changedKeys, values])
+  const blocked = toCheck.some(field => !checks[field.key]?.ok)
+
   async function save(): Promise<void> {
-    if (savingRef.current) return
+    if (savingRef.current || blocked) return
     savingRef.current = true
     setSaving(true)
     setErrors({})
@@ -131,6 +155,7 @@ export function SettingsScalarSection({
 
   function edit(keys: string[], value: unknown) {
     if (savingRef.current) keys.forEach((key) => editedWhileSavingRef.current.add(key))
+    setChecks(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !keys.includes(key))))
     setValues((prev) => ({ ...prev, ...Object.fromEntries(keys.map((key) => [key, value])) }))
     setChangedKeys((prev) => new Set([...prev, ...keys]))
     setConfirmed(false)
@@ -171,6 +196,7 @@ export function SettingsScalarSection({
                 value={skills && current(rows[0]) !== current(rows[1]) ? null : current(field)}
                 state={state}
                 error={errors[field.key]}
+                check={toCheck.includes(field) ? checks[field.key] ?? { ok: true, says: 'Checking…' } : undefined}
                 onChange={(key, value) => edit(skills ? rows.map((row) => row.key) : [key], value)}
               />
             ))}
@@ -209,7 +235,7 @@ export function SettingsScalarSection({
         <Button type="button" size="sm" variant="outline" disabled={saving || changedKeys.size === 0} onClick={() => { setValues(initialValues); setTypedOver({}); setChangedKeys(new Set()); setConfirmed(false); setErrors({}) }}>
           Reset
         </Button>
-        <Button data-visible-label type="button" size="sm" disabled={saving || changedKeys.size === 0 || !confirmed} onClick={() => void save()}>
+        <Button data-visible-label type="button" size="sm" disabled={saving || changedKeys.size === 0 || !confirmed || blocked} onClick={() => void save()}>
           {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
           Save changes
         </Button>

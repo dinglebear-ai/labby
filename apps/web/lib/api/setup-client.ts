@@ -269,7 +269,7 @@ export interface SettingsOption {
 }
 
 export interface SettingsChoice {
-  value: string | number
+  value: string | number | null
   label: string
   detail?: string
   recommended?: boolean
