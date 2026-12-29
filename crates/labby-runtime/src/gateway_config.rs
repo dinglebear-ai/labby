@@ -16,6 +16,8 @@ use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+mod loadout_file;
+pub use loadout_file::{LoadoutApp, LoadoutFile, LoadoutServer};
 
 /// Namespace prefix owned by the synthetic in-process service peers that
 /// expose builtin Labby services to the Code Mode catalog (issue #210 FU-1).
