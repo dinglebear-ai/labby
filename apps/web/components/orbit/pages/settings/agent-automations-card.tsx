@@ -29,6 +29,7 @@ export function AgentAutomationsCard({ accounts }: { accounts: AgentAccount[] })
 }
 
 function Catalogue({ accounts }: { accounts: AgentAccount[] }) {
+  const [recent, setRecent] = useState<string[]>([])
   const [advertised, setAdvertised] = useState<string[]>([])
   const [catalogue, setCatalogue] = useState<AutomationState>()
   const [editing, setEditing] = useState<AutomationEntry | 'new'>()
@@ -78,6 +79,14 @@ function Catalogue({ accounts }: { accounts: AgentAccount[] }) {
       void connection.current?.shutdown().catch(() => undefined)
     }
   }, [])
+
+  useEffect(() => {
+    if (!editing || !connection.current) return
+    void connection.current.request('listSessions', { channel: 'ahp-root://', limit: 25 }).then(
+      page => setRecent(page.items.flatMap(item => item.workingDirectories ?? []).filter(path => path.startsWith('file:///'))),
+      () => setRecent([]),
+    )
+  }, [editing])
 
   function change(action: StateAction) {
     if (!connection.current || busy) return
@@ -137,7 +146,7 @@ function Catalogue({ accounts }: { accounts: AgentAccount[] }) {
       })}
       <SettingsRow control={<OrbitButton disabled={busy} onClick={() => { setError(undefined); setEditing('new') }}>New automation</OrbitButton>} />
     </> : null}
-    {catalogue && editing ? <AutomationEditor accounts={accounts} advertised={advertised} original={editing === 'new' ? undefined : editing.definition} busy={busy}
+    {catalogue && editing ? <AutomationEditor recent={recent} accounts={accounts} advertised={advertised} original={editing === 'new' ? undefined : editing.definition} busy={busy}
       cancel={() => { setEditing(undefined); setError(undefined) }} save={save} /> : null}
     {error ? <p role="alert" className="hs-result">{error}</p> : null}
     <ActionConfirmationDialog open={!!confirm} busy={busy}
@@ -156,7 +165,8 @@ function Catalogue({ accounts }: { accounts: AgentAccount[] }) {
   </>
 }
 
-export function AutomationEditor({ accounts, advertised, original, busy, save, cancel }: {
+export function AutomationEditor({ recent = [], accounts, advertised, original, busy, save, cancel }: {
+  recent?: string[]
   advertised: string[]
   accounts: AgentAccount[]
   original?: AutomationDefinition
@@ -230,15 +240,14 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
           reason => setError(getErrorMessage(reason, 'Could not list gateway folders. Enter an absolute path.')))
       }} placeholder="/home/user/project" defaultValue={original?.session.workingDirectories?.[0]} /></label>
       <datalist id="automation-names"><option value="Daily summary" /><option value="Weekly review" /></datalist>
-      <datalist id="automation-folders">{folders.map(path => <option key={path} value={path} />)}</datalist>
+      <datalist id="automation-folders">{[...new Set([...recent, ...folders])].map(path => <option key={path} value={path} />)}</datalist>
       <datalist id="automation-times">
         <option value="0 9 * * 1-5">Weekdays at 9 am</option>
         <option value="0 9 * * *">Every day at 9 am</option>
         <option value="0 9 * * 1">Mondays at 9 am</option>
       </datalist>
       <datalist id="automation-zones">
-        <option value="UTC" />
-        {Intl.supportedValuesOf('timeZone').map(zone => <option key={zone} value={zone} />)}
+        {[...new Set([Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...Intl.supportedValuesOf('timeZone')])].map(zone => <option key={zone} value={zone} />)}
       </datalist>
       <SettingsRow label="Agent" htmlFor="automation-agent" control={
         <Select value={provider} onValueChange={next => { setProvider(next); setAccount('default') }}>
