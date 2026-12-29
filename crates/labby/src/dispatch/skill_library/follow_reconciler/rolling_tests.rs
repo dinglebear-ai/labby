@@ -9,6 +9,7 @@ struct Source {
     open: AtomicBool,
     active: Arc<AtomicUsize>,
     tried: Notify,
+    unknown: AtomicUsize,
 }
 struct Lease(Arc<AtomicUsize>);
 impl RuntimeDrainLease for Lease {}
@@ -29,7 +30,9 @@ impl RuntimeDrainSource for Source {
     fn mark_accounted(&self) -> bool {
         panic!("a component cannot establish source proof")
     }
-    fn mark_unknown(&self) {}
+    fn mark_unknown(&self) {
+        self.unknown.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 #[tokio::test]
@@ -75,4 +78,13 @@ async fn closed_admission_skips_tick_and_shutdown_joins_admitted_tick() {
         .unwrap();
     assert_eq!(source.active.load(Ordering::SeqCst), 0);
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn observed_nonempty_or_uncertain_work_withdraws_existing_evidence() {
+    let source = Arc::new(Source::default());
+    let drain: Arc<dyn RuntimeDrainSource> = source.clone();
+    assert_eq!(source.unknown.load(Ordering::SeqCst), 0);
+    withdraw_for_work(Some(&drain));
+    assert_eq!(source.unknown.load(Ordering::SeqCst), 1);
 }
