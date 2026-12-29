@@ -232,6 +232,106 @@ async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
     assert_eq!(again["step"], Value::Null);
 }
 
+/// A device of SYSTEM where no release has this Labby's version: what each run
+/// of the setup script there was asked, and how the device ended up.
+async fn added_without_a_release(system: &str, take: &str) -> (Fixture, Vec<String>, Value) {
+    let server = MockServer::start().await;
+    Mock::given(matchers::path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut fixture = Fixture::new();
+    fixture.labby(server.address().port());
+    let ready = std::fs::read_to_string(fixture.directory.path().join("setup")).unwrap();
+    fixture.put(
+        "setup",
+        &format!(
+            "case \"$*\" in *' install v'*' true' | *' install v'*' false') mkdir -p \"$d/.labby-device\"; {take}\necho step labby; echo 'unreleased {system}'; exit 1 ;; esac\n{ready}"
+        ),
+    );
+    // More than one pipe holds, and no text.
+    let program: Vec<u8> = (0..300_000_u32).flat_map(u32::to_le_bytes).collect();
+    fixture.devices.program = fixture.directory.path().join("this labby");
+    std::fs::write(&fixture.devices.program, &program).unwrap();
+    fixture.add("ana").await.unwrap();
+    let list = fixture
+        .until("ana", |list| list[0]["state"] != "installing")
+        .await;
+    let calls = fixture.calls();
+    let asked = calls
+        .lines()
+        .filter_map(|call| Some(call.split_once(" sh -s -- ")?.1.to_string()))
+        .filter(|call| call.starts_with("install "))
+        .collect();
+    (fixture, asked, list[0].clone())
+}
+
+#[tokio::test]
+async fn a_version_without_a_release_is_sent_to_a_machine_like_this_one() {
+    let system = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "Darwin arm64".to_string(),
+        ("macos", arch) => format!("Darwin {arch}"),
+        (_, arch) => format!("Linux {arch}"),
+    };
+    let (fixture, asked, device) = added_without_a_release(&system, "").await;
+    assert_eq!(device["state"], "ready", "{device}");
+    let program = std::fs::read(&fixture.devices.program).unwrap();
+    let sent = fixture
+        .directory
+        .path()
+        .join(".labby-device")
+        .join(".sent-labby");
+    assert!(std::fs::read(sent).unwrap() == program, "it arrived whole");
+    let digest = hex::encode(sha2::Sha256::digest(&program));
+    let [released, own] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(own, &format!("{released} {digest}"));
+}
+
+#[tokio::test]
+async fn a_version_without_a_release_is_the_last_release_on_another_system() {
+    let (fixture, asked, device) = added_without_a_release("Plan9 mips", "").await;
+    assert_eq!(device["state"], "ready", "{device}");
+    assert!(asked[1].starts_with("install latest "), "{asked:?}");
+    assert_eq!(asked[1].split(' ').count(), 4, "{asked:?}");
+    assert!(!fixture.calls().contains(".sent-labby"), "nothing is sent");
+}
+
+#[tokio::test]
+async fn a_program_that_cannot_be_kept_there_says_why() {
+    let system = if cfg!(target_os = "macos") {
+        "Darwin arm64".to_string()
+    } else {
+        format!("Linux {}", std::env::consts::ARCH)
+    };
+    let take = "mkdir -p \"$d/.labby-device/.sent-labby\"";
+    let (_fixture, asked, device) = added_without_a_release(&system, take).await;
+    assert_eq!(device["state"], "failed");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let why = device["error"]["message"].as_str().unwrap();
+    assert!(why.contains(".sent-labby"), "{why}");
+}
+
+#[test]
+fn a_system_is_this_one_whatever_it_calls_its_processor() {
+    let this = match std::env::consts::OS {
+        "macos" => "Darwin",
+        _ => "Linux",
+    };
+    let names: &[&str] = match std::env::consts::ARCH {
+        "aarch64" => &["aarch64", "arm64"],
+        arch => &[arch],
+    };
+    for arch in names {
+        assert!(is_this_system(&format!("{this} {arch}")), "{arch}");
+        assert!(!is_this_system(&format!("Plan9 {arch}")));
+    }
+    for other in ["", this, "Linux riscv64", "Darwin riscv64"] {
+        assert!(!is_this_system(other), "{other}");
+    }
+}
+
 #[tokio::test]
 async fn a_device_is_its_owners_alone_and_no_secret_is_kept() {
     let server = MockServer::start().await;

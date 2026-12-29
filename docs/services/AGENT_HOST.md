@@ -1133,6 +1133,9 @@ accept an SSH key of the OS user this Labby runs as. The
   It never uses `sudo`. Signing in as `root` is refused. On Linux without
   polkit, an administrator first runs `sudo loginctl enable-linger USER`; on
   macOS that user must be logged in at the Mac.
+- **Which version it gets.** The release of this Labby's own version. If there is
+  none, because this Labby is a build that was not released, it gets this Labby's
+  own program over SSH, or on another system or processor the newest release.
 - **A Labby already there.** If the SSH user already runs a Labby with an agent
   host, that one is used. It is not changed, and removing the device leaves it.
 - **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as

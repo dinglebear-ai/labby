@@ -1,12 +1,14 @@
 #!/bin/sh
 # Set up Labby on this machine for the Labby that signed in here over SSH.
 #
-#   ssh HOST sh -s -- install VERSION CHANNEL ACP_V2
+#   ssh HOST sh -s -- install VERSION CHANNEL ACP_V2 [SHA256]
 #   ssh HOST sh -s -- token LABBY_HOME PORT
 #   ssh HOST sh -s -- remove
 #
 # with this on standard input. For `install` the caller puts a function
-# `labby_installer` before it, which prints its own scripts/install.sh.
+# `labby_installer` before it, which prints its own scripts/install.sh. With
+# SHA256 it installs the program with that digest, which the caller put in
+# ~/.labby-device/.sent-labby, in place of a release.
 #
 # It runs as the SSH user and never uses sudo. Everything it installs is in
 # ~/.labby-device, next to the chats and accounts, which `remove` keeps, plus
@@ -26,6 +28,7 @@ ADAPTERS="$DIR/adapters/node_modules"
 # There from the first change until the restart that takes it up, so a run that
 # stopped between the two is finished by the next.
 PENDING="$DIR/.setup-pending"
+SENT="$DIR/.sent-labby"
 
 # The digests are those of https://nodejs.org/dist/VERSION/SHASUMS256.txt.
 NODE_VERSION=v24.24.0
@@ -182,17 +185,40 @@ stay_after_logout() {
     done
 }
 
+# No release will do. The caller knows whether its own program runs here.
+unreleased() { tell "unreleased $OS $(uname -m)"; exit 1; }
+
+# install_labby VERSION CHANNEL [SHA256]: VERSION can be `latest`.
 install_labby() {
-    [ "$("$LABBY" --version 2>/dev/null)" != "labby ${1#v}" ] || return 0
+    program=
+    case "$1" in
+        latest) release=latest what="The last release of Labby" ;;
+        *) release="v${1#v}" what="Labby ${1#v}" ;;
+    esac
+    needs="reaches github.com and has 1.3 GB of free space"
+    if [ -n "${3:-}" ]; then
+        ! digest_is "$LABBY" "$3" || return 0
+        program="$TMP/labby"
+        digest_is "$program" "$3" || stop "download_failed $what did not arrive whole from the Labby you are adding it from; try again"
+        needs="has 1.3 GB of free space"
+    elif [ "$("$LABBY" --version 2>/dev/null)" = "labby ${1#v}" ]; then
+        return 0
+    fi
     : >"$PENDING"
     installer="$TMP/labby-install.sh"
     # It checks what it downloads against the provenance GitHub signed.
     labby_installer >"$installer" || stop "download_failed the installer of Labby did not arrive"
-    LABBY_INSTALL_DIR="$DIR/bin" LABBY_INSTALL_VERSION="v${1#v}" LABBY_INSTALL_CHANNEL="$2" LABBY_INSTALL_NO_SETUP=1 sh "$installer" || {
+    status=0
+    LABBY_INSTALL_DIR="$DIR/bin" LABBY_INSTALL_VERSION="$release" LABBY_INSTALL_CHANNEL="$2" LABBY_INSTALL_NO_SETUP=1 \
+        LABBY_INSTALL_LOCAL_BINARY="$program" LABBY_INSTALL_LOCAL_SHA256="${3:-}" sh "$installer" || status=$?
+    case "$status" in
+        0) ;;
         # The installer runs the program before it activates it.
-        [ $? != 3 ] || stop "unsupported Labby ${1#v} does not run on the device; its system libraries may be too old"
-        stop "download_failed Labby ${1#v} could not be installed. Check that the device reaches github.com and has 1.3 GB of free space, then try again; the log of the Labby you are adding it from says more"
-    }
+        3) stop "unsupported $what does not run on the device; its system libraries may be too old" ;;
+        4) unreleased ;;
+        *) stop "download_failed $what could not be installed. Check that the device $needs, then try again; the log of the Labby you are adding it from says more" ;;
+    esac
+    rm -f "$TMP/labby"
 }
 
 install_node() {
@@ -297,6 +323,7 @@ install() {
     case "$1" in '' | *[!0-9A-Za-z.-]*) stop "unsupported that is not a version of Labby" ;; esac
     case "$2" in stable | dev) ;; *) stop "unsupported the channel must be stable or dev" ;; esac
     case "$3" in true | false) ;; *) stop "unsupported acp_v2 must be true or false" ;; esac
+    case "${4:-}" in *[!0-9a-f]*) stop "unsupported that is not a SHA-256 digest" ;; esac
     tell step checking
     if ! installed && own_labby; then return; fi
     check_machine
@@ -307,11 +334,15 @@ install() {
     mkdir "$TMP"
     trap 'rm -rf "${TMP:?}"' EXIT
     trap 'exit 1' HUP INT TERM
+    # Here or gone, also when it is of an earlier try.
+    [ ! -e "$SENT" ] || mv "$SENT" "$TMP/labby"
     tell step labby
-    install_labby "$1" "$2"
-    # A build that is not released yet installs the last release of its version.
-    "$LABBY" auth account --help >/dev/null 2>&1 ||
-        stop "unsupported Labby ${1#v}, as released, has no agent host, which chats on a device need. The Labby you are adding it from is a newer build with the same version. Update it to a release that has the agent host, then try again"
+    install_labby "$1" "$2" "${4:-}"
+    if ! "$LABBY" auth account --help >/dev/null 2>&1; then
+        # The caller has one, so it is a newer build than the release of its version.
+        [ "$1" = latest ] || [ -n "${4:-}" ] || unreleased
+        stop "unsupported $what has no agent host, which chats on a device need. Update the Labby you are adding it from to a release that has the agent host, then try again"
+    fi
     tell step node
     install_node
     tell step adapters
@@ -352,7 +383,7 @@ remove() {
         rm -f "$PLIST"
     fi
     rm -rf "${DIR:?}/bin" "${DIR:?}/node" "${DIR:?}/adapters"
-    rm -f "$PENDING"
+    rm -f "$PENDING" "$SENT"
     tell absent
 }
 
@@ -362,11 +393,11 @@ main() {
     # Not every SSH login gets it, and `systemctl --user` needs it.
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     case "${1:-} $#" in
-        'install 4') install "$2" "$3" "$4" ;;
+        'install 4' | 'install 5') install "$2" "$3" "$4" "${5:-}" ;;
         'token 3') token "$2" "$3" ;;
         'remove 1') remove ;;
         *)
-            echo "usage: device-setup.sh install VERSION CHANNEL ACP_V2 | token LABBY_HOME PORT | remove"
+            echo "usage: device-setup.sh install VERSION CHANNEL ACP_V2 [SHA256] | token LABBY_HOME PORT | remove"
             exit 2
             ;;
     esac

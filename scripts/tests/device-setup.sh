@@ -64,6 +64,7 @@ expect 'nothing to remove' 0 absent remove
 expect 'a version that is not one' 1 $'error unsupported *' install '1;id' dev true
 expect 'no such channel' 1 $'error unsupported *' install 1.2.3 nightly true
 expect 'invalid ACP choice' 1 $'error unsupported *' install 1.2.3 dev maybe
+expect 'a digest that is not one' 1 $'error unsupported *' install 1.2.3 dev true '$(id)'
 MACHINE=riscv64 expect 'a machine without a build' 1 $'step checking\nerror unsupported Labby has no build *' install 1.2.3 dev true
 HOME=/usr expect 'a home Labby refuses' 1 $'step checking\nerror unsupported Labby does not keep its data below *' install 1.2.3 dev true
 [ ! -e "$device" ] || fail 'a refused install left files'
@@ -95,7 +96,7 @@ tool "$device/bin/labby" <<'STUB'
 [ "$1" = --version ] && echo 'labby 1.2.3' && exit
 exit 2
 STUB
-expect 'a release without the agent host' 1 $'step checking\nstep labby\nerror unsupported Labby 1.2.3, as released, has no agent host*' install 1.2.3 dev true
+expect 'a release without the agent host' 1 $'step checking\nstep labby\nunreleased Linux x86_64' install 1.2.3 dev true
 rm "$device/bin/labby"
 # The gateway sends its installer ahead of the script.
 with_installer() {
@@ -106,9 +107,44 @@ with_installer 3
 expect 'a program that does not run here' 1 $'step checking\nstep labby\nerror unsupported Labby 1.2.3 does not run on the device; *' install 1.2.3 dev true
 with_installer 1
 expect 'a failed installer' 1 $'step checking\nstep labby\nerror download_failed Labby 1.2.3 could not be installed. *' install 1.2.3 dev true
+with_installer 4
+expect 'a version that was never released' 1 $'step checking\nstep labby\nunreleased Linux x86_64' install 1.2.3 dev true
+
+# An installer that installs the program it is given, or else a release without
+# the agent host.
+cat >"$root/installer" <<'STUB'
+echo "$LABBY_INSTALL_VERSION $LABBY_INSTALL_CHANNEL ${LABBY_INSTALL_LOCAL_SHA256:-none}" >>"$ROOT/installs"
+if [ -n "${LABBY_INSTALL_LOCAL_BINARY:-}" ]; then
+    install -m 755 "$LABBY_INSTALL_LOCAL_BINARY" "$LABBY_INSTALL_DIR/labby"
+else
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo labby 1.2.2 && exit\nexit 2\n' >"$LABBY_INSTALL_DIR/labby"
+    chmod 755 "$LABBY_INSTALL_DIR/labby"
+fi
+STUB
+{ echo 'labby_installer() { /bin/cat "$ROOT/installer"; }'; cat "$setup"; } >"$root/setup.sh"
+expect 'the last release, without the agent host' 1 $'step checking\nstep labby\nerror unsupported The last release of Labby has no agent host*' install latest dev true
+sent="$device/.sent-labby"
+digest=$(sha256sum "$root/labby") digest=${digest%% *}
+expect 'a program that was never sent' 1 $'step checking\nstep labby\nerror download_failed Labby 1.2.3 did not arrive whole *' install 1.2.3 dev true "$digest"
+head -c 20 "$root/labby" >"$sent"
+expect 'a program that was cut off' 1 $'step checking\nstep labby\nerror download_failed Labby 1.2.3 did not arrive whole *' install 1.2.3 dev true "$digest"
+[ ! -e "$sent" ] || fail 'a program that was cut off stayed'
+[ "$(cat "$root/installs")" = 'latest dev none' ] || fail 'a program that did not arrive was installed'
+echo inst_1 >"$device/installation-id"
+cp "$root/labby" "$sent"
+expect 'the program of the Labby that adds it' 0 $'step checking\nstep labby\n*\nready 1.2.3 8770 inst_1 *' install 1.2.3 dev true "$digest"
+[ "$(tail -n 1 "$root/installs")" = "v1.2.3 dev $digest" ] || fail 'the program that was sent was not installed'
+[ ! -e "$sent" ] || fail 'the program that was sent stayed'
+# It is there now, so neither way has anything left to fetch.
+expect 'the same program again' 0 $'step checking\n*\nready 1.2.3 *' install 1.2.3 dev true "$digest"
+expect 'its version again' 0 $'step checking\n*\nready 1.2.3 *' install 1.2.3 dev true
+[ "$(wc -l <"$root/installs")" -eq 2 ] || fail 'a program that is there was installed again'
+: >"$sent"
+expect 'remove what was sent' 0 absent remove
+[ ! -e "$sent" ] || fail 'remove left a program that was sent'
 script=$setup
-rm "$device/.setup-pending"
-mv "$root/labby" "$device/bin/labby"
+rm -rf "${device:?}" "$root/starts" "$root/running"
+put_programs
 
 echo inst_1 >"$device/installation-id"
 ready="ready 1.2.3 8770 inst_1 $device"
