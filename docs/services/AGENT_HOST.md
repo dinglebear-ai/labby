@@ -1133,9 +1133,16 @@ accept an SSH key of the OS user this Labby runs as. The
   It never uses `sudo`. Signing in as `root` is refused. On Linux without
   polkit, an administrator first runs `sudo loginctl enable-linger USER`; on
   macOS that user must be logged in at the Mac.
-- **Which version it gets.** The release of this Labby's own version. If there is
-  none, because this Labby is a build that was not released, it gets this Labby's
-  own program over SSH, or on another system or processor the newest release.
+- **What it downloads.** Nothing. This Labby downloads Node.js, Claude and Codex once
+  for each kind of device (Linux x64, Linux arm64, Mac), about 400 MB, and sends them
+  over SSH. It keeps them for the next device, at most 2 GiB, and deletes old versions.
+  Settings › Agent devices shows the size. If this Labby cannot download something, the
+  device does, and the page says why.
+- **Which version it gets.** This Labby's own program. On another system or processor
+  the release of the same version, or the newest one if this Labby is a build that was
+  not released.
+- **Machines you have already.** The page does not suggest this Labby's own machine, a
+  linked Labby's or a device. Type one anyway, and it says what you have it as.
 - **A Labby already there.** If the SSH user already runs a Labby with an agent
   host, that one is used. It is not changed, and removing the device leaves it.
 - **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as

@@ -75,20 +75,18 @@ impl Ssh {
     /// value it is given for an option.
     fn command(&self, first: &[String]) -> Command {
         let mut command = Command::new(&self.program);
-        // Labby's environment holds secrets, and a configuration can send it.
-        command.env_clear();
-        for name in [
-            "HOME",
-            "PATH",
-            "USER",
-            "LOGNAME",
-            "SSH_AUTH_SOCK",
-            "SYSTEMROOT",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        // A configuration can send it.
+        only_these(
+            &mut command,
+            &[
+                "HOME",
+                "PATH",
+                "USER",
+                "LOGNAME",
+                "SSH_AUTH_SOCK",
+                "SYSTEMROOT",
+            ],
+        );
         for option in first {
             command.args(["-o", option]);
         }
@@ -147,11 +145,26 @@ impl Ssh {
         host: &str,
         script: &str,
         input: impl AsyncBufRead + Unpin,
+        compress: bool,
         limit: Duration,
     ) -> Result<(), ToolError> {
-        let mut command = self.command(&["Compression=yes".to_string()]);
+        let compression = if compress { "yes" } else { "no" };
+        let mut command = self.command(&[format!("Compression={compression}")]);
         command.args(["--", host, "sh", "-c", &quoted(script)]);
         exchange(command, host, input, limit, |_| {}).await
+    }
+
+    /// The settings `ssh` has for HOST, as `ssh -G` prints them. It connects
+    /// to nothing.
+    pub(super) async fn settings(&self, host: &str) -> Vec<String> {
+        let mut command = self.command(&[]);
+        command.args(["-G", "--", host]).stdin(Stdio::null());
+        let said = tokio::time::timeout(Duration::from_secs(10), command.output()).await;
+        let Ok(Ok(said)) = said else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&said.stdout);
+        text.lines().map(ToString::to_string).collect()
     }
 
     /// Open loopback PORT of HOST.
@@ -227,6 +240,56 @@ impl OfferedKey {
             fingerprint: format!("SHA256:{digest}"),
         })
     }
+}
+
+/// Labby's environment holds secrets: COMMAND gets only NAMES of it.
+fn only_these(command: &mut Command, names: &[&str]) {
+    command.env_clear();
+    for name in names {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+}
+
+/// Run SCRIPT on this machine with SHELL and ARGS, as [`Ssh::run`] does there.
+pub(super) async fn run_here(
+    shell: &Path,
+    script: &str,
+    args: &[&str],
+    limit: Duration,
+    line: impl FnMut(&str),
+) -> Result<(), ToolError> {
+    let mut command = Command::new(shell);
+    only_these(
+        &mut command,
+        &[
+            "HOME",
+            "PATH",
+            "TMPDIR",
+            // It downloads, the way this machine does.
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+        ],
+    );
+    command
+        .args(["-s", "--"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    exchange(command, "this Labby", script.as_bytes(), limit, line).await
 }
 
 /// Start COMMAND, an `ssh` to HOST, hand it INPUT and give LINE each line it

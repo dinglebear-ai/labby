@@ -21,7 +21,6 @@ use labby_agent_host::{OwnerId, SecretValue};
 use labby_gateway::upstream::agent_host_peer::peer_limits;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::Digest as _;
 use tokio::process::Child;
 use tokio::sync::OnceCell;
 use tokio_tungstenite::WebSocketStream;
@@ -31,12 +30,17 @@ use tokio_util::sync::CancellationToken;
 use super::SERVICE;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{optional_str, require_str};
+use downloads::{Downloads, PLATFORMS, Parcel};
+use hosts::Linked;
 use ssh::{Ssh, failed, quoted};
 
+mod downloads;
+pub(super) mod hosts;
 pub(super) mod sharing;
 mod ssh;
 
-/// Installs or removes Labby on the machine it runs on, or reads its token.
+/// Installs or removes Labby on the machine it runs on, reads its token, or
+/// downloads what a device needs.
 const SETUP: &str = include_str!("../../../../../scripts/device-setup.sh");
 /// The same with this Labby's own installer, so a device need not trust one it
 /// downloads.
@@ -46,9 +50,18 @@ const INSTALL: &str = concat!(
     "\nLABBY_INSTALLER_ENDS\n}\n",
     include_str!("../../../../../scripts/device-setup.sh"),
 );
-/// Takes this Labby's own program there. The setup script moves it on, or
+/// Take Labby's program or a kit there. The setup script moves it on, or
 /// deletes it.
-const TAKE_PROGRAM: &str = "umask 077 && cat >\"$HOME/.labby-device/.sent-labby\"";
+const TAKE_LABBY: &str =
+    "umask 077 && mkdir -p \"$HOME/.labby-device\" && cat >\"$HOME/.labby-device/.sent-labby\"";
+const TAKE_KIT: &str =
+    "umask 077 && mkdir -p \"$HOME/.labby-device\" && cat >\"$HOME/.labby-device/.sent-kit\"";
+/// What the setup script takes in place of a digest: to say whether it is
+/// missing there, or to have the device download it.
+const ASK: &str = "ask";
+const FETCH: &str = "fetch";
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+const LATEST: &str = "latest";
 /// What its `error` lines can say (`docs/design/AGENT_HOST_DEVICES.md`).
 const SETUP_ERRORS: [&str; 5] = [
     "unsupported",
@@ -58,7 +71,7 @@ const SETUP_ERRORS: [&str; 5] = [
     "not_ready",
 ];
 
-/// Downloads Labby, Node and the adapters over the device's own connection.
+/// Enough to download Labby, Node and the adapters, or to send them.
 const INSTALL_LIMIT: Duration = Duration::from_mins(60);
 const REMOVE_LIMIT: Duration = Duration::from_mins(3);
 const QUESTION_LIMIT: Duration = Duration::from_secs(30);
@@ -104,9 +117,14 @@ struct Place {
 enum SetUp {
     /// Where its Labby is, and its ID.
     Ready(Place, Option<String>),
-    /// No release is this Labby's version or has what a device needs. With the
-    /// device's `uname -s` and `uname -m`.
-    Unreleased(String),
+    /// What it lacks, for a device of this platform.
+    Wants {
+        platform: &'static str,
+        labby: bool,
+        kit: bool,
+    },
+    /// No release is this Labby's version, or it lacks what a device needs.
+    Unreleased,
 }
 
 /// One machine, as kept in `devices.json`. It holds no secret.
@@ -132,6 +150,8 @@ struct Device {
 #[derive(Clone, Debug, Default)]
 struct Live {
     step: Option<String>,
+    /// Why the device downloads something itself.
+    note: Option<String>,
     seen: Option<Seen>,
     checking: bool,
     /// Ends the open connections when the device is removed.
@@ -179,6 +199,9 @@ impl Device {
         let mut view = json!({ "name": self.name, "ssh": self.ssh, "state": self.state });
         if let Some(step) = &self.live.step {
             view["step"] = json!(step);
+        }
+        if let Some(note) = &self.live.note {
+            view["note"] = json!(note);
         }
         if let Some(error) = &self.error {
             view["error"] = json!(error);
@@ -231,7 +254,11 @@ pub struct Devices {
     ssh: Ssh,
     /// The program of this Labby.
     program: PathBuf,
+    /// What devices need, downloaded here once.
+    downloads: Downloads,
     devices: Arc<Mutex<Vec<Device>>>,
+    /// The installation IDs last found on each host that was checked.
+    found: Arc<Mutex<HashMap<String, Vec<String>>>>,
     /// Held while a device joins the relay.
     sharing: Arc<tokio::sync::Mutex<()>>,
     /// Told when the setup of a device is over.
@@ -294,7 +321,9 @@ impl Devices {
                 known_hosts: ssh::known_hosts(directory),
             },
             program: own_program()?,
+            downloads: Downloads::open(directory.join("device-downloads")),
             devices: Arc::new(Mutex::new(devices)),
+            found: Arc::default(),
             sharing: Arc::default(),
             set_up: tokio::sync::watch::Sender::default(),
         })
@@ -302,6 +331,20 @@ impl Devices {
 
     fn lock(&self) -> MutexGuard<'_, Vec<Device>> {
         self.devices.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn seen_labbys(&self) -> HashMap<String, Vec<String>> {
+        let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        found.clone()
+    }
+
+    fn saw_labbys(&self, host: &str, labbys: Vec<String>) {
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        // Typed hosts are few; this only bounds what a script could do.
+        if found.len() >= 1000 {
+            found.clear();
+        }
+        found.insert(host.to_string(), labbys);
     }
 
     fn save(&self, devices: &[Device]) -> Result<(), ToolError> {
@@ -348,16 +391,21 @@ impl Devices {
     }
 
     /// Run one of the `agent_host.devices.*` actions. TAKEN says whether a
-    /// linked Labby has a name already.
+    /// linked Labby has a name already, and LINKED which Labbys are OWNER's.
     pub(super) async fn dispatch(
         &self,
         owner: &OwnerId,
         action: &str,
         params: &Value,
+        linked: &[Linked],
         taken: impl AsyncFnOnce(&str) -> bool,
     ) -> Result<Value, ToolError> {
         match action {
-            "agent_host.devices.check" => self.check(destination(params)?).await,
+            "agent_host.devices.check" => self.check(owner, destination(params)?, linked).await,
+            "agent_host.devices.hosts" => {
+                let hosts = labby_gateway::gateway::ssh_hosts()?;
+                Ok(json!({ "hosts": self.new_hosts(owner, hosts, linked).await }))
+            }
             "agent_host.devices.list" => Ok(self.list(owner)),
             "agent_host.devices.add" => {
                 let name = require_str(params, "name")?;
@@ -393,8 +441,14 @@ impl Devices {
         }
     }
 
-    /// What HOST is and whether this Labby can sign in to it.
-    async fn check(&self, host: &str) -> Result<Value, ToolError> {
+    /// What HOST is, whether this Labby can sign in to it and whether OWNER has
+    /// it already, LINKED being theirs.
+    async fn check(
+        &self,
+        owner: &OwnerId,
+        host: &str,
+        linked: &[Linked],
+    ) -> Result<Value, ToolError> {
         let mut said = Vec::new();
         let asked = self
             .ssh
@@ -412,8 +466,13 @@ impl Devices {
             Ok(()) => {
                 let mut said = said.into_iter();
                 let (os, arch, user) = (said.next(), said.next(), said.next());
-                Ok(json!({ "host_key": { "known": true }, "signed_in": true,
-                    "os": os, "arch": arch, "user": user }))
+                let mut answer = json!({ "host_key": { "known": true }, "signed_in": true,
+                    "os": os, "arch": arch, "user": user });
+                // Only a help: a machine that cannot say it can still be added.
+                if let Ok(Some(known)) = self.known_as(owner, host, linked).await {
+                    answer["already"] = known;
+                }
+                Ok(answer)
             }
             Err(error) if error.kind() == ssh::SIGN_IN_REFUSED => {
                 Ok(json!({ "host_key": { "known": true }, "signed_in": false }))
@@ -537,6 +596,7 @@ impl Devices {
                 this.change(&owner, &name, |device| match installed {
                     Ok((place, labby)) => {
                         device.live.step = None;
+                        device.live.note = None;
                         device.state = State::Ready;
                         device.place = Some(place);
                         device.labby = labby;
@@ -562,8 +622,7 @@ impl Devices {
         name: &str,
         host: &str,
     ) -> Result<(Place, Option<String>), ToolError> {
-        let version = concat!("v", env!("CARGO_PKG_VERSION"));
-        let channel = if version.contains('-') {
+        let channel = if VERSION.contains('-') {
             "dev"
         } else {
             "stable"
@@ -578,65 +637,162 @@ impl Devices {
         .map_err(super::unavailable)?
         .map_err(super::unavailable)?;
         let acp_v2 = if acp_v2 { "true" } else { "false" };
-        let mut set_up = self
-            .set_up_with(owner, name, host, &["install", version, channel, acp_v2])
+        let mut version = VERSION;
+        let (mut labby, mut kit) = (ASK.to_string(), ASK.to_string());
+        // It asks, and then has what it asked for: at most so for two versions.
+        for _ in 0..4 {
+            let args = ["install", version, channel, acp_v2, &labby, &kit];
+            match self.set_up_with(owner, name, host, &args).await? {
+                SetUp::Ready(place, id) => {
+                    // Its service runs; this is the way chats will reach it.
+                    self.answers(host, &place).await?;
+                    return Ok((place, id));
+                }
+                SetUp::Wants {
+                    platform,
+                    labby: wants_labby,
+                    kit: wants_kit,
+                } => {
+                    let device = (owner, name, host);
+                    self.step(device, "downloads");
+                    let mut program = None;
+                    if wants_labby {
+                        match self.labby_for(platform, version, channel).await {
+                            Ok(Some((of, parcel))) => {
+                                version = of;
+                                program = Some(parcel);
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                self.left_to_it(device, &error);
+                                labby = FETCH.to_string();
+                            }
+                        }
+                    }
+                    let mut parcel = None;
+                    if wants_kit {
+                        match self.downloads.kit(platform).await {
+                            Ok(made) => parcel = Some(made),
+                            Err(error) => {
+                                self.left_to_it(device, &error);
+                                kit = FETCH.to_string();
+                            }
+                        }
+                    }
+                    if let Some(program) = program {
+                        self.step(device, "sending");
+                        labby = self.send(host, TAKE_LABBY, program, true).await?;
+                    }
+                    if let Some(parcel) = parcel {
+                        self.step(device, "sending");
+                        kit = self.send(host, TAKE_KIT, parcel, false).await?;
+                    }
+                }
+                SetUp::Unreleased if version != LATEST => {
+                    tracing::info!(
+                        service = SERVICE,
+                        device = name,
+                        host,
+                        version,
+                        "this version of Labby has no release for a device: it gets the last one"
+                    );
+                    version = LATEST;
+                    (labby, kit) = (ASK.to_string(), ASK.to_string());
+                }
+                SetUp::Unreleased => break,
+            }
+        }
+        Err(failed(
+            "device_unsupported",
+            format!("Labby {VERSION} has no release that `{host}` can use"),
+        ))
+    }
+
+    /// Labby for a device of PLATFORM, and its version: this very program where
+    /// that runs there, or else the release of VERSION or the last one.
+    async fn labby_for(
+        &self,
+        platform: &str,
+        version: &'static str,
+        channel: &str,
+    ) -> Result<Option<(&'static str, Parcel)>, ToolError> {
+        if version != LATEST && own_platform() == Some(platform) {
+            let program = self.program.clone();
+            let own = tokio::task::spawn_blocking(move || Parcel::open(&program))
+                .await
+                .map_err(|error| ToolError::internal_message(error.to_string()))?
+                .map_err(|error| {
+                    ToolError::internal_message(format!(
+                        "this Labby could not read its program: {error}"
+                    ))
+                })?;
+            return Ok(Some((version, own)));
+        }
+        for version in [version, LATEST] {
+            let release = self.downloads.labby(version, channel, platform).await?;
+            if let Some(release) = release {
+                return Ok(Some((version, release)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Put PARCEL on HOST, for `install` with the digest this returns.
+    async fn send(
+        &self,
+        host: &str,
+        take: &str,
+        parcel: Parcel,
+        compress: bool,
+    ) -> Result<String, ToolError> {
+        let file = tokio::fs::File::from_std(parcel.file);
+        let file = tokio::io::BufReader::with_capacity(1 << 20, file);
+        self.ssh
+            .send(host, take, file, compress, INSTALL_LIMIT)
             .await?;
-        if let SetUp::Unreleased(system) = &set_up {
-            let own = is_this_system(system);
+        Ok(parcel.digest)
+    }
+
+    /// This Labby could not get something for a device, so the device
+    /// downloads it. The person is told why.
+    fn left_to_it(&self, (owner, name, host): (&OwnerId, &str, &str), error: &ToolError) {
+        let why = Failure::new(error);
+        tracing::warn!(
+            service = SERVICE,
+            device = name,
+            host,
+            kind = why.kind,
+            error = why.message,
+            "this Labby could not download what a device needs: the device does"
+        );
+        let mut devices = self.lock();
+        if let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) {
+            device.live.note = Some(format!(
+                "The device downloads some of it itself, because this Labby could not: {}",
+                why.message
+            ));
+        }
+    }
+
+    /// Show that the setup of a device is at STEP.
+    fn step(&self, (owner, name, host): (&OwnerId, &str, &str), step: &str) {
+        let mut devices = self.lock();
+        if let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) {
+            let step: String = step.chars().take(32).collect();
+            let now = &mut device.live.step;
+            // The script checks the device each time it is run there.
+            if now.as_ref() == Some(&step) || (step == "checking" && now.is_some()) {
+                return;
+            }
             tracing::info!(
                 service = SERVICE,
                 device = name,
                 host,
-                version,
-                system,
-                own,
-                "this version of Labby has no release for a device: it gets this Labby's own program, or the last release on another system"
+                step,
+                "setting up a device"
             );
-            set_up = if own {
-                let digest = self.send_program(host).await?;
-                let args = ["install", version, channel, acp_v2, &digest];
-                self.set_up_with(owner, name, host, &args).await?
-            } else {
-                let args = ["install", "latest", channel, acp_v2];
-                self.set_up_with(owner, name, host, &args).await?
-            };
+            *now = Some(step);
         }
-        let SetUp::Ready(place, labby) = set_up else {
-            return Err(failed(
-                "device_unsupported",
-                format!("Labby {version} has no release that `{host}` can use"),
-            ));
-        };
-        // Its service runs; this is the way chats will reach it.
-        self.answers(host, &place).await?;
-        Ok((place, labby))
-    }
-
-    /// Put this Labby's own program on HOST, for `install` with the digest
-    /// this returns.
-    async fn send_program(&self, host: &str) -> Result<String, ToolError> {
-        let program = self.program.clone();
-        let (file, digest) = tokio::task::spawn_blocking(move || {
-            use std::io::{Read as _, Seek as _};
-            let mut file = std::fs::File::open(program)?;
-            let mut digest = sha2::Sha256::new();
-            let mut buffer = vec![0; 1 << 20];
-            while let read @ 1.. = file.read(&mut buffer)? {
-                digest.update(&buffer[..read]);
-            }
-            file.rewind()?;
-            Ok::<_, std::io::Error>((file, hex::encode(digest.finalize())))
-        })
-        .await
-        .map_err(|error| ToolError::internal_message(error.to_string()))?
-        .map_err(|error| {
-            ToolError::internal_message(format!("this Labby could not read its program: {error}"))
-        })?;
-        let file = tokio::io::BufReader::with_capacity(1 << 20, tokio::fs::File::from_std(file));
-        self.ssh
-            .send(host, TAKE_PROGRAM, file, INSTALL_LIMIT)
-            .await?;
-        Ok(digest)
     }
 
     /// Run `install` of the setup script on HOST, OWNER's device NAME.
@@ -648,34 +804,22 @@ impl Devices {
         args: &[&str],
     ) -> Result<SetUp, ToolError> {
         let mut place = None;
-        let mut unreleased = None;
+        let mut lacks = None;
         let done = self
             .setup(host, INSTALL, args, INSTALL_LIMIT, |line| {
                 if let Some(step) = line.strip_prefix("step ") {
-                    let mut devices = self.lock();
-                    if let Some(device) = devices.iter_mut().find(|device| device.is(owner, name)) {
-                        let step: String = step.chars().take(32).collect();
-                        if device.live.step.as_ref() == Some(&step) {
-                            return;
-                        }
-                        tracing::info!(
-                            service = SERVICE,
-                            device = name,
-                            host,
-                            step,
-                            "setting up a device"
-                        );
-                        device.live.step = Some(step);
-                    }
+                    self.step((owner, name, host), step);
                 } else if let Some(ready) = line.strip_prefix("ready ") {
                     place = Place::parse(ready);
-                } else if let Some(system) = line.strip_prefix("unreleased ") {
-                    unreleased = Some(system.chars().take(64).collect());
+                } else if let Some(wants) = line.strip_prefix("wants ") {
+                    lacks = SetUp::wants(wants);
+                } else if line.starts_with("unreleased ") {
+                    lacks = Some(SetUp::Unreleased);
                 }
             })
             .await;
-        if let (Err(_), Some(system)) = (&done, unreleased) {
-            return Ok(SetUp::Unreleased(system));
+        if let Some(lacks) = lacks {
+            return Ok(lacks);
         }
         done?;
         let (place, labby) = place.ok_or_else(|| {
@@ -699,13 +843,9 @@ impl Devices {
         let mut said = None;
         let done = self
             .ssh
-            .run(host, script, args, limit, |text| {
-                match text.strip_prefix("error ").and_then(|e| e.split_once(' ')) {
-                    Some((kind, message)) if SETUP_ERRORS.contains(&kind) => {
-                        said = Some(failed(&format!("device_{kind}"), message));
-                    }
-                    _ => line(text),
-                }
+            .run(host, script, args, limit, |text| match said_error(text) {
+                Some(error) => said = Some(error),
+                None => line(text),
             })
             .await;
         match (done, said) {
@@ -730,7 +870,7 @@ impl Devices {
             }
             views.push(device.view());
         }
-        json!({ "devices": views })
+        json!({ "devices": views, "downloads": self.downloads.view() })
     }
 
     /// See whether DEVICE answers, for the next `list`.
@@ -1266,6 +1406,36 @@ impl Failure {
     }
 }
 
+impl SetUp {
+    /// `PLATFORM labby kit`, with only what is missing there.
+    fn wants(line: &str) -> Option<Self> {
+        let mut words = line.split(' ');
+        let said = words.next()?;
+        let platform = PLATFORMS.into_iter().find(|known| *known == said)?;
+        let (mut labby, mut kit) = (false, false);
+        for word in words {
+            match word {
+                "labby" => labby = true,
+                "kit" => kit = true,
+                _ => return None,
+            }
+        }
+        (labby || kit).then_some(Self::Wants {
+            platform,
+            labby,
+            kit,
+        })
+    }
+}
+
+/// What an `error KIND MESSAGE` line of the setup script says.
+fn said_error(line: &str) -> Option<ToolError> {
+    let (kind, message) = line.strip_prefix("error ")?.split_once(' ')?;
+    SETUP_ERRORS
+        .contains(&kind)
+        .then(|| failed(&format!("device_{kind}"), message))
+}
+
 impl Place {
     /// `VERSION PORT ID LABBY_HOME`, with the ID beside the place; only the
     /// last can hold a space.
@@ -1299,12 +1469,15 @@ fn own_program() -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// Whether SYSTEM, a machine's `uname -s` and `uname -m`, runs this program.
-fn is_this_system(system: &str) -> bool {
-    let (os, arch) = system.split_once(' ').unwrap_or_default();
-    let os = if os == "Darwin" { "macos" } else { os };
-    let arch = if arch == "arm64" { "aarch64" } else { arch };
-    os.eq_ignore_ascii_case(std::env::consts::OS) && arch == std::env::consts::ARCH
+/// The devices that can run this very program, as the setup script calls them.
+fn own_platform() -> Option<&'static str> {
+    let musl = cfg!(target_env = "musl");
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") if !musl => Some("linux-x64"),
+        ("linux", "aarch64") if !musl => Some("linux-arm64"),
+        ("macos", "aarch64") => Some("darwin-arm64"),
+        _ => None,
+    }
 }
 
 fn destination(params: &Value) -> Result<&str, ToolError> {

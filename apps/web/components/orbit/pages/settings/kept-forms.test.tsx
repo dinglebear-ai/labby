@@ -29,7 +29,7 @@ async function settings(t: TestContext, reply: (action: string) => Response | Pr
     sent.push({ action: called, params })
     const answers: Record<string, unknown> = {
       'agent_host.accounts.list': [personal], 'agent_host.pools.list': [main], 'agent_host.devices.list': { devices: [] },
-      'agent_host.relay.status': { name: 'main', machines: [], joined: null }, 'gateway.ssh_hosts.list': [],
+      'agent_host.relay.status': { name: 'main', machines: [], joined: null }, 'agent_host.devices.hosts': { hosts: [] },
       'agent_host.accounts.usage': { account_id: 'id-1', windows: [], message: 'not known yet' },
     }
     return await reply(called) ?? Response.json(answers[called] ?? { entries: [] })
