@@ -49,11 +49,11 @@ pub fn prepare(args: &[String]) -> Result<PathBuf, ToolError> {
         use std::os::unix::fs::MetadataExt as _;
 
         let manifest = validate_argv(args)?;
-        let root = std::env::var_os("LABBY_CLI_MCP_MANIFEST_ROOT")
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                invalid("guided CLI requires LABBY_CLI_MCP_MANIFEST_ROOT on the host")
-            })?;
+        let root = match std::env::var_os("LABBY_CLI_MCP_MANIFEST_ROOT") {
+            Some(root) => PathBuf::from(root),
+            None => super::guided_directory("cli-tools")
+                .map_err(|_| invalid("cannot open the CLI manifest folder"))?,
+        };
         validate_manifest(&root, manifest)?;
 
         let executable = std::env::current_exe()
