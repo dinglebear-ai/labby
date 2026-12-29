@@ -174,8 +174,11 @@ fn the_folder_is_followed_on_this_machine_only() {
     assert_eq!(at("7;file:///srv/my%20app"), "in /srv/my app");
     assert_eq!(at("7;file://localhost/srv;x"), "in /srv;x");
     assert_eq!(at("633;P;Cwd=/srv/a\\x3bb"), "in /srv/a;b");
-    if let Some(own) = own_name() {
-        assert_eq!(at(&format!("7;file://{}/srv", own.trim())), "in /srv");
+    // On macOS too, where no file holds the name.
+    #[cfg(unix)]
+    {
+        let own = own_name().unwrap();
+        assert_eq!(at(&format!("7;file://{own}/srv")), "in /srv");
     }
     let long = format!("633;P;Cwd=/{}", "x".repeat(LONGEST_PATH));
     for nowhere in [

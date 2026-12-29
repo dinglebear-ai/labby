@@ -43,7 +43,7 @@ zstd = "0.14"
 # terminals that clients open.
 [target.'cfg(unix)'.dependencies]
 pty-process = { version = "0.5.4", features = ["async"] }
-rustix = { version = "1.1", features = ["fs", "process", "pty", "termios"] }
+rustix = { version = "1.1", features = ["fs", "process", "pty", "system", "termios"] }
 vt100 = "0.18"
 # File access that cannot leave a session's folders, and file watching.
 cap-fs-ext = "4.0"
