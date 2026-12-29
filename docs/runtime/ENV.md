@@ -220,7 +220,9 @@ LABBY_SERVER_URL=https://labby.example.com
 ```
 
 - When using static bearer authentication, `LABBY_MCP_HTTP_TOKEN` must be the *same* token the daemon itself uses for
-  bearer auth. It takes precedence over a saved operator OAuth session.
+  bearer auth. Exported by the caller, it takes precedence over a saved operator
+  OAuth session. From Labby's own `.env`, it comes after a sign-in saved for that
+  server when a CLI command runs.
   Without either credential, protected operations fail with `auth_required`
   or `auth_failed`, as applicable.
 - `CLAUDE_PLUGIN_OPTION_SERVER_URL` is the invocation-scoped target supplied by

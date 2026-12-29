@@ -495,7 +495,17 @@ TOML, command lines, logs, or support bundles.
 
 `labby auth login --server https://lab.example` opens the existing browser OAuth
 flow for the operator account. Configure `LABBY_SERVER_URL=https://lab.example`
-for subsequent commands. Login does not create an identity grant or bypass
+for subsequent commands.
+
+For a Labby on this computer, plain http works too:
+`labby auth login --server http://127.0.0.1:8765`. One sign-in is enough there:
+later commands find that Labby and use the sign-in without `--server`. Only a
+loopback address or `localhost` is taken, and nothing is sent if `localhost`
+resolves to another computer. Use the address that `LABBY_PUBLIC_URL` names. On
+plain http nothing proves who listens on the port, so on a computer that other
+people have accounts on, use https.
+
+Login does not create an identity grant or bypass
 platform authorization: the authenticated account must already have authority
 for the requested operation. It asks for `lab:admin`, so the server refuses an
 account that is [no administrator](#admin-scope-of-oauth-clients).
@@ -542,17 +552,20 @@ appear in metadata. Those workflows require their own credentials and trust
 configuration; the interactive CLI login remains an authorization-code client.
 
 The client reuses the PKCE callback, encrypted OAuth store, and token refresh
-runtime. Sessions are isolated by canonical HTTPS server origin under
+runtime. Sessions are isolated by canonical server origin under
 `$LABBY_HOME/cli-sessions/`. Keys and stores are private to the local user.
 A per-server file lock serializes login and refresh across CLI processes.
 Only explicit `login` opens a browser; unavailable or revoked saved sessions
 produce an actionable authentication error during ordinary commands.
 
-An explicit `LABBY_MCP_HTTP_TOKEN` still takes precedence over saved sign-in.
-When migrating a client from an unprovisioned static token, back up its local
-`.env` and remove that token override after verifying the new sign-in.
-Plugin-selected targets continue to use only `CLAUDE_PLUGIN_OPTION_API_TOKEN`;
-saved operator credentials are never inherited by plugin or opportunistic targets.
+A `LABBY_MCP_HTTP_TOKEN` that the caller exported takes precedence over a saved
+sign-in. One that only Labby's own `.env` holds is there for `labby serve`: CLI
+commands use a sign-in saved for that server first, and that token when there is
+none or it no longer works. The shared token has no owner behind it on a gateway
+whose owner signs in, so owner actions refuse it and name the sign-in instead.
+Plugin-selected targets continue to use only `CLAUDE_PLUGIN_OPTION_API_TOKEN`.
+MCP clients that start `labby mcp` without choosing a server never inherit a
+saved sign-in.
 
 ## Native loopback callbacks
 

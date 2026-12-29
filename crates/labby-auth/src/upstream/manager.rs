@@ -63,7 +63,6 @@ const GOOGLE_PROVIDER_ISSUER: &str = "https://accounts.google.com";
 
 static SHARED_GOOGLE_REFRESH_FLIGHTS: OnceLock<Arc<RefreshLocks>> = OnceLock::new();
 
-pub use discovery::discover_published_metadata;
 use discovery::{
     DynamicClientRegistrationUse, configured_endpoint_origin_matches, extract_state_param,
     google_offline_access_url, url_origin,
@@ -72,6 +71,7 @@ use discovery::{
 use discovery::{
     ProtectedResourceMetadata, authorization_metadata_candidates, bounded_authorization_servers,
 };
+pub use discovery::{discover_published_metadata, published_resource};
 
 use crate::upstream::types::{
     BeginAuthorization, GoogleCredentialBrokerStatus, OAuthEgressKind, OauthError,
