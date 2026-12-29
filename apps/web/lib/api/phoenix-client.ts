@@ -50,6 +50,7 @@ export interface PhoenixSession {
 }
 
 export interface PhoenixSessionSummary {
+  workingDirectories?: string[]
   session_id: string
   title: string
   preview: string

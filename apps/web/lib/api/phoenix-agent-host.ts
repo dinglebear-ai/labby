@@ -121,6 +121,7 @@ function listed(summary: SessionSummary): PhoenixSessionSummary {
     turn_status: running ? 'in_progress' : 'ready',
     ...(running && activity ? { activity } : {}),
     ...(changes?.files ? { changes: { files: changes.files, added: changes.additions ?? 0, removed: changes.deletions ?? 0 } } : {}),
+    ...(summary.workingDirectories?.length ? { workingDirectories: summary.workingDirectories } : {}),
     ...(project?.displayName ? { project: project.displayName } : {}),
   }
 }
