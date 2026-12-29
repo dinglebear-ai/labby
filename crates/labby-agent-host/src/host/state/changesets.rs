@@ -66,10 +66,10 @@ fn new_state() -> ChangesetState {
         "operations": [{
             "id": REVERT,
             "label": "Discard changes",
-            "description": "Put the file back as it was in the last commit",
+            "description": "Put the file back as it was in the last commit. A staged version of it goes too",
             "scopes": ["resource"],
             // One question for all files, and clients show it as it is.
-            "confirmation": "Discard the uncommitted changes in this file? This cannot be undone, and a new file is deleted for good.",
+            "confirmation": "Discard the uncommitted changes in this file? This cannot be undone. A staged version goes too, also one that differs from the file, and a new file is deleted for good.",
             "icon": "discard",
             "status": "idle",
         }],

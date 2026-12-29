@@ -64,6 +64,8 @@ struct Found {
     added: Option<i64>,
     /// Something else is where the file should be, such as a folder.
     replaced: bool,
+    /// What is there is a link.
+    is_link: bool,
 }
 
 impl Found {
@@ -187,6 +189,7 @@ fn find(
         size: None,
         added: None,
         replaced: false,
+        is_link: false,
     };
     let place = match fence.find(&path, Last::Link, &found.uri) {
         Ok(place) => place,
@@ -211,6 +214,7 @@ fn find(
     }
     found.etag = Some(etag(meta));
     found.size = Some(meta.len());
+    found.is_link = meta.is_symlink();
     if found.change.before.is_none() && found.change.lines.is_none() && meta.len() <= MAX_COUNTED {
         found.added = count_lines(&place, &found.uri);
     }
@@ -408,14 +412,17 @@ async fn revert(files: &Files, source: &Source, uri: &str, nonce: &str) -> Resul
         .filter(|found| found.nonce() == nonce)
         .ok_or_else(|| changed(uri))?;
     let change = &file.change;
+    let is_plain = |blob: &Option<git::Blob>| blob.as_ref().is_none_or(git::Blob::is_file);
+    // A link in the place of a committed file goes, and the file comes back.
+    let is_new_link = change.before.is_none() && (file.is_link || !is_plain(&change.staged));
     let not_possible = if change.conflicted {
         Some("a merge left this file with conflicts; settle the merge first")
     } else if file.replaced {
         Some("something other than a file is in this file's place")
     } else if change.path.to_str().is_none() {
         Some("this file's name is not text")
-    } else if change.before.as_ref().is_some_and(|b| !b.is_file()) {
-        Some("this is a link, and only plain files can be put back")
+    } else if is_new_link || !is_plain(&change.before) {
+        Some("this is a link, and only plain files can be put back or deleted")
     } else {
         None
     };
@@ -452,6 +459,16 @@ async fn revert(files: &Files, source: &Source, uri: &str, nonce: &str) -> Resul
         })
 }
 
+/// What is at the place of a file that could not be put back: `was` is its etag
+/// before that, and `now` what it has since.
+fn left_as(was: Option<&str>, now: Option<&str>) -> &'static str {
+    match (was, now) {
+        _ if was == now => "the file is as it was",
+        (_, None) => "the changed file is deleted, and the committed one is not in its place",
+        _ => "the file is neither as it was nor as it was committed",
+    }
+}
+
 /// Make the file at `path` have `content`, or delete it when there is none, if
 /// its etag is still `seen`. The file requests' own code does the writing.
 fn put_back(
@@ -472,6 +489,7 @@ fn put_back(
             &params(&json!({"channel": ROOT, "uri": file_uri(folder)}))?,
         )?;
     }
+    let was = seen;
     let mut seen = seen;
     let mut had = None;
     {
@@ -506,10 +524,30 @@ fn put_back(
         Some(etag) => write["ifMatch"] = json!(etag),
         None => write["createOnly"] = json!(true),
     }
-    files.write(fence, &params(&write)?)?;
-    // As `git` does: who may read it stays, and whether it can be run is the
-    // commit's to say.
-    let place = fence.existing(&target, Last::Link)?;
+    files.write(fence, &params(&write)?).map_err(|mut error| {
+        let now = fence.find(path, Last::Link, uri).ok();
+        let now = now.and_then(|place| place.meta.as_ref().map(etag));
+        let left = left_as(was, now.as_deref());
+        error.message = format!("{left}: {}", error.message);
+        error
+    })?;
+    set_mode(fence, &target, uri, had, executable).map_err(|mut error| {
+        let left = "the file has its committed content again, but not its permissions";
+        error.message = format!("{left}: {}", error.message);
+        error
+    })
+}
+
+/// As `git` does: who may read a file stays as in `had`, and whether it can be run
+/// is the commit's to say.
+fn set_mode(
+    fence: &Fence,
+    target: &str,
+    uri: &str,
+    had: Option<u32>,
+    executable: bool,
+) -> Result<(), RpcError> {
+    let place = fence.existing(target, Last::Link)?;
     let now = place.meta.as_ref();
     let now = now.map_or(0o644, |meta| meta.permissions().mode() & 0o777);
     let had = had.unwrap_or(now);
@@ -526,6 +564,9 @@ fn put_back(
         .set_permissions(place.named()?, Permissions::from_mode(mode))
         .map_err(|error| failed(&error, uri))
 }
+
+#[cfg(test)]
+mod tests;
 
 /// Whether `uri` is the committed content of a changed file.
 pub(super) fn is_blob(uri: &str) -> bool {

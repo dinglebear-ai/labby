@@ -174,6 +174,7 @@ async fn a_change_is_listed_with_what_was_there_before() {
         question.contains("a new file is deleted for good"),
         "{question}"
     );
+    assert!(question.contains("staged"), "{question}");
 
     // What was there before can be read, by who may see the changeset.
     let before = changed["edit"]["before"]["content"]["uri"].clone();
@@ -361,6 +362,30 @@ async fn what_cannot_be_done_is_refused_and_changes_nothing() {
     let answer = desk.alice.call("invokeChangesetOperation", unknown).await;
     assert_eq!(answer["error"]["code"], rpc::INVALID_PARAMS, "{answer}");
     assert_eq!(desk.text("a.txt"), "changed\n");
+}
+
+/// Only plain files are put back, and a new link is none.
+#[tokio::test]
+async fn a_new_link_stays() {
+    let mut desk = Desk::new().await;
+    let link = desk.top.join("new-link");
+    symlink("a.txt", &link).unwrap();
+    let shown = desk.shows("new-link").await;
+    let answer = desk.revert(&shown).await;
+    assert_eq!(answer["error"]["code"], rpc::INVALID_REQUEST, "{answer}");
+    assert!(link.is_symlink());
+    // Also one that is only staged by now.
+    git(&desk.top, &["add", "new-link"]);
+    std::fs::remove_file(&link).unwrap();
+    let (changeset, uri) = (desk.changeset.clone(), desk.uri("new-link"));
+    let state = until(&mut desk.alice, &changeset, |state| {
+        file(state, &uri).is_some_and(|file| file["edit"].get("after").is_none())
+    })
+    .await;
+    let shown = file(&state, &uri).unwrap().clone();
+    let answer = desk.revert(&shown).await;
+    assert_eq!(answer["error"]["code"], rpc::INVALID_REQUEST, "{answer}");
+    assert_eq!(git(&desk.top, &["ls-files", "new-link"]), "new-link\n");
 }
 
 #[tokio::test]

@@ -5,13 +5,18 @@ use super::*;
 
 /// The names below `folder`, sorted, as `git` or a walk lists them.
 async fn names(folder: &Path, private: Option<&Path>) -> Vec<String> {
+    names_in(folder, private, false).await
+}
+
+async fn names_in(folder: &Path, private: Option<&Path>, is_own: bool) -> Vec<String> {
     let folder = folder.canonicalize().unwrap();
     let fence = Fence::new(Vec::new(), private).unwrap();
     let top = Top {
         dir: Dir::open_ambient_dir(&folder, cap_std::ambient_authority()).unwrap(),
         path: folder,
         closed: fence.closed(),
-        private: private.map(Path::to_owned),
+        private: private.map(|private| private.canonicalize().unwrap()),
+        is_own,
     };
     let names = list(top).await;
     let mut all: Vec<String> = (0..names.ends.len())
@@ -81,6 +86,59 @@ async fn repositories_in_a_folder_keep_their_own_ignore_lists() {
     assert_eq!(names(dir.path(), Some(private.path())).await, all);
 }
 
+/// A session that names no folder works in one that Labby made in its own
+/// state. What its agent clones there is the agent's.
+#[tokio::test]
+async fn a_repository_cloned_into_a_sessions_own_folder_is_listed() {
+    let labby = tempfile::tempdir().unwrap();
+    let own = labby.path().join("workspaces/s1");
+    let project = own.join("project");
+    std::fs::create_dir_all(project.join("out")).unwrap();
+    git(&project, &["init", "-q"]);
+    std::fs::write(project.join(".gitignore"), "out\n").unwrap();
+    std::fs::write(project.join("out/built"), "").unwrap();
+    std::fs::write(project.join("main.c"), "").unwrap();
+    // One that says that its data is another's.
+    let other = labby.path().join("workspaces/s2");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    std::fs::write(other.join("theirs"), "").unwrap();
+    git(&other, &["add", "."]);
+    std::fs::create_dir(own.join("sly")).unwrap();
+    let points = format!("gitdir: {}/.git\n", other.display());
+    std::fs::write(own.join("sly/.git"), points).unwrap();
+    assert_eq!(
+        names_in(&own, Some(labby.path()), true).await,
+        ["project", "project/.gitignore", "project/main.c", "sly"]
+    );
+}
+
+/// Without `git` for it, a folder has the names that a walk finds. When `git`
+/// fails, those could be ones that the person ignores.
+#[tokio::test]
+async fn a_failing_repository_offers_nothing_and_an_empty_one_is_walked() {
+    let private = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for project in ["broken", "hollow"] {
+        std::fs::create_dir_all(dir.path().join(project)).unwrap();
+        std::fs::write(dir.path().join(project).join("secret.env"), "").unwrap();
+    }
+    let broken = dir.path().join("broken");
+    std::fs::create_dir(dir.path().join("hollow/.git")).unwrap();
+    git(&broken, &["init", "-q"]);
+    std::fs::write(broken.join(".gitignore"), "*.env\n").unwrap();
+    // As a list of borrowed objects, that is one Labby does not follow.
+    std::fs::write(broken.join(".git/objects/info/alternates"), "\"odd\"\n").unwrap();
+    assert_eq!(
+        names(dir.path(), Some(private.path())).await,
+        ["broken", "hollow", "hollow/secret.env"]
+    );
+    assert_eq!(
+        names(&broken, Some(private.path())).await,
+        Vec::<String>::new()
+    );
+}
+
 #[tokio::test]
 async fn a_walk_stays_out_of_labbys_own_folder_and_links() {
     let dir = tempfile::tempdir().unwrap();
@@ -148,6 +206,23 @@ fn a_huge_folder_is_searched_quickly() {
         began.elapsed() < Duration::from_secs(20),
         "{:?}",
         began.elapsed()
+    );
+}
+
+/// Anybody can write an index with such a path, and each of its folders is a
+/// name too.
+#[test]
+fn deep_paths_do_not_take_all_memory() {
+    let deep = "a/".repeat(20_000);
+    let names = Names::of(&[(
+        String::new(),
+        format!("first\0{deep}b\0last\0").into_bytes(),
+    )]);
+    assert_eq!(names.get(0), "first");
+    let bytes = names.bytes();
+    assert!(
+        bytes <= MOST_KEPT_BYTES && bytes > MOST_KEPT_BYTES / 2,
+        "{bytes}"
     );
 }
 

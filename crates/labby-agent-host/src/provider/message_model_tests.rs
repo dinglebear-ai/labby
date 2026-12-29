@@ -419,6 +419,25 @@ async fn an_agent_with_no_accounts_lists_the_models_of_its_last_session() {
     );
 }
 
+/// Its first session is also when it first says what it offers.
+#[tokio::test]
+async fn clients_are_told_the_first_models_of_an_agent_with_no_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let (spec, _) = scripted_agent(dir.path(), MOCK_AGENT, &profile());
+    let agents = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store, agents, "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    loop {
+        let action = agent.next_action().await;
+        if action["type"] == "root/agentsChanged" {
+            let models = &action["agents"][0]["models"];
+            assert_eq!(models[1]["id"], "large", "{action}");
+            break;
+        }
+    }
+}
+
 /// A restarted agent has its own model again until it is set back.
 #[tokio::test]
 async fn a_message_s_model_outlives_its_agent() {

@@ -3368,6 +3368,10 @@ impl Core {
                     for chat in chats {
                         self.consume_queued(&chat);
                     }
+                    // It counts as one whose agent said what it offers only now.
+                    if let Some(entry) = self.sessions.get(channel) {
+                        self.refresh_models(&entry.owner.clone());
+                    }
                 }
                 let indexed = matches!(
                     action,

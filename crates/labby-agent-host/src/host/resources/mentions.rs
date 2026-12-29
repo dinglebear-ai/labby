@@ -15,9 +15,10 @@ use cap_std::fs::Dir;
 use tokio::sync::{Semaphore, watch};
 
 use super::Files;
-use super::changesets::git;
+use super::changesets::git::{self, Failure};
 use super::place::{Closed, Fence, Last, Place, step};
 use crate::host::dispatchable::file_uri;
+use crate::host::mentions::is_unseen;
 use crate::host::state::{ConnId, Grant};
 
 /// Most bytes of names below one folder. Half a million files have about that.
@@ -72,7 +73,9 @@ struct Names {
 }
 
 impl Names {
-    /// The names in `lists`, each below its folder and ended by NUL.
+    /// The names in `lists`, each below its folder and ended by NUL, as far as
+    /// there is room: an index can hold paths so deep that their folders alone
+    /// take far more than the paths do.
     fn of(lists: &[(String, Vec<u8>)]) -> Self {
         let mut names = Self::default();
         for (below, list) in lists {
@@ -82,6 +85,9 @@ impl Names {
                 let mut path = path.trim_end_matches('/');
                 // Its folders too, which `git` does not list.
                 while !path.is_empty() && known.insert(path) {
+                    if names.bytes() + below.len() + path.len() > MOST_KEPT_BYTES {
+                        return names;
+                    }
                     names.push(below, path);
                     path = path.rsplit_once('/').map_or("", |(folder, _)| folder);
                 }
@@ -123,8 +129,51 @@ struct Top {
     dir: Dir,
     path: PathBuf,
     closed: Closed,
-    /// Labby's own state, unless the folder is one that Labby made in it.
+    /// Labby's own state.
     private: Option<PathBuf>,
+    /// The folder is one that Labby made in it for the session. That is no
+    /// project, and a repository around Labby's own state says nothing of it.
+    is_own: bool,
+}
+
+impl Top {
+    /// The names below a folder that `git` lists.
+    async fn ask_git(&self, folder: &Path) -> Result<Vec<u8>, Failure> {
+        let private = self.private.as_deref().ok_or(Failure::NoFolder)?;
+        let own = self.is_own.then_some(self.path.as_path());
+        git::list_files(folder, private, own, MOST_BYTES).await
+    }
+
+    /// The names below the folder `below`, and the repositories in it: from `git`,
+    /// or from a walk where nothing says what is ignored. When `git` fails for
+    /// another reason there are none: a walk would offer what the person ignores.
+    async fn list(&self, below: &str) -> (Vec<u8>, Vec<String>) {
+        let asked = if self.is_own && below.is_empty() {
+            Err(Failure::NoFolder)
+        } else {
+            self.ask_git(&self.path.join(below)).await
+        };
+        match asked {
+            Ok(listed) => {
+                let folders = listed.split(|byte| *byte == 0);
+                let folders = folders.filter_map(|path| path.strip_suffix(b"/"));
+                let folders = folders.filter_map(|path| std::str::from_utf8(path).ok());
+                let nested = folders.map(str::to_owned).collect();
+                (listed, nested)
+            }
+            Err(why) if why.knows_no_ignored() => {
+                let (dir, closed, below) = (self.dir.try_clone(), self.closed, below.to_owned());
+                let walked = tokio::task::spawn_blocking(move || {
+                    Some(walk(&down(&dir.ok()?, &below, closed).ok()?, closed))
+                });
+                walked.await.ok().flatten().unwrap_or_default()
+            }
+            Err(why) => {
+                tracing::debug!(surface = "agent_host", %why, "git lists no files");
+                (Vec::new(), Vec::new())
+            }
+        }
+    }
 }
 
 impl Lists {
@@ -219,45 +268,32 @@ fn tidy(all: &mut HashMap<PathBuf, Listed>, newest: &Path) {
 /// List what is below a folder: what `git` does not ignore, and the same of the
 /// repositories in it.
 async fn list(top: Top) -> Names {
-    let of_git = async |folder: &Path| {
-        let private = top.private.as_deref()?;
-        let listed = git::list_files(folder, private, MOST_BYTES).await;
-        listed
-            .inspect_err(|why| tracing::debug!(surface = "agent_host", %why, "git lists no files"))
-            .ok()
-    };
-    let mut nested = Vec::new();
-    let mut lists = Vec::new();
-    if let Some(listed) = of_git(&top.path).await {
-        let folders = listed.split(|byte| *byte == 0);
-        let folders = folders.filter_map(|path| path.strip_suffix(b"/"));
-        nested.extend(folders.filter_map(|path| Some(std::str::from_utf8(path).ok()?.to_owned())));
-        lists.push((String::new(), listed));
-    } else {
-        let (dir, closed) = (top.dir.try_clone(), top.closed);
-        let walked = tokio::task::spawn_blocking(move || Some(walk(&dir.ok()?, closed)));
-        if let Ok(Some((listed, repositories))) = walked.await {
-            nested = repositories;
-            lists.push((String::new(), listed));
-        }
-    }
+    let (listed, nested) = top.list("").await;
+    let mut lists = vec![(String::new(), listed)];
     let until = Instant::now() + NESTED;
     let mut left = MOST_BYTES;
     for below in nested.into_iter().take(MOST_NESTED) {
         if Instant::now() > until {
             break;
         }
-        if let Some(listed) = of_git(&top.path.join(&below)).await {
-            left = left.saturating_sub(listed.len() as u64);
-            if left == 0 {
-                break;
-            }
-            lists.push((format!("{below}/"), listed));
+        let (listed, _) = top.list(&below).await;
+        left = left.saturating_sub(listed.len() as u64);
+        if left == 0 {
+            break;
         }
+        lists.push((format!("{below}/"), listed));
     }
     tokio::task::spawn_blocking(move || Names::of(&lists))
         .await
         .unwrap_or_default()
+}
+
+/// The folder `below` `top`, through no link.
+fn down(top: &Dir, below: &str, closed: Closed) -> std::io::Result<Dir> {
+    let mut parts = Path::new(below).components();
+    parts.try_fold(top.try_clone()?, |dir, part| {
+        Ok(step(&dir, part.as_ref(), closed)?.0)
+    })
 }
 
 /// The names below `top`, the closest first and each ended by NUL, and the
@@ -273,10 +309,7 @@ fn walk(top: &Dir, closed: Closed) -> (Vec<u8>, Vec<String>) {
         }
         // Down from the top each time: an open directory for each folder that
         // waits would be too many.
-        let mut parts = Path::new(&folder).components();
-        let dir = top.try_clone().and_then(|top| {
-            parts.try_fold(top, |dir, part| Ok(step(&dir, part.as_ref(), closed)?.0))
-        });
+        let dir = down(top, &folder, closed);
         let Ok(entries) = dir.and_then(|dir| dir.entries()) else {
             continue;
         };
@@ -377,7 +410,7 @@ fn search(folders: &[Folder], typed: &str, most: usize) -> Vec<Mention> {
         let folder = &folders[of];
         let name = folder.names.get(at);
         // A quote or a line break would end it in the message.
-        if name.contains(|c: char| c == '"' || c.is_control()) {
+        if name.contains(|c: char| c == '"' || is_unseen(c)) {
             return None;
         }
         let uri = file_uri(&folder.grant.folder.join(name));
@@ -402,11 +435,9 @@ fn open(grant: Grant, private: Option<PathBuf>) -> Option<(Fence, Grant, Top)> {
         path: place.path,
         closed: fence.closed(),
         private: fence.private_path().map(Path::to_owned),
+        is_own: grant.is_own(),
     };
-    // One that Labby made is no project, and a repository around Labby's own
-    // state says nothing of it.
-    let private = top.private.filter(|_| !grant.is_own());
-    Some((fence, grant, Top { private, ..top }))
+    Some((fence, grant, top))
 }
 
 /// The files and folders where the chat or session `channel` works that fit

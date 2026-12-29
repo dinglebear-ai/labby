@@ -81,7 +81,9 @@ pub(in crate::host::resources) enum Failure {
     NoFolder,
     TooManyFiles,
     TooLarge,
-    /// `git` is missing, failed or took too long.
+    /// `git` is missing.
+    NoGit,
+    /// `git` failed or took too long.
     Git(String),
 }
 
@@ -93,8 +95,13 @@ impl Failure {
             Self::Private | Self::NoFolder => "permissionDenied",
             Self::TooManyFiles => "tooManyFiles",
             Self::TooLarge => "tooLarge",
-            Self::Git(_) => "gitFailed",
+            Self::NoGit | Self::Git(_) => "gitFailed",
         }
+    }
+
+    /// Whether nothing says which of the folder's files are ignored.
+    pub(in crate::host::resources) const fn knows_no_ignored(&self) -> bool {
+        matches!(self, Self::NotARepository | Self::NoFolder | Self::NoGit)
     }
 }
 
@@ -111,6 +118,9 @@ impl std::fmt::Display for Failure {
                 "more than {MAX_FILES} files are changed; add generated files to .gitignore"
             ),
             Self::TooLarge => f.write_str("the file is too large"),
+            Self::NoGit => {
+                f.write_str("git is not installed on this machine, or the folder is gone")
+            }
             Self::Git(message) => f.write_str(message),
         }
     }
@@ -195,13 +205,15 @@ async fn blocking<T: Send + 'static>(
 
 /// The files below `folder` that its repository tracks or does not ignore, by
 /// their paths in it and each ended by NUL. A repository in it is one name that
-/// ends in `/`. Not all of them when they take more than `most` bytes.
+/// ends in `/`. Not all of them when they take more than `most` bytes. `own` is a
+/// folder in `private` that an agent works in, so repositories in it are its own.
 pub(in crate::host::resources) async fn list_files(
     folder: &Path,
     private: &Path,
+    own: Option<&Path>,
     most: u64,
 ) -> Result<Vec<u8>, Failure> {
-    let repo = Repo::open(folder, private).await?;
+    let repo = Repo::open_in(folder, private, own).await?;
     let args = [
         "ls-files",
         "-z",
@@ -236,6 +248,11 @@ impl Repo {
     /// whose data lies in `private`, Labby's own folder, is refused, and so is
     /// a folder around that, where agents could change what `git` runs.
     pub(super) async fn open(folder: &Path, private: &Path) -> Result<Self, Failure> {
+        Self::open_in(folder, private, None).await
+    }
+
+    /// [`Self::open`], which refuses nothing in `own`, a folder in `private`.
+    async fn open_in(folder: &Path, private: &Path, own: Option<&Path>) -> Result<Self, Failure> {
         // These only read, and none of them needs an object: a missing one
         // would be fetched the way the repository says.
         let ask = async |args: &[&str]| {
@@ -278,7 +295,12 @@ impl Repo {
         }
         let sha256 = format.is_some_and(|format| format == "sha256");
         let (folder, private) = (folder.to_owned(), private.to_owned());
+        let own = own.map(Path::to_owned);
         blocking(move || {
+            let is_labbys = |dir: &Path| {
+                let is_own = own.as_ref().is_some_and(|own| dir.starts_with(own));
+                dir.starts_with(&private) && !is_own
+            };
             let real = |line: &[u8]| {
                 std::fs::canonicalize(folder.join(OsStr::from_bytes(line)))
                     .map_err(failed("git's own folder"))
@@ -289,10 +311,10 @@ impl Repo {
             let common = real(common.strip_suffix(b"\n").unwrap_or(&common))?;
             let objects = common.join("objects");
             let mine = [&top, &data, &common];
-            if mine.iter().any(|dir| dir.starts_with(&private)) {
+            if mine.iter().any(|dir| is_labbys(dir)) {
                 return Err(Failure::Private);
             }
-            stays_out(&objects, &private)?;
+            stays_out(&objects, &is_labbys)?;
             if private.starts_with(&folder) {
                 return Err(Failure::NoFolder);
             }
@@ -473,8 +495,8 @@ impl Repo {
     }
 }
 
-/// Refuse objects that lie in `private`, or are borrowed from there.
-fn stays_out(objects: &Path, private: &Path) -> Result<(), Failure> {
+/// Refuse objects that lie in Labby's own state, or are borrowed from there.
+fn stays_out(objects: &Path, is_labbys: &impl Fn(&Path) -> bool) -> Result<(), Failure> {
     let odd = || {
         Failure::Git(
             "this repository borrows objects in a way that Labby does not follow".to_owned(),
@@ -486,7 +508,7 @@ fn stays_out(objects: &Path, private: &Path) -> Result<(), Failure> {
     while let Some((objects, depth)) = folders.get(at).cloned() {
         at += 1;
         for dir in [objects.clone(), objects.join("pack")] {
-            if std::fs::canonicalize(dir).is_ok_and(|real| real.starts_with(private)) {
+            if std::fs::canonicalize(dir).is_ok_and(|real| is_labbys(&real)) {
                 return Err(Failure::Private);
             }
         }
@@ -705,9 +727,7 @@ async fn run_some(mut command: Command, most: u64) -> Result<(Vec<u8>, bool), Fa
     };
     match tokio::time::timeout(PATIENCE, run).await {
         Ok(Ok(outcome)) => outcome,
-        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => Err(Failure::Git(
-            "git is not installed on this machine, or the folder is gone".to_owned(),
-        )),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => Err(Failure::NoGit),
         Ok(Err(error)) => Err(Failure::Git(format!("could not run git: {error}"))),
         Err(_) => Err(Failure::Git(format!(
             "git took longer than {} seconds",

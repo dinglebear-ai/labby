@@ -20,6 +20,13 @@ const MOST_TYPED: usize = 256;
 /// Longest title that stands for a chat in the message, in characters.
 const MOST_TITLE: usize = 80;
 
+/// Whether a character ends a line, or changes how the text around it reads
+/// without being seen itself.
+pub(super) const fn is_unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// The mention a client is typing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Word {
@@ -118,7 +125,13 @@ impl Word {
 
     fn chat(&self, uri: &str, title: &str) -> Value {
         // Its attachment names the chat, so the text needs no exact title.
-        let plain = |c: char| if c == '"' { '\'' } else { c };
+        // Clients show a line break in a title as they do elsewhere.
+        let title = title.replace(|c: char| is_unseen(c) && !c.is_control(), " ");
+        let plain = |c: char| match c {
+            '"' => '\'',
+            c if is_unseen(c) => ' ',
+            c => c,
+        };
         let name: String = title.chars().map(plain).take(MOST_TITLE).collect();
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         self.item(

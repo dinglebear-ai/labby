@@ -143,6 +143,35 @@ async fn files_come_by_their_names_and_then_by_their_paths() {
     assert_eq!(none, Vec::<Value>::new());
 }
 
+/// What a list shows is what is there: no name turns the text around, or goes on
+/// in another line.
+#[tokio::test]
+async fn names_have_nothing_in_them_that_is_not_seen() {
+    let mut desk = desk().await;
+    for odd in [
+        "tricky\u{202e}sr.txt",
+        "tricky\u{2028}.rs",
+        "tricky\u{2067}.rs",
+    ] {
+        std::fs::write(desk.top.join("work").join(odd), "").unwrap();
+    }
+    std::fs::write(desk.top.join("work/tricky é.rs"), "").unwrap();
+    let uri = "ahp-session:/odd";
+    let other = ready_session(&mut desk.alice, uri).await;
+    let title = "Tricky\u{202e}\u{2028} one\u{2066}!";
+    let titled = json!({"type": "session/titleChanged", "title": title});
+    desk.alice.dispatch(uri, 1, titled).await;
+    desk.alice
+        .call("subscribe", json!({"channel": other}))
+        .await;
+    desk.alice.dispatch(&other, 2, turn("t1")).await;
+    desk.alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let chat = desk.chat.clone();
+    let found = completed(&mut desk.alice, &chat, "@tricky").await;
+    assert_eq!(labels(&found), ["tricky é.rs", "Tricky   one !"]);
+    assert_eq!(found[1]["insertText"], "@\"Tricky one !\"");
+}
+
 #[tokio::test]
 async fn a_new_file_is_found_soon_and_a_deleted_one_is_not() {
     let mut desk = desk().await;
