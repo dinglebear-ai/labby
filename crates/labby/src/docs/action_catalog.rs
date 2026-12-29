@@ -117,6 +117,16 @@ const CLI_ACTION_BINDINGS: &[(&str, &str)] = &[
     ("oauth_relay", "oauth_relay.remove"),
     ("oauth_relay", "oauth_relay.update"),
     ("server_logs", "server_logs.query"),
+    ("setup", "backups.cancel"),
+    ("setup", "backups.check"),
+    ("setup", "backups.list"),
+    ("setup", "backups.prepare"),
+    ("setup", "backups.request"),
+    ("setup", "credentials.list"),
+    ("setup", "settings.check"),
+    ("setup", "settings.folders"),
+    ("setup", "settings.suggest"),
+    ("setup", "sign_in.providers"),
     ("setup", "check"),
     ("setup", "draft.discard"),
     ("setup", "proxy.configure"),
@@ -337,7 +347,7 @@ mod tests {
     #[cfg(feature = "all")]
     #[test]
     fn all_features_cli_action_denominator_excludes_retired_plugin_management() {
-        assert_eq!(CLI_ACTION_BINDINGS.len(), 74);
+        assert_eq!(CLI_ACTION_BINDINGS.len(), 84);
 
         let retired = BTreeSet::from([
             ("setup", "plugin.install"),

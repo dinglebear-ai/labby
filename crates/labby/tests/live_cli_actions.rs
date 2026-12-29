@@ -87,6 +87,10 @@ async fn run_cli_case(
     home: &std::path::Path,
     case: CliActionCase,
 ) -> Result<std::process::Output, String> {
+    if case.key == "setup:backups.request" {
+        let prepared = action_scenarios::run_cli(home, &["state", "prepare", "--json"]).await?;
+        action_scenarios::assert_success_json(&prepared, "prepare backup");
+    }
     if case.key == "snippets:snippets.fixture" {
         let name = "matrix-cli-schema-fixture";
         let body = "---\nname: matrix-cli-schema-fixture\ndescription: Owned synthetic schema fixture\ntools:\n  - synthetic::matrix\n---\n```js\nasync () => await callTool('synthetic::matrix', {})\n```\n";
@@ -713,6 +717,25 @@ fn cli_action_cases() -> std::collections::BTreeSet<CliActionCase> {
         (
             "server_logs:server_logs.query",
             &["logs", "--query", MISSING, "--json"],
+        ),
+        (
+            "setup:settings.suggest",
+            &["config", "choices", "mcp.host", "--json"],
+        ),
+        (
+            "setup:settings.check",
+            &["config", "try", "mcp.host", "127.0.0.1", "--json"],
+        ),
+        ("setup:settings.folders", &["config", "folders", "--json"]),
+        ("setup:sign_in.providers", &["auth", "providers", "--json"]),
+        ("setup:credentials.list", &["auth", "credentials", "--json"]),
+        ("setup:backups.list", &["state", "list", "--json"]),
+        ("setup:backups.prepare", &["state", "prepare", "--json"]),
+        ("setup:backups.request", &["state", "request", "--json"]),
+        ("setup:backups.cancel", &["state", "cancel", "--json"]),
+        (
+            "setup:backups.check",
+            &["state", "check", "missing-backup", "--json"],
         ),
         ("setup:check", &["setup", "check", "--json"]),
         (
