@@ -616,8 +616,16 @@ async fn run_server(
             ),
         );
     }
+    let mut own = crate::dispatch::setup::saved_token::ServerAddress {
+        host: Some(host.clone()),
+        port: matches!(transport, Transport::Http).then_some(port),
+        public_url: std::env::var("LABBY_PUBLIC_URL")
+            .ok()
+            .or_else(|| config.auth.as_ref()?.public_url.clone())
+            .or_else(|| config.public_urls().app),
+    };
     if !stdio_mode {
-        crate::dispatch::setup::ensure_encryption_keys(&dotenv_path()?, &config, true)
+        crate::dispatch::setup::ensure_encryption_keys(&dotenv_path()?, &config, Some(&own))
             .map_err(|error| anyhow::anyhow!("{}", error.user_message()))?;
     }
     let mut bearer_token = http_token();
@@ -820,11 +828,7 @@ async fn run_server(
         )
         && (is_loopback_host(&host) || matches!(transport, Transport::UnixSocket))
     {
-        let own = crate::dispatch::setup::saved_token::ServerAddress {
-            host: Some(host.clone()),
-            port: matches!(transport, Transport::Http).then_some(port),
-            public_url: auth_config.public_url.as_ref().map(ToString::to_string),
-        };
+        own.public_url = auth_config.public_url.as_ref().map(ToString::to_string);
         match crate::dispatch::setup::bootstrap(&own).context(
             "refusing to start without authentication: no bearer token could be saved; \
                  set LABBY_MCP_HTTP_TOKEN in this server's environment or repair the file",

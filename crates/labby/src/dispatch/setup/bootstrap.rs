@@ -32,7 +32,7 @@ pub fn ensure_oauth_encryption_key_at(env: &Path) -> Result<OAuthEncryptionKeyOu
             sdk_kind: "oauth_encryption_preflight_failed".into(),
             message: "Could not check the authorization store location in config.toml".into(),
         })?;
-    ensure_encryption_keys(env, &config, false)
+    ensure_encryption_keys(env, &config, None)
 }
 
 const UPSTREAM_KEY: &str = "LABBY_OAUTH_ENCRYPTION_KEY";
@@ -91,8 +91,9 @@ fn locked_rows(path: &Path, upstream: bool) -> anyhow::Result<bool> {
 pub(crate) fn ensure_encryption_keys(
     env: &Path,
     config: &crate::config::LabConfig,
-    hosted: bool,
+    server: Option<&ServerAddress>,
 ) -> Result<OAuthEncryptionKeyOutcome, ToolError> {
+    let hosted = server.is_some();
     let expected_mtime = env_merge::snapshot_mtime(env);
     let read = |key| super::settings::env_file_value_by_name(env, key);
     // The service preflight targets the installation on disk, not the invoking shell.
@@ -133,11 +134,23 @@ pub(crate) fn ensure_encryption_keys(
             }
             key
         } else {
+            // Bearer bootstrap will refuse this client file. Leave it untouched.
+            if !oauth
+                && let Some(own) = server
+                && process(TOKEN_ENV).is_none()
+                && SavedToken::read(env)?.other_server(own, true).is_some()
+            {
+                continue;
+            }
             if !matches!(locked_rows(&db, name == UPSTREAM_KEY), Ok(false)) {
                 let message = format!(
                     "Cannot rule out encrypted data in the authorization store. Restore the original {name}."
                 );
                 tracing::error!("{message}");
+                // A bearer-only gateway can still serve without upstream OAuth.
+                if !oauth && name == UPSTREAM_KEY {
+                    continue;
+                }
                 return Err(ToolError::Sdk {
                     sdk_kind: "oauth_encryption_preflight_failed".into(),
                     message,
