@@ -301,7 +301,7 @@ export function SkillSourcesPage() {
               {reading.skill.copies?.length ? <section className="grid gap-1.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-aurora-text-muted">Skipped copies ({reading.skill.copies.length})</h3>
                 <p className="text-xs text-aurora-text-muted">Each skill is served once. To use another copy, add the repository with that folder as its path.</p>
-                <ul className="grid gap-1 text-xs">{reading.skill.copies.map((copy) => <li key={copy.folder} className="break-words"><span className="font-mono">{folderLabel(copy.folder)}</span><span className="text-aurora-text-muted"> · {copyNote(copy)}</span></li>)}</ul>
+                <ul className="grid gap-1 text-xs">{reading.skill.copies.map((copy) => <li key={copy.folder} className="line-clamp-2 break-words" title={copyNote(copy)}><span className="font-mono">{folderLabel(copy.folder)}</span><span className="text-aurora-text-muted"> · {copyNote(copy)}</span></li>)}</ul>
               </section> : null}
               {readError ? <OrbitBanner title="The skill could not be read.">{readError}</OrbitBanner> : null}
               {!readout && !readError ? <p className="text-sm text-aurora-text-muted"><Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden="true" />Reading SKILL.md…</p> : null}
