@@ -383,7 +383,10 @@ Qualification order:
    abandoned, task/continuation, callback or uncertain transport work does not
    establish a terminal receipt. These receipts certify local wire answers
    only, not caller-side publication, remote application completion or
-   outstanding async work. Current and retired owners, independent local
+   outstanding async work. Dedicated private relay transport acquisition
+   (including warm cache handout) now enters the same fence and withdraws
+   proof before unqualified continuation handling; it does not claim a
+   terminal receipt. Current and retired owners, independent local
    producers and alternate transports still need authoritative settlement;
    until those are established no aggregate upstream mark is made.
    Independent local CLI gateway/snippet/skill managers now register their
