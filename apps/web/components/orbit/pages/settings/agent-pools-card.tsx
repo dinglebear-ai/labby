@@ -187,7 +187,7 @@ export function AgentPoolsCard({ accounts, providerNames, reloadAccounts }: {
             layout="stacked"
             label="Pool name"
             htmlFor="agent-pool-label"
-            control={<Input id="agent-pool-label" autoFocus={draft !== restored} style={SETTINGS_CONTROL_STYLE} value={draft.label} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setDraft({ ...draft, label: event.target.value })} />}
+            control={<><Input list="agent-pool-label-choices" id="agent-pool-label" autoFocus={draft !== restored} style={SETTINGS_CONTROL_STYLE} value={draft.label} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setDraft({ ...draft, label: event.target.value })} /><datalist id="agent-pool-label-choices"><option value="Primary" /><option value="Work" /><option value="Personal" /></datalist></>}
           />
           <SettingsRow layout="stacked" label="Accounts" description={choices.length ? `Chats move on in the order you tick the accounts.${draft.of ? '' : ' The first one is the active one at the start.'}` : `You have no ${providerNames[draft.provider]} accounts yet.`}>
             <div role="group" aria-label="Accounts in the pool">

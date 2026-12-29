@@ -230,7 +230,7 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
                 layout="stacked"
                 label="Machine name"
                 htmlFor="agent-machine-name"
-                control={<Input id="agent-machine-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setName(event.target.value)} />}
+                control={<><Input list="agent-machine-name-choices" id="agent-machine-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setName(event.target.value)} /><datalist id="agent-machine-name-choices"><option value="laptop" /><option value="desktop" /><option value="build" /></datalist></>}
               />
               <SettingsRow
                 label="Let it open chats here"

@@ -387,7 +387,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             label="Name"
             htmlFor="agent-account-label"
             description="Your name for this login, such as personal or work."
-            control={<Input id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />}
+            control={<><Input list="agent-account-label-choices" id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} /><datalist id="agent-account-label-choices"><option value="Personal" /><option value="Work" /></datalist></>}
           />
           {!onMachine && !byHand && provider === 'codex' ? (
             <SettingsRow label="Sign-in" description="With ChatGPT you sign in once: Labby keeps the login and every machine you share the account with can use it. Codex’s own sign-in stays on one machine, so each needs its own." />

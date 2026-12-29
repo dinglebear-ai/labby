@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { agentHostAction, listAgentPools, type AgentPool, type AgentAccount } from '@/lib/api/agent-accounts-client'
+import { setupApi } from '@/lib/api/setup-client'
 import { folderUri, openBrowserClient, type AgentHostClient } from '@/lib/api/phoenix-agent-host'
 import { getErrorMessage } from '@/lib/utils'
 
@@ -162,6 +163,7 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
   save: (value: AutomationDefinition) => void
   cancel: () => void
 }) {
+  const [folders, setFolders] = useState<string[]>([])
   const [pools, setPools] = useState<AgentPool[]>([])
   useEffect(() => {
     const controller = new AbortController()
@@ -219,9 +221,23 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
 
   return <form aria-label={original ? 'Edit automation' : 'New automation'} onSubmit={submit}>
     <fieldset disabled={busy} className="grid min-w-0 gap-3 py-4">
-      <label className="hs-setting-title mx-4 grid gap-1">Name<Input required name="title" pattern=".*\S.*" defaultValue={original?.title} /></label>
-      <label className="hs-setting-title mx-4 grid gap-1">Message<Textarea required name="message" defaultValue={original?.message.text} /></label>
-      <label className="hs-setting-title mx-4 grid gap-1">Working folder on the gateway<Input name="folder" placeholder="/home/user/project" defaultValue={original?.session.workingDirectories?.[0]} /></label>
+      <label className="hs-setting-title mx-4 grid gap-1">Name<Input required name="title" list="automation-names" pattern=".*\S.*" defaultValue={original?.title} /></label>
+      <label className="hs-setting-title mx-4 grid gap-1">Message<Textarea required name="message" placeholder="Summarize changes since yesterday and list open questions." defaultValue={original?.message.text} /></label>
+      <label className="hs-setting-title mx-4 grid gap-1">Working folder on the gateway<Input name="folder" list="automation-folders" onFocus={() => {
+        void setupApi.folders().then(result => setFolders(result.folders.map(item => item.path)),
+          () => setError('Could not list gateway folders. Enter an absolute path.'))
+      }} placeholder="/home/user/project" defaultValue={original?.session.workingDirectories?.[0]} /></label>
+      <datalist id="automation-names"><option value="Daily summary" /><option value="Weekly review" /></datalist>
+      <datalist id="automation-folders">{folders.map(path => <option key={path} value={path} />)}</datalist>
+      <datalist id="automation-times">
+        <option value="0 9 * * 1-5">Weekdays at 9 am</option>
+        <option value="0 9 * * *">Every day at 9 am</option>
+        <option value="0 9 * * 1">Mondays at 9 am</option>
+      </datalist>
+      <datalist id="automation-zones">
+        <option value="UTC" />
+        {Intl.supportedValuesOf('timeZone').map(zone => <option key={zone} value={zone} />)}
+      </datalist>
       <SettingsRow label="Agent" htmlFor="automation-agent" control={
         <Select value={provider} onValueChange={next => { setProvider(next); setAccount('default') }}>
           <SelectTrigger id="automation-agent"><SelectValue /></SelectTrigger>
@@ -247,9 +263,9 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
         return <fieldset className="grid min-w-0 gap-2 py-2" key={id}>
           <legend className="orbit-card-title mx-4 pb-2">{trigger.kind === 'schedule' ? 'Schedule' : 'Webhook'} {index + 1}</legend>
           {trigger.kind === 'schedule' ? <>
-            <label className="hs-setting-title mx-4 grid gap-1">Cron expression<Input required name={'cron-' + id} defaultValue={trigger.schedule.expression} /></label>
+            <label className="hs-setting-title mx-4 grid gap-1">Cron expression<Input required list="automation-times" name={'cron-' + id} defaultValue={trigger.schedule.expression} /></label>
             <p className="hs-card-desc px-4">Minute, hour, day of month, month and day of week. Use 0 9 * * 1-5 for weekdays at 9 am.</p>
-            <label className="hs-setting-title mx-4 grid gap-1">Time zone<Input required name={'zone-' + id} defaultValue={trigger.schedule.timeZone} /></label>
+            <label className="hs-setting-title mx-4 grid gap-1">Time zone<Input required list="automation-zones" name={'zone-' + id} defaultValue={trigger.schedule.timeZone} /></label>
           </> : <>
             <SettingsRow label="Signature" htmlFor={'signature-' + id} control={
               <Select name={'signature-' + id} defaultValue={signature}>

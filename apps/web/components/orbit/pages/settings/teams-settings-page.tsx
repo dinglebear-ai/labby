@@ -14,7 +14,7 @@ export function TeamsSettingsPage(): React.ReactElement {
   return (
     <>
       <SettingsPageHead />
-      <SettingsCard title="Your Teams">
+      <SettingsCard title="Your Teams" description="To switch Teams, open your account menu and choose a workspace.">
         {session.status === 'loading' ? <SettingsNotReported>Reading your account…</SettingsNotReported> : null}
         {session.status !== 'loading' && !authority ? <SettingsNotReported>Team membership is not reported for this session.</SettingsNotReported> : null}
         {authority && teams.length === 0 ? <SettingsNotReported>You are not a member of any Team.</SettingsNotReported> : null}

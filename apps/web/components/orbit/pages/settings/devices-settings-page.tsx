@@ -403,7 +403,7 @@ export function DevicesSettingsPage(): React.ReactElement {
               layout="stacked"
               label="Name"
               htmlFor="device-name"
-              control={<Input id="device-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={adding} onChange={(event) => setTypedName(event.target.value)} />}
+              control={<><Input list="device-name-choices" id="device-name" style={SETTINGS_CONTROL_STYLE} value={name} maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={adding} onChange={(event) => setTypedName(event.target.value)} /><datalist id="device-name-choices"><option value="laptop" /><option value="desktop" /><option value="build" /></datalist></>}
             />
             <SettingsRow
               label="Share my accounts with it"
