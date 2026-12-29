@@ -24,6 +24,9 @@ const FOLDERS: &str = "agent-host/shells";
 /// read as its shell starts, so an older one is no loss either.
 const LEFT_BEHIND: Duration = Duration::from_hours(24);
 
+/// Where a system can have the file that every zsh reads first.
+const SYSTEM_ZSHENV: [&str; 2] = ["/etc/zshenv", "/etc/zsh/zshenv"];
+
 const BASH: &str = include_str!("integration/bash.sh");
 const ZSH: &str = include_str!("integration/zshenv.zsh");
 
@@ -46,7 +49,7 @@ impl Integration {
             "bash" if program != Path::new("/bin/bash") || cfg!(not(target_os = "macos")) => {
                 Self::bash(home, private)
             }
-            "zsh" => Self::zsh(private),
+            "zsh" if !goes_elsewhere(&SYSTEM_ZSHENV) => Self::zsh(private),
             _ => return None,
         };
         made.inspect_err(|error| {
@@ -86,6 +89,18 @@ impl Integration {
             _folder: folder,
         })
     }
+}
+
+/// Whether one of these files of the system sets the folder that zsh takes its
+/// startup files from. That shell would then not read Labby's, keep the secret
+/// in its environment, and with Labby's folder it could not find the person's.
+fn goes_elsewhere(files: &[&str]) -> bool {
+    files.iter().any(|file| {
+        let text = std::fs::read(file).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let mut lines = text.lines().map(str::trim_start);
+        lines.any(|line| !line.starts_with('#') && line.contains("ZDOTDIR"))
+    })
 }
 
 /// The variable that hands a shell its secret.

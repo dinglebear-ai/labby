@@ -67,3 +67,22 @@ fn where_anything_is_odd_the_shell_starts_plain() {
     std::fs::write(&folders, "").unwrap();
     assert!(of("/usr/bin/zsh", private.path()).is_none());
 }
+
+/// Zsh reads the system's file first, and one that sends it elsewhere keeps it
+/// from ever reading Labby's.
+#[test]
+fn a_zsh_that_the_system_sends_elsewhere_starts_plain() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("zshenv");
+    let file = file.to_str().unwrap();
+    assert!(!goes_elsewhere(&[file]));
+    for (text, elsewhere) in [
+        ("export PATH=/bin\n# ZDOTDIR=/a\n", false),
+        ("ZDOTDIR=/a\n", true),
+        ("x=1\n  export ZDOTDIR=\"$HOME/.zsh\"\n", true),
+        (": ${ZDOTDIR:=$HOME/.zsh}\n", true),
+    ] {
+        std::fs::write(file, text).unwrap();
+        assert_eq!(goes_elsewhere(&["/none", file]), elsewhere, "{text}");
+    }
+}

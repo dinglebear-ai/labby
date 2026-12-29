@@ -910,10 +910,23 @@ a command is in a `command` part of its own, in the snapshot too.
 - **Another shell** can write the marks itself, as fish does. One that does not
   shows its output as one text, as before.
 - **It starts plain** when Labby has no folder of its own, others can write to
-  that folder, or it is the bash that macOS comes with. It also stays plain when
-  the startup files start another shell in its place, export or lock
-  `PROMPT_COMMAND` or `PS0`, or set zsh's `precmd_functions` anew instead of
-  adding to it.
+  that folder, or it is the bash that macOS comes with. So does a zsh whose
+  `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR`, as it would not read Labby's
+  file. (Where that is set in yet another file which those read, the shell is plain
+  too, and `LABBY_SHELL_SECRET` stays in its environment. It signs nothing there.)
+  It also stays plain when the startup files start another shell in its place,
+  export or lock `PROMPT_COMMAND` or `PS0`, or set zsh's `precmd_functions` anew
+  instead of adding to it.
+- **Startup files that are read again**, as with `. ~/.bashrc`, can set
+  `PROMPT_COMMAND` anew. From bash 5.1 on, Labby's hook puts itself back when they
+  set it to one text, unless bash-preexec was there first. Otherwise the shell is
+  plain from then on: the command that took the hook away ends, without an exit
+  code, when the next one starts, and has what was printed until then as its
+  output.
+- **What the person's hooks can notice.** A trap of `DEBUG` runs for Labby's hook
+  too, as for any in `PROMPT_COMMAND`; bash-preexec, which atuin and others need,
+  leaves it out. Before bash 5.1, a hook of the person's has the `$?` of the command
+  but not its `PIPESTATUS`, and so has one beside bash-preexec in any version.
 - **Programs can print marks too.** Those of Labby's hooks are signed with a
   secret of the terminal, and once one came, no other counts, so a program cannot
   end its own command, start another or name a folder. All are still taken out of

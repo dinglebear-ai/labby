@@ -5,6 +5,8 @@ use std::time::Instant;
 
 use super::*;
 
+mod startup;
+
 const T1: &str = "ahp-terminal:/t1";
 
 fn by_client(id: &str) -> Value {
