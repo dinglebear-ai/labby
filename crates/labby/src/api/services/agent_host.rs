@@ -318,7 +318,7 @@ async fn handle_action(
         request,
         accounts::ACTIONS,
         |action, params| async move {
-            let host = if accounts::needs_host(&action) {
+            let host = if accounts::needs_host(&action, &params) {
                 Some(host(&state).await?.0)
             } else {
                 None

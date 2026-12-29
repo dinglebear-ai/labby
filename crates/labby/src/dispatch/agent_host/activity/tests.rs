@@ -690,3 +690,34 @@ async fn machine_chats_use_the_callers_link_and_only_one_hop() {
     assert_eq!(body["params"], json!({"account_id":"machine-1"}));
     assert!(posts.next().is_none());
 }
+
+#[tokio::test]
+async fn outside_sessions_share_sort_and_paging_across_machines() {
+    let twin = Fixture::new(true).await;
+    let mut far = twin.ask(SESSIONS, json!({})).await.unwrap();
+    far["items"][0]["outside"] = true.into();
+    far["items"][0]["folder"] = "/work".into();
+    far["items"][0]["last_active"] = "2099-01-01T00:00:00Z".into();
+    let (f, _den) = with_den(200, &far).await;
+    let all = linked::add_up(
+        &f.context,
+        &f.sources,
+        SESSIONS,
+        &json!({"linked":true,"limit":1}),
+    )
+    .await
+    .unwrap();
+    let first = &all["items"][0];
+    assert_eq!(first["labby"], "den");
+    assert_eq!(first["folder"], "/work");
+    assert_eq!(first["outside"], true);
+    assert_eq!(all["items"].as_array().unwrap().len(), 1);
+    let f = Fixture::new(false).await;
+    assert_eq!(
+        f.ask(SESSIONS, json!({"outside":true}))
+            .await
+            .unwrap_err()
+            .kind(),
+        "forbidden"
+    );
+}

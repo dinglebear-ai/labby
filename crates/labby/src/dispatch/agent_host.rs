@@ -856,6 +856,12 @@ pub const ACTIONS: &[ActionSpec] = &[
             TOOL,
             TIME_ZONE,
             ParamSpec {
+                name: "outside",
+                ty: "boolean",
+                required: false,
+                description: "Include chats started outside Labby under your machine logins and show folders. Requires an administrator",
+            },
+            ParamSpec {
                 name: "recorded",
                 ty: "boolean",
                 required: false,
@@ -950,8 +956,10 @@ pub struct AgentHostDispatchContext {
 
 /// Whether an action works on the agent host's sessions.
 #[must_use]
-pub fn needs_host(action: &str) -> bool {
-    action.starts_with("agent_host.chats.") || action == MOVE_SESSION
+pub fn needs_host(action: &str, params: &Value) -> bool {
+    action.starts_with("agent_host.chats.")
+        || action == MOVE_SESSION
+        || (action == activity::SESSIONS && params["outside"] == true)
 }
 
 /// Dispatch an account action for a bound owner.

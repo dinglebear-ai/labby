@@ -294,6 +294,11 @@ fn unread(error: &labby_agent_host::AgentHostError) {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct SessionLine {
     session: String,
+    /// When true, session is the provider id on this machine and account.
+    #[serde(default)]
+    outside: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<std::path::PathBuf>,
     /// The Labby it is on; `None` for this one.
     #[serde(default)]
     labby: Option<String>,
@@ -321,6 +326,15 @@ struct SessionLine {
     recorded: bool,
     #[serde(flatten)]
     activity: Activity,
+}
+
+impl SessionLine {
+    fn matches(&self, search: &str) -> bool {
+        self.title
+            .as_ref()
+            .is_some_and(|title| title.to_lowercase().contains(search))
+            || self.session.to_lowercase().starts_with(search)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,6 +424,12 @@ async fn sessions(
     let search = search.filter(|search| !search.is_empty());
     let search = search.map(str::to_lowercase);
     let given = optional_str(params, "since")?.is_some();
+    let outside = optional_bool(params, "outside")?.unwrap_or(false);
+    if outside && !context.caller.is_admin {
+        return Err(forbidden(
+            "only administrators can list chats from machine logins",
+        ));
+    }
     let only_recorded = optional_bool(params, "recorded")?.unwrap_or(false);
     let mut query = query(context, params, everyone)?;
     if !given {
@@ -442,7 +462,7 @@ async fn sessions(
     );
     let usage = &sources.usage;
     let mut recorded = usage.session_activity(query).await.map_err(tool_error)?;
-    let (index, index_problem) = index(context, sources, everyone).await;
+    let (index, mut index_problem) = index(context, sources, everyone).await;
     let mut runs = HashMap::new();
     let further = sources.host.as_ref().map(|host| {
         let owner = (!everyone).then_some(&context.owner);
@@ -475,19 +495,84 @@ async fn sessions(
             && is(&person, Some(record.owner.as_str()))
             && is(&only_session, Some(id));
         if did.is_some() || matches {
-            lines.push(line(context, Some(record), did, None));
+            let folder = record.working_directories.first().cloned();
+            let mut item = line(context, Some(record), did, None);
+            if outside && item.yours {
+                item.folder = folder;
+            }
+            lines.push(item);
         }
     }
     // Sessions that were deleted, or whose index row could not be read.
     for (id, did) in recorded {
         lines.push(line(context, None, Some(did), Some(id)));
     }
+    if outside && by_index && !only_recorded && is(&person, Some(context.owner.as_str())) {
+        let host = context
+            .host
+            .as_ref()
+            .ok_or_else(|| super::host_failed("it does not run here"))?;
+        let accounts = context
+            .accounts
+            .list(&context.owner, None)
+            .await
+            .map_err(tool_error)?;
+        for login in accounts.into_iter().filter(|a| {
+            a.machine_login
+                && is(&agent, Some(a.provider.as_str()))
+                && is(&account, Some(a.id.as_str()))
+        }) {
+            let mut cursor = None;
+            let mut found = 0;
+            let mut seen = HashSet::new();
+            while found <= offset + limit {
+                let take = usize::try_from((offset + limit + 1 - found).min(200)).unwrap_or(200);
+                let page = host
+                    .outside_chats(
+                        &context.owner,
+                        login.provider,
+                        &login.id,
+                        cursor.as_deref(),
+                        take,
+                    )
+                    .await;
+                let page = match page {
+                    Ok(page) => page,
+                    Err(error) => {
+                        index_problem.get_or_insert_with(|| error.with_advice());
+                        break;
+                    }
+                };
+                for chat in page.chats {
+                    let at = chat.updated_at.unwrap_or(Timestamp::UNIX_EPOCH);
+                    if (given && !(since..until).contains(&at))
+                        || !is(&only_session, Some(&chat.id))
+                        || !seen.insert(chat.id.clone())
+                    {
+                        continue;
+                    }
+                    let mut item = line(context, None, None, Some(chat.id));
+                    item.outside = true;
+                    item.yours = true;
+                    item.folder = Some(chat.folder);
+                    item.title = chat.title;
+                    item.last_active = at;
+                    item.provider = login.provider.as_str().to_owned();
+                    item.account = Some(login.id.as_str().to_owned());
+                    if search.as_ref().is_none_or(|s| item.matches(s)) {
+                        lines.push(item);
+                        found += 1;
+                    }
+                }
+                if page.next_cursor.is_none() || page.next_cursor == cursor {
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+        }
+    }
     if let Some(search) = &search {
-        lines.retain(|line| {
-            let title = line.title.as_ref().map(|title| title.to_lowercase());
-            title.is_some_and(|title| title.contains(search.as_str()))
-                || line.session.to_lowercase().starts_with(search.as_str())
-        });
+        lines.retain(|line| line.matches(search));
     }
     let total = count(lines.len());
     let known = count(lines.iter().filter(|line| line.recorded).count());
@@ -501,7 +586,9 @@ async fn sessions(
         line.agent = labels.agent(&line.provider);
         line.account_label = labels.account(Some(&line.provider), line.account.as_deref());
         line.person = (line.person.take()).map(|owner| labels.person(&owner));
-        line.phase = runs.get(&line.session).copied();
+        if !line.outside {
+            line.phase = runs.get(&line.session).copied();
+        }
     }
     Ok(SessionList {
         items,
@@ -554,6 +641,8 @@ fn line(
     let changed = record.as_ref().map(|one| one.updated_at);
     let account = |record: &SessionRecord| Some(record.account.as_ref()?.as_str().to_owned());
     SessionLine {
+        outside: false,
+        folder: None,
         session: (record.as_ref().map(|one| one.id.as_str().to_owned()))
             .or(id)
             .unwrap_or_default(),
