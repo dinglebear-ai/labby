@@ -610,7 +610,7 @@ fn collect_server_plan(
 
     let tailnet = match args.tailnet.as_ref() {
         Some(offer) if super::tailscale::reaches(&host) && offer.accepted(theme)? => {
-            Some(offer.clone())
+            args.tailnet.clone()
         }
         _ => None,
     };
