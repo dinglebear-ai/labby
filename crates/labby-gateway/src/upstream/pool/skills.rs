@@ -135,7 +135,6 @@ pub(crate) struct OperatorSkillRejection {
 /// validated-but-hidden skills so the admin UI can manage exposure safely.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OperatorSkills {
-    pub(crate) supports_skills: Option<bool>,
     pub(crate) discovered_count: usize,
     pub(crate) skills: Vec<OperatorSkill>,
     pub(crate) rejected: Vec<OperatorSkillRejection>,
@@ -211,18 +210,13 @@ impl UpstreamPool {
     pub(crate) async fn upstream_skills_operator(
         &self,
         config: &UpstreamConfig,
+        subject: Option<&str>,
     ) -> Result<OperatorSkills, UpstreamSkillsError> {
         if !config.proxy_skills {
-            return Ok(OperatorSkills {
-                supports_skills: self
-                    .cached_upstream_summary(&config.name)
-                    .await
-                    .and_then(|summary| summary.supports_skills),
-                ..OperatorSkills::default()
-            });
+            return Ok(OperatorSkills::default());
         }
 
-        let exposed = self.upstream_skills(config, None).await?;
+        let exposed = self.upstream_skills(config, subject).await?;
         let policy =
             resolve_request_skill_exposure_policy(&config.name, config.expose_skills.clone());
         let provider = SkillProviderId::new(SkillProviderKind::McpUpstream, config.name.clone());
@@ -255,10 +249,6 @@ impl UpstreamPool {
             .collect();
 
         Ok(OperatorSkills {
-            supports_skills: self
-                .cached_upstream_summary(&config.name)
-                .await
-                .and_then(|summary| summary.supports_skills),
             discovered_count: exposed.catalog.discovered_count,
             skills,
             rejected,

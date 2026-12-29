@@ -26,6 +26,7 @@ jiff.workspace = true
 labby-runtime = { path = "../labby-runtime" }
 rand.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -35,6 +36,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "process", "signal", "io-util", "macros", "net"] }
 tracing.workspace = true
 uuid.workspace = true
+# Codex compresses the files of old chats.
+zstd = "0.14"
 
 # The terminal an agent program's login runs in, and its screen, and the
 # terminals that clients open.
@@ -49,6 +52,9 @@ globset = { version = "0.4", default-features = false }
 notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 
 [dev-dependencies]
+# What reqwest signs TLS with, which the labby program picks.
+rustls.workspace = true
+wiremock.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # For the tests that read the log.
 tracing-subscriber.workspace = true

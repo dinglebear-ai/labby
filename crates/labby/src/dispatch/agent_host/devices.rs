@@ -552,11 +552,25 @@ impl Devices {
         } else {
             "stable"
         };
+        // Only send the portable host setting. Commands, paths, credentials
+        // and the device's operating limits belong to that machine.
+        let acp_v2 = tokio::task::spawn_blocking(|| {
+            crate::config::load_toml(&crate::config::toml_candidates()?)
+                .map(|config| config.agent_host.acp_v2)
+        })
+        .await
+        .map_err(super::unavailable)?
+        .map_err(super::unavailable)?;
         let mut place = None;
         self.setup(
             host,
             INSTALL,
-            &["install", version, channel],
+            &[
+                "install",
+                version,
+                channel,
+                if acp_v2 { "true" } else { "false" },
+            ],
             INSTALL_LIMIT,
             |line| {
                 if let Some(step) = line.strip_prefix("step ") {

@@ -494,6 +494,7 @@ pub(super) fn execution_caller_for_mcp(
             ),
             upstream_private_token: None,
             shared_subject: false,
+            installation_sign_ins: false,
         },
     }
 }
@@ -562,6 +563,13 @@ impl LabMcpServer {
             && let CodeModeCaller::Scoped { host_context, .. } = &mut caller
         {
             host_context.shared_subject = true;
+        }
+        // On a Team's route the subject above is the Team's, and stays.
+        if self.route_scope.bound_team_id().is_none()
+            && auth.is_some_and(labby_auth::auth_context::AuthContext::is_static_token_agent)
+            && let CodeModeCaller::Scoped { host_context, .. } = &mut caller
+        {
+            host_context.installation_sign_ins = true;
         }
         // Capture the real transport identity for first-party personal OAuth.
         // Team-bound routes deliberately do not receive this context: their

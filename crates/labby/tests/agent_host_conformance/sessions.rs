@@ -743,6 +743,26 @@ async fn settings(host: &Host, report: &Report, peer: &Peer, session: &Session) 
         })
         .await;
     report
+        .check("request/resolveSessionConfig/ok-before-a-session", async {
+            let params = json!({"channel": ROOT, "provider": "planner"});
+            let mut last = Value::Null;
+            // Labby asks the agent in the background once a client is there.
+            for _ in 0..500 {
+                let result: ResolveSessionConfigResult =
+                    peer.call("resolveSessionConfig", params.clone()).await?;
+                last = serde_json::to_value(result).map_err(text)?;
+                if last["schema"]["properties"]["model"]["enum"] == json!(["deep", "quick"]) {
+                    return ensure(
+                        host.sent("planner", "session/new").is_empty(),
+                        "a session was started for it".to_owned(),
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(format!("{last}"))
+        })
+        .await;
+    report
         .check("request/resolveSessionConfig/refused", async {
             let params = json!({"channel": ROOT, "provider": "nobody"});
             peer.refused(
@@ -836,6 +856,11 @@ async fn settings(host: &Host, report: &Report, peer: &Peer, session: &Session) 
     report
         .check("action/root/configChanged/ok", async {
             let state = peer.state(ROOT).await?;
+            ensure(
+                state["config"]["schema"]["properties"]["acp_v2"]["default"] == true
+                    && state["config"]["values"]["acp_v2"] == true,
+                "the host should advertise and offer ACP v2 by default",
+            )?;
             let properties = state["config"]["schema"]["properties"].as_object();
             let key = properties
                 .into_iter()

@@ -357,6 +357,26 @@ impl GatewayConfigStore for ProcessCodeModeInertStore {
     }
 }
 
+/// Labby's own program, which runs Code Mode's scripts and a test is not.
+#[cfg(test)]
+pub(crate) fn test_labby_runner_spawn() -> labby_gateway::gateway::code_mode::RunnerSpawn {
+    let current = std::env::current_exe().expect("current test executable");
+    let debug_dir = current
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("target debug directory");
+    let program = debug_dir.join(format!("labby{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        program.is_file(),
+        "test Labby binary missing: {}",
+        program.display()
+    );
+    labby_gateway::gateway::code_mode::RunnerSpawn {
+        program,
+        args: vec!["internal".to_string(), "code-mode-runner".to_string()],
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_gateway_manager(
     path: PathBuf,

@@ -34,6 +34,9 @@ pub struct CodeModeHostContext {
     /// credential subject), so it identifies no one caller: such a caller
     /// owns no retrievable artifacts.
     pub shared_subject: bool,
+    /// The caller is no administrator, yet has no sign-ins of its own to
+    /// upstreams: it works for the operator, with the installation's.
+    pub installation_sign_ins: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -64,6 +67,7 @@ impl fmt::Debug for CodeModeHostContext {
             )
             .field("provider", &self.provider)
             .field("shared_subject", &self.shared_subject)
+            .field("installation_sign_ins", &self.installation_sign_ins)
             .finish()
     }
 }

@@ -1,7 +1,7 @@
 ---
 title: "Use One Labby's Accounts on Your Other Machines"
 created: "2026-12-25"
-updated: "2026-12-25"
+updated: "2026-12-28"
 ---
 
 # Use One Labby's Accounts on Your Other Machines
@@ -27,6 +27,12 @@ A device over SSH can use the relay for accounts, without a code to copy: see
 They can stand beside each other. An upstream or device with the same name as a
 joined machine wins in `/v1/agent-host/peers/{name}`.
 
+The optional `join --main-upstream NAME` also registers the main Labby as
+one MCP upstream. Tools and skills use a separate OAuth grant. The relay
+key cannot authorize an MCP call. The shared catalog carries the main
+provider default when that account is shared. A machine with a local
+default keeps it.
+
 ## Decisions
 
 - **One person, their own machines.** A machine joins for the person who made
@@ -43,9 +49,22 @@ joined machine wins in `/v1/agent-host/peers/{name}`.
   it, and OpenAI says not to share the file between machines. A shared Codex
   account shows up on the machine, where its owner signs in once with the same
   ChatGPT account; Labby compares a hash of the two and refuses another one.
-- **Labby refreshes no provider login.** The token of `claude setup-token` lasts
-  a year, and Codex renews its own. So two machines never race over a refresh.
+- **A ChatGPT login stays on the main Labby, and its token of the hour moves.**
+  An account added with "Continue with ChatGPT" is a Codex account whose login
+  Labby holds. `borrow` answers with the access token and when it ends, as the
+  JSON in `token`. The machine writes it to a file that only its user can read,
+  because Codex has a command read it there. The renewal token never leaves.
+  Such an account has a `version` that starts with `chatgpt-`. A Labby that does
+  not know this kind shows it as a Codex account to sign in to by itself.
+- **Only one place renews a login.** The token of `claude setup-token` lasts a
+  year, Codex renews its own, and the main Labby renews ChatGPT's, one call at a
+  time. So two machines never race over a refresh.
   "Refresh" below means that a loan gets more time.
+- **Settings are shared by a closed list, and only where the machine's owner asks
+  for it.** They are the whole installation's, so joining alone changes none.
+  Neither side can name another one: the main Labby sends what is on its list, and
+  the machine takes what is on its own. Nothing on it says where a machine keeps
+  files, how it is reached, what runs on it or who may use it.
 - **An account keeps its id** on every machine, so chats, pools, usage and the
   account choice work as they do for an account of the machine's own.
 
@@ -70,8 +89,8 @@ The key opens `/agent-relay` and nothing else:
 | --- | --- |
 | `POST /agent-relay/join` | trades a code for a key |
 | `POST /agent-relay/call` | `sync`, `borrow`, `limit`, `usage.copy` and `leave` |
-| `GET /agent-relay/connect` | the WebSocket a machine keeps open, on which it hears `changed` and `open` |
-| `GET /agent-relay/tunnel` | the WebSocket a machine dials back with after an `open` |
+| `GET /agent-relay/connect` | the WebSocket a machine keeps open, on which it hears `changed`, `open` and `codex` |
+| `GET /agent-relay/tunnel` | the WebSocket a machine dials back with after an `open` or `codex` |
 | `GET /agent-relay/hosts/{name}` | a machine opens the main Labby's agent host or another machine's |
 
 A joined machine borrows, and that is all. An agent host is a shell on its
@@ -85,6 +104,15 @@ This machine's own login (`machine_login`) is never lent: it cannot be shared,
 and a shared pool goes to the other machines without it. While it is the pool's
 active account here, the other machines have one of their own among the rest, and
 a limit there moves only them.
+
+For a shared Codex account the main UI can check readiness, start a device
+approval, wait for approval or cancel it. The machine must allow incoming
+chats and advertises `codex_sign_in` when it connects. The invitation's
+`accounts_only` setting controls access in the opposite direction.
+Each operation uses a one-use tunnel for that machine and account.
+The machine checks that it still borrows the account from this main Labby.
+The browser gets the approval instructions and status. Codex keeps the
+resulting login in the machine's own account directory.
 
 A key is good for as long as whoever made its code is an administrator here: with
 an address in `LABBY_AUTH_ADMIN_EMAIL`, or with `platform.manage`. Every call
@@ -120,6 +148,21 @@ repeated, so nothing has to be replayed:
 
 A loan's end stops new agents. An agent that runs keeps the login it started
 with. To cut one off, stop its chat, or sign the account out at the provider.
+
+## Settings
+
+The answer to each `sync` has the main Labby's settings as its `config.toml` says
+them, `null` for one it leaves out. A machine that follows them
+(`agent_host.relay.follow_settings`) writes those that differ to its own
+`config.toml` in one go. The watcher of that file then applies them like any other
+change; ACP v2, which the watcher does not apply, is told to the agent host. When
+the main Labby's file changes, it tells its machines `changed`, and they sync.
+
+Who follows is in `accounts.sqlite3`, one row for the installation, and goes with
+the join. A machine that follows gives none in its own answers, so settings never
+go in a circle. An older main Labby gives none either, and the machine shows that
+and keeps what it has. A main Labby whose file cannot be read goes on lending
+accounts.
 
 ## Token use
 
@@ -167,7 +210,7 @@ machine, the account's name and the reason: `relay.invite`, `relay.join`,
 `relay.leave`, `relay.remove`, `relay.connect`, `relay.connected`, `relay.lost`,
 `relay.ended`, `relay.share`, `relay.shared`, `relay.withdrawn`, `relay.borrow`,
 `relay.refresh`, `relay.return`, `relay.switch`, `relay.open`, `relay.call`,
-`relay.refused`, `relay.usage` and `relay.start`. No record holds a code, a key, a login or
+`relay.refused`, `relay.usage`, `relay.settings` and `relay.start`. No record holds a code, a key, a login or
 anything that passes through a tunnel.
 
 ## Where it is

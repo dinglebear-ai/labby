@@ -27,7 +27,7 @@ async fn refused(accounts: &Accounts, account: &AccountId, usable: Vec<AccountId
     let record = accounts.blocking(move |connection| store::get(connection, &id));
     LimitReport {
         account_id: account.clone(),
-        login: login(&record.await.unwrap().unwrap()),
+        login: accounts.version(&record.await.unwrap().unwrap()),
         ago_seconds: 0,
         usable,
     }

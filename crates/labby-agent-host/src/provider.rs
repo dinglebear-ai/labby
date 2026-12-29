@@ -63,6 +63,7 @@ mod rpc;
 mod stored;
 mod v2;
 mod writers;
+pub(crate) use writers::held_elsewhere;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -179,9 +180,9 @@ impl Drop for RouteGuard<'_> {
 
 use crate::accounts::Accounts;
 use crate::{
-    AccountId, AccountLaunch, AgentHostError, ForkPoint, McpEndpoint, OwnerId, ProviderEvent,
-    ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId, StartSession,
-    StartedSession, StoredSession, Turnstile,
+    AccountId, AccountLaunch, AgentHistory, AgentHostError, ForkPoint, Looked, McpEndpoint,
+    OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime, Result, SessionId,
+    StartSession, StartedSession, StoredSession, Turnstile,
 };
 
 /// Claude account variables that select a login per session, not a process.
@@ -232,6 +233,12 @@ const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
 const FORK_CAPABILITY: &str = "/sessionCapabilities/fork";
 const TITLE_CAPABILITY: &str = "/sessionCapabilities/title";
+
+/// Where an agent says that it lists what a new session offers without one.
+const OPTIONS_CAPABILITY: &str = "/sessionCapabilities/options";
+
+/// Most of what an agent may say of a new session: it is kept for each account.
+const MAX_LOOK_BYTES: usize = 1 << 20;
 
 /// Where an agent says that it takes more folders than its working directory.
 const DIRECTORIES_CAPABILITY: &str = "/sessionCapabilities/additionalDirectories";
@@ -284,7 +291,7 @@ impl Default for ProviderConfig {
             answer_timeout: Duration::from_secs(5),
             close_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(3),
-            acp_v2: false,
+            acp_v2: true,
         }
     }
 }
@@ -929,6 +936,39 @@ impl AcpProviderRuntime {
         }
     }
 
+    /// Ask an agent that runs for this alone what a new session offers.
+    async fn ask_offers(
+        &self,
+        process: &AdapterProcess,
+        provider: ProviderKind,
+        session_env: &BTreeMap<String, String>,
+        folder: &std::path::Path,
+    ) -> Result<Option<Value>> {
+        if !process.advertises(OPTIONS_CAPABILITY) {
+            return Ok(None);
+        }
+        let mut params = json!({ "cwd": folder.to_string_lossy() });
+        if let Some(meta) = session_meta(provider, Map::new(), session_env) {
+            params["_meta"] = meta;
+        }
+        let limit = self.config.initialize_timeout;
+        let asked = process.request("session/options", params, Follow::Nothing);
+        let mut answer = tokio::time::timeout(limit, asked).await.map_err(|_| {
+            AgentHostError::Provider(format!(
+                "the {} agent did not say what a new session offers within {} s",
+                provider.as_str(),
+                limit.as_secs()
+            ))
+        })??;
+        let mut offers = json!({});
+        for part in ["modes", "configOptions"] {
+            if let Some(part_of) = answer.get_mut(part).filter(|value| !value.is_null()) {
+                offers[part] = part_of.take();
+            }
+        }
+        Ok(Some(offers))
+    }
+
     fn entry(&self, session_id: &SessionId) -> Result<(Arc<AdapterProcess>, String)> {
         let sessions = lock(&self.sessions);
         let entry = sessions
@@ -1540,6 +1580,49 @@ impl ProviderRuntime for AcpProviderRuntime {
         self.close_with(session_id, true).await
     }
 
+    /// Not in a process of the pool: a look that fails or hangs holds up no
+    /// session, and what it writes reaches none.
+    async fn look(
+        &self,
+        provider: ProviderKind,
+        account: &AccountLaunch,
+        folder: &std::path::Path,
+    ) -> Result<Looked> {
+        let (key, session_env) = split_account(provider, account);
+        let process = self.spawn(&key).await?;
+        let guard = SpawnGuard {
+            process: Some(Arc::clone(&process)),
+            grace: self.config.shutdown_grace,
+        };
+        // A shutdown since then stops it, as it does every process that started.
+        let offers = if self.stopped.load(Ordering::Acquire) {
+            Err(stopped_error())
+        } else {
+            self.ask_offers(&process, provider, &session_env, folder)
+                .await
+        };
+        let agent = process.initialize_result();
+        let agent = agent.map(|result| result["agentInfo"].clone());
+        process.shutdown(self.config.shutdown_grace).await;
+        guard.disarm();
+        let looked = Looked {
+            offers: offers?,
+            agent: agent.unwrap_or_default(),
+        };
+        if serde_json::to_string(&looked)?.len() > MAX_LOOK_BYTES {
+            return Err(AgentHostError::Provider(format!(
+                "the {} agent says more of a new session than Labby keeps",
+                provider.as_str()
+            )));
+        }
+        Ok(looked)
+    }
+
+    fn agent_of(&self, session_id: &SessionId) -> Option<Value> {
+        self.agent_info(session_id)
+            .map(|result| result["agentInfo"].clone())
+    }
+
     async fn set_archived(&self, session: StoredSession<'_>, archived: bool) -> Result<bool> {
         let (method, params) = archive_request(session.id, archived);
         self.manage(session, ARCHIVE_CAPABILITY, method, params)
@@ -1568,6 +1651,32 @@ impl ProviderRuntime for AcpProviderRuntime {
             // ACP: one the agent does not have counts as deleted.
             Err(AgentHostError::Provider(error)) if is_unknown_session(&error) => Ok(true),
             Err(error) => Err(error),
+        }
+    }
+
+    fn history(&self, provider: ProviderKind, account: &AccountLaunch) -> Option<AgentHistory> {
+        let spec = self.config.launch(provider)?;
+        // As the adapter gets it: the account's wins over the configured one.
+        let var = |name: &str| {
+            account
+                .env
+                .get(name)
+                .map(|value| value.expose().to_owned())
+                .or_else(|| spec.env.get(name).cloned())
+                .or_else(|| {
+                    inherited_env(std::env::vars())
+                        .into_iter()
+                        .find_map(|(key, value)| (key == name).then_some(value))
+                })
+                .filter(|value| !value.is_empty())
+        };
+        match provider {
+            ProviderKind::Claude => writers::config_dir(var).map(AgentHistory::Claude),
+            ProviderKind::Codex => var(crate::accounts::CODEX_HOME_ENV)
+                .map(PathBuf::from)
+                .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".codex")))
+                .map(AgentHistory::Codex),
+            ProviderKind::Custom(_) => None,
         }
     }
 
@@ -2107,7 +2216,7 @@ fn session_params(
     }
     params.insert("mcpServers".to_owned(), servers);
     // Codex got its options with its process.
-    let mut options = match request.provider {
+    let options = match request.provider {
         ProviderKind::Claude if request.extras.read_only => read_only_options(),
         ProviderKind::Claude => request.extras.agent_options.clone(),
         other if request.extras.read_only => {
@@ -2118,18 +2227,7 @@ fn session_params(
         }
         _ => Map::new(),
     };
-    if !session_env.is_empty() {
-        let env = options.entry("env").or_insert_with(|| json!({}));
-        for (name, value) in session_env {
-            env[name] = json!(value);
-        }
-    }
-    if request.provider == ProviderKind::Claude {
-        let settings = options.entry("settings").or_insert_with(|| json!({}));
-        settings["cleanupPeriodDays"] = json!(CLAUDE_KEEPS_CHATS_DAYS);
-    }
-    if !options.is_empty() {
-        let meta = json!({ "claudeCode": { "options": options } });
+    if let Some(meta) = session_meta(request.provider, options, session_env) {
         params.insert("_meta".to_owned(), meta);
     }
     let mut instructions = None;
@@ -2160,6 +2258,28 @@ fn session_params(
         });
     }
     Ok((params, instructions))
+}
+
+/// The `_meta` that gives a Claude session its options and login. Codex got both
+/// with its process.
+fn session_meta(
+    provider: ProviderKind,
+    options: Map<String, Value>,
+    session_env: &BTreeMap<String, String>,
+) -> Option<Value> {
+    if provider != ProviderKind::Claude {
+        return None;
+    }
+    let mut options = options;
+    if !session_env.is_empty() {
+        let env = options.entry("env").or_insert_with(|| json!({}));
+        for (name, value) in session_env {
+            env[name] = json!(value);
+        }
+    }
+    let settings = options.entry("settings").or_insert_with(|| json!({}));
+    settings["cleanupPeriodDays"] = json!(CLAUDE_KEEPS_CHATS_DAYS);
+    Some(json!({ "claudeCode": { "options": options } }))
 }
 
 /// A Claude session that changes nothing: of its own tools only web search, and
@@ -2316,6 +2436,8 @@ mod client_action_tests;
 mod conformance_tests;
 #[cfg(all(test, unix))]
 mod limit_tests;
+#[cfg(test)]
+mod look_tests;
 #[cfg(all(test, unix))]
 mod removed_account_tests;
 #[cfg(test)]

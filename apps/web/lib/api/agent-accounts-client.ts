@@ -11,6 +11,8 @@ export interface AgentAccount {
   is_default: boolean
   /** It is the login the server's machine already has, not one of its own. */
   machine_login?: boolean
+  /** A Codex account whose ChatGPT login Labby keeps, so no other machine signs in to it. */
+  chatgpt?: boolean
   created_at: string
   /** The Labby it belongs to, when it is borrowed. */
   borrowed?: { labby: string; name: string; withdrawn: boolean }
@@ -28,15 +30,16 @@ export interface AgentSignIn {
   sign_in_id: string
   provider: AgentProvider
   url: string
-  /** The one-time code to type on that page (Codex). */
+  /** The one-time code to type on that page (Codex's own login). */
   user_code?: string
-  /** Whether that page ends with a code to bring back (Claude). */
+  /** Whether that page ends with something to bring back: Claude's code, or the address ChatGPT's page ends on. */
   needs_code: boolean
   /** When the server stops waiting. */
   expires_at: string
 }
 
-export type AgentSignInFor = { provider: AgentProvider; label: string } | { account_id: string }
+/** `chatgpt` signs a Codex account in once for every machine it is shared with. */
+export type AgentSignInFor = { provider: AgentProvider; label: string; method?: 'chatgpt' } | { account_id: string }
 
 export type AgentSignInStatus = { status: 'waiting' } | { status: 'done'; account: AgentAccount }
 
@@ -116,14 +119,17 @@ export interface AgentPool {
   shared?: boolean
 }
 
+/** SSH devices use a name. Relay sign-ins also bind every step to a shared account. */
+export type SignInTarget = string | { machine: string; account_id: string }
+
 /** An agent host action, on this gateway or on one of the caller's `device`s. */
-export function agentHostAction<T>(action: string, params: object, { device, signal }: { device?: string; signal?: AbortSignal } = {}): Promise<T> {
+export function agentHostAction<T>(action: string, params: object, { device, signal }: { device?: SignInTarget; signal?: AbortSignal } = {}): Promise<T> {
   return performServiceAction<T, AgentAccountsApiError>({
     action: `agent_host.${action}`,
-    params,
+    params: typeof device === 'object' ? { ...params, relay: true, account_id: device.account_id } : params,
     signal,
     serviceLabel: 'Agent host',
-    url: device === undefined ? agentHostActionUrl() : agentHostPeerActionUrl(device),
+    url: device === undefined ? agentHostActionUrl() : agentHostPeerActionUrl(typeof device === 'string' ? device : device.machine),
     createError: (message, status, code, param) => new AgentAccountsApiError(message, status, code, param),
   })
 }
@@ -135,17 +141,17 @@ export async function listAgentAccounts(signal?: AbortSignal, device?: string): 
 }
 
 /** Start the agent's own login on the server. It replaces one that was still waiting. */
-export function startAgentSignIn(wanted: AgentSignInFor, device?: string): Promise<AgentSignIn> {
+export function startAgentSignIn(wanted: AgentSignInFor, device?: SignInTarget): Promise<AgentSignIn> {
   return agentHostAction('accounts.sign_in', wanted, { device })
 }
 
-/** Hand over the code Claude's page showed, or wait up to 20 seconds for approval. */
-export function finishAgentSignIn(id: string, code?: string, signal?: AbortSignal, device?: string): Promise<AgentSignInStatus> {
+/** Hand over what the page ended with, or wait up to 20 seconds for approval. */
+export function finishAgentSignIn(id: string, code?: string, signal?: AbortSignal, device?: SignInTarget): Promise<AgentSignInStatus> {
   return agentHostAction('accounts.sign_in_finish', code === undefined ? { sign_in_id: id } : { sign_in_id: id, code }, { device, signal })
 }
 
 /** Stop a sign-in that is still waiting. */
-export function cancelAgentSignIn(id: string, device?: string): Promise<unknown> {
+export function cancelAgentSignIn(id: string, device?: SignInTarget): Promise<unknown> {
   return agentHostAction('accounts.sign_in_cancel', { sign_in_id: id }, { device })
 }
 
@@ -165,7 +171,7 @@ export function setDefaultAgentAccount(id: string, device?: string): Promise<Age
 }
 
 /** Whether a session can start under the account now. */
-export function checkAgentAccount(id: string, device?: string): Promise<AgentAccountHealth> {
+export function checkAgentAccount(id: string, device?: SignInTarget): Promise<AgentAccountHealth> {
   return agentHostAction('accounts.check', { account_id: id }, { device })
 }
 

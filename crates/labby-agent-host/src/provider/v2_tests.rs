@@ -436,9 +436,8 @@ async fn a_v1_agent_is_served_as_before_when_v2_is_on() {
 }
 
 #[tokio::test]
-async fn v2_is_not_offered_unless_it_is_turned_on() {
-    assert!(!ProviderConfig::default().acp_v2);
-    let mut agent = CustomAgent::start(agent_with_settings()).await;
+async fn disabling_v2_offers_only_v1() {
+    let mut agent = CustomAgent::start_as(MOCK_AGENT, agent_with_settings(), false).await;
     ask(&mut agent, "t1").await;
     turns(&agent, 1).await;
     assert_eq!(offered(&agent), [1]);
@@ -485,7 +484,6 @@ async fn a_v2_session_resumes_with_its_history() {
     let config = ProviderConfig {
         custom: BTreeMap::from([("helper".to_owned(), spec)]),
         shutdown_grace: Duration::from_millis(500),
-        acp_v2: true,
         ..ProviderConfig::default()
     };
     let (sink, mut events) = mpsc::channel(64);
@@ -770,7 +768,6 @@ fn offering(
         custom: BTreeMap::from([("helper".to_owned(), spec)]),
         initialize_timeout: Duration::from_secs(3),
         shutdown_grace: Duration::from_millis(500),
-        acp_v2: true,
         ..ProviderConfig::default()
     };
     let versions = move || {

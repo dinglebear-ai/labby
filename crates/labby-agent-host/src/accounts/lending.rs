@@ -4,7 +4,8 @@
 //! A machine joins with a one-time code and gets a relay key of its own. Both
 //! are kept as hashes only. A Claude account's login goes to a machine that
 //! borrows it; a Codex login never leaves, because Codex rewrites it as it
-//! goes and two copies would sign each other out. See
+//! goes and two copies would sign each other out. A ChatGPT login that Labby
+//! holds is lent as the access token of the hour. See
 //! `docs/design/AGENT_HOST_RELAY.md`.
 
 use std::collections::HashSet;
@@ -176,6 +177,9 @@ pub struct Catalog {
 /// One shared account, without its login.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SharedAccount {
+    /// The main Labby's choice when a machine has no default of its own.
+    #[serde(default)]
+    pub is_default: bool,
     /// Its id, the same on every machine.
     pub id: AccountId,
     /// Which agent it signs in to.
@@ -569,7 +573,16 @@ impl Accounts {
                         "its token there cannot be opened; sign in to it again there"
                     };
                     let windows = self.claude_reports.read(&account.id).0;
-                    (version(&record), None, ready, message, windows)
+                    (self.version(&record), None, ready, message, windows)
+                }
+                _ if account.chatgpt => {
+                    let (version, ready) = self.chatgpt_version(&record);
+                    let message = if ready {
+                        "shared with its ChatGPT login, which the Labby that holds it renews"
+                    } else {
+                        "its ChatGPT login there is over; sign in to it again there"
+                    };
+                    (version, None, ready, message, Vec::new())
                 }
                 _ => {
                     let home = codex::home(&self.codex_root, &account.id)?;
@@ -581,6 +594,7 @@ impl Accounts {
                 }
             };
             catalog.accounts.push(SharedAccount {
+                is_default: account.is_default,
                 id: account.id,
                 provider: account.provider,
                 label: account.label,
@@ -594,22 +608,26 @@ impl Accounts {
         Ok(catalog)
     }
 
-    /// Lend a Claude account's login to `machine`, until the loan runs out.
+    /// Lend an account's login to `machine`, until the loan runs out.
     /// Asking again gives the same loan more time.
     pub async fn lend(&self, machine: &Machine, account: &AccountId) -> Result<Lent> {
         let record = self.shared_with(machine, account).await?;
-        if record.account.provider != ProviderKind::Claude {
+        if record.account.provider != ProviderKind::Claude && !record.account.chatgpt {
             return Err(AgentHostError::InvalidRequest(format!(
                 "`{}` is a Codex account, whose login stays on this Labby; sign in to it on the machine that wants to use it",
                 record.account.label
             )));
         }
-        let token = self.claude_token(&record).map_err(|_| {
-            AgentHostError::Conflict(format!(
-                "the token of `{}` cannot be opened on the Labby that holds it; sign in to it again there",
-                record.account.label
-            ))
-        })?;
+        let token = if record.account.chatgpt {
+            self.chatgpt_access(account).await?.to_loan()?
+        } else {
+            self.claude_token(&record).map_err(|_| {
+                AgentHostError::Conflict(format!(
+                    "the token of `{}` cannot be opened on the Labby that holds it; sign in to it again there",
+                    record.account.label
+                ))
+            })?
+        };
         let expires_at = in_time(LOAN_LASTS);
         let (machine, account) = (machine.id.clone(), account.clone());
         self.blocking(move |connection| {
@@ -623,7 +641,7 @@ impl Accounts {
         .await?;
         Ok(Lent {
             token,
-            version: version(&record),
+            version: self.version(&record),
             expires_at,
             label: record.account.label,
         })
@@ -669,7 +687,7 @@ impl Accounts {
     ) -> Result<()> {
         let record = self.shared_with(machine, account).await?;
         // It is another plan's when the account was signed in to again.
-        if version(&record) == login {
+        if !login.is_empty() && self.version(&record) == login {
             self.claude_reports.merge(account, windows);
         }
         Ok(())
@@ -700,7 +718,7 @@ impl Accounts {
                 Some(Elsewhere {
                     usable: report.usable.iter().cloned().collect(),
                     ago: Duration::from_secs(report.ago_seconds),
-                    old_login: login(&record) != report.login,
+                    old_login: self.version(&record) != report.login,
                 }),
             )
             .await?;
@@ -708,6 +726,21 @@ impl Accounts {
             next: limit.next.map(|(id, _)| id),
             first_free: limit.first_free,
         }))
+    }
+
+    /// Which login of an account is lent, as a [`SharedAccount`] has it. Empty
+    /// for a Codex account whose login stays where it is.
+    fn version(&self, record: &store::StoredAccount) -> String {
+        match record.account.provider {
+            // Sealing the same token twice gives different bytes, so this says
+            // nothing of the token.
+            ProviderKind::Claude => {
+                let sealed = record.sealed.as_deref().unwrap_or_default();
+                super::hex(&Sha256::digest(sealed)[..8])
+            }
+            _ if record.account.chatgpt => self.chatgpt_version(record).0,
+            _ => String::new(),
+        }
     }
 
     /// The accounts `owner` shares.
@@ -878,23 +911,8 @@ fn time(row: &Row<'_>, column: usize) -> rusqlite::Result<jiff::Timestamp> {
     Ok(jiff::Timestamp::from_second(row.get(column)?).unwrap_or(jiff::Timestamp::MIN))
 }
 
-/// Which login of a Claude account is stored. Sealing the same token twice
-/// gives different bytes, so this says nothing of the token.
-fn version(record: &store::StoredAccount) -> String {
-    let sealed = record.sealed.as_deref().unwrap_or_default();
-    super::hex(&Sha256::digest(sealed)[..8])
-}
-
-/// [`version`] as a [`SharedAccount`] has it: Codex logins stay where they are.
-fn login(record: &store::StoredAccount) -> String {
-    match record.account.provider {
-        ProviderKind::Claude => version(record),
-        _ => String::new(),
-    }
-}
-
 /// 244 random bits, as text that goes into a header or a command line.
-fn secret() -> SecretValue {
+pub(super) fn secret() -> SecretValue {
     let half = || uuid::Uuid::new_v4().simple().to_string();
     SecretValue::new(half() + &half())
 }

@@ -82,6 +82,7 @@ impl Fixture {
         let people = [("bob-subject".to_owned(), "bob@example.com".to_owned())];
         Self {
             context: AgentHostDispatchContext {
+                actor: None,
                 owner: ann,
                 accounts: Arc::new(accounts),
                 links: peers::Links::new(None, "ann-subject", None),
