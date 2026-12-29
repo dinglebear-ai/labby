@@ -410,10 +410,15 @@ impl UpstreamPool {
         let initial_established = tokio::select! {
             biased;
             () = generation.cancelled() => return,
-            result = tokio::time::timeout(
-                DISCOVERY_TIMEOUT,
-                peer.listen(requested.clone()),
-            ) => result,
+            result = async {
+                // A real remote subscription has a long-lived outcome
+                // outside the ordinary request/answer settlement scope.
+                // Do not withdraw for an empty/cancelled filter.
+                if let Some(source) = &self.rolling_source {
+                    source.mark_unknown();
+                }
+                tokio::time::timeout(DISCOVERY_TIMEOUT, peer.listen(requested.clone())).await
+            } => result,
         };
         let initial_subscription = match initial_established {
             Ok(Ok(mut subscription)) => {

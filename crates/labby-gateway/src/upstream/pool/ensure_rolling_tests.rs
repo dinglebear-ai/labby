@@ -165,6 +165,13 @@ async fn typed_resource_and_prompt_fanout_honors_admission() {
     assert!(!prompts.is_empty());
     assert_eq!(resource_calls.load(Ordering::SeqCst), 1);
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while source.active.load(Ordering::SeqCst) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("local subscription reconciliation completes");
     assert_eq!(source.active.load(Ordering::SeqCst), 0);
     assert!(!source.unknown.load(Ordering::SeqCst));
 

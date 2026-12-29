@@ -143,6 +143,11 @@ impl UpstreamPool {
                     if rate_limited.load(Ordering::Acquire) {
                         return None;
                     }
+                    // The gate admitted this real wire operation; a live
+                    // subscription is not a finite request/answer receipt.
+                    if let Some(source) = &self.rolling_source {
+                        source.mark_unknown();
+                    }
                     match peer
                         .subscribe(SubscribeRequestParams::new(uri.clone()))
                         .await

@@ -3,8 +3,27 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use std::sync::Arc;
+
 use super::UpstreamPool;
 use super::incarnation::ObservedConnectionCatalogEntry;
+
+/// A detached reconciliation remains locally owned through its actual exit.
+struct SubscriptionBatchWork {
+    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    _lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    complete: bool,
+}
+
+impl Drop for SubscriptionBatchWork {
+    fn drop(&mut self) {
+        if !self.complete
+            && let Some(source) = &self.source
+        {
+            source.mark_unknown();
+        }
+    }
+}
 
 impl UpstreamPool {
     pub(super) async fn schedule_observed_upstream_subscription_refreshes(
@@ -59,6 +78,23 @@ impl UpstreamPool {
             return;
         }
         let upstream_count = upstreams.len();
+        // The catalog refresh may have been admitted before the gate
+        // closed. Do not lose its reconciliation, but withdraw proof before
+        // preserving unadmitted work.
+        let lease = match self.enter_rolling() {
+            Ok(lease) => lease,
+            Err(_) => {
+                if let Some(source) = &self.rolling_source {
+                    source.mark_unknown();
+                }
+                None
+            }
+        };
+        let mut work = SubscriptionBatchWork {
+            source: self.rolling_source.clone(),
+            _lease: lease,
+            complete: false,
+        };
         tracing::info!(
             surface = "dispatch",
             service = "upstream.pool",
@@ -106,6 +142,10 @@ impl UpstreamPool {
                 elapsed_ms = started.elapsed().as_millis(),
                 "upstream subscription refresh finished"
             );
+            // Explicitly consume the owner to retain its lease until every
+            // local reconciliation and pending-map cleanup has completed.
+            work.complete = true;
+            drop(work);
         });
     }
 }
