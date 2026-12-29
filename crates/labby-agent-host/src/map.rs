@@ -322,6 +322,8 @@ struct Live {
     /// Changes counted as refused because the agent was slow. A late answer
     /// still says what the agent has now.
     overdue: HashMap<String, (String, Value)>,
+    /// The value of the last such change of each setting.
+    given_up: HashMap<String, Value>,
     /// The settings changed ahead of the waiting turn that did not take, each
     /// with why. Also those of a change still under way, for a turn that comes.
     refused: BTreeMap<String, String>,
@@ -480,22 +482,29 @@ impl Live {
         took
     }
 
+    /// Whether the agent can still take a change that it was too slow for, unless
+    /// it was asked for what clients see now after that. It then has both to
+    /// take, and asking over and over would hold up every message.
+    fn may_differ(&self, key: &str) -> bool {
+        let mut overdue = self.overdue.values();
+        overdue.any(|(late, _)| late == key) && self.given_up.get(key) != self.config.get(key)
+    }
+
     /// Change what a message asks for and the agent will not have by its turn:
     /// all of it when the model is another, since that can reset the rest. An
     /// agent that was too slow to take an earlier change can still do so, so what
     /// clients see now is set again behind that. Returns what is changed.
     fn pick(&mut self, asked: &[(String, Value)]) -> Vec<(String, Value)> {
-        let late = |key: &str| self.overdue.values().any(|(overdue, _)| overdue == key);
         let other = |(key, value): &&(String, Value)| match self.coming(key) {
             Some(_) => !self.names.same(key, value, self.coming(key)),
-            None => late(key) || !self.has(key, value),
+            None => self.may_differ(key) || !self.has(key, value),
         };
         let mut change: Vec<_> = match asked.first() {
             Some(model) if other(&model) => asked.to_vec(),
             _ => asked.iter().filter(other).cloned().collect(),
         };
         let not_asked: Map<String, Value> = (self.overdue.values())
-            .filter(|(key, _)| self.coming(key).is_none())
+            .filter(|(key, _)| self.coming(key).is_none() && self.may_differ(key))
             .filter(|(key, _)| !asked.iter().any(|(named, _)| named == key))
             .filter_map(|(key, _)| Some((key.clone(), self.config.get(key)?.clone())))
             .collect();
@@ -1924,6 +1933,8 @@ impl AcpMapper {
             if params.get("timedOut").is_some() {
                 live.overdue
                     .insert(id.to_owned(), (change.key.clone(), change.value.clone()));
+                live.given_up
+                    .insert(change.key.clone(), change.value.clone());
             }
             match error {
                 Some(error) => {

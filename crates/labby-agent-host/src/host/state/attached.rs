@@ -272,6 +272,8 @@ impl Core {
         let attached = attached.into_iter().flatten();
         attached
             .filter(|one| one["type"] == "chat")
+            // With more it is refused.
+            .take(MOST_CHATS)
             .filter_map(|one| one["resource"].as_str())
             .filter(|uri| kind_of(uri) == Some(Kind::Chat) && self.visible_inc(conn, uri).is_some())
             .filter(|uri| {

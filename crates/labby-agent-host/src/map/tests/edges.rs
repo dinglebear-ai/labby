@@ -790,6 +790,34 @@ async fn a_message_goes_out_behind_a_model_change_that_was_given_up() {
     }
 }
 
+/// An agent that takes no settings at all does not hold up every message.
+#[tokio::test]
+async fn an_agent_that_never_answers_a_change_gets_the_message_after_next() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.mapper.config_timeout = Duration::from_millis(50);
+    f.pump();
+    f.adapter.hold_config(true);
+    let context = MapContext {
+        provider: &f.adapter,
+        dispatcher: &f.host.dispatcher(),
+        session: &f.session,
+    };
+    let big = serde_json::Map::from_iter([("model".to_owned(), json!("big"))]);
+    f.mapper.change_config(&context, &big).await;
+    f.eventually(|f| !f.mapper.lock()[&f.session].overdue.is_empty())
+        .await;
+    let start = f.answer_in_chat(&turn("t1"));
+    f.hear(&start).await;
+    asked(&f, 2).await;
+    f.eventually(|f| ended_with(f, "a settings change before it failed"))
+        .await;
+    let start = f.answer_in_chat(&turn("t2"));
+    f.hear(&start).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    asked(&f, 2).await;
+}
+
 /// A change that only a message asked for goes with that message: clients see
 /// the model before it, and a later message runs on that one.
 #[tokio::test]
