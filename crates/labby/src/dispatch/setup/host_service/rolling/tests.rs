@@ -91,6 +91,7 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
             active_work: "zero".into(),
             baseline_known: Some(true),
             bridge_excluded: Some(true),
+            external_local_clear: Some(true),
             accounted_sources: Vec::new(),
             unaccounted_sources: Vec::new(),
             http_requests: Some(0),
@@ -124,6 +125,12 @@ fn quarantined_readiness_is_exact_private_evidence_not_public_admission() {
     assert!(!quarantined_readiness_proof(&report, 42, &digest));
     report = observation();
     report.bridge_excluded = None;
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+    report = observation();
+    report.external_local_clear = None;
+    assert!(!quarantined_readiness_proof(&report, 42, &digest));
+    report = observation();
+    report.external_local_clear = Some(false);
     assert!(!quarantined_readiness_proof(&report, 42, &digest));
     report = observation();
     report.application_ready = None;

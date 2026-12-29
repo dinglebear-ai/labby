@@ -192,7 +192,7 @@ async fn actual_local_skill_catalog_settles_exact_owner_with_daemon_running() {
             "{args:?}: {}",
             evidence::sanitize(&String::from_utf8_lossy(&output.stderr))
         );
-        let _: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let _result: Value = serde_json::from_slice(&output.stdout).unwrap();
         let receipt: Value =
             serde_json::from_slice(&fs::read(home.join("rolling-local-cli.json")).unwrap())
                 .unwrap();

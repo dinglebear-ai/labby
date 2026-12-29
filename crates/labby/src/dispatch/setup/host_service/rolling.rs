@@ -333,6 +333,7 @@ impl<'a> SystemdBackend<'a> {
             && report.phase == phase
             && report.application_ready == Some(true)
             && report.handoff_ready == Some(true)
+            && report.external_local_clear == Some(true)
             && report.active_work == "zero"
             && report.http_requests == Some(0)
             && report.upgraded_connections == Some(0)
@@ -543,6 +544,7 @@ fn quarantined_readiness_proof(report: &Observation, pid: u32, expected: &str) -
         && report.storage_precondition == Some(true)
         && report.baseline_known == Some(true)
         && report.bridge_excluded == Some(true)
+        && report.external_local_clear == Some(true)
         && report.active_work == "zero"
         && report.http_requests == Some(0)
         && report.upgraded_connections == Some(0)
@@ -554,6 +556,7 @@ impl Backend for SystemdBackend<'_> {
         if !self.old_generation(&initial)
             || initial.phase != "open"
             || initial.application_ready != Some(true)
+            || initial.external_local_clear != Some(true)
             || initial.active_work == "unknown"
         {
             return Ok(false);
