@@ -406,10 +406,19 @@ Qualification order:
    manager start invalidates a single-manager terminal claim. Skill get/read
    (detached usage), configured upstreams, Code Mode executions and parked
    inline continuations still need their own actual terminal receipts.
-   Local deterministic snippet/artifact operations that do not build a
-   manager also require their own installation-wide store ownership census.
-   Those uncertain paths keep ordinary functionality but defer rolling;
-   this does not establish complete Code Mode or upstream source proof.
+   Direct local snippet store operations that never construct a manager
+   also use the same exact process registration before actual dispatch
+   (after remote selection, confirmation and dry-run). Successful scoped
+   add/get/list/validate/remove can retire their own receipt only after
+   the actual local store worker and any checker child/relay have settled.
+   The checker receipt uses a bounded child reap and actual relay join;
+   an uncertain observation leaves the result unchanged and the receipt
+   unresolved. Hosted checker startup withdraws background proof before
+   actual subprocess start. Deterministic execution/fixture and other
+   unqualified artifact operations remain unresolved with a typed reason;
+   ordinary subsequent local operations are still allowed and cannot clear
+   an earlier owner's uncertainty. This does not establish complete Code
+   Mode or upstream source proof.
    The private gate now verifies exclusive admission on the actual private
    bridge inode (a read lock is refused with WouldBlock), and the ordinary
    maintenance path itself acquires that owner. The local shared inbox is
