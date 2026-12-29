@@ -118,3 +118,115 @@ async fn republication_of_same_pool_releases_admission_without_retirement() {
     assert!(runtime.retired_pools.is_empty());
     assert!(!source.unknown.load(Ordering::SeqCst));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn closing_publication_joins_actual_retired_pool_and_refuses_replacement() {
+    use crate::{gateway::runtime::GatewayRuntimeHandle, upstream::pool::UpstreamPool};
+
+    let runtime = GatewayRuntimeHandle::default();
+    let source = Arc::new(Source::default());
+    let old = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(old)).await;
+    let current = Arc::new(UpstreamPool::new());
+    assert!(
+        runtime
+            .swap_and_retire(
+                Some(current.clone()),
+                RetirementAdmission::new(Some(source.clone())).unwrap(),
+            )
+            .await
+    );
+    assert_eq!(runtime.retired_pools.len(), 1);
+    assert!(
+        runtime
+            .close_and_drain_local(std::time::Duration::from_secs(1))
+            .await
+    );
+    assert!(runtime.publication_closed());
+    assert!(runtime.retired_pools.is_empty());
+    assert_eq!(source.count.load(Ordering::SeqCst), 0);
+    assert!(
+        !runtime
+            .swap_and_retire(
+                Some(Arc::new(UpstreamPool::new())),
+                RetirementAdmission::new(Some(source.clone())).unwrap(),
+            )
+            .await
+    );
+    assert!(!runtime.try_swap(None).await);
+    assert!(Arc::ptr_eq(&runtime.current_pool_sync().unwrap(), &current));
+    let generation = runtime.published_pool_snapshot().generation();
+    assert!(
+        runtime
+            .apply_to_exact_pool_publication(generation, &current, || async {
+                panic!("closed publication must not admit a reader")
+            })
+            .await
+            .is_none()
+    );
+    assert_eq!(source.count.load(Ordering::SeqCst), 0);
+    assert!(!source.unknown.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn late_retired_owner_cannot_turn_timeout_into_clean_closure() {
+    use crate::gateway::runtime::GatewayRuntimeHandle;
+
+    let runtime = GatewayRuntimeHandle::default();
+    let (finish, wait) = tokio::sync::oneshot::channel::<()>();
+    let owner = runtime
+        .retired_pools
+        .spawn(async move { wait.await.unwrap() });
+    assert!(
+        !runtime
+            .close_and_drain_local(std::time::Duration::from_millis(10))
+            .await
+    );
+    assert!(runtime.publication_closed());
+    assert_eq!(runtime.retired_pools.len(), 1);
+    finish.send(()).unwrap();
+    owner.await.unwrap();
+    assert!(runtime.retired_pools.is_empty());
+    assert!(
+        !runtime
+            .close_and_drain_local(std::time::Duration::from_secs(1))
+            .await
+    );
+}
+
+#[tokio::test]
+async fn untracked_replacement_cannot_certify_local_closure() {
+    use crate::{gateway::runtime::GatewayRuntimeHandle, upstream::pool::UpstreamPool};
+
+    let runtime = GatewayRuntimeHandle::default();
+    runtime.swap(Some(Arc::new(UpstreamPool::new()))).await;
+    runtime.swap(Some(Arc::new(UpstreamPool::new()))).await;
+    assert!(
+        !runtime
+            .close_and_drain_local(std::time::Duration::from_secs(1))
+            .await
+    );
+}
+
+#[tokio::test]
+async fn exact_publication_reader_does_not_unbound_ordinary_shutdown() {
+    use crate::{gateway::runtime::GatewayRuntimeHandle, upstream::pool::UpstreamPool};
+
+    let runtime = GatewayRuntimeHandle::default();
+    let pool = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(pool.clone())).await;
+    let generation = runtime.published_pool_snapshot().generation();
+    let read =
+        runtime.apply_to_exact_pool_publication(generation, &pool, std::future::pending::<()>);
+    tokio::pin!(read);
+    assert!(futures::poll!(&mut read).is_pending());
+    assert!(
+        !tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            runtime.close_and_drain_local(std::time::Duration::from_millis(10)),
+        )
+        .await
+        .unwrap()
+    );
+    assert!(runtime.publication_closed());
+}

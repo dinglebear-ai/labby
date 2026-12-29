@@ -689,25 +689,34 @@ impl GatewayManager {
         // legacy upstream config when the root [code_mode] is explicitly disabled.
         normalize_config(&mut config)?;
         validate_config(&config)?;
-        self.seed_config_unchecked(config).await;
-        Ok(())
+        self.seed_config_unchecked(config).await
     }
 
     pub async fn seed_config(&self, mut config: GatewayConfig) {
         normalize_config(&mut config).expect("gateway seed config should normalize");
         validate_config(&config).expect("gateway seed config should validate");
-        self.seed_config_unchecked(config).await;
+        if let Err(error) = self.seed_config_unchecked(config).await {
+            tracing::warn!(%error, "gateway seed skipped after publication closure");
+        }
     }
 
     #[doc(hidden)]
     pub async fn seed_config_unchecked_for_tests(&self, config: GatewayConfig) {
-        self.seed_config_unchecked(config).await;
+        self.seed_config_unchecked(config)
+            .await
+            .expect("test gateway seed");
     }
 
-    async fn seed_config_unchecked(&self, config: GatewayConfig) {
+    async fn seed_config_unchecked(&self, config: GatewayConfig) -> Result<(), ToolError> {
         let _publication = self.publication_barrier.write().await;
+        if self.runtime.publication_closed() {
+            return Err(ToolError::internal_message(
+                "upstream pool publication is closed",
+            ));
+        }
         self.publish_seed_config(config).await;
         self.arm_seeded_recovery().await;
+        Ok(())
     }
 
     async fn publish_seed_config(&self, config: GatewayConfig) {
@@ -752,9 +761,32 @@ impl GatewayManager {
 
     /// Stop every upstream of a process that is about to end, in bounded time.
     pub async fn shutdown_upstream_pool(&self) {
-        if let Some(pool) = self.current_pool().await {
-            pool.drain_for_exit().await;
+        // Selective reconcile can rearm the current pool without a swap.
+        // Give the actual manager mutation and lazy-publication owners a
+        // bounded opportunity to finish before closing their shared runtime.
+        let manager_owner = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let mutation = self.config_mutation.lock().await;
+            let publication = self.publication_barrier.write().await;
+            self.runtime.request_publication_close();
+            drop(publication);
+            mutation
+        })
+        .await;
+        if manager_owner.is_err() {
+            self.runtime.withdraw_local_closure();
+            self.runtime.request_publication_close();
         }
+        if !self
+            .runtime
+            .close_and_drain_local(std::time::Duration::from_secs(10))
+            .await
+        {
+            if let Some(source) = &self.rolling_upstream_source {
+                source.mark_unknown();
+            }
+            tracing::warn!("local upstream pool closure unconfirmed");
+        }
+        drop(manager_owner);
     }
 
     /// Execute a caller-selected exact Prompt target only while the manager

@@ -852,6 +852,11 @@ impl GatewayManager {
             None => None,
         };
         let _publication = self.publication_barrier.write().await;
+        if self.runtime.publication_closed() {
+            return Err(ToolError::internal_message(
+                "upstream pool publication is closed",
+            ));
+        }
         if let Some(pool) = old_pool.as_ref() {
             pool.complete_task_config_revocation()
                 .await
@@ -862,9 +867,15 @@ impl GatewayManager {
             .set_process_code_mode_enabled(runtime_cfg.code_mode.enabled);
         self.code_mode_app_state
             .set_enabled(runtime_cfg.code_mode.mcp_ui_enabled);
-        self.runtime
+        if !self
+            .runtime
             .swap_and_retire(fresh_pool.clone(), retirement)
-            .await;
+            .await
+        {
+            return Err(ToolError::internal_message(
+                "upstream pool publication is closed",
+            ));
+        }
         *self.protected_route_index.write().await =
             ProtectedRouteIndex::from_routes(&runtime_cfg.protected_mcp_routes);
         self.publish_runtime_config(runtime_cfg).await;

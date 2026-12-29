@@ -423,3 +423,47 @@ async fn queued_pool_replacement_wins_before_deferred_startup_recovery() {
         &replacement
     ));
 }
+
+#[tokio::test]
+async fn shutdown_refuses_new_config_mutation_and_lazy_pool_publication() {
+    let name = "closed-lazy-publication";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    manager.seed_config(recovery_config(name)).await;
+    assert!(manager.current_pool().await.is_none());
+    manager.shutdown_upstream_pool().await;
+    assert!(
+        manager
+            .ensure_search_runtime_ready(false, None, None)
+            .await
+            .is_err()
+    );
+    assert!(manager.acquire_config_mutation().await.is_err());
+    assert!(
+        manager
+            .try_seed_config(recovery_config(name))
+            .await
+            .is_err()
+    );
+    assert!(manager.current_pool().await.is_none());
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+}
+
+#[tokio::test]
+async fn shutdown_with_held_mutation_owner_is_bounded_and_refuses_next_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    let held = manager.acquire_config_mutation().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), manager.shutdown_upstream_pool())
+        .await
+        .unwrap();
+    drop(held);
+    assert!(manager.acquire_config_mutation().await.is_err());
+}

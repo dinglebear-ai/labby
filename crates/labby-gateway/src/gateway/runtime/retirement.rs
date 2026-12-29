@@ -1,10 +1,44 @@
 //! Local ownership for old pool retirement. Completing the local drain is
 //! not evidence of remote operation completion or global quiescence.
 
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use tokio_util::task::TaskTracker;
+
+/// Sticky observation across pool generations; a cancelled local owner cannot
+/// later be turned into a positive closure by observing an empty tracker.
+pub(super) struct LocalClosure {
+    all_clean: Arc<AtomicBool>,
+    complete: bool,
+}
+
+impl LocalClosure {
+    pub(super) fn new(all_clean: Arc<AtomicBool>) -> Self {
+        Self {
+            all_clean,
+            complete: false,
+        }
+    }
+
+    pub(super) fn complete(&mut self) {
+        self.complete = true;
+    }
+}
+
+impl Drop for LocalClosure {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.all_clean.store(false, Ordering::Release);
+        }
+    }
+}
 
 pub(crate) struct RetirementAdmission {
     source: Option<Arc<dyn RuntimeDrainSource>>,

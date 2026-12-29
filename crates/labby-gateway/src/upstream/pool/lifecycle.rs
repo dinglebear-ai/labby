@@ -264,10 +264,16 @@ impl UpstreamPool {
     }
 
     pub async fn drain_for_swap(&self, reason: &'static str) {
+        self.drain_for_swap_receipt(reason).await;
+    }
+
+    pub(crate) async fn drain_for_swap_receipt(&self, reason: &'static str) -> bool {
         let _invocations = self.invocation_barrier.write().await;
-        if !self.drain_connections(reason).await {
+        let closed = self.drain_connections(reason).await;
+        if !closed {
             self.withdraw_shutdown_proof();
         }
+        closed
     }
 
     // This is a local closure receipt, not aggregate UpstreamRuntime proof.
@@ -410,11 +416,15 @@ impl UpstreamPool {
     /// `EXIT_DRAIN_GRACE` every remaining connection is dropped, which kills
     /// its process group.
     pub async fn drain_for_exit(&self) {
-        self.drain_for_exit_within(EXIT_CALL_GRACE, EXIT_DRAIN_GRACE)
-            .await;
+        self.drain_for_exit_receipt().await;
     }
 
-    async fn drain_for_exit_within(&self, call_grace: Duration, grace: Duration) {
+    pub(crate) async fn drain_for_exit_receipt(&self) -> bool {
+        self.drain_for_exit_within(EXIT_CALL_GRACE, EXIT_DRAIN_GRACE)
+            .await
+    }
+
+    async fn drain_for_exit_within(&self, call_grace: Duration, grace: Duration) -> bool {
         let drain = async {
             let calls = tokio::time::timeout(call_grace, self.invocation_barrier.write()).await;
             self.refuse_new_connections();
@@ -422,10 +432,10 @@ impl UpstreamPool {
             calls.is_ok() && closed
         };
         match tokio::time::timeout(grace, drain).await {
-            Ok(true) => return,
+            Ok(true) => return true,
             Ok(false) => {
                 self.withdraw_shutdown_proof();
-                return;
+                return false;
             }
             Err(_) => self.withdraw_shutdown_proof(),
         }
@@ -446,6 +456,7 @@ impl UpstreamPool {
             detach(async { self.task_routes.write().await.clear() }),
             detach(async { drop(self.drain_connection_catalog_bindings().await) }),
         );
+        false
     }
 }
 

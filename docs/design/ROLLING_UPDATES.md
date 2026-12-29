@@ -152,8 +152,14 @@ cancels subscription generations and joins those local workers before
 connection cleanup. Full pool replacements now transfer the actual retired
 generation to a tracked local drain in the publication critical section and
 retain the rolling source lease through completion; an interrupted retirement
-withdraws source proof. This does not certify a remote peer's outcome,
-prior escaped work or all upstream tasks.
+withdraws source proof. At ordinary process shutdown the manager observes its
+configuration mutation and lazy-publication owners with a bounded deadline,
+closes the actual pool publication domain, drains the current pool and joins
+the retired pool tracker within a bounded grace. Untracked replacement,
+interruption or incomplete closure remains unknown even after a late join.
+This receipt covers only the existing local closure results; it does not
+certify a remote peer's outcome, prior escaped work or all upstream tasks,
+and does not account the aggregate UpstreamRuntime source.
 
 The ordinary storage watcher now has an installation-owned launcher,
 cancellation and bounded join observation. Actual OS probe threads retain
