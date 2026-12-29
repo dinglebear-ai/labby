@@ -16,6 +16,7 @@ use tokio::sync::{Semaphore, watch};
 
 use super::Files;
 use super::changesets::git::{self, Failure};
+use super::changesets::{FOLDER_PATIENCE, patiently};
 use super::place::{Closed, Fence, Last, Place, step};
 use crate::host::dispatchable::file_uri;
 use crate::host::mentions::is_unseen;
@@ -51,7 +52,9 @@ const UNUSED: Duration = Duration::from_mins(10);
 /// can be gone.
 const SPARE: usize = 4;
 
-/// Lists made at once, and searches at once, for the whole host.
+/// Lists made at once, and searches at once, for the whole host. A list gives up
+/// on a disk that hangs, and a search asks none: a few such disks would else take
+/// the places from every other folder.
 static LISTS: Semaphore = Semaphore::const_new(2);
 static SEARCHES: Semaphore = Semaphore::const_new(4);
 
@@ -163,10 +166,12 @@ impl Top {
             }
             Err(why) if why.knows_no_ignored() => {
                 let (dir, closed, below) = (self.dir.try_clone(), self.closed, below.to_owned());
-                let walked = tokio::task::spawn_blocking(move || {
-                    Some(walk(&down(&dir.ok()?, &below, closed).ok()?, closed))
+                let folder = self.path.join(&below);
+                let walked = patiently(&folder, FOLDER_PATIENCE, move || {
+                    let top = dir.and_then(|dir| down(&dir, &below, closed));
+                    Ok(top.map(|top| walk(&top, closed)).unwrap_or_default())
                 });
-                walked.await.ok().flatten().unwrap_or_default()
+                walked.await.unwrap_or_default()
             }
             Err(why) => {
                 tracing::debug!(surface = "agent_host", %why, "git lists no files");
@@ -377,9 +382,36 @@ struct Folder {
     names: Arc<Names>,
 }
 
-/// The `most` paths in `folders` that fit `typed` best. Of those that fit as
+impl Folder {
+    /// The `most` first of `fits`, places in a search and names here, that are
+    /// still there.
+    fn look_up(&self, fits: &[(usize, usize)], most: usize) -> Vec<(usize, Mention)> {
+        let there = fits.iter().filter_map(|&(place, at)| {
+            let name = self.names.get(at);
+            // A quote or a line break would end it in the message.
+            if name.contains(|c: char| c == '"' || is_unseen(c)) {
+                return None;
+            }
+            let uri = file_uri(&self.grant.folder.join(name));
+            let found = self.fence.existing(&uri, Last::Follow).ok()?;
+            let is_file = found.meta.as_ref().is_some_and(|meta| meta.is_file());
+            (is_file || found.is_dir()).then(|| {
+                let mention = Mention {
+                    label: format!("{}{name}", self.below),
+                    is_dir: found.is_dir(),
+                    uri,
+                };
+                (place, mention)
+            })
+        });
+        there.take(most).collect()
+    }
+}
+
+/// The names in `folders` that fit `typed` best, each as its folder and its place
+/// there: some more than `most`, since they can be gone. Of those that fit as
 /// well, the ones closest to the top come first, and then the shortest.
-fn search(folders: &[Folder], typed: &str, most: usize) -> Vec<Mention> {
+fn search(folders: &[Folder], typed: &str, most: usize) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut path = String::new();
     for (of, folder) in folders.iter().enumerate() {
@@ -406,23 +438,7 @@ fn search(folders: &[Folder], typed: &str, most: usize) -> Vec<Mention> {
         found.truncate(candidates);
     }
     found.sort_unstable();
-    let found = found.into_iter().filter_map(|(.., of, at)| {
-        let folder = &folders[of];
-        let name = folder.names.get(at);
-        // A quote or a line break would end it in the message.
-        if name.contains(|c: char| c == '"' || is_unseen(c)) {
-            return None;
-        }
-        let uri = file_uri(&folder.grant.folder.join(name));
-        let place = folder.fence.existing(&uri, Last::Follow).ok()?;
-        let is_file = place.meta.as_ref().is_some_and(|meta| meta.is_file());
-        (is_file || place.is_dir()).then(|| Mention {
-            label: format!("{}{name}", folder.below),
-            is_dir: place.is_dir(),
-            uri,
-        })
-    });
-    found.take(most).collect()
+    found.into_iter().map(|(.., of, at)| (of, at)).collect()
 }
 
 /// Open one of the chat's folders.
@@ -455,8 +471,8 @@ pub(in crate::host) async fn find(
     };
     let mut folders = Vec::new();
     for (at, grant) in grants.into_iter().enumerate() {
-        let private = files.private.clone();
-        let opened = tokio::task::spawn_blocking(move || open(grant, private)).await;
+        let (private, folder) = (files.private.clone(), grant.folder.clone());
+        let opened = patiently(&folder, FOLDER_PATIENCE, move || Ok(open(grant, private))).await;
         let Ok(Some((fence, grant, top))) = opened else {
             continue;
         };
@@ -472,12 +488,28 @@ pub(in crate::host) async fn find(
         }
     }
     let typed = typed.strip_prefix("./").unwrap_or(typed).to_owned();
-    let Ok(_one) = SEARCHES.acquire().await else {
+    let searched = {
+        let Ok(_one) = SEARCHES.acquire().await else {
+            return Vec::new();
+        };
+        tokio::task::spawn_blocking(move || (search(&folders, &typed, most), folders)).await
+    };
+    let Ok((fits, folders)) = searched else {
         return Vec::new();
     };
-    tokio::task::spawn_blocking(move || search(&folders, &typed, most))
-        .await
-        .unwrap_or_default()
+    let mut found = Vec::new();
+    for (of, folder) in folders.into_iter().enumerate() {
+        let here = fits.iter().enumerate().filter(|(_, fit)| fit.0 == of);
+        let here: Vec<_> = here.map(|(place, fit)| (place, fit.1)).collect();
+        let path = folder.grant.folder.clone();
+        let looked = patiently(&path, FOLDER_PATIENCE, move || {
+            Ok(folder.look_up(&here, most))
+        });
+        found.extend(looked.await.unwrap_or_default());
+    }
+    found.sort_unstable_by_key(|(place, _)| *place);
+    let found = found.into_iter().map(|(_, mention)| mention);
+    found.take(most).collect()
 }
 
 #[cfg(test)]

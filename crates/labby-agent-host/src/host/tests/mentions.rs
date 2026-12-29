@@ -3,10 +3,12 @@
 #![cfg(unix)]
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::*;
 use crate::host::dispatchable::file_uri;
 use crate::host::resources::changesets::git::tests::git;
+use crate::host::resources::changesets::patiently;
 
 /// Alice with one session in the repository `work` and in `more docs`.
 struct Desk {
@@ -141,6 +143,35 @@ async fn files_come_by_their_names_and_then_by_their_paths() {
     );
     let none = completed(&mut desk.alice, &chat, "@nothing").await;
     assert_eq!(none, Vec::<Value>::new());
+}
+
+/// A folder on a disk that hangs offers nothing until it answers, and keeps
+/// nobody waiting for the names of another.
+#[tokio::test]
+async fn a_folder_that_does_not_answer_holds_up_no_other() {
+    let mut desk = desk().await;
+    let chat = desk.chat.clone();
+    let (answer, disk) = std::sync::mpsc::channel::<()>();
+    let ask = move || {
+        disk.recv().ok();
+        Ok(())
+    };
+    let hung = desk.top.join("more docs");
+    let asked = patiently(&hung, Duration::from_millis(50), ask).await;
+    assert_eq!(asked.unwrap_err()["errorType"], "timedOut");
+    let found = completed(&mut desk.alice, &chat, "@man");
+    let found = tokio::time::timeout(Duration::from_secs(5), found).await;
+    let others = ["domain.rs", "src/mainly", "src/main.rs"];
+    assert_eq!(labels(&found.unwrap()), others);
+    drop(answer);
+    for _ in 0..200 {
+        let found = completed(&mut desk.alice, &chat, "@man").await;
+        if labels(&found)[0] == "more docs/manual.md" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    unreachable!("the folder was never looked at again");
 }
 
 /// What a list shows is what is there: no name turns the text around, or goes on
