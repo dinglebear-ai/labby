@@ -186,7 +186,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       return
     }
     if (busy !== undefined || adding || !name) return
-    if (usedNames.has(name)) {
+    if (!device && usedNames.has(name)) {
       setAddError('This agent already has an account with that name. Choose another name or sign in to the existing account.')
       return
     }
@@ -394,7 +394,9 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             layout="stacked"
             label="Name"
             htmlFor="agent-account-label"
-            description="Your name for this login, such as personal or work."
+            description={usedNames.has(label.trim())
+              ? 'This name is already in use. To renew a login, choose Sign in again on that account.'
+              : 'Your name for this login, such as personal or work.'}
             control={<>
               <Input list="agent-account-label-choices" id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />
               <datalist id="agent-account-label-choices">
