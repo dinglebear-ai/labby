@@ -199,12 +199,12 @@ async fn a_further_chats_line_is_its_own() {
 /// One entry of the list, once `wanted` fits its status and its line. The
 /// updates sent since `first`, which was listed at message AT, lead to the same.
 async fn stands(alice: &mut Client, (at, first): &(usize, Value), wanted: (u32, Option<&str>)) {
-    let mut now = Value::Null;
-    for _ in 0..100 {
+    let start = Instant::now();
+    loop {
         let list = alice
             .call("listSessions", json!({"channel": "ahp-root://"}))
             .await;
-        now = list["result"]["items"][0].clone();
+        let now = &list["result"]["items"][0];
         let mut told = first.as_object().unwrap().clone();
         for m in &alice.seen[*at..] {
             if m["method"] == "root/sessionSummaryChanged" {
@@ -212,14 +212,15 @@ async fn stands(alice: &mut Client, (at, first): &(usize, Value), wanted: (u32, 
             }
         }
         told.retain(|key, value| key != "activity" || value != "");
-        assert_eq!(Value::Object(told), now);
+        assert_eq!(&Value::Object(told), now);
         let status = now["status"].as_u64().unwrap() as u32 & 31;
         if (status, now["activity"].as_str()) == wanted {
             return;
         }
+        let late = start.elapsed() > Duration::from_secs(5);
+        assert!(!late, "not {wanted:?}: {now}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("not {wanted:?}: {now}");
 }
 
 #[tokio::test]
