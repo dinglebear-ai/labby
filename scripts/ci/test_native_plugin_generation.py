@@ -56,7 +56,7 @@ class NativePluginGenerationTest(unittest.TestCase):
 
     def test_installer_plugin_suggests_the_address_a_fresh_setup_uses(self):
         setup = (ROOT / "crates/labby/src/cli/setup/onboarding.rs").read_text()
-        port = re.search(r"^const DEFAULT_PORT: u16 = (\d+);$", setup, re.MULTILINE).group(1)
+        port = re.search(r"^pub\(super\) const DEFAULT_PORT: u16 = (\d+);$", setup, re.MULTILINE).group(1)
         address = f"http://localhost:{port}"
         plugin = ROOT / "plugins/install-labby"
         manifest = json.loads((plugin / ".claude-plugin/plugin.json").read_text())

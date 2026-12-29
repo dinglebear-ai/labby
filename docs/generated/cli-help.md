@@ -7546,10 +7546,11 @@ Guide onboarding, check prerequisites, or explicitly repair local setup
 Usage: labby setup [OPTIONS] [COMMAND]
 
 Commands:
-  clients  Detect or safely register selected external MCP clients on this computer
-  state    Show the redacted setup and draft snapshot without changing configuration
-  check    Check local setup prerequisites without mutating the filesystem
-  repair   Repair missing local setup prerequisites without contacting external services
+  clients    Detect or safely register selected external MCP clients on this computer
+  state      Show the redacted setup and draft snapshot without changing configuration
+  check      Check local setup prerequisites without mutating the filesystem
+  repair     Repair missing local setup prerequisites without contacting external services
+  tailscale  Give this computer's Labby an https address on your tailnet with Tailscale, or take it down
 
 Options:
       --json
@@ -8030,6 +8031,57 @@ Options:
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby setup tailscale`
+
+```text
+Give this computer's Labby an https address on your tailnet with Tailscale, or take it down
+
+Usage: labby setup tailscale [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --off
+          Take the https address down and restore the address Labby had before
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --port <PORT>
+          Port of the https address. Defaults to 8443, or the next free one
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -y, --yes
+          Confirm the change without prompting
+
+      --dry-run
+          Show what would change, and change nothing
 
   -q, --quiet
           Suppress console logs, but always report command errors
