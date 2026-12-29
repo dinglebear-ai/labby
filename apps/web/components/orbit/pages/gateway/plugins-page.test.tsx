@@ -89,3 +89,44 @@ test('a switch exposes one subagent, and a marketplace plugin is added with its 
     globalThis.fetch = previous
   }
 })
+
+test('a refresh flags additions until their plugin is viewed, independently of other plugins', async () => {
+  const { renderClient } = await import('@/lib/testing/dom-test-utils.tsx')
+  const { ShellRoute } = await import('@/components/console/orbit-shell.test-helpers.tsx')
+  const { PluginsPage } = await import('./plugins-page.tsx')
+  const { getBrowserSessionContextIdentity, __setBrowserSessionStateForTests } = await import('@/lib/auth/session-store.ts')
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'reader' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true })
+  const previous = globalThis.fetch
+  const source = { ...team(), name: 'changes' }
+  globalThis.fetch = async () => Response.json({ sources: [source] })
+  const view = await renderClient(<ShellRoute pathname="/plugins"><PluginsPage /></ShellRoute>)
+  const click = async (label: string) => {
+    const button = view.container.querySelector<HTMLElement>(`[aria-label="${label}"]`)
+    assert.ok(button)
+    await act(async () => button.click())
+  }
+  try {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
+    const row = (name: string) => view.container.querySelector(`[aria-label="${name} from changes"]`)?.textContent ?? ''
+    assert.match(row('review-kit'), /review-kit/)
+    assert.doesNotMatch(row('review-kit'), /New/)
+    source.skills.push({ ...source.skills[0], name: 'brief' }, { ...source.skills[0], plugin: 'other' })
+    source.servers!.push({ ...source.servers![0], name: 'notes' })
+    await click('Refresh')
+    assert.match(row('review-kit'), /New/)
+    assert.match(row('other'), /New/)
+    await click('review-kit from changes')
+    assert.match(document.body.textContent ?? '', /brief\s*New/)
+    assert.match(document.body.textContent ?? '', /notes\s*New/)
+    await click('Refresh')
+    assert.doesNotMatch(row('review-kit'), /New/)
+    assert.match(row('other'), /New/)
+    const saved = window.localStorage.getItem(`labby-plugins:${getBrowserSessionContextIdentity()}:changes`)
+    assert.ok(saved)
+    assert.match(saved, /brief/)
+    assert.doesNotMatch(saved, /SCAN_URL|SCAN_TOKEN|https:|other/)
+  } finally {
+    await view.unmount()
+    globalThis.fetch = previous
+  }
+})

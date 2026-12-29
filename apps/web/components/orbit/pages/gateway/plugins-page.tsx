@@ -13,6 +13,7 @@ import { addSkillSource, exposeSkillSource, listSkillSources, syncSkillSources, 
 import { gatewayAction, gatewayApi } from '@/lib/api/gateway-client'
 import { confirmGatewayParams } from '@/lib/api/gateway-request'
 import { catalogPlugins, exposeList, remotePlugins, serverParams, sourceNameFor, type CatalogPlugin, type ItemKind, type RemotePlugin } from '@/lib/plugin-catalog'
+import { getBrowserSessionContextIdentity, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { getErrorMessage } from '@/lib/utils'
 import { PluginServerRow } from './plugin-server-row'
 
@@ -44,22 +45,54 @@ async function turnServerOn(server: PluginServer, values: Record<string, string>
   if (!made.enabled) await gatewayApi.enableGateway(made.name)
 }
 
+type PluginRef = { source: string; name: string }
+const itemKey = (plugin: string, kind: string, name: string) => JSON.stringify([plugin, kind, name])
+const newBadge = <OrbitBadge tone="accent">New</OrbitBadge>
+
+/** Remember only names. Keep additions marked until their plugin or marketplace list is viewed. */
+function catalogHistory(sources: SkillSource[], scope: string, viewed?: PluginRef | 'more') {
+  const seen = new Map<string, Set<string>>()
+  for (const source of sources) {
+    if (!source.commit || source.last_error) continue
+    if (viewed && viewed !== 'more' && source.name !== viewed.source) continue
+    const names = new Map<string, string>()
+    const add = (plugin: string, kind: string, name: string) => names.set(itemKey(plugin, kind, name), plugin)
+    for (const skill of source.skills) add(skill.plugin ?? source.name, 'skill', skill.name)
+    for (const agent of source.agents ?? []) add(agent.plugin, 'agent', agent.name)
+    for (const server of source.servers ?? []) add(server.plugin, 'server', server.name)
+    for (const plugin of source.remote_plugins ?? []) add('', 'remote', plugin.name)
+    const key = `labby-plugins:${scope}:${source.name}`
+    try {
+      const saved: unknown = JSON.parse(window.localStorage.getItem(key) ?? 'null')
+      const known = new Set<string>(Array.isArray(saved) ? saved : names.keys())
+      seen.set(source.name, known)
+      const group = viewed === 'more' ? '' : viewed?.name
+      const next = [...names.keys()].filter((name) => known.has(name) || names.get(name) === group)
+      window.localStorage.setItem(key, JSON.stringify(next))
+    } catch { /* The catalog also works with storage disabled. */ }
+  }
+  return seen
+}
+
 /** Gateway · Plugins: what every added repository holds, and what clients and chats get of it. */
 export function PluginsPage() {
   const mobile = useIsMobile()
+  const scope = React.useSyncExternalStore(subscribeToBrowserSession, getBrowserSessionContextIdentity, getBrowserSessionContextIdentity)
+  const [seen, setSeen] = React.useState(new Map<string, Set<string>>())
   const [sources, setSources] = React.useState<SkillSource[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState<string | null>(null)
   const [filter, setFilter] = React.useState('')
   const [view, setView] = React.useState<View>('have')
-  const [open, setOpen] = React.useState<{ source: string; name: string } | null>(null)
+  const [open, setOpen] = React.useState<PluginRef | null>(null)
 
   const load = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     try {
       const next = await listSkillSources(signal)
       if (signal?.aborted) return
+      setSeen(catalogHistory(next, scope))
       setSources(next)
       setError(null)
     } catch (cause) {
@@ -67,7 +100,7 @@ export function PluginsPage() {
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [])
+  }, [scope])
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -78,6 +111,16 @@ export function PluginsPage() {
   const plugins = catalogPlugins(sources)
   const remote = remotePlugins(sources)
   const detail = open ? plugins.find((plugin) => plugin.source === open.source && plugin.name === open.name) : undefined
+
+  const isNew = (source: string, plugin: string, kind: string, name: string) =>
+    seen.get(source)?.has(itemKey(plugin, kind, name)) === false
+  const hasNew = (plugin: CatalogPlugin) =>
+    plugin.items.some((item) => isNew(plugin.source, plugin.name, item.kind, item.name))
+    || plugin.servers.some((server) => isNew(plugin.source, plugin.name, 'server', server.name))
+
+  React.useEffect(() => {
+    if (open || view === 'more') catalogHistory(sources, scope, open ?? 'more')
+  }, [open, scope, sources, view])
 
   const change = async (plugin: CatalogPlugin, kind: ItemKind, names: string[], on: boolean) => {
     const list = exposeList(plugins, plugin.source, kind, { plugin: plugin.name, names: new Set(names), on })
@@ -128,7 +171,7 @@ export function PluginsPage() {
   const moreRows = remote.filter((plugin) => has(plugin.name, plugin.description, plugin.category, plugin.url))
 
   const columns: OrbitColumn<CatalogPlugin>[] = [
-    { id: 'plugin', label: 'Plugin', width: '1.6fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">{plugin.name}</OrbitCellName> },
+    { id: 'plugin', label: 'Plugin', width: '1.6fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">{plugin.name} {hasNew(plugin) && newBadge}</OrbitCellName> },
     { id: 'source', label: 'Repository', width: '1fr', render: (plugin) => <span className="orbit-mono orbit-muted">{plugin.source}</span> },
     { id: 'skills', label: 'Skills on', width: '.7fr', render: (plugin) => <span>{onCount(plugin, 'skill')}</span> },
     { id: 'agents', label: 'Subagents on', width: '.7fr', render: (plugin) => <span>{onCount(plugin, 'agent')}</span> },
@@ -136,7 +179,7 @@ export function PluginsPage() {
   ]
   const moreColumns: OrbitColumn<RemotePlugin>[] = [
     { id: 'plugin', label: 'Plugin', width: '1fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">
-      {plugin.name}
+      {plugin.name} {isNew(plugin.marketplace, '', 'remote', plugin.name) && newBadge}
       {mobile ? <span className="orbit-muted block whitespace-normal py-1 text-xs font-normal [overflow-wrap:anywhere]">{plugin.url}</span> : null}
     </OrbitCellName> },
     { id: 'description', label: 'Description', width: '2fr', render: (plugin) => <span className="orbit-muted" title={plugin.description}>{plugin.description ?? '—'}</span> },
@@ -211,7 +254,7 @@ export function PluginsPage() {
                       return <li key={id} className="flex items-start gap-3">
                         {kind === 'skill' ? <Brain className="mt-0.5 size-4 shrink-0 text-aurora-text-muted" aria-hidden="true" /> : <Bot className="mt-0.5 size-4 shrink-0 text-aurora-text-muted" aria-hidden="true" />}
                         <label htmlFor={id} className="grid min-w-0 flex-1 gap-0.5">
-                          <span className="font-mono text-xs">{item.name}</span>
+                          <span className="font-mono text-xs">{item.name} {isNew(detail.source, detail.name, kind, item.name) && newBadge}</span>
                           {item.description ? <span className="line-clamp-2 text-xs text-aurora-text-muted" title={item.description}>{item.description}</span> : null}
                           {item.notes.map((note) => <span key={note} className="text-xs text-aurora-text-muted">{note}</span>)}
                         </label>
@@ -228,6 +271,7 @@ export function PluginsPage() {
                   {detail.servers.map((server) => <PluginServerRow
                     key={server.name}
                     server={server}
+                    isNew={isNew(detail.source, detail.name, 'server', server.name)}
                     busy={busy === `server/${server.name}`}
                     disabled={busy !== null}
                     onTurnOn={(values) => void switchServer(server, () => turnServerOn(server, values))}

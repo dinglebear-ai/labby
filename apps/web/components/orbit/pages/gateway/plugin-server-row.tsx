@@ -3,15 +3,16 @@
 import * as React from 'react'
 import { Loader2, Server } from 'lucide-react'
 
-import { OrbitButton } from '@/components/orbit/orbit-page'
+import { OrbitBadge, OrbitButton } from '@/components/orbit/orbit-page'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import type { PluginServer } from '@/lib/api/skill-sources-client'
 import { serverTarget } from '@/lib/plugin-catalog'
 
 /** One MCP server of a plugin: what Labby would run or connect to, what it still needs, and its switch. */
-export function PluginServerRow({ server, busy, disabled, onTurnOn, onTurnOff }: {
+export function PluginServerRow({ server, isNew, busy, disabled, onTurnOn, onTurnOff }: {
   server: PluginServer
+  isNew: boolean
   busy: boolean
   disabled: boolean
   /** Add it, or bring the one that is there up to date, with `values` for what it asks. */
@@ -38,7 +39,7 @@ export function PluginServerRow({ server, busy, disabled, onTurnOn, onTurnOff }:
     <div className="flex items-start gap-3">
       <Server className="mt-0.5 size-4 shrink-0 text-aurora-text-muted" aria-hidden="true" />
       <label htmlFor={id} className="grid min-w-0 flex-1 gap-0.5">
-        <span className="font-mono text-xs">{server.name}</span>
+        <span className="font-mono text-xs">{server.name} {isNew && <OrbitBadge tone="accent">New</OrbitBadge>}</span>
         {target ? <span className="break-all text-xs text-aurora-text-muted">{server.spec?.command ? 'Runs' : 'Connects to'} <code>{target}</code></span> : null}
         {env ? <span className="break-all text-xs text-aurora-text-muted">With <code>{env}</code></span> : null}
         {outside.length ? <span className="text-xs text-aurora-text-muted">Labby itself needs {outside.join(', ')} in its environment.</span> : null}

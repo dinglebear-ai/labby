@@ -107,7 +107,9 @@ and can be removed alone. `expose_skills = []` adds it with nothing listed.
 
 **Gateway, Plugins** in the web UI shows all of this by plugin: a switch for each
 skill, subagent and MCP server, and the plugins of your marketplaces with a button to add
-one, which starts with everything off.
+one, which starts with everything off. After your first visit, **New** marks
+additions until you open the plugin or view the marketplace list. This browser
+remembers item names for each source and signed-in user.
 
 ## MCP servers of plugins
 
