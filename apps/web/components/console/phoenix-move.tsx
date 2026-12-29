@@ -36,7 +36,7 @@ export interface PhoenixMoves {
 }
 
 /** The caller's moves, kept up to date while `active`. `onMoved` hears of each session that moved, whoever asked for it. */
-export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: string, onMoved: (move: { session: string; to?: string }) => void): PhoenixMoves {
+export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: string, onMoved: (move: { session: string; to?: string; from?: string }) => void): PhoenixMoves {
   // Another person's moves do not carry over.
   const [known, setKnown] = useState<{ identity: string; moves: AgentSessionMove[]; problems: Record<string, string>; asked: string[] }>({ identity, moves: [], problems: {}, asked: [] })
   const current = known.identity === identity ? known : { identity, moves: [], problems: {}, asked: [] }
@@ -111,13 +111,14 @@ function OpenMove({ move, moves }: { move: AgentSessionMove; moves: PhoenixMoves
 }
 
 /** Under Phoenix's header: moves that are not over, and moving the chat `session`. */
-export function PhoenixMoveMenu({ menuRef, session, title, working, moves }: { menuRef?: RefObject<HTMLElement | null>; session?: string; title: string; /** Its agent has something to do. */ working: boolean; moves: PhoenixMoves }) {
+export function PhoenixMoveMenu({ menuRef, session, title, working, from = '', moves }: { menuRef?: RefObject<HTMLElement | null>; session?: string; title: string; /** Its agent has something to do. */ working: boolean; /** The linked machine the chat is on. From there it can only come to this one, which has the link. */ from?: string; moves: PhoenixMoves }) {
   const [machines, setMachines] = useState<string[]>()
   const [machinesError, setMachinesError] = useState<string>()
   const [machine, setMachine] = useState('')
   const [folder, setFolder] = useState('')
 
   useEffect(() => {
+    if (from) return
     const controller = new AbortController()
     listMoveMachines(controller.signal).then(
       (names) => {
@@ -128,27 +129,28 @@ export function PhoenixMoveMenu({ menuRef, session, title, working, moves }: { m
       (reason: unknown) => { if (!controller.signal.aborted) setMachinesError(getErrorMessage(reason, 'Could not load your machines.')) },
     )
     return () => controller.abort()
-  }, [])
+  }, [from])
 
+  const wanted = from ? { from } : machine ? { to: machine } : undefined
   const offered = session && !moves.open.some((move) => move.session === session)
   const busy = session ? moves.busy(session) : false
   const problem = session ? moves.problems[session] : ''
   return <section ref={menuRef} aria-label="Move chat" className="phoenix-menu grid gap-4 p-3">
     {moves.open.map((move) => <OpenMove key={move.session} move={move} moves={moves} />)}
-    {offered ? <form className="grid gap-3 text-xs" onSubmit={(event) => { event.preventDefault(); if (machine && !busy && !working) moves.move({ session, to: machine, ...(folder.trim() ? { working_directory: folder.trim() } : {}) }) }}>
+    {offered ? <form className="grid gap-3 text-xs" onSubmit={(event) => { event.preventDefault(); if (wanted && !busy && !working) moves.move({ session, ...wanted, ...(folder.trim() ? { working_directory: folder.trim() } : {}) }) }}>
       <h3 className="text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Move this chat</h3>
       {machinesError ? <p role="alert" className="phoenix-agent-error">{machinesError}</p>
-        : !machines ? <p role="status" className="phoenix-meta">Looking for your machines…</p>
-          : machines.length === 0 ? <p className="phoenix-meta">There is no other machine yet. <Link href="/settings/devices/" className="font-semibold text-aurora-accent-strong hover:underline">Add a device</Link>, or link another Labby as a server.</p>
+        : !machines && !from ? <p role="status" className="phoenix-meta">Looking for your machines…</p>
+          : machines?.length === 0 ? <p className="phoenix-meta">There is no other machine yet. <Link href="/settings/devices/" className="font-semibold text-aurora-accent-strong hover:underline">Add a device</Link>, or link another Labby as a server.</p>
             : <>
-              <ToggleGroup.Root type="single" role="radiogroup" aria-label="Machine" value={machine} disabled={busy} onValueChange={(value) => { if (value) setMachine(value) }} className="phoenix-choice-chips">
+              {machines ? <ToggleGroup.Root type="single" role="radiogroup" aria-label="Machine" value={machine} disabled={busy} onValueChange={(value) => { if (value) setMachine(value) }} className="phoenix-choice-chips">
                 {machines.map((name) => <ToggleGroup.Item key={name} value={name}>{name}</ToggleGroup.Item>)}
-              </ToggleGroup.Root>
+              </ToggleGroup.Root> : null}
               <label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Folder there</span><Input aria-label="Folder there" placeholder="Same folder as here" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} value={folder} onChange={(event) => setFolder(event.target.value)} /></label>
               <p className="phoenix-meta">“{title}” stops here and goes on there, with its whole history and the session’s other chats. Project files are not copied, so the folder must be there already.</p>
               {problem ? <p role="alert" className="phoenix-agent-error">{problem}</p> : null}
               {working ? <p role="status" className="phoenix-meta">You can move it once the agent is done.</p> : null}
-              <Button data-visible-label type="submit" size="sm" disabled={!machine || busy || working}>{busy ? 'Moving…' : machine ? `Move to ${machine}` : 'Choose a machine'}</Button>
+              <Button data-visible-label type="submit" size="sm" disabled={!wanted || busy || working}>{busy ? 'Moving…' : wanted ? `Move to ${from ? 'this machine' : machine}` : 'Choose a machine'}</Button>
             </>}
     </form> : null}
   </section>

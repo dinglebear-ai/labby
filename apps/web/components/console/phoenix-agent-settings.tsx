@@ -11,6 +11,9 @@ import { isEffortScale, offeredPicks, withPicks, type PhoenixChoice, type Phoeni
 import type { PhoenixModel } from '@/lib/api/phoenix-client'
 
 type Picks = Record<string, PhoenixSettingValue>
+interface Picked { host?: PhoenixHost; agents: Record<string, Picks> }
+/** Where the picks for new chats stay while the panel shows another machine. */
+export interface KeptPicks { picked?: Picked }
 const NO_PICKS: Picks = {}
 const never = () => () => undefined
 
@@ -29,9 +32,10 @@ export interface AgentChoices {
  * The settings of the chat that is open, or, with no `sessionId`, those a new
  * chat of `provider` can start with. Picks are kept per agent.
  */
-export function useAgentChoices(host: PhoenixHost | undefined, provider: string, sessionId: string | undefined): AgentChoices {
+export function useAgentChoices(host: PhoenixHost | undefined, provider: string, sessionId: string | undefined, kept?: KeptPicks): AgentChoices {
   // Another host is another person's: their picks and accounts do not carry over.
-  const [picked, setPicked] = useState<{ host?: PhoenixHost; agents: Record<string, Picks> }>({ agents: {} })
+  const [picked, setPicked] = useState<Picked>(kept?.picked ?? { agents: {} })
+  useEffect(() => { if (kept) Object.assign(kept, { picked }) }, [kept, picked])
   const [offer, setOffer] = useState<{ host: PhoenixHost; provider: string; settings?: PhoenixSetting[]; error?: string }>()
   const [failure, setFailure] = useState<{ sessionId: string; text: string }>()
   const current = useSyncExternalStore(

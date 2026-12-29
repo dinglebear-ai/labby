@@ -55,26 +55,31 @@ export type AgentHostAccounts = () => Promise<string[]>
 
 // The host advertises every agent it can run, with or without an account, so
 // Phoenix asks which ones this caller can sign in to.
-async function listAccountProviders(): Promise<string[]> {
+async function listAccountProviders(machine = ''): Promise<string[]> {
   const accounts = await performServiceAction<Array<{ provider?: string }>, PhoenixApiError>({
     action: 'agent_host.accounts.list',
     params: {},
     serviceLabel: 'Agent host',
-    url: '/v1/agent-host',
+    url: agentHostPath(machine),
     source: 'agent-host',
     createError: (message, status, code) => new PhoenixApiError(status, message, code),
   })
   return [...new Set((Array.isArray(accounts) ? accounts : []).map((account) => String(account.provider ?? '')).filter(Boolean))]
 }
 
-function socketUrl(): string {
-  const url = new URL('/v1/agent-host', window.location.href)
+/** Of this Labby's agent host, or, with a name, of a linked machine's, which this Labby relays. */
+function agentHostPath(machine: string): string {
+  return machine ? `/v1/agent-host/peers/${encodeURIComponent(machine)}` : '/v1/agent-host'
+}
+
+function socketUrl(machine: string): string {
+  const url = new URL(agentHostPath(machine), window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.toString()
 }
 
-export async function openBrowserClient(): Promise<AgentHostClient> {
-  const transport = await WebSocketTransport.connect(socketUrl())
+export async function openBrowserClient(machine = ''): Promise<AgentHostClient> {
+  const transport = await WebSocketTransport.connect(socketUrl(machine))
   const client = new AhpClient(transport)
   client.connect()
   return client
@@ -114,21 +119,22 @@ export function agentHostAttachments(attachments: PhoenixAttachment[]) {
   })
 }
 
-const FOLDER_KEY = 'labby.phoenix.agentHostFolder'
+/** Each machine has folders of its own. */
+const folderKey = (machine: string) => 'labby.phoenix.agentHostFolder' + (machine && `:${machine}`)
 
-/** The host folder agent sessions start in, as the operator set it in Phoenix settings. */
-export function agentHostWorkingFolder(): string {
+/** The folder that agent sessions start in on a machine, as the operator set it in Phoenix settings. */
+export function agentHostWorkingFolder(machine = ''): string {
   try {
-    return globalThis.localStorage?.getItem(FOLDER_KEY)?.trim() ?? ''
+    return globalThis.localStorage?.getItem(folderKey(machine))?.trim() ?? ''
   } catch {
     return ''
   }
 }
 
-export function setAgentHostWorkingFolder(folder: string): void {
+export function setAgentHostWorkingFolder(folder: string, machine = ''): void {
   try {
-    if (folder.trim()) globalThis.localStorage?.setItem(FOLDER_KEY, folder.trim())
-    else globalThis.localStorage?.removeItem(FOLDER_KEY)
+    if (folder.trim()) globalThis.localStorage?.setItem(folderKey(machine), folder.trim())
+    else globalThis.localStorage?.removeItem(folderKey(machine))
   } catch {
     // Storage can be unavailable; the folder then lasts for this page only.
   }
@@ -217,7 +223,8 @@ export class PhoenixAgentHost {
   private providers?: Promise<string[]>
   private accountsFailure?: Error
 
-  constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders, private readonly retries = RETRY_MS) {}
+  /** `machine` is the linked one whose agent host this is. */
+  constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders, private readonly retries = RETRY_MS, private readonly machine = '') {}
 
   /**
    * The host's agents this caller can run, in the host's order: Claude and
@@ -225,7 +232,7 @@ export class PhoenixAgentHost {
    * which brings its own login.
    */
   private async usableAgents() {
-    this.providers ??= this.accounts().then(
+    this.providers ??= (this.machine ? this.providersThere() : this.accounts()).then(
       (providers) => { this.accountsFailure = undefined; return providers },
       (reason: unknown) => { this.accountsFailure = reason instanceof Error ? reason : new Error(String(reason)); return [] },
     )
@@ -233,8 +240,21 @@ export class PhoenixAgentHost {
     return this.mirror.root.agents.filter((agent) => !ACCOUNT_PROVIDERS.has(agent.provider) || providers.includes(agent.provider))
   }
 
+  /**
+   * This Labby cannot list the accounts of every linked machine, so the agent
+   * host there is asked: it offers an account for each agent that has one.
+   */
+  private async providersThere(): Promise<string[]> {
+    const client = await this.connection()
+    const providers = this.mirror.root.agents.map(({ provider }) => provider).filter((provider) => ACCOUNT_PROVIDERS.has(provider))
+    const offers = await Promise.all(providers.map((provider) => client.request('resolveSessionConfig', { channel: ROOT, provider })))
+    return providers.filter((_, index) => offers[index].schema.properties.account)
+  }
+
   private noAgentReason(): Pick<PhoenixStatus, 'reason' | 'needsAccount'> {
     if (this.accountsFailure) return { reason: `Phoenix could not read your agent accounts: ${this.accountsFailure.message}` }
+    if (this.machine && this.mirror.root.agents.length === 0) return { reason: `The agent host on ${this.machine} has no agents to run. Install claude-agent-acp or codex-acp there, then restart its Labby.` }
+    if (this.machine) return { reason: `You have no Claude or Codex account on ${this.machine} yet. Add one for a device under Settings, Devices, and for a linked Labby in its own settings.` }
     if (this.mirror.root.agents.length === 0) return { reason: "This Labby's agent host has no agents to run. Install claude-agent-acp or codex-acp for the user that runs Labby, then restart Labby." }
     return { reason: "You have no Claude or Codex account on this Labby's agent host yet. Add one in Settings, Agent accounts, then reopen Phoenix.", needsAccount: true }
   }
@@ -633,8 +653,8 @@ export class PhoenixAgentHost {
 
   /** `model` is the agent to start, as `models` lists it, and `config` its settings. */
   async start(model?: string, _effort?: string, _signal?: AbortSignal, config: Record<string, PhoenixSettingValue> = {}): Promise<PhoenixSession> {
-    const folder = agentHostWorkingFolder()
-    if (!folder) throw new Error('Choose a working folder on the host in Phoenix settings, then send again.')
+    const folder = agentHostWorkingFolder(this.machine)
+    if (!folder) throw new Error(`Choose a working folder on ${this.machine || 'the host'} in Phoenix settings, then send again.`)
     const client = await this.connection()
     const sessionId = `ahp-session:/${uuid()}`
     await client.request('createSession', { channel: sessionId, workingDirectories: [folderUri(folder)], ...(model ? { provider: model } : {}), ...(Object.keys(config).length ? { config } : {}) })
@@ -946,25 +966,33 @@ export class PhoenixAgentHost {
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
 export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
 
-let shared: { identity: string; host: PhoenixAgentHost } | undefined
-let testHost: PhoenixHost | undefined
+let shared: { identity: string; hosts: Map<string, PhoenixAgentHost> } | undefined
+let testHost: PhoenixHost | ((machine: string) => PhoenixHost) | undefined
 
-export function __setPhoenixHostForTests(host: PhoenixHost | undefined): void {
+export function __setPhoenixHostForTests(host: typeof testHost): void {
   testHost = host
 }
 
 /**
- * The page's agent host connection for the signed-in identity. Another
- * identity gets a new connection, and the old one is closed with its state.
+ * The page's agent host connection for the signed-in identity, to this machine
+ * or to a linked one. Each has its own, so nothing of one shows as another's.
+ * Another identity gets new ones, and the old ones are closed with their state.
  */
-export function phoenixAgentHost(identity = ''): PhoenixHost {
-  if (testHost) return testHost
+export function phoenixAgentHost(identity = '', machine = ''): PhoenixHost {
+  if (testHost) return typeof testHost === 'function' ? testHost(machine) : testHost
   if (shared && shared.identity !== identity) {
-    void shared.host.shutdown()
+    for (const host of shared.hosts.values()) void host.shutdown()
     shared = undefined
   }
-  shared ??= { identity, host: new PhoenixAgentHost() }
-  return shared.host
+  shared ??= { identity, hosts: new Map() }
+  const { hosts } = shared
+  if (!hosts.has(machine)) hosts.set(machine, new PhoenixAgentHost(() => openBrowserClient(machine), undefined, undefined, machine))
+  return hosts.get(machine)!
+}
+
+/** Ends the connection to a machine that is not shown any more. Its agents go on, and the next use of it connects again. */
+export function closePhoenixAgentHost(identity: string, machine: string): void {
+  if (shared?.identity === identity) void shared.hosts.get(machine)?.shutdown()
 }
 
 // The first connection starts the host, so it gets longer than a warm one needs.
@@ -985,21 +1013,47 @@ async function unreachableReason(accounts: AgentHostAccounts, cause: unknown): P
   return 'Phoenix could not open its connection to the agent host. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (cause instanceof Error && cause.message ? ` (${cause.message})` : '')
 }
 
+/** A linked machine whose agent host could not be opened. */
+export class PhoenixMachineAwayError extends Error {
+  /** It is a linked Labby, which each person signs in to. */
+  readonly signIn: boolean
+
+  constructor(message: string, signIn: boolean, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'PhoenixMachineAwayError'
+    this.signIn = signIn
+  }
+}
+
+// This Labby answers for a device, and says of a linked Labby only that it is no device.
+async function machineAway(machine: string, accounts: AgentHostAccounts, cause: unknown): Promise<PhoenixMachineAwayError> {
+  const away = (reason: string, signIn = false) => new PhoenixMachineAwayError(reason, signIn, { cause })
+  try {
+    await accounts()
+  } catch (reason) {
+    if (reason instanceof PhoenixApiError && reason.code === 'unknown_instance') return away(`Phoenix could not open the agent host on ${machine}. Your chats there need your own sign-in to it. If you are signed in already, check that ${machine} runs and is still linked.`, true)
+    return away(`Phoenix could not reach ${machine}: ${reason instanceof Error ? reason.message : String(reason)}`)
+  }
+  return away(`Phoenix could not open its connection to ${machine}. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.`)
+}
+
 /**
  * The host's status for this caller. When Phoenix cannot run, the status or
  * the error says why; there is no other backend to fall back to.
  */
-export async function openPhoenixHost(host: Pick<PhoenixHost, 'status'>, accounts: AgentHostAccounts = listAccountProviders, waitMs = AGENT_HOST_WAIT_MS): Promise<PhoenixStatus> {
+export async function openPhoenixHost(host: Pick<PhoenixHost, 'status'>, accounts?: AgentHostAccounts, waitMs = AGENT_HOST_WAIT_MS, machine = ''): Promise<PhoenixStatus> {
+  const ask = accounts ?? (() => listAccountProviders(machine))
   let timer: ReturnType<typeof setTimeout> | undefined
   const slow = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs) })
   try {
     const status = await Promise.race([host.status(), slow])
     if (status) return status
   } catch (reason) {
-    const why = await Promise.race([unreachableReason(accounts, reason), slow])
-    if (why) throw new Error(why, { cause: reason })
+    const why = await Promise.race([machine ? machineAway(machine, ask, reason) : unreachableReason(ask, reason), slow])
+    if (why) throw why instanceof Error ? why : new Error(why, { cause: reason })
   } finally {
     clearTimeout(timer)
   }
+  if (machine) throw new PhoenixMachineAwayError(`${machine} did not answer within ${waitMs / 1_000} seconds. Check that it runs and can be reached, then try again.`, false)
   throw new Error(`The agent host did not answer within ${waitMs / 1_000} seconds. Check that it can start in the Labby server's logs, then reopen Phoenix.`)
 }
