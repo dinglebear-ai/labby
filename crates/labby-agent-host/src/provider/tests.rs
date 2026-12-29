@@ -275,6 +275,24 @@ fn codex_options_select_the_process_and_keep_the_operators_config() {
         serde_json::from_str::<Value>(value).unwrap(),
         json!({"model": "own", "features": {"apps": false}})
     );
+    // Labby's subagents join the operator's own, which keep their names.
+    let own = json!({"agents": {"max_depth": 2, "reader": {"description": "own"}}});
+    let mut spec = LaunchSpec::new("codex-acp");
+    spec.env.insert("CODEX_CONFIG".to_owned(), own.to_string());
+    let config = ProviderConfig {
+        codex: spec,
+        ..ProviderConfig::default()
+    };
+    let runtime = AcpProviderRuntime::new(config, mpsc::channel(1).0);
+    let given = json!({"agents": {
+        "reader": {"description": "Labby's"}, "writer": {"description": "Labby's"}}});
+    let picked = runtime.session_process(ProviderKind::Codex, &account, &options(given));
+    let picked = picked.unwrap().0;
+    assert_eq!(
+        serde_json::from_str::<Value>(&picked.env[0].1).unwrap(),
+        json!({"agents": {"max_depth": 2, "reader": {"description": "own"},
+            "writer": {"description": "Labby's"}}})
+    );
     // They go to the process only.
     let mut request = with_extras(crate::SessionExtras::default());
     request.extras.agent_options = options(json!({"features": {"apps": false}}));

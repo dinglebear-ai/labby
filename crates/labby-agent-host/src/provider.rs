@@ -1795,7 +1795,20 @@ impl AcpProviderRuntime {
                 .map(|own| serde_json::from_str(own))
                 .transpose()?
                 .unwrap_or_default();
-            config.extend(options.clone());
+            for (name, value) in options {
+                match (config.get_mut(name), value) {
+                    // The operator's own subagents stay beside Labby's, and win
+                    // over one of the same name.
+                    (Some(Value::Object(own)), Value::Object(more)) if name == "agents" => {
+                        for (agent, given) in more {
+                            own.entry(agent.clone()).or_insert_with(|| given.clone());
+                        }
+                    }
+                    _ => {
+                        config.insert(name.clone(), value.clone());
+                    }
+                }
+            }
             let config = Value::Object(config).to_string();
             key.env.push((CODEX_CONFIG_ENV.to_owned(), config));
         }

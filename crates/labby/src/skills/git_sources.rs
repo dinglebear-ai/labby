@@ -51,6 +51,7 @@ use serde::Serialize;
 
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 use crate::plugin_layout::{read_capped, real_dir};
+use crate::source_agents::{self, PluginNames, SourceAgent};
 
 use super::discovery::{skill_dirs, skill_folders};
 use super::local::SkillRoot;
@@ -152,6 +153,64 @@ fn checkout_folders(
     skill_folders(&checkout, &source.name, source.path.as_deref())
 }
 
+/// The live checkout of a source and its commit's folder, whether or not it
+/// holds skills.
+fn live_checkout(home: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> {
+    let layout = Layout::new(home, &source.name);
+    let current = read_current(&layout)?;
+    let dir = layout.checkouts().join(&current.commit);
+    (current.url == url_key(&source.url) && current.git_ref == ref_key(source) && real_dir(&dir))
+        .then_some(dir)
+}
+
+/// What a source's `expose_skills` leaves of its folders. `checkout` is where
+/// they are.
+struct Exposed<'a> {
+    patterns: Option<&'a [String]>,
+    plugins: PluginNames,
+}
+
+impl<'a> Exposed<'a> {
+    fn new(checkout: &Path, source: &'a GitSkillSourceConfig) -> Self {
+        Self {
+            patterns: source.expose_skills.as_deref(),
+            plugins: PluginNames::of_checkout(checkout, &source.name),
+        }
+    }
+
+    fn has(&self, folder: &str, name: &str) -> bool {
+        let plugin = self.plugins.of(folder);
+        self.patterns
+            .is_none_or(|patterns| source_agents::picks(patterns, plugin, name))
+    }
+
+    fn only(&self, mut roots: Vec<SkillRoot>) -> Vec<SkillRoot> {
+        if self.patterns.is_some() {
+            for root in &mut roots {
+                let mut names = offered_skills(root);
+                names.retain(|name| self.has(&root.folder, name));
+                root.only = Some(names.into_iter().collect());
+            }
+        }
+        roots
+    }
+}
+
+/// The folders of the checkout `current` names, with only the skills that the
+/// source exposes.
+fn exposed_folders(
+    home: &Path,
+    source: &GitSkillSourceConfig,
+    current: &Current,
+) -> Option<Vec<SkillRoot>> {
+    let roots = checkout_folders(home, source, current)?;
+    if source.expose_skills.is_none() {
+        return Some(roots);
+    }
+    let checkouts = Layout::new(home, &source.name).checkouts();
+    Some(Exposed::new(&checkouts.join(&current.commit), source).only(roots))
+}
+
 /// The order the loader reads folders in: every source's main folders, then
 /// every source's extra ones. What a repository keeps outside `skills/` never
 /// takes a name or room from another source's main folders.
@@ -162,13 +221,19 @@ fn load_order(sources: impl IntoIterator<Item = Vec<SkillRoot>>) -> Vec<SkillRoo
     main
 }
 
+/// [`exposed_folders`] of the live checkout.
+fn cached_exposed(home: &Path, source: &GitSkillSourceConfig) -> Option<Vec<SkillRoot>> {
+    let current = read_current(&Layout::new(home, &source.name))?;
+    exposed_folders(home, source, &current)
+}
+
 /// Roots for every configured source with a usable checkout, in load order.
 fn cached_roots(home: &Path, prefs: &SkillsPreferences) -> Vec<SkillRoot> {
     load_order(
         prefs
             .sources
             .iter()
-            .filter_map(|source| cached_folders(home, source)),
+            .filter_map(|source| cached_exposed(home, source)),
     )
 }
 
@@ -533,6 +598,12 @@ pub(crate) struct SourceStatus {
     pub(crate) folders: Vec<SourceFolder>,
     /// Skills in the served checkout, with whether each one is served.
     pub(crate) skills: Vec<SourceSkill>,
+    /// Subagents in the served checkout, with whether chats get each one.
+    pub(crate) agents: Vec<SourceAgent>,
+    /// What the source exposes: every skill when there is no list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expose_skills: Option<Vec<String>>,
+    pub(crate) expose_agents: Vec<String>,
     pub(crate) syncing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_attempt_at: Option<String>,
@@ -575,13 +646,15 @@ pub(crate) struct SourceSkill {
     pub(crate) name: String,
     /// The folder this copy is in; `.` is the top level of the repository.
     pub(crate) folder: String,
+    /// The plugin it is in. A repository that is none has its source's name.
+    pub(crate) plugin: String,
     /// Frontmatter `description`, when `SKILL.md` parses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
     /// `skill://` URI clients load it by.
     pub(crate) uri: String,
-    /// `served`, `shadowed` (an earlier root has the same name), or `invalid`
-    /// (not served, for the given reason).
+    /// `served`, `off` (not in `expose_skills`), `shadowed` (an earlier root has
+    /// the same name), or `invalid` (not served, for the given reason).
     pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
@@ -723,11 +796,12 @@ fn skill_status(
 /// served and the live generation. Adds the served names to `taken`.
 ///
 /// Folders come in the order the loader reads them, and as there, a name takes
-/// its first copy that is not invalid. Every other copy is kept in the list, so
+/// its first copy that is exposed and not invalid. Every other copy is kept in the list, so
 /// a different skill that happens to share the name is never lost silently.
 fn list_folder(
     source: &str,
     root: &SkillRoot,
+    exposed: &Exposed<'_>,
     listed: &mut Vec<Listed>,
     taken: &mut std::collections::BTreeSet<String>,
     live: &Live<'_>,
@@ -736,15 +810,19 @@ fn list_folder(
         let dir = root.path.join(&name);
         let known = listed.iter().position(|item| item.skill.name == name);
         if let Some(known) = known
-            && listed[known].skill.status != "invalid"
+            && !unused(listed[known].skill.status)
         {
             listed[known].copies.push((root.folder.clone(), dir, None));
             continue;
         }
         let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
-        let (status, reason) = skill_status(source, root, &name, &uri, taken, live);
+        let (status, reason) = if exposed.has(&root.folder, &name) {
+            skill_status(source, root, &name, &uri, taken, live)
+        } else {
+            ("off", None)
+        };
         if let Some(known) = known
-            && status == "invalid"
+            && unused(status)
         {
             listed[known]
                 .copies
@@ -759,12 +837,13 @@ fn list_folder(
             uri,
             name,
             folder: root.folder.clone(),
+            plugin: exposed.plugins.of(&root.folder).to_string(),
             status,
             reason,
             copies: Vec::new(),
         };
         match known {
-            // This copy is used in place of the invalid one before it.
+            // This copy is used in place of the one before it, which is not.
             Some(known) => {
                 let item = &mut listed[known];
                 let before = std::mem::replace(&mut item.skill, skill);
@@ -779,6 +858,11 @@ fn list_folder(
             }),
         }
     }
+}
+
+/// Whether a copy with this status leaves its name to a later one.
+fn unused(status: &str) -> bool {
+    matches!(status, "invalid" | "off")
 }
 
 /// Names of the skill folders `root` offers, sorted.
@@ -929,6 +1013,9 @@ impl Runtime {
             commit,
             folders,
             skills,
+            agents: source_agents::current().agents_of(&source.name),
+            expose_skills: source.expose_skills.clone(),
+            expose_agents: source.expose_agents.clone().unwrap_or_default(),
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,
@@ -973,26 +1060,29 @@ impl Runtime {
                 .iter()
                 .map(|(name, _, _)| (*name).to_string()),
         );
-        let mut sources = self
-            .prefs()
+        let prefs = self.prefs();
+        let mut sources = prefs
             .sources
-            .into_iter()
+            .iter()
             .map(|source| {
-                let folders = cached_folders(&self.home, &source).unwrap_or_default();
-                (source, folders, Vec::new())
+                let folders = cached_folders(&self.home, source).unwrap_or_default();
+                let checkout = live_checkout(&self.home, source);
+                let exposed = checkout.map(|checkout| Exposed::new(&checkout, source));
+                (source, exposed, folders, Vec::new())
             })
             .collect::<Vec<_>>();
         // The order of `load_order`.
         for extra in [false, true] {
-            for (source, folders, listed) in &mut sources {
+            for (source, exposed, folders, listed) in &mut sources {
+                let Some(exposed) = exposed else { continue };
                 for root in folders.iter().filter(|root| root.extra == extra) {
-                    list_folder(&source.name, root, listed, &mut taken, &live);
+                    list_folder(&source.name, root, exposed, listed, &mut taken, &live);
                 }
             }
         }
         sources
             .into_iter()
-            .map(|(source, roots, listed)| {
+            .map(|(source, _, roots, listed)| {
                 let mut skills = listed.into_iter().map(Listed::finish).collect::<Vec<_>>();
                 skills.sort_by(|a, b| a.name.cmp(&b.name));
                 let folders = roots
@@ -1010,7 +1100,7 @@ impl Runtime {
                     .as_deref()
                     .filter(|_| skills.iter().any(|skill| skill.reason == live.stalled));
                 let refusal = source_refusal(&source.name, rejected).or(held_back);
-                self.status(&source, folders, skills, refusal)
+                self.status(source, folders, skills, refusal)
             })
             .collect()
     }
@@ -1021,11 +1111,28 @@ impl Runtime {
         let _held = self.publish.lock().await;
         let roots = cached_roots(&self.home, &self.prefs());
         let manager = self.manager;
-        super::watch::publish(self.on_change.as_ref(), move || {
+        let published = super::watch::publish(self.on_change.as_ref(), move || {
             manager.set_source_roots(roots);
             manager.rescan_local_skills()
         })
-        .await
+        .await;
+        self.refresh_agents().await;
+        published
+    }
+
+    /// Give chats the subagents of the current checkouts. Called while `publish`
+    /// is held, so it never goes back to an older checkout.
+    async fn refresh_agents(&self) {
+        let (home, prefs) = (self.home.clone(), self.prefs());
+        let refresh = move || refresh_agents(&home, &prefs);
+        if let Err(error) = tokio::task::spawn_blocking(refresh).await {
+            tracing::error!(
+                subsystem = "skills",
+                action = "skills.agents",
+                error = %error,
+                "could not read the subagents of the skill sources"
+            );
+        }
     }
 
     /// Like `republish`, with `source` on the fetched commit `record`, which
@@ -1040,9 +1147,9 @@ impl Runtime {
         let _held = self.publish.lock().await;
         let roots = load_order(self.prefs().sources.iter().filter_map(|configured| {
             if configured == source {
-                checkout_folders(&self.home, configured, record)
+                exposed_folders(&self.home, configured, record)
             } else {
-                cached_folders(&self.home, configured)
+                cached_exposed(&self.home, configured)
             }
         }));
         let manager = self.manager;
@@ -1051,7 +1158,9 @@ impl Runtime {
             manager.publish_source_update(roots, &name)
         })
         .await?;
-        write_current(&Layout::new(&self.home, &source.name), record).await
+        write_current(&Layout::new(&self.home, &source.name), record).await?;
+        self.refresh_agents().await;
+        Ok(())
     }
 
     /// Whether a rescan could bring back skills of the source `name`: it, or one
@@ -1219,6 +1328,18 @@ impl Runtime {
     }
 }
 
+/// Give chats the subagents that the live checkouts hold and `prefs` exposes.
+fn refresh_agents(home: &Path, prefs: &SkillsPreferences) {
+    let checkouts = prefs.sources.iter().filter_map(|source| {
+        Some(source_agents::Checkout {
+            source: source.name.clone(),
+            dir: live_checkout(home, source)?,
+            expose: source.expose_agents.clone().unwrap_or_default(),
+        })
+    });
+    source_agents::refresh(home, checkouts.collect());
+}
+
 /// Status of every configured git skill source, in configured order.
 pub(crate) fn statuses() -> Vec<SourceStatus> {
     RUNTIME.get().map_or_else(Vec::new, Runtime::statuses)
@@ -1330,6 +1451,8 @@ pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Syn
         // Startup: nobody is connected yet, so there is nobody to notify.
         let _outcome = manager.rescan_local_skills();
     }
+    refresh_agents(&home, prefs);
+    source_agents::prune(&home);
     let runtime = Runtime {
         home,
         manager,

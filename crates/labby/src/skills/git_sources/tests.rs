@@ -43,6 +43,8 @@ fn source(url: &Path) -> GitSkillSourceConfig {
         git_ref: None,
         path: None,
         interval_secs: None,
+        expose_skills: None,
+        expose_agents: None,
     }
 }
 
@@ -67,9 +69,11 @@ fn source_skills(
     taken: &mut std::collections::BTreeSet<String>,
     live: &Live<'_>,
 ) -> Vec<SourceSkill> {
+    let config = self::source(root);
+    let exposed = Exposed::new(root, &config);
     let root = SkillRoot::checkout(root.to_path_buf(), source, ".");
     let mut listed = Vec::new();
-    list_folder(source, &root, &mut listed, taken, live);
+    list_folder(source, &root, &exposed, &mut listed, taken, live);
     listed.into_iter().map(Listed::finish).collect()
 }
 
@@ -792,4 +796,71 @@ fn prunes_only_unconfigured_source_caches() {
     assert!(base.join("kept").is_dir());
     assert!(!base.join("gone").exists());
     assert!(base.join("unrelated").is_dir());
+}
+
+#[tokio::test]
+async fn only_exposed_skills_are_served_and_the_rest_are_listed_as_off() {
+    let remote = upstream();
+    for (path, name) in [
+        ("skills/beta", "beta"),
+        ("plugins/kit/skills/gamma", "gamma"),
+        ("plugins/kit/skills/beta", "beta"),
+    ] {
+        write(
+            &remote.path().join(path).join(SKILL_MD_FILE),
+            &skill_md(name, path),
+        );
+    }
+    run(remote.path(), &["add", "-A"]);
+    run(remote.path(), &["commit", "--quiet", "-m", "more"]);
+    let home = tempfile::tempdir().unwrap();
+    let mut source = source(remote.path());
+    sync_source(home.path(), &source).await.unwrap();
+    let served = |source: &GitSkillSourceConfig| {
+        let roots = cached_exposed(home.path(), source).unwrap();
+        let names = roots
+            .iter()
+            .flat_map(|root| {
+                offered_skills(root)
+                    .into_iter()
+                    .map(move |name| (root, name))
+            })
+            .map(|(root, name)| format!("{}/{name}", root.folder));
+        names.collect::<Vec<_>>()
+    };
+    let all = [
+        "skills/alpha",
+        "skills/beta",
+        "plugins/kit/skills/beta",
+        "plugins/kit/skills/gamma",
+    ];
+    assert_eq!(served(&source), all);
+    source.expose_skills = Some(vec!["alpha".into(), "kit:*".into()]);
+    assert_eq!(served(&source), [all[0], all[2], all[3]]);
+
+    let checkout = live_checkout(home.path(), &source).unwrap();
+    let exposed = Exposed::new(&checkout, &source);
+    let uris = ["alpha", "beta", "gamma"].map(|name| first_party_skill_uri(name, SKILL_MD_FILE));
+    let live = Live {
+        rejected: &[],
+        uris: uris.iter().map(String::as_str).collect(),
+        stalled: None,
+    };
+    let list = |exposed: &Exposed<'_>| {
+        let (mut listed, mut taken) = (Vec::new(), std::collections::BTreeSet::new());
+        for root in cached_folders(home.path(), &source).unwrap() {
+            list_folder("team", &root, exposed, &mut listed, &mut taken, &live);
+        }
+        let shown = listed
+            .into_iter()
+            .map(Listed::finish)
+            .map(|skill| format!("{}:{} {}", skill.plugin, skill.name, skill.status));
+        shown.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        list(&exposed),
+        ["team:alpha served", "kit:beta served", "kit:gamma served"]
+    );
+    source.expose_skills = Some(Vec::new());
+    assert_eq!(served(&source), Vec::<String>::new());
 }

@@ -22,11 +22,29 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 pub(crate) struct LocalPlugin {
     /// Its folder in the repository, empty for the top level.
     pub(crate) dir: String,
+    /// Its name, from its own manifest or else its marketplace entry. `None`
+    /// when neither has one.
+    pub(crate) name: Option<String>,
+    /// Agent files its marketplace entry or its own manifest gives. A manifest
+    /// that has any replaces the default `<dir>/agents`.
+    pub(crate) agents: AgentPaths,
     /// Paths its marketplace entry or its own manifest gives for skills, besides
     /// the default `<dir>/skills`. Each is one skill or a folder of skills,
     /// relative to the repository, and need not exist.
     pub(crate) skills: Vec<String>,
 }
+
+/// Where a plugin's manifests say its agents are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AgentPaths {
+    /// Whether the plugin's own manifest leaves the default folder out.
+    pub(crate) only: bool,
+    /// Files, relative to the repository. Each need not exist.
+    pub(crate) files: Vec<String>,
+}
+
+/// Folders a plugin's own manifest can be in, in the order they are read.
+const MANIFEST_FOLDERS: [&str; 4] = [".claude-plugin", ".codex-plugin", ".plugin", ""];
 
 /// The plugins a repository lists and holds itself, in manifest order. One that
 /// several manifests list appears once for each.
@@ -57,12 +75,32 @@ pub(crate) fn local_plugins(checkout: &Path) -> Vec<LocalPlugin> {
                 &plugin_root
             };
             if let Some(dir) = relative(base, source) {
-                plugins.push(plugin(checkout, dir, entry.get("skills")));
+                plugins.push(plugin(checkout, dir, Some(entry)));
             }
         }
     }
     if read_manifest(checkout, ".claude-plugin", "plugin.json").is_some() {
         plugins.push(plugin(checkout, String::new(), None));
+    }
+    plugins
+}
+
+/// Every plugin whose files are in the checkout: the ones it lists, then the
+/// folders that commonly hold one, and last the repository itself, which may be
+/// none.
+pub(crate) fn all_plugins(checkout: &Path) -> Vec<LocalPlugin> {
+    let mut plugins = local_plugins(checkout);
+    let mut folders = vec!["plugin".to_string()];
+    for group in ["dist/plugins", "plugins"] {
+        let inside = confined(checkout, group).map_or_else(Vec::new, |path| child_dirs(&path));
+        folders.extend(inside.iter().map(|name| join(group, name)));
+    }
+    folders.push(String::new());
+    for folder in folders {
+        let listed = plugins.iter().any(|plugin| plugin.dir == folder);
+        if !listed && confined(checkout, &folder).is_some() {
+            plugins.push(plugin(checkout, folder, None));
+        }
     }
     plugins
 }
@@ -78,23 +116,43 @@ fn local_source(entry: &Value) -> Option<&str> {
     }
 }
 
-fn plugin(checkout: &Path, dir: String, listed: Option<&Value>) -> LocalPlugin {
-    let own = read_manifest(checkout, &join(&dir, ".claude-plugin"), "plugin.json");
-    let own = own.as_ref().and_then(|manifest| manifest.get("skills"));
-    let mut skills = Vec::new();
-    for paths in [listed, own].into_iter().flatten() {
-        let paths = match paths {
-            Value::Array(paths) => paths.as_slice(),
-            path => std::slice::from_ref(path),
-        };
-        skills.extend(
-            paths
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(|path| relative(&dir, path)),
-        );
+fn plugin(checkout: &Path, dir: String, entry: Option<&Value>) -> LocalPlugin {
+    let own = MANIFEST_FOLDERS
+        .iter()
+        .find_map(|folder| read_manifest(checkout, &join(&dir, folder), "plugin.json"));
+    let claude = read_manifest(checkout, &join(&dir, ".claude-plugin"), "plugin.json");
+    let field = |name: &str| {
+        let listed = entry.and_then(|entry| entry.get(name));
+        let own = claude.as_ref().and_then(|manifest| manifest.get(name));
+        (listed, own)
+    };
+    let paths = |value: Option<&Value>| match value {
+        Some(Value::Array(paths)) => paths
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|path| relative(&dir, path))
+            .collect(),
+        Some(Value::String(path)) => relative(&dir, path).into_iter().collect(),
+        _ => Vec::new(),
+    };
+    let (listed, declared) = field("skills");
+    let mut skills = paths(listed);
+    skills.extend(paths(declared));
+    let (listed, declared) = field("agents");
+    let mut files: Vec<String> = paths(declared);
+    files.extend(paths(listed));
+    // An entry is the whole manifest of a plugin that has none of its own.
+    let only = declared.is_some() || (own.is_none() && listed.is_some());
+    let name = |manifest: Option<&Value>| {
+        let name = manifest?.get("name")?.as_str()?.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    };
+    LocalPlugin {
+        name: name(own.as_ref()).or_else(|| name(entry)),
+        agents: AgentPaths { only, files },
+        dir,
+        skills,
     }
-    LocalPlugin { dir, skills }
 }
 
 fn read_manifest(checkout: &Path, folder: &str, file: &str) -> Option<Value> {

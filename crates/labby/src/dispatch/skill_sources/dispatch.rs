@@ -7,7 +7,7 @@ use crate::dispatch::helpers::{action_schema, help_payload, require_str, to_json
 use crate::skills::git_sources::{self, SourceStatus, SyncRequestError};
 
 use super::catalog::ACTIONS;
-use super::config_write::{self, EditError};
+use super::config_write::{self, EditError, Exposure};
 
 /// Every list-shaped result.
 #[derive(Debug, Serialize)]
@@ -33,6 +33,25 @@ struct AddParams {
     path: Option<String>,
     #[serde(default)]
     interval_secs: Option<u64>,
+    #[serde(default)]
+    expose_skills: Option<Vec<String>>,
+    #[serde(default)]
+    expose_agents: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExposeParams {
+    name: String,
+    #[serde(default, deserialize_with = "given")]
+    skills: Exposure,
+    #[serde(default, deserialize_with = "given")]
+    agents: Exposure,
+}
+
+/// Tell a `null`, which goes back to the default, from a field left out.
+fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Exposure, D::Error> {
+    Option::deserialize(value).map(Some)
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ToolError> {
@@ -165,8 +184,25 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 // omitted path searches for skill folders.
                 path: params.path.map(|path| path.trim().to_string()),
                 interval_secs: params.interval_secs,
+                expose_skills: params.expose_skills,
+                expose_agents: params.expose_agents,
             };
             edit(move |path| config_write::upsert(path, &source)).await?;
+            list()
+        }
+        "skill_sources.expose" => {
+            let ExposeParams {
+                name,
+                skills,
+                agents,
+            } = parse(params)?;
+            if skills.is_none() && agents.is_none() {
+                return Err(ToolError::MissingParam {
+                    message: "give `skills`, `agents`, or both".to_string(),
+                    param: "skills".to_string(),
+                });
+            }
+            edit(move |path| config_write::expose(path, name.trim(), skills, agents)).await?;
             list()
         }
         "skill_sources.remove" => {

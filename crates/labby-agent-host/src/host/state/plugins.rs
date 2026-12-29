@@ -53,9 +53,10 @@ pub(in crate::host) fn refusal(
     ids.find_map(|id| {
         let listed = session.and_then(|session| find(session, id));
         let other = listed.is_some_and(|listed| listed["clientId"] != client.client_id.as_str());
-        // Those of the session's own servers begin as they do.
+        // Those of the session's own servers and Labby's library begin as they do.
         let server = crate::host::dispatchable::server_name(id).is_some();
-        (id.is_empty() || server || other || !own.insert(id))
+        let library = id.starts_with(super::library::PREFIX);
+        (id.is_empty() || server || library || other || !own.insert(id))
             .then(|| format!("a customization needs an id of its own in the session, and {id:?} is empty or taken"))
     })
 }
@@ -68,7 +69,7 @@ pub(in crate::host) fn find(session: &SessionState, id: &str) -> Option<Value> {
         .map(to_value)
 }
 
-fn is_on(plugin: &Value) -> bool {
+pub(super) fn is_on(plugin: &Value) -> bool {
     plugin["enablement"][0]["enabled"] != false
 }
 

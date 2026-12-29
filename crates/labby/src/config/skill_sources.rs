@@ -8,6 +8,8 @@
 //! ref = "main"          # optional; default is the remote's default branch
 //! path = "skills"       # optional; default is every folder that commonly holds skills
 //! interval_secs = 300   # optional; how often to fetch
+//! expose_skills = ["review-*"]     # optional; default is every skill
+//! expose_agents = ["review-kit:*"] # optional; default is no subagent
 //! ```
 
 use std::collections::BTreeSet;
@@ -20,6 +22,8 @@ pub const DEFAULT_SKILL_SOURCE_INTERVAL_SECS: u64 = 300;
 pub const MIN_SKILL_SOURCE_INTERVAL_SECS: u64 = 30;
 /// Most git skill sources one Labby keeps in sync.
 pub const MAX_SKILL_SOURCES: usize = 32;
+/// Most entries in one `expose_` list.
+const MAX_EXPOSED: usize = 1024;
 
 /// The `[skills]` table.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -51,6 +55,14 @@ pub struct GitSkillSourceConfig {
     /// Seconds between fetches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_secs: Option<u64>,
+    /// Skills to serve, each a name or `plugin:name`, in which `*` stands for any
+    /// text. Omit to serve every skill; an empty list serves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose_skills: Option<Vec<String>>,
+    /// Subagents to give to the chats that Labby starts, in the same form. Omit
+    /// to give none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose_agents: Option<Vec<String>>,
 }
 
 impl GitSkillSourceConfig {
@@ -59,6 +71,17 @@ impl GitSkillSourceConfig {
         self.interval_secs
             .unwrap_or(DEFAULT_SKILL_SOURCE_INTERVAL_SECS)
     }
+}
+
+/// A name or `plugin:name`, with `*` for any text.
+fn is_pattern(text: &str) -> bool {
+    let plain =
+        |part: &str| !part.is_empty() && part.trim() == part && !part.chars().any(char::is_control);
+    text.len() <= 256
+        && match text.split_once(':') {
+            Some((plugin, name)) => plain(plugin) && plain(name) && !name.contains(':'),
+            None => plain(text),
+        }
 }
 
 impl SkillsPreferences {
@@ -133,6 +156,17 @@ impl SkillsPreferences {
                     "source {name:?} interval_secs must be at least {MIN_SKILL_SOURCE_INTERVAL_SECS}"
                 ));
             }
+            for (key, patterns) in [
+                ("expose_skills", &source.expose_skills),
+                ("expose_agents", &source.expose_agents),
+            ] {
+                let patterns = patterns.as_deref().unwrap_or_default();
+                if patterns.len() > MAX_EXPOSED || !patterns.iter().all(|one| is_pattern(one)) {
+                    return Err(format!(
+                        "source {name:?} {key} must hold at most {MAX_EXPOSED} entries, each a name or plugin:name"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -149,6 +183,8 @@ mod tests {
             git_ref: None,
             path: None,
             interval_secs: None,
+            expose_skills: None,
+            expose_agents: None,
         }
     }
 
@@ -206,5 +242,19 @@ mod tests {
         let mut fast = source("a", "https://x/y");
         fast.interval_secs = Some(1);
         assert!(check(vec![fast]).is_err());
+        for (pattern, good) in [
+            ("*", true),
+            ("review-kit:*", true),
+            ("", false),
+            (":x", false),
+            ("a:b:c", false),
+            ("a\nb", false),
+        ] {
+            let mut exposed = source("a", "https://x/y");
+            exposed.expose_agents = Some(vec![pattern.into()]);
+            assert_eq!(check(vec![exposed.clone()]).is_ok(), good, "{pattern:?}");
+            exposed.expose_skills = exposed.expose_agents.take();
+            assert_eq!(check(vec![exposed]).is_ok(), good, "{pattern:?}");
+        }
     }
 }

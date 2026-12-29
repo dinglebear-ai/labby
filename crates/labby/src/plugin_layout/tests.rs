@@ -6,11 +6,15 @@ fn file(checkout: &Path, path: &str, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-fn plugin(dir: &str, skills: &[&str]) -> LocalPlugin {
-    LocalPlugin {
-        dir: dir.into(),
-        skills: skills.iter().map(|path| (*path).into()).collect(),
-    }
+fn plugin(dir: &str, skills: &[&str]) -> (String, Vec<String>) {
+    let skills = skills.iter().map(|path| (*path).into()).collect();
+    (dir.into(), skills)
+}
+
+/// The folder and skills of each plugin.
+fn local_plugins(checkout: &Path) -> Vec<(String, Vec<String>)> {
+    let plugins = super::local_plugins(checkout).into_iter();
+    plugins.map(|plugin| (plugin.dir, plugin.skills)).collect()
 }
 
 #[test]
@@ -75,4 +79,57 @@ fn a_broken_oversized_or_linked_manifest_is_ignored() {
     std::fs::rename(dir.path().join(path), dir.path().join("elsewhere.json")).unwrap();
     std::os::unix::fs::symlink("../elsewhere.json", dir.path().join(path)).unwrap();
     assert_eq!(local_plugins(dir.path()), []);
+}
+
+#[test]
+fn names_and_agents_come_from_the_manifests() {
+    let dir = tempfile::tempdir().unwrap();
+    file(
+        dir.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[
+            {"name":"listed","source":"./a","agents":["./extra/one.md","../up.md"]},
+            {"name":"entry-only","source":"./b","agents":"./two.md"},
+            {"name":"codex","source":"./c"}
+        ]}"#,
+    );
+    file(
+        dir.path(),
+        "a/.claude-plugin/plugin.json",
+        r#"{"name":"own","agents":["./own/three.md"]}"#,
+    );
+    file(dir.path(), "b/two.md", "");
+    file(
+        dir.path(),
+        "c/.codex-plugin/plugin.json",
+        r#"{"name":"for-codex"}"#,
+    );
+    let found = super::local_plugins(dir.path()).into_iter();
+    let found: Vec<_> = found
+        .map(|plugin| {
+            (
+                plugin.name.unwrap(),
+                plugin.agents.only,
+                plugin.agents.files,
+            )
+        })
+        .collect();
+    let paths = |paths: &[&str]| paths.iter().map(|path| (*path).to_string()).collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "own".to_string(),
+                true,
+                paths(&["a/own/three.md", "a/extra/one.md"])
+            ),
+            ("entry-only".to_string(), true, paths(&["b/two.md"])),
+            ("for-codex".to_string(), false, paths(&[])),
+        ]
+    );
+    let all = all_plugins(dir.path());
+    assert_eq!(
+        all.last().map(|last| (&*last.dir, &last.name)),
+        Some(("", &None))
+    );
 }

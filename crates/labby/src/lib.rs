@@ -77,6 +77,8 @@ pub(crate) mod runtime_health;
 mod self_update;
 #[cfg(feature = "skills")]
 pub(crate) mod skills;
+#[cfg(feature = "skills")]
+pub(crate) mod source_agents;
 mod stdio_sandbox;
 pub(crate) mod storage_health;
 #[cfg(test)]

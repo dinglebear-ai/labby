@@ -1473,6 +1473,8 @@ pub async fn installation_host(
         if let Some(tokens) = &tokens {
             host.set_mcp_tokens(tokens.clone());
         }
+        #[cfg(feature = "skills")]
+        host.set_library(Arc::new(crate::source_agents::SourceLibrary));
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
             moves::remember_in(&paths.root().join("agent-host"));

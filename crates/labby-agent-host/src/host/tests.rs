@@ -3458,6 +3458,7 @@ mod folders;
 mod going_back;
 mod import;
 mod lending;
+mod library;
 mod logging;
 mod long_chats;
 mod looks;

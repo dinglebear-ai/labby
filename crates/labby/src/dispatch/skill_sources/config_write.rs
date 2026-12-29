@@ -86,6 +86,16 @@ fn fill(entry: &mut toml_edit::Table, source: &GitSkillSourceConfig) {
             entry.remove("interval_secs");
         }
     }
+    // What is exposed is chosen apart from where a source is, so an edit that
+    // does not say keeps the choice.
+    set_exposed(entry, "expose_skills", source.expose_skills.as_deref());
+    set_exposed(entry, "expose_agents", source.expose_agents.as_deref());
+}
+
+fn set_exposed(entry: &mut toml_edit::Table, key: &str, patterns: Option<&[String]>) {
+    if let Some(patterns) = patterns {
+        entry[key] = toml_edit::value(patterns.iter().collect::<toml_edit::Array>());
+    }
 }
 
 /// Validate, then write `document`; returns the resulting `[skills]` table.
@@ -123,6 +133,34 @@ pub(super) fn upsert(
         .get_mut(index)
         .ok_or_else(|| EditError::Invalid("skills.sources entry vanished".into()))?;
     fill(entry, source);
+    commit(&lock, &document)
+}
+
+/// A change to one `expose_` list: `None` leaves it, `Some(None)` removes it, so
+/// that the default holds again.
+pub(super) type Exposure = Option<Option<Vec<String>>>;
+
+/// Change what the source named `name` exposes.
+pub(super) fn expose(
+    config_path: &Path,
+    name: &str,
+    skills: Exposure,
+    agents: Exposure,
+) -> Result<SkillsPreferences, EditError> {
+    let lock = HostConfigLock::acquire(config_path)?;
+    let mut document = lock.read()?;
+    let entries = sources_array(&mut document)?;
+    let index = position(entries, name).ok_or(EditError::NotFound)?;
+    let entry = entries.get_mut(index).ok_or(EditError::NotFound)?;
+    for (key, change) in [("expose_skills", skills), ("expose_agents", agents)] {
+        match change {
+            Some(Some(patterns)) => set_exposed(entry, key, Some(&patterns)),
+            Some(None) => {
+                entry.remove(key);
+            }
+            None => {}
+        }
+    }
     commit(&lock, &document)
 }
 
@@ -164,6 +202,8 @@ mod tests {
             git_ref: Some("main".into()),
             path: None,
             interval_secs: Some(600),
+            expose_skills: None,
+            expose_agents: None,
         }
     }
 
@@ -217,6 +257,37 @@ mod tests {
         assert_eq!(prefs.sources, Vec::<GitSkillSourceConfig>::new());
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("skills"), "{raw}");
+    }
+
+    #[test]
+    fn what_is_exposed_changes_alone_and_outlasts_an_edit_of_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        upsert(&path, &source("team")).unwrap();
+        let agents = Some(Some(vec!["review-kit:*".to_string()]));
+        let prefs = expose(&path, "team", Some(Some(Vec::new())), agents.clone()).unwrap();
+        let mut wanted = source("team");
+        wanted.expose_skills = Some(Vec::new());
+        wanted.expose_agents = agents.flatten();
+        assert_eq!(prefs.sources, vec![wanted.clone()]);
+
+        let prefs = upsert(&path, &source("team")).unwrap();
+        assert_eq!(prefs.sources, vec![wanted.clone()]);
+        let prefs = expose(&path, "team", Some(None), None).unwrap();
+        wanted.expose_skills = None;
+        assert_eq!(prefs.sources, vec![wanted.clone()]);
+
+        let bad = Some(Some(vec!["a:b:c".to_string()]));
+        assert!(matches!(
+            expose(&path, "team", None, bad),
+            Err(EditError::Invalid(_))
+        ));
+        assert!(matches!(
+            expose(&path, "nope", None, None),
+            Err(EditError::NotFound)
+        ));
+        assert_eq!(upsert(&path, &source("team")).unwrap().sources, [wanted]);
     }
 
     #[test]
