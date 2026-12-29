@@ -63,23 +63,23 @@ export function BackupSettingsPage(): React.ReactElement {
   return (
     <>
       <SettingsPageHead />
-      <SettingsCard title="Backup and restore" description="A backup contains every password and signing key in plain form. Keep it private and encrypt it before copying it.">
+      <SettingsCard title="Backup settings" description="A backup contains every password and signing key in plain form. Keep it private and encrypt it before copying it.">
         {isLoading && <SettingsNotReported>Reading backups…</SettingsNotReported>}
         {(failure || problem) && <p role="alert">{problem ?? failure.message}</p>}
         {data && <>
           <SettingsRow label="Backup folder" layout="stacked" description={data.missing ?? 'Keep the recovery key separate from the backup.'}
             control={<>
-              {data.folder && <SettingsValue>{data.folder}</SettingsValue>}
+              {data.folder && (data.requested_at || data.folder !== location) && <SettingsValue>{data.folder}</SettingsValue>}
               {data.key && <p>Recovery key file <SettingsValue>{data.key}</SettingsValue></p>}
-              {!data.requested_at && <div className="grid gap-2">
+              {!data.requested_at && <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Select value={location ?? ''} onValueChange={setFolder} disabled={busy}>
-                  <SelectTrigger aria-label="Choose backup folder"><SelectValue placeholder="Choose a private folder">{location}</SelectValue></SelectTrigger>
+                  <SelectTrigger aria-label="Choose backup folder" className="h-auto min-h-9 max-w-full whitespace-normal text-left [overflow-wrap:anywhere] *:data-[slot=select-value]:line-clamp-none"><SelectValue placeholder="Choose a private folder">{location}</SelectValue></SelectTrigger>
                   <SelectContent>
                     {choices.data?.choices.map(item => <SelectItem key={String(item.value)} value={String(item.value)}>{item.label} · {item.detail}</SelectItem>)}
                   </SelectContent>
                 </Select>
                 <OrbitButton disabled={busy} onClick={() => { setBrowse(!browse); setFolder(undefined) }}>{browse ? 'Close folders' : 'Browse folders'}</OrbitButton>
-                {browse && folders.data && <div className="max-h-52 overflow-auto">
+                {browse && folders.data && <div className="max-h-52 w-full overflow-auto">
                   <p>{folders.data.problem ?? folders.data.path}</p>
                   {!folders.data.problem && <OrbitButton disabled={busy || folder === folders.data.path} onClick={() => setFolder(folders.data?.path)}>Use this folder</OrbitButton>}
                   {folders.data.parent && <OrbitButton onClick={() => setFolder(folders.data?.parent ?? undefined)}>Up one level</OrbitButton>}
@@ -98,25 +98,29 @@ export function BackupSettingsPage(): React.ReactElement {
               ? <OrbitButton disabled={busy} onClick={() => void change(setupApi.cancelBackup)}>Cancel request</OrbitButton>
               : <OrbitButton tone="primary" disabled={busy || !data.ready || location !== data.folder}
                   onClick={() => void change(setupApi.requestBackup)}>Request backup</OrbitButton>} />
-          {data.last?.problem && <p role="alert">Last backup failed. {data.last.problem}</p>}
-          {!data.backups.length && <SettingsNotReported>No backups in this folder yet.</SettingsNotReported>}
-          {data.backups.map(item => (
-            <SettingsRow key={item.name} layout="stacked" label={item.name} description={item.path}
-              control={<>
-                <span>{item.complete ? item.files + ' files' : 'Incomplete'}</span>
-                <OrbitButton disabled={busy || !data.ready} onClick={() => void change(() => setupApi.checkBackup(item.name))}>Check backup</OrbitButton>
-                {checked?.name === item.name && <p role={checked.ok ? 'status' : 'alert'}>{checked.says}</p>}
-                {item.complete && <details>
-                  <summary>Restore offline</summary>
-                  <p>Before verifying or restoring, set <code>LABBY_RECOVERY_KEY_PATH</code> in your shell to the recovery key file’s absolute path.</p>
-                  <Steps steps={item.restore} />
-                </details>}
-              </>} />
-          ))}
-          {data.more && <p>Showing the 50 newest backups.</p>}
-          {!!data.take_elsewhere.length && <SettingsRow layout="stacked" label="Encrypt and copy the newest backup" control={<Steps steps={data.take_elsewhere} />} />}
         </>}
       </SettingsCard>
+      {data && <SettingsCard title="Saved backups">
+        {data.last?.problem && <p role="alert">Last backup failed. {data.last.problem}</p>}
+        {!data.backups.length && <SettingsNotReported>No backups in this folder yet.</SettingsNotReported>}
+        {data.backups.map(item => (
+          <SettingsRow key={item.name} layout="stacked" label={item.name} description={item.path}
+            control={<>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{item.complete ? item.files + ' files' : 'Incomplete'}</span>
+                <OrbitButton disabled={busy || !data.ready} onClick={() => void change(() => setupApi.checkBackup(item.name))}>Check backup</OrbitButton>
+              </div>
+              {checked?.name === item.name && <p role={checked.ok ? 'status' : 'alert'}>{checked.says}</p>}
+              {item.complete && <details>
+                <summary className="min-h-9 cursor-pointer py-2">Restore offline</summary>
+                <p>Before verifying or restoring, set <code>LABBY_RECOVERY_KEY_PATH</code> in your shell to the recovery key file’s absolute path.</p>
+                <Steps steps={item.restore} />
+              </details>}
+            </>} />
+        ))}
+        {data.more && <p>Showing the 50 newest backups.</p>}
+        {!!data.take_elsewhere.length && <SettingsRow layout="stacked" label="Encrypt and copy the newest backup" control={<Steps steps={data.take_elsewhere} />} />}
+      </SettingsCard>}
     </>
   )
 }

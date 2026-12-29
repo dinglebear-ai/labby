@@ -31,7 +31,7 @@ export function SignInSettingsPage(): React.ReactElement {
   return (
     <>
       <SettingsPageHead />
-      <SettingsCard title="Sign-in providers">
+      <SettingsCard title="Console access">
         <SettingsRow
           label="Browser sign-in"
           description="OAuth sign-in for operators in this browser."

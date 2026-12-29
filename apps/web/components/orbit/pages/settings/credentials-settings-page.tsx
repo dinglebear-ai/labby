@@ -5,7 +5,7 @@ import { useState } from 'react'
 import useSWR from 'swr'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
-import { OrbitButton } from '@/components/orbit/orbit-page'
+import { OrbitBadge, OrbitButton } from '@/components/orbit/orbit-page'
 import { setupApi, type CredentialAction } from '@/lib/api/setup-client'
 import { upstreamOauthApi } from '@/lib/api/upstream-oauth-client'
 import { getBrowserSessionEpoch } from '@/lib/auth/session-store'
@@ -61,7 +61,7 @@ export function CredentialsSettingsPage(): React.ReactElement {
   return (
     <>
       <SettingsPageHead />
-      <SettingsCard title="Credentials">
+      <SettingsCard title="Manage access">
         <SettingsRow
           label="Server credentials"
           description="Bearer tokens, API keys and upstream OAuth sign-ins are set on each server’s connection."
@@ -72,21 +72,26 @@ export function CredentialsSettingsPage(): React.ReactElement {
           description="Secret settings in .env are write-only; the environment reference on Advanced shows which keys are secret."
           control={<Link href="/settings/advanced/" className="orbit-btn orbit-btn-outline">Open Advanced</Link>}
         />
+      </SettingsCard>
+      <SettingsCard title="Stored credentials">
         {isLoading && <SettingsNotReported>Loading credentials…</SettingsNotReported>}
         {error && <p role="alert">{error.message}</p>}
         {data?.problem && <p role="alert">{data.problem}</p>}
         {data?.credentials.length === 0 && <SettingsNotReported>No credentials found.</SettingsNotReported>}
         {data?.credentials.map(item => (
-          <SettingsRow key={item.id} label={item.name} layout="stacked"
+          <SettingsRow key={item.id} label={item.name}
             description={<>
-              <span className="block">{item.state} · {item.owner} · {item.kept_in}</span>
+              <span className="block">{item.owner} · {item.kept_in}</span>
               <span className="block">{item.used_by.length ? 'Used by ' + item.used_by.join(', ') : 'No reported uses'}</span>
               {item.expires_at && <span className="block">Expires {item.expires_at}{item.renews && ' · Renews automatically'}</span>}
               {item.change}
             </>}
-            control={([['Sign in again', item.sign_in_again], ['Remove', item.remove]] as const).map(([label, action]) =>
-              action && <OrbitButton key={label} onClick={() => { setProblem(undefined); setPending({ label, name: item.name, action }) }}>{label}</OrbitButton>
-            )} />
+            control={<>
+              <OrbitBadge tone={item.state === 'ok' ? 'success' : item.state === 'unused' ? 'neutral' : 'warn'}>{item.state}</OrbitBadge>
+              {([['Sign in again', item.sign_in_again], ['Remove', item.remove]] as const).map(([label, action]) =>
+                action && <OrbitButton key={label} onClick={() => { setProblem(undefined); setPending({ label, name: item.name, action }) }}>{label}</OrbitButton>
+              )}
+            </>} />
         ))}
       </SettingsCard>
       {pending && <ActionConfirmationDialog open title={pending.label + ' · ' + pending.name}
