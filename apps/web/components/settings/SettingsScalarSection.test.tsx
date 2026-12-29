@@ -531,3 +531,30 @@ test('SettingsScalarSection drops text typed into a field that the running save 
     setupApi.settingsEnvUpdate = originalEnvUpdate
   }
 })
+
+test('a live check must approve the current edit before saving', async t => {
+  installDom()
+  const checked: unknown[] = []
+  t.mock.method(setupApi, 'check', async (key: string, value: unknown) => {
+    checked.push([key, value])
+    return value === 'info' ? { ok: true, says: 'Ready to save.' } : { ok: false, says: 'Choose a log level.' }
+  })
+  const view = await renderClient(
+    <SettingsScalarSection title="Core" description="" section="core" state={state}
+      fields={[{ ...fields[0], checks: true }]} onSaved={() => undefined} />,
+  )
+  t.after(view.unmount)
+  const save = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Save changes')!
+  const input = view.container.querySelector('input')!
+  await setInputValue(input, 'loud')
+  await click(view.container.querySelector('[role="checkbox"]'))
+  assert.equal(save.disabled, true)
+  await waitFor(() => assert.match(view.container.textContent ?? '', /Choose a log level/))
+  assert.equal(save.disabled, true)
+  await setInputValue(input, 'info')
+  await click(view.container.querySelector('[role="checkbox"]'))
+  assert.equal(save.disabled, true)
+  await waitFor(() => assert.match(view.container.textContent ?? '', /Ready to save/))
+  assert.equal(save.disabled, false)
+  assert.deepEqual(checked, [['LABBY_LOG', 'loud'], ['LABBY_LOG', 'info']])
+})
