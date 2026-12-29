@@ -532,6 +532,7 @@ impl SessionExtras {
 impl fmt::Debug for SessionExtras {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionExtras")
+            .field("linked_agents", &self.linked_agents.len())
             .field("mcp_servers", &self.mcp_servers.len())
             .field("stopped_mcp_servers", &self.stopped_mcp_servers.len())
             .field("system_prompt", &self.system_prompt.is_some())
