@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Boxes, Clipboard, Download, Layers, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { AURORA_DENSE_META, AURORA_MUTED_LABEL } from '@/components/aurora/tokens'
 import { useGatewaySnapshots, useGatewayMutations, useLoadouts, useProtectedMcpRoutes, useSupportedServices } from '@/lib/hooks/use-gateways'
-import type { GatewayLoadout } from '@/lib/types/gateway'
+import type { GatewayLoadout, LoadoutApp } from '@/lib/types/gateway'
 import { cn, getErrorMessage } from '@/lib/utils'
 import { LOADOUT_CAPABILITIES, LoadoutFormDialog } from '@/components/loadouts/loadout-form-dialog'
 import { OpenLoadout } from '@/components/loadouts/open-loadout'
@@ -31,6 +31,7 @@ export function filterLoadouts(loadouts: GatewayLoadout[], query: string): Gatew
     loadout.name,
     loadout.description ?? '',
     ...loadout.upstreams,
+    ...loadout.app?.servers.map(server => server.id) ?? [],
     ...loadout.services,
   ].some((value) => value.toLocaleLowerCase().includes(needle)))
 }
@@ -49,6 +50,29 @@ function downloadLoadout(loadout: GatewayLoadout, target: LoadoutExportTarget) {
   anchor.download = portableLoadoutFilename(loadout, target)
   anchor.click()
   URL.revokeObjectURL(url)
+}
+
+/** The gateway validates a static component tree. Requirements are labels only. */
+export function LoadoutPages({ app }: { app: LoadoutApp }) {
+  return <>
+    <p className="gw-meta">Requires {app.servers.map(server => server.id).join(' · ') || 'no servers'}</p>
+    {app.pages.map(({ tools, a2ui }) => {
+      const { surfaceId, components } = a2ui[0].createSurface
+      const nodes = new Map(components.map(node => [node.id, node]))
+      function render(id: string): ReactNode {
+        const node = nodes.get(id)
+        if (!node) return null
+        if (node.component === 'Text') return <span key={id}>{node.text}</span>
+        return <div key={id} className={node.component === 'Row' ? 'flex flex-wrap gap-2' : 'grid gap-2'}>
+          {node.children.map(render)}
+        </div>
+      }
+      return <section className="grid gap-2" key={surfaceId} aria-label={surfaceId}>
+        {render('root')}
+        {tools.length > 0 && <p className="gw-meta">Tools · {tools.join(' · ')}</p>}
+      </section>
+    })}
+  </>
 }
 
 export function LoadoutsPage() {
@@ -143,7 +167,7 @@ export function LoadoutsPage() {
           <h2 className="gw-tile-title">{loadout.name}</h2>
           {loadout.description ? <p>{loadout.description}</p> : null}
           {caps.length ? <div className="gw-tags">{caps.map(([key, label]) => <OrbitBadge key={key} tone="accent">{label}</OrbitBadge>)}</div> : null}
-          <p className="gw-meta">{loadout.upstreams.length ? loadout.upstreams.join(' · ') : 'No MCP servers'}{loadout.services.length ? ` · plugins: ${loadout.services.join(' · ')}` : ''}</p>
+          {loadout.app ? <LoadoutPages app={loadout.app} /> : <p className="gw-meta">{loadout.upstreams.length ? loadout.upstreams.join(' · ') : 'No MCP servers'}{loadout.services.length ? ` · plugins: ${loadout.services.join(' · ')}` : ''}</p>}
           <span className="gw-tile-foot">
             <span title={mounts.join(', ') || undefined}>{protectedRoutesLoading || protectedRoutesError ? 'Route state unavailable' : mounts.length ? `Route ${mounts.join(', ')}` : 'Not hosted'}</span>
             <span>{loadout.upstreams.length} servers · {loadout.services.length} plugins</span>
@@ -156,6 +180,7 @@ export function LoadoutsPage() {
         return <DashboardPanel variant={view === 'table' ? 'inline' : 'card'} key={loadout.name} title={loadout.name} icon={<Boxes className="size-4" />} meta={loadout.restart_required ? 'restart required' : `${loadout.upstreams.length + loadout.services.length} portable references`} action={loadoutActions(loadout)}>
           {loadout.description && <p className={cn(AURORA_DENSE_META, 'text-aurora-text-muted')}>{loadout.description}</p>}
           <div className="flex flex-wrap gap-2">{loadout.restart_required && <Badge variant="outline" className="border-aurora-warn/50 text-aurora-warn">Restart · {loadout.pending_operation ?? 'update'}</Badge>}{caps.map(([key, label, , Icon]) => <Badge key={key} variant="secondary" className="gap-1"><Icon className="size-3" />{label}</Badge>)}</div>
+          {loadout.app && <LoadoutPages app={loadout.app} />}
           <div className="grid gap-3 sm:grid-cols-2"><div><p className={AURORA_MUTED_LABEL}>MCP servers and their tools</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.upstreams.length ? loadout.upstreams.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div><div><p className={AURORA_MUTED_LABEL}>Lab plugins</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.services.length ? loadout.services.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div></div>
           <div className="flex items-center justify-between gap-3 border-t border-aurora-border-subtle pt-2"><span className={AURORA_DENSE_META}>APM portable · Claude Code · Codex · Gemini CLI</span>{mounts.length > 0 ? <span className={AURORA_DENSE_META}>Also mounted on {mounts.length} route{mounts.length === 1 ? '' : 's'}</span> : null}</div>
         </DashboardPanel>
@@ -169,7 +194,7 @@ export function LoadoutsPage() {
         </div>
       </details>
     </div>
-    <LoadoutFormDialog open={formOpen} loadout={editing} gatewayOptions={gatewayOptions} gatewayOptionsLoading={gatewaysLoading} gatewayOptionsError={gatewaysError ? getErrorMessage(gatewaysError, 'Gateway options failed to load') : null} serviceOptions={serviceOptions} onOpenChange={setFormOpen} onSave={async (original, draft) => { if (original) { const current = loadouts.find((loadout) => loadout.name === original); const mounted = (mountedBy.get(original)?.length ?? 0) > 0; if (mounted || current?.restart_required) { await stageLoadoutUpdate(original, draft); toast.success('Loadout ' + draft.name + ' saved. Restart Labby to apply it to mounted routes.') } else { await patchLoadout(original, draft); toast.success('Loadout ' + draft.name + ' updated.') } } else { await addLoadout(draft); toast.success('Loadout ' + draft.name + ' added.') } }} />
+    <LoadoutFormDialog open={formOpen} loadout={editing} gatewayOptions={gatewayOptions} gatewayOptionsLoading={gatewaysLoading} gatewayOptionsError={gatewaysError ? getErrorMessage(gatewaysError, 'Gateway options failed to load') : null} serviceOptions={serviceOptions} onOpenChange={setFormOpen} onSave={async (original, draft) => { if (original) { const current = loadouts.find((loadout) => loadout.name === original); const mounted = (mountedBy.get(original)?.length ?? 0) > 0; if (mounted || current?.restart_required) { await stageLoadoutUpdate(original, { ...draft, app: current?.app }); toast.success('Loadout ' + draft.name + ' saved. Restart Labby to apply it to mounted routes.') } else { await patchLoadout(original, draft); toast.success('Loadout ' + draft.name + ' updated.') } } else { await addLoadout(draft); toast.success('Loadout ' + draft.name + ' added.') } }} />
     <ActionConfirmationDialog open={deleting !== null} title="Remove Loadout?" description={deleting ? 'Remove ' + deleting.name + '? If a running protected route still uses it, first stage that route away from this Loadout; the Loadout removal can then be staged for the same restart.' : ''} confirmLabel="Remove Loadout" busy={deleteBusy} onOpenChange={open => !open && setDeleting(null)} onConfirm={async () => { if (!deleting) return; setDeleteBusy(true); try { const mounted = (mountedBy.get(deleting.name)?.length ?? 0) > 0; if (mounted || deleting.restart_required) { await stageLoadoutRemove(deleting.name); toast.success('Loadout removal saved. Restart Labby to apply it.') } else { await removeLoadout(deleting.name); toast.success('Loadout ' + deleting.name + ' removed.') } setDeleting(null) } catch (e) { toast.error(getErrorMessage(e, 'Failed to remove Loadout')) } finally { setDeleteBusy(false) } }} />
   </>
 }

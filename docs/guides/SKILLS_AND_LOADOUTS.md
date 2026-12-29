@@ -148,6 +148,21 @@ An advertised compatibility field is not evidence that a non-empty selection
 can be persisted. This does not itself determine which in-process actions are
 admitted through the runtime execution catalog.
 
+### Open an app
+
+In **Loadouts**, an administrator with Team management access can choose
+**Open file** and review all missing servers and sign-ins together. See
+[Opening a loadout file](../design/LOADOUT_FILES.md) for a complete example.
+Existing APM exports describe routing policy and do not contain app pages.
+
+The optional `app` field stores ordered A2UI pages, server requirements,
+skills, agents, icon and theme with the loadout. With the Team selected,
+`gateway.loadout.get` and `gateway.loadout.list_state` return the same
+`app.pages` for every authorized client. Policy patches preserve the app.
+Include it when replacing the entire loadout. Each surface supports up to
+256 components. The web UI renders the static page and lists its tool
+requirements without executing them.
+
 ## Loadouts CLI
 
 ~~~bash

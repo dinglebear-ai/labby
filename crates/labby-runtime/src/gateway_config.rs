@@ -1853,6 +1853,13 @@ pub fn canonicalize_upstream_url(raw: &str) -> Result<String, url::ParseError> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
 pub struct GatewayLoadoutConfig {
     pub name: String,
+    /// Portable page data and requirements. Only the policy fields grant access.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "loadout_file::deserialize_app"
+    )]
+    pub app: Option<LoadoutApp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Selected upstream MCP servers.
@@ -1889,6 +1896,7 @@ impl Default for GatewayLoadoutConfig {
     fn default() -> Self {
         Self {
             name: String::new(),
+            app: None,
             description: None,
             upstreams: Vec::new(),
             services: Vec::new(),
@@ -1923,6 +1931,7 @@ impl GatewayLoadoutConfig {
             .collect::<std::collections::BTreeSet<_>>();
         Ok(Self {
             name: self.name.clone(),
+            app: None,
             description: self.description.clone(),
             upstreams: self
                 .upstreams

@@ -160,6 +160,7 @@ struct ProtectedRouteUpdate {
 fn loadout_from_create_args(args: GatewayLoadoutCreateArgs) -> GatewayLoadoutConfig {
     GatewayLoadoutConfig {
         name: args.name,
+        app: None,
         description: args.description,
         upstreams: args.upstreams,
         services: args.services,

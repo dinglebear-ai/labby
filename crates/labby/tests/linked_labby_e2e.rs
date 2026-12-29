@@ -190,14 +190,19 @@ async fn search_and_call_reach_tools_behind_a_linked_labby_by_their_own_names() 
     let ids = search_ids(&client, "safe primitive forge tool").await;
     assert!(ids.contains(&"tracker::forge.safe".to_owned()), "{ids:?}");
 
-    let preview: Value = reqwest::Client::new()
-        .post(format!(
-            "{}/v1/gateway/loadouts/preview",
-            near.connection().base_url
-        ))
+    let http = reqwest::Client::new();
+    let gateway = format!("{}/v1/gateway", near.connection().base_url);
+    let preview: Value = http
+        .post(format!("{gateway}/loadouts/preview"))
         .bearer_auth(TOKEN)
         .json(&json!({"name":"Desk","app":{
-            "icon":"box","theme":"ocean","skills":[],"agents":[],"pages":[],
+            "icon":"box","theme":"ocean","skills":[],"agents":[],
+            "pages":[{"tools":["tracker::forge.safe"],"a2ui":[{
+                "version":"1.0","createSurface":{
+                    "surfaceId":"issues","catalogId":"urn:labby:desktop:v1",
+                    "components":[{"id":"root","component":"Text","text":"Issues"}]
+                }
+            }]}],
             "servers":[{"id":"tracker","connect":"bearer"}]
         }}))
         .send()
@@ -210,6 +215,26 @@ async fn search_and_call_reach_tools_behind_a_linked_labby_by_their_own_names() 
         .unwrap();
     assert_eq!(preview["linked"], json!({"tracker":"main"}));
     assert_eq!(preview["missing"], json!([]));
+    for request in [
+        json!({"action":"gateway.loadout.add","params":{"loadout":preview["file"],"confirm":true}}),
+        json!({"action":"gateway.loadout.get","params":{"name":"Desk"}}),
+    ] {
+        let saved: Value = http
+            .post(&gateway)
+            .bearer_auth(TOKEN)
+            .header("x-labby-team-id", LiveLabbyGuard::HARNESS_TEAM_ID)
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved["app"], preview["file"]["app"]);
+        assert_eq!(saved["upstreams"], json!([]));
+    }
 
     let answer = run(
         &client,

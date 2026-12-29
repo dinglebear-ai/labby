@@ -333,7 +333,18 @@ export interface LoadoutApp {
   skills: string[]
   agents: string[]
   servers: LoadoutServer[]
-  pages: unknown[]
+  pages: {
+    tools: string[]
+    a2ui: [{
+      version: '1.0'
+      createSurface: {
+        surfaceId: string
+        catalogId: 'urn:labby:desktop:v1'
+        components: ({ id: string; component: 'Text'; text: string }
+          | { id: string; component: 'Stack' | 'Row'; children: string[] })[]
+      }
+    }]
+  }[]
 }
 
 export interface LoadoutPreview {
@@ -344,6 +355,7 @@ export interface LoadoutPreview {
 }
 
 export interface GatewayLoadout {
+  app?: LoadoutApp
   name: string
   description?: string | null
   upstreams: string[]

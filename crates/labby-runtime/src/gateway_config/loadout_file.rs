@@ -152,6 +152,9 @@ impl LoadoutApp {
 
 impl Surface {
     fn valid_tree(&self) -> bool {
+        if self.components.len() > 256 {
+            return false;
+        }
         let mut nodes = BTreeMap::new();
         for component in &self.components {
             let (id, children) = match component {
@@ -175,4 +178,18 @@ impl Surface {
         }
         nodes.is_empty()
     }
+}
+
+// Validate even when the file preview was bypassed (direct CRUD or config
+// reload). Never echo unknown input values from serde in an action error.
+pub(super) fn deserialize_app<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LoadoutApp>, D::Error> {
+    use serde::de::Error;
+    let app = Option::<LoadoutApp>::deserialize(deserializer)
+        .map_err(|_| D::Error::custom("invalid app or unsupported page content"))?;
+    if let Some(app) = &app {
+        app.validate().map_err(D::Error::custom)?;
+    }
+    Ok(app)
 }

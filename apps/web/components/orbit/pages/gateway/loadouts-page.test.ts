@@ -39,3 +39,21 @@ test('filterLoadouts searches names, descriptions, upstreams, and services', () 
 test('filterLoadouts returns all Loadouts for a blank query', () => {
   assert.equal(filterLoadouts(loadouts, '   '), loadouts)
 })
+
+test('stored app pages show static components in tree order and list required tools', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { LoadoutPages } = await import('./loadouts-page.tsx')
+  const html = renderToStaticMarkup(createElement(LoadoutPages, { app: {
+    theme: 'ocean', icon: 'box', skills: [], agents: [], servers: [{id: 'tracker', connect: 'oauth'}],
+    pages: [{tools: ['tracker::queue'], a2ui: [{version: '1.0', createSurface: {
+      surfaceId: 'issues', catalogId: 'urn:labby:desktop:v1',
+      components: [
+        {component: 'Row', id: 'root', children: ['a', 'b']},
+        {component: 'Text', id: 'b', text: 'Second'},
+        {component: 'Text', id: 'a', text: 'First'},
+      ],
+    }}]}],
+  }}))
+  assert.match(html, /issues.*First.*Second.*tracker::queue/)
+})

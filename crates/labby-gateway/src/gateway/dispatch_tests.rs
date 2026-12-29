@@ -5731,3 +5731,59 @@ async fn loadout_preview_uses_existing_servers_and_never_changes_config() {
     assert_eq!(std::fs::read(&path).ok(), before);
     assert!(manager.loadout_list().await.is_empty());
 }
+
+#[tokio::test]
+async fn loadout_pages_survive_storage_and_policy_edits_without_granting_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    let app = json!({
+        "icon":"box", "theme":"ocean", "skills":["search"], "agents":["helper"],
+        "servers":[{"id":"tracker","connect":"oauth"}],
+        "pages":[{"tools":["tracker::forge.safe"], "a2ui":[{
+            "version":"1.0","createSurface":{
+                "catalogId":"urn:labby:desktop:v1","surfaceId":"issues",
+                "components":[{"component":"Text","id":"root","text":"Issues"}]
+            }
+        }]}]
+    });
+    dispatch_with_manager(
+        &manager,
+        "gateway.loadout.add",
+        json!({"loadout":{"name":"desk","app":app}}),
+    )
+    .await
+    .unwrap();
+    let reloaded = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    dispatch_with_manager(
+        &reloaded,
+        "gateway.loadout.patch",
+        json!({"name":"desk","patch":{"expose_tools":false}}),
+    )
+    .await
+    .unwrap();
+    let get = dispatch_with_manager(&reloaded, "gateway.loadout.get", json!({"name":"desk"}))
+        .await
+        .unwrap();
+    assert_eq!(get["app"], app);
+    assert_eq!(get["upstreams"], json!([]));
+    assert_eq!(get["expose_tools"], false);
+    let rows = dispatch_with_manager(&reloaded, "gateway.loadout.list_state", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rows[0]["app"], app);
+
+    let before = std::fs::read(&path).unwrap();
+    let mut bad = get;
+    bad["app"]["pages"][0]["a2ui"][0]["createSurface"]["components"][0]["text"] =
+        json!("https://example.invalid");
+    let err = dispatch_with_manager(
+        &reloaded,
+        "gateway.loadout.update",
+        json!({"name":"desk","loadout":bad}),
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.to_string().contains("example.invalid"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

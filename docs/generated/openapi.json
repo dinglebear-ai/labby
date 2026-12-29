@@ -1727,6 +1727,102 @@
         ]
       }
     },
+    "/v1/gateway/loadouts/preview": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Preview a loadout file",
+        "description": "Validate an app and resolve its server names without changing configuration.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoadoutFileDoc"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Local, linked and missing servers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoadoutPreviewDoc"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin scope required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tool not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Response exceeds the bounded payload limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Catalog discovery failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/oauth_relay": {
       "post": {
         "tags": [
@@ -7901,6 +7997,56 @@
             "format": "int64",
             "description": "Seconds since the server started accepting requests.",
             "minimum": 0
+          }
+        }
+      },
+      "LoadoutFileDoc": {
+        "type": "object",
+        "required": [
+          "name",
+          "app"
+        ],
+        "properties": {
+          "app": {
+            "description": "See docs/design/LOADOUT_FILES.md for the portable A2UI subset."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LoadoutPreviewDoc": {
+        "type": "object",
+        "required": [
+          "file",
+          "local",
+          "linked",
+          "missing"
+        ],
+        "properties": {
+          "file": {
+            "$ref": "#/components/schemas/LoadoutFileDoc"
+          },
+          "linked": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "local": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
