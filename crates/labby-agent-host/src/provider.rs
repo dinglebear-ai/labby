@@ -228,6 +228,10 @@ const CLAUDE_KEEPS_CHATS_DAYS: u32 = 36_500;
 /// What codex-acp reads its Codex configuration from, once per process.
 const CODEX_CONFIG_ENV: &str = "CODEX_CONFIG";
 
+/// codex-acp turns on the unfinished MCP revision that Labby's tools need, and
+/// Codex then opens every chat with a warning about it, unless this is set.
+const CODEX_NO_FEATURE_WARNING: &str = "suppress_unstable_features_warning";
+
 /// Where an agent says that it archives, deletes and renames sessions.
 const ARCHIVE_CAPABILITY: &str = "/sessionCapabilities/archive";
 const DELETE_CAPABILITY: &str = "/sessionCapabilities/delete";
@@ -831,10 +835,14 @@ impl AcpProviderRuntime {
             }
             _ => None,
         };
+        let mut env = key.env.clone();
+        if key.provider == ProviderKind::Codex {
+            hide_codex_feature_warning(&spec, &mut env);
+        }
         let process = match AdapterProcess::spawn(
             key.provider,
             &spec,
-            &key.env,
+            &env,
             grace,
             events,
             Arc::clone(&self.client_tools),
@@ -2150,6 +2158,30 @@ fn split_account(
         },
         session_env,
     )
+}
+
+/// Have a Codex process not warn of unfinished features, on top of the
+/// configuration it gets anyway. Set for the process and not in an account's
+/// `config.toml`, so it holds for accounts that are already there, for borrowed
+/// ones and for the machine's own login. An operator's own choice stays.
+fn hide_codex_feature_warning(spec: &LaunchSpec, env: &mut Vec<(String, String)>) {
+    let given = env.iter().find(|(name, _)| name == CODEX_CONFIG_ENV);
+    let given = given
+        .map(|(_, config)| config)
+        .or_else(|| spec.env.get(CODEX_CONFIG_ENV));
+    let config = given.map(|config| serde_json::from_str::<Map<String, Value>>(config));
+    // One that is not an object is the adapter's to refuse.
+    let Ok(mut config) = config.unwrap_or_else(|| Ok(Map::new())) else {
+        return;
+    };
+    config
+        .entry(CODEX_NO_FEATURE_WARNING)
+        .or_insert(Value::Bool(true));
+    env.retain(|(name, _)| name != CODEX_CONFIG_ENV);
+    env.push((
+        CODEX_CONFIG_ENV.to_owned(),
+        Value::Object(config).to_string(),
+    ));
 }
 
 /// ACP: a prompt may only carry the content types the agent's
