@@ -304,6 +304,7 @@ async fn configured_gateway_candidate(oauth: bool) {
     assert_eq!(refused["active_work"], "unknown");
     assert_eq!(refused["baseline_known"], true);
     assert_eq!(refused["bridge_excluded"], true);
+    assert_eq!(refused["external_local_clear"], true);
     assert!(
         refused["accounted_sources"]
             .as_array()
@@ -400,6 +401,7 @@ async fn configured_gateway_candidate(oauth: bool) {
     assert_eq!(status["active_work"], "unknown");
     assert_eq!(status["baseline_known"], false);
     assert_eq!(status["bridge_excluded"], true);
+    assert_eq!(status["external_local_clear"], true);
     assert!(status["accounted_sources"].as_array().unwrap().is_empty());
     assert_eq!(status["recovery_precondition"], true);
     let release = control(
