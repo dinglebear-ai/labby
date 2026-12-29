@@ -58,7 +58,7 @@ impl OwnedBackgroundWorker {
         }
     }
 
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         self.inner.closed.store(true, Ordering::Release);
         self.inner.cancel.cancel();
     }
@@ -100,6 +100,41 @@ impl Drop for OwnedBackgroundWorker {
                 "background worker owner dropped before joining; settlement unknown"
             );
         }
+    }
+}
+
+/// Actual hosted worker ownership, with one bounded shutdown deadline for
+/// the whole selected inventory. Close all admission before waiting for any.
+#[derive(Default)]
+pub(crate) struct OwnedBackgroundWorkers {
+    workers: Vec<OwnedBackgroundWorker>,
+}
+
+impl OwnedBackgroundWorkers {
+    pub(crate) fn launch<F>(
+        &mut self,
+        startup: &mut super::startup_effects::StartupEffects,
+        worker: impl FnOnce(CancellationToken) -> F + Send + 'static,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let owner = OwnedBackgroundWorker::new();
+        startup.start_or_hold(owner.launcher_with(worker));
+        self.workers.push(owner);
+    }
+
+    pub(crate) async fn shutdown(&self, timeout: Duration) -> bool {
+        for owner in &self.workers {
+            owner.close();
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut settled = true;
+        for owner in &self.workers {
+            settled &= owner
+                .shutdown(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                .await;
+        }
+        settled
     }
 }
 

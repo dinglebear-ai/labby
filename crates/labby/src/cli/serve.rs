@@ -646,6 +646,11 @@ async fn run_server(
             .runtime_source(crate::update_drain::DrainSource::BackgroundWorkers)
             .context("background update admission owner unavailable")?,
     );
+    let mut background_workers =
+        crate::update_drain::owned_worker::OwnedBackgroundWorkers::default();
+    if let Some(source) = &background_drain {
+        crate::dispatch::browser::runtime::bind_rolling_background(source.clone());
+    }
     // Fresh qualification is decided before creating installation identity
     // or opening any runtime store, against the exact lifecycle-owned root.
     #[cfg(unix)]
@@ -689,6 +694,11 @@ async fn run_server(
         && !crate::dispatch::agent_host::qualify_candidate_idle(&installation_paths, &proof)
     {
         tracing::warn!("rolling candidate idle agent census unqualified; handoff remains withheld");
+    }
+    if !crate::dispatch::browser::runtime::rolling_unused(&installation_paths)
+        && let Some(source) = &background_drain
+    {
+        source.mark_unknown();
     }
     remove_abandoned_temporary_files(installation_paths.root());
     if !identity_missing && !candidate_fenced {
@@ -899,8 +909,8 @@ async fn run_server(
             startup_effects.start_or_hold(launch);
         }
         let watch_drain = background_drain.clone();
-        startup_effects.start_or_hold(move || {
-            crate::skills::watch::spawn(move || notify_skills(), watch_drain);
+        background_workers.launch(&mut startup_effects, move |cancel| {
+            crate::skills::watch::run_owned(move || notify_skills(), watch_drain, cancel)
         });
     }
     config
@@ -922,6 +932,7 @@ async fn run_server(
         Arc::clone(&update_gate),
         background_drain.clone(),
         &mut startup_effects,
+        &mut background_workers,
     )
     .await?;
     #[cfg(feature = "gateway")]
@@ -975,6 +986,9 @@ async fn run_server(
                 },
             )
             .await;
+            if !background_workers.shutdown(Duration::from_secs(5)).await {
+                tracing::warn!("hosted background worker settlement unconfirmed");
+            }
             finish_storage_watch(&storage_watch).await;
             return result;
         }
@@ -992,6 +1006,9 @@ async fn run_server(
                 args.no_bundled_skills,
             )
             .await;
+            if !background_workers.shutdown(Duration::from_secs(5)).await {
+                tracing::warn!("hosted background worker settlement unconfirmed");
+            }
             finish_storage_watch(&storage_watch).await;
             return result;
         }
@@ -1478,6 +1495,7 @@ async fn run_server(
     #[cfg(feature = "gateway")]
     let upstream_shutdown = Arc::clone(&gateway_manager);
     let background_shutdown = background_drain.clone();
+    let catalog_shutdown = notifier.peers.clone();
     let auth_cleanup = oauth_state.clone();
     let result = run_http(
         &host,
@@ -1499,6 +1517,12 @@ async fn run_server(
         startup_effects,
     )
     .await;
+    if !background_workers.shutdown(Duration::from_secs(5)).await {
+        tracing::warn!("hosted background worker settlement unconfirmed");
+        if let Some(source) = &background_shutdown {
+            source.mark_unknown();
+        }
+    }
     if let Some(auth) = auth_cleanup
         && !auth.shutdown_cleanup().await
     {
@@ -1507,10 +1531,26 @@ async fn run_server(
             source.mark_unknown();
         }
     }
-    finish_storage_watch(&storage_watch).await;
+    if !finish_storage_watch(&storage_watch).await
+        && let Some(source) = &background_shutdown
+    {
+        source.mark_unknown();
+    }
     let stash_settled = file_stash_runtime.shutdown().await;
     if stash_selected
         && !stash_settled
+        && let Some(source) = &background_shutdown
+    {
+        source.mark_unknown();
+    }
+    if !catalog_shutdown
+        .shutdown_catalog_flush(Duration::from_secs(5))
+        .await
+        && let Some(source) = &background_shutdown
+    {
+        source.mark_unknown();
+    }
+    if !crate::dispatch::browser::runtime::rolling_unused(&installation_paths)
         && let Some(source) = &background_shutdown
     {
         source.mark_unknown();
@@ -1605,13 +1645,15 @@ fn candidate_local_startup_is_supported(
     }
 }
 
-async fn finish_storage_watch(owner: &crate::storage_health::StorageWatchOwner) {
-    if !owner.shutdown(Duration::from_secs(5)).await {
+async fn finish_storage_watch(owner: &crate::storage_health::StorageWatchOwner) -> bool {
+    let settled = owner.shutdown(Duration::from_secs(5)).await;
+    if !settled {
         tracing::warn!(
             subsystem = "storage",
             "storage watcher settlement not confirmed"
         );
     }
+    settled
 }
 
 fn resolve_web_assets_dir(web: &crate::config::WebPreferences) -> Option<PathBuf> {
@@ -3321,6 +3363,7 @@ async fn build_gateway_runtime(
     update_gate: Arc<crate::update_drain::DrainGate>,
     background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
     startup_effects: &mut crate::update_drain::startup_effects::StartupEffects,
+    background_workers: &mut crate::update_drain::owned_worker::OwnedBackgroundWorkers,
 ) -> Result<Arc<GatewayManager>> {
     let aggregate_proxy =
         std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref() == Some(std::ffi::OsStr::new("1"));
@@ -3500,12 +3543,12 @@ async fn build_gateway_runtime(
     let client_registry = notifier.client_registry.clone();
     let upstream_notifier = notifier.clone();
     let notification_runtime = gateway_runtime.clone();
-    startup_effects.start_or_hold(move || {
-        tokio::spawn(upstream_notifier.run_upstream_notifications(notification_runtime));
+    background_workers.launch(startup_effects, move |cancel| {
+        upstream_notifier.run_upstream_notifications_with_cancel(notification_runtime, cancel)
     });
     let catalog_notifier = notifier.clone();
-    startup_effects.start_or_hold(move || {
-        tokio::spawn(catalog_notifier.run(notify_rx));
+    background_workers.launch(startup_effects, move |cancel| {
+        catalog_notifier.run_with_cancel(notify_rx, cancel)
     });
     let config_path = config_toml_path()?;
     let live_config = Arc::new(std::sync::RwLock::new(config.clone()));
@@ -3639,8 +3682,8 @@ async fn build_gateway_runtime(
         let manager = Arc::clone(&gateway_manager);
         let config_path = gateway_manager.config_path().to_path_buf();
         let watch_drain = background_drain.clone();
-        startup_effects.start_or_hold(move || {
-            crate::config::watch::spawn(manager, config_path, watch_drain);
+        background_workers.launch(startup_effects, move |cancel| {
+            crate::config::watch::run_owned(manager, config_path, watch_drain, cancel)
         });
     }
     if !suppress_upstream_runtime {
@@ -3728,8 +3771,8 @@ async fn build_gateway_runtime(
     const USAGE_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = usage_store.clone() {
         let drain = background_drain.clone();
-        startup_effects.start_or_hold(move || {
-            store.spawn_prune_loop_with_drain(USAGE_RETENTION_SECS, USAGE_PRUNE_INTERVAL, drain);
+        background_workers.launch(startup_effects, move |cancel| {
+            store.run_prune_loop_owned(USAGE_RETENTION_SECS, USAGE_PRUNE_INTERVAL, drain, cancel)
         });
     }
     // Retention/cadence policy for the durable Code Mode step journal; mirrors
@@ -3737,12 +3780,13 @@ async fn build_gateway_runtime(
     const JOURNAL_PRUNE_INTERVAL: Duration = Duration::from_hours(6);
     const JOURNAL_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = step_journal.clone() {
-        startup_effects.start_or_hold(move || {
-            store.spawn_prune_loop_with_drain(
+        background_workers.launch(startup_effects, move |cancel| {
+            store.run_prune_loop_owned(
                 JOURNAL_RETENTION_SECS,
                 JOURNAL_PRUNE_INTERVAL,
                 background_drain,
-            );
+                cancel,
+            )
         });
     }
     Ok(gateway_manager)
