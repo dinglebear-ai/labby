@@ -11,6 +11,7 @@ use ahp_types::errors::json_rpc_error_codes as rpc;
 use super::*;
 use crate::host::dispatchable::file_uri;
 use crate::host::resources::changesets::git::tests::{git, repository};
+use crate::host::resources::changesets::patiently;
 
 const SESSION: &str = "ahp-session:/s1";
 
@@ -538,6 +539,30 @@ async fn a_review_mark_lasts_until_the_file_changes() {
         refusal["params"]["rejectionReason"].is_string(),
         "{refusal}"
     );
+}
+
+#[tokio::test]
+async fn a_changeset_on_a_disk_that_hangs_shows_an_error_until_it_answers() {
+    let mut desk = Desk::new().await;
+    let (answer, disk) = std::sync::mpsc::channel::<()>();
+    let ask = move || {
+        drop(disk.recv());
+        Ok(())
+    };
+    let asked = patiently(&desk.top, Duration::from_millis(50), ask).await;
+    assert_eq!(asked.unwrap_err()["errorType"], "timedOut");
+    let changeset = desk.changeset.clone();
+    let state = until(&mut desk.alice, &changeset, |state| {
+        state["status"] == "error"
+    })
+    .await;
+    assert_eq!(state["error"]["errorType"], "timedOut", "{state}");
+    // Only that folder.
+    let elsewhere = patiently(std::path::Path::new("/"), Duration::from_secs(10), || Ok(1));
+    assert_eq!(elsewhere.await, Ok(1));
+    drop(answer);
+    desk.write("a.txt", "two\n");
+    desk.shows("a.txt").await;
 }
 
 #[tokio::test]

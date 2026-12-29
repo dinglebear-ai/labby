@@ -297,6 +297,34 @@ async fn the_wait_for_its_turn_does_not_make_a_look_slow() {
     assert!(took < wait, "{took:?}");
 }
 
+/// Folders on a disk that hangs keep no turn from the others.
+#[tokio::test]
+async fn a_folder_that_does_not_answer_holds_no_turn() {
+    let (files, source, _keep) = counted().await;
+    let folder = source().grant.folder;
+    let (answer, disk) = std::sync::mpsc::channel::<()>();
+    let ask = move || {
+        drop(disk.recv());
+        Ok(())
+    };
+    let asked = changesets::patiently(&folder, Duration::from_millis(50), ask).await;
+    assert_eq!(asked.unwrap_err()["errorType"], "timedOut");
+    for _ in 0..5 {
+        let (changes, took) = changesets::count(&files, &source()).await;
+        assert!(changes.is_none());
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+    assert_eq!(changesets::LOOKS.available_permits(), 8);
+    drop(answer);
+    for _ in 0..200 {
+        if changesets::count(&files, &source()).await.0.is_some() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    unreachable!("the folder was never looked at again");
+}
+
 /// However many folders wait to be counted, a changeset that somebody watches
 /// gets its turn.
 #[tokio::test]

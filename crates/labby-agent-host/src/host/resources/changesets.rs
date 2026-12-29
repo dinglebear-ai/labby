@@ -14,7 +14,9 @@
 
 pub(crate) mod git;
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ahp_types::commands::{ChangesetOperationTarget, InvokeChangesetOperationParams};
@@ -42,6 +44,13 @@ pub(in crate::host) static LOOKS: Semaphore = Semaphore::const_new(8);
 /// Those of them that can be at folders nobody watches, so that some are left
 /// for the changesets that somebody does.
 static UNWATCHED: Semaphore = Semaphore::const_new(4);
+
+/// How long a disk may take to show a folder, and then the changed files in it.
+const FOLDER_PATIENCE: Duration = Duration::from_secs(10);
+const FILES_PATIENCE: Duration = Duration::from_secs(60);
+
+/// The folders with a look that was given up and has not come back.
+static HANGING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// How long one slow client can hold up a changeset.
 const SLOWEST: Duration = Duration::from_secs(30);
@@ -129,32 +138,58 @@ async fn open(fence: &Fence, folder: &Path) -> Result<Repo, Failure> {
 
 /// Look at the changes in `source`'s folder.
 async fn look(files: &Files, source: &Source) -> Result<Look, Value> {
-    let denied = |error: RpcError| error_info("permissionDenied", &error.message);
     let failure = |failure: Failure| error_info(failure.kind(), &failure.to_string());
     let folder = source.grant.folder.clone();
     let grant = source.grant.clone();
     let private = files.private.clone();
-    let (fence, real) = blocking(move || {
+    let (fence, real) = patiently(&source.grant.folder, FOLDER_PATIENCE, move || {
         let fence = Fence::new(vec![grant], private.as_deref())?;
         let place = fence.existing(&file_uri(&folder), Last::Follow)?;
         Ok((fence, place.path))
     })
-    .await
-    .map_err(denied)?;
+    .await?;
     let repo = open(&fence, &real).await.map_err(failure)?;
     let changes = repo.changes().await.map_err(failure)?;
     let folder = source.grant.folder.clone();
     let top = repo.top.clone();
-    let (fence, found) = blocking(move || {
+    let (fence, found) = patiently(&source.grant.folder, FILES_PATIENCE, move || {
         let found = changes
             .into_iter()
             .filter_map(|change| find(&fence, &folder, &real, &top, change).transpose())
             .collect::<Result<Vec<_>, _>>()?;
         Ok((fence, found))
     })
-    .await
-    .map_err(denied)?;
+    .await?;
     Ok(Look { repo, fence, found })
+}
+
+/// Run file work for a look at `folder`, but wait no longer than `limit`. A disk
+/// that hangs, as when its server is gone, keeps the thread that asked it. So the
+/// folder is asked nothing more until that comes back, and holds up no other.
+pub(in crate::host) async fn patiently<T: Send + 'static>(
+    folder: &Path,
+    limit: Duration,
+    work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+) -> Result<T, Value> {
+    let hanging = || HANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let hangs = || {
+        let why = "this folder does not answer, as when its disk or server is gone; Labby looks at it again once it does";
+        error_info("timedOut", why)
+    };
+    if hanging().contains(folder) {
+        return Err(hangs());
+    }
+    let mut work = Box::pin(blocking(work));
+    if let Ok(done) = tokio::time::timeout(limit, &mut work).await {
+        return done.map_err(|error| error_info("permissionDenied", &error.message));
+    }
+    let folder = folder.to_owned();
+    hanging().insert(folder.clone());
+    tokio::spawn(async move {
+        drop(work.await);
+        hanging().remove(&folder);
+    });
+    Err(hangs())
 }
 
 /// Run file work off the async threads.

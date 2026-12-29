@@ -746,7 +746,7 @@ code:
 | Slow terminal client | 16 messages, then 30 seconds | the terminal's output waits for the client; one still behind after that is disconnected |
 | Unwatched terminal | 30 minutes, checked as often as the idle stop | a terminal that a client holds and nobody is subscribed to is closed |
 | Changed files in a changeset | 3,000, or 8 MiB of what `git` prints | the changeset shows the error; add generated files to `.gitignore` |
-| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 60 seconds for one `git` command. After turns, for the [session list](#the-session-list), as often at most | the changeset shows the error and is tried again |
+| Looking at a changeset's folder | every 2 seconds, or 10 times as long as the look took; 10 seconds for the folder itself, 60 for one `git` command or all changed files. After turns, for the [session list](#the-session-list), as often at most | the changeset shows the error and is tried again; a folder whose disk hangs, once that answers |
 | Folders looked at at once | 8 | the others wait their turn |
 | Slow changeset client | 8 messages, then 30 seconds | the changeset waits for the client; one still behind after that is disconnected |
 | Index of a repository | 128 MiB | the changeset shows an error |

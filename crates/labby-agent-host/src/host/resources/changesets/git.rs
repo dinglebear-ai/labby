@@ -198,9 +198,16 @@ fn failed(what: &str) -> impl Fn(io::Error) -> Failure {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|_| Err(Failure::Git("reading the repository failed".to_owned())))
+    // A disk that hangs never comes back.
+    match tokio::time::timeout(PATIENCE, tokio::task::spawn_blocking(work)).await {
+        Ok(done) => {
+            done.unwrap_or_else(|_| Err(Failure::Git("reading the repository failed".to_owned())))
+        }
+        Err(_) => Err(Failure::Git(format!(
+            "reading the repository took longer than {} seconds",
+            PATIENCE.as_secs()
+        ))),
+    }
 }
 
 /// The files below `folder` that its repository tracks or does not ignore, by
