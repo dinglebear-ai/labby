@@ -1,5 +1,23 @@
 use super::*;
 
+#[tokio::test]
+async fn invalid_response_cap_keeps_the_reloadable_config_limit() {
+    for raw in ["0", "invalid", "  "] {
+        if !crate::upstream::test_isolation::run(
+            "upstream::pool::helpers::tests::regressions::invalid_response_cap_keeps_the_reloadable_config_limit",
+            &[("LABBY_UPSTREAM_MAX_RESPONSE_BYTES", raw)],
+        )
+        .await
+        {
+            install_max_response_bytes_default(Some(4096));
+            assert_eq!(max_response_bytes(), 4096);
+            install_max_response_bytes_default(Some(8192));
+            assert_eq!(max_skill_response_bytes(), 8192);
+            return;
+        }
+    }
+}
+
 #[test]
 fn a_command_that_is_not_installed_is_never_an_authentication_failure() {
     for name in ["oauth-proxy", "token-server", "bearer-mcp", "dns-timeout"] {

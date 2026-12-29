@@ -1445,12 +1445,19 @@ const DEFAULT_CLIENT_REDIRECT_URI_PATTERNS: &[&str] = &[
     "https://claude.com/api/mcp/auth_callback",
 ];
 
+/// Resolve the HTTP port for serving, setup and local bootstrap.
+pub(crate) fn resolve_port(cli: Option<u16>, env: Option<String>, config: Option<u16>) -> u16 {
+    cli.or_else(|| env?.trim().parse().ok())
+        .or(config)
+        .unwrap_or(8765)
+}
+
 /// Resolve auth configuration from a full `LabConfig`.
 ///
 /// This is the preferred entry point. Precedence for the public URL is:
-/// 1. `[auth].public_url` (legacy field, preserved for backward compatibility)
-/// 2. `[public_urls].app` (canonical new location)
-/// 3. `LABBY_PUBLIC_URL` env var (handled downstream by [`resolve_auth`])
+/// 1. `LABBY_PUBLIC_URL` (handled downstream by [`resolve_auth`])
+/// 2. `[auth].public_url` (legacy sign-in address)
+/// 3. `[public_urls].app`
 ///
 /// When `[auth].public_url` is absent, `[public_urls].app` is promoted into the
 /// auth config so downstream code resolves a consistent effective URL.

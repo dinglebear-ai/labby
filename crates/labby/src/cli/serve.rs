@@ -20,7 +20,7 @@ use crate::access::AccessRuntime;
 use crate::api::AppState;
 use crate::config::{
     LabConfig, access_db_path, config_toml_path, dotenv_path, heal_env_file_permissions,
-    resolve_auth_for_config,
+    resolve_auth_for_config, resolve_port,
 };
 #[cfg(feature = "gateway")]
 use crate::dispatch::clients::SharedServiceClients;
@@ -404,7 +404,7 @@ async fn run_server(
             args.port,
             std::env::var("LABBY_MCP_HTTP_PORT").ok(),
             config.mcp.port,
-        )?;
+        );
         (host, port)
     } else {
         ("127.0.0.1".to_string(), 8765)
@@ -1477,18 +1477,6 @@ fn resolve_transport(
             .map_err(|err| anyhow::anyhow!("invalid mcp.transport value `{value}`: {err}"));
     }
     Ok(Transport::Http)
-}
-
-fn resolve_port(cli: Option<u16>, env: Option<String>, config: Option<u16>) -> Result<u16> {
-    if let Some(port) = cli {
-        return Ok(port);
-    }
-    if let Some(value) = env {
-        return value
-            .parse::<u16>()
-            .with_context(|| format!("invalid LABBY_MCP_HTTP_PORT value `{value}`"));
-    }
-    Ok(config.unwrap_or(8765))
 }
 
 /// Return the bearer token if configured, or `None` for auth-free operation.
@@ -3809,8 +3797,8 @@ mod tests {
     use super::{
         McpArgs, PeerNotifier, ServeCommand, Transport, allowed_hosts, allowed_origins, bind_addr,
         build_http_router, filter_registry, initialize_selected_file_stash_runtime,
-        is_loopback_host, resolve_lab_spawn_depth, resolve_port, resolve_transport,
-        resolve_web_ui_auth_disabled, should_run_stdio, stdio_recursion_guard_active,
+        is_loopback_host, resolve_lab_spawn_depth, resolve_transport, resolve_web_ui_auth_disabled,
+        should_run_stdio, stdio_recursion_guard_active,
     };
     #[cfg(feature = "skills")]
     use super::{bootstrap_selected_skill_library_with, configure_skill_library_imports};
@@ -3885,20 +3873,6 @@ mod tests {
             .expect("Unix socket env value should parse");
         assert!(matches!(resolved, Transport::UnixSocket));
         assert!(!should_run_stdio(Transport::UnixSocket, None));
-    }
-
-    #[test]
-    fn port_resolution_prefers_cli_then_env_then_config() {
-        assert_eq!(
-            resolve_port(Some(9999), Some("8888".into()), Some(7777)).unwrap(),
-            9999
-        );
-        assert_eq!(
-            resolve_port(None, Some("8888".into()), Some(7777)).unwrap(),
-            8888
-        );
-        assert_eq!(resolve_port(None, None, Some(7777)).unwrap(), 7777);
-        assert_eq!(resolve_port(None, None, None).unwrap(), 8765);
     }
 
     #[test]

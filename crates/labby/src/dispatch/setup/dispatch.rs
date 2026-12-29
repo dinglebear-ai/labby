@@ -554,11 +554,11 @@ fn settings_surfaces_json(cfg: &crate::config::LabConfig) -> Value {
         .ok()
         .or_else(|| cfg.mcp.host.clone())
         .unwrap_or_else(|| "127.0.0.1".into());
-    let mcp_port = std::env::var("LABBY_MCP_HTTP_PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .or(cfg.mcp.port)
-        .unwrap_or(8765);
+    let mcp_port = crate::config::resolve_port(
+        None,
+        std::env::var("LABBY_MCP_HTTP_PORT").ok(),
+        cfg.mcp.port,
+    );
     let web_auth_disabled = std::env::var(crate::config::WEB_UI_AUTH_DISABLED_ENV)
         .ok()
         .or_else(|| std::env::var(crate::config::WEB_UI_AUTH_DISABLED_LEGACY_ENV).ok())
@@ -573,9 +573,7 @@ fn settings_surfaces_json(cfg: &crate::config::LabConfig) -> Value {
         .ok()
         .or_else(|| cfg.auth.as_ref().and_then(|auth| auth.mode.clone()))
         .unwrap_or_else(|| "bearer".into());
-    let public_url = std::env::var("LABBY_PUBLIC_URL")
-        .ok()
-        .or_else(|| cfg.auth.as_ref().and_then(|auth| auth.public_url.clone()));
+    let public_url = cfg.public_urls().app;
 
     json!({
         "mcp": {
