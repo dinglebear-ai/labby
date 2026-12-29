@@ -82,3 +82,24 @@ test("console labels the actual session state and does not invent a token config
   }
   assert.equal(requests, 0)
 })
+
+test('a callback on the wrong site includes the provider correction steps', async () => {
+  const { renderClient } = await import('@/lib/testing/dom-test-utils')
+  const { __setBrowserSessionStateForTests, loadBrowserSession } = await import('@/lib/auth/session')
+  const { SignInSettingsPage } = await import('./sign-in-settings-page')
+  globalThis.fetch = async (_url, init) => Response.json(init?.body ? {
+    public_address: 'https://app.example',
+    providers: [{
+      id: 'google', name: 'Google', state: 'in_use', settings: [],
+      return_address: 'https://old.example/callback',
+      warning: { message: 'Wrong site', steps: ['Register the new callback', 'Remove the old setting'] },
+    }],
+  } : { authenticated: true, user: { sub: 'admin' }, csrf_token: 'csrf', expires_at: 4102444800000 })
+  __setBrowserSessionStateForTests({ status: 'loading' })
+  await loadBrowserSession()
+  const view = await renderClient(<SignInSettingsPage />)
+  try {
+    assert.match(view.container.textContent ?? '', /https:\/\/old.example\/callback/)
+    assert.match(view.container.querySelector('[role=alert]')?.textContent ?? '', /Wrong site.*Register the new callback.*Remove the old setting/)
+  } finally { await view.unmount() }
+})
