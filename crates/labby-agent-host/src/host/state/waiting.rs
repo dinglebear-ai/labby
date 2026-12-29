@@ -104,6 +104,7 @@ impl Core {
         if entry.state.default_chat.as_deref() != Some(chat) {
             return;
         }
+        let has_attached = !entry.extras.waiting.attached.is_empty();
         let started = &mut entry.extras.waiting.started;
         match action {
             // What the mapper starts, the agent has.
@@ -134,7 +135,8 @@ impl Core {
             StateAction::ChatTurnComplete(_)
             | StateAction::ChatTurnCancelled(_)
             | StateAction::ChatTruncated(_) => {
-                if started.take().is_none() {
+                // It needs what was said in its attached chats no more.
+                if started.take().is_none() && !has_attached {
                     return;
                 }
             }
@@ -186,6 +188,7 @@ impl Core {
         kept.draft.clone_from(&shown.state.draft);
         // A client that comes back after a restart asks for the chat it had.
         entry.extras.chat = Some(chat.to_owned());
+        self.drop_attached(uri, chat);
         self.enqueue(uri, Job::PersistExtras(None));
     }
 

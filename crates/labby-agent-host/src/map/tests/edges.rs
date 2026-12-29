@@ -688,6 +688,107 @@ async fn a_message_behind_one_change_the_agent_does_not_keep_is_not_sent() {
     assert_eq!(f.adapter.calls("session/set_config_option").len(), 2);
 }
 
+/// A message that names the model `id`.
+fn turn_with_model(turn_id: &str, id: &str) -> Value {
+    let mut turn = turn(turn_id);
+    turn["message"]["model"] = json!({"id": id});
+    turn
+}
+
+/// The person changes the model while a message that names another waits for it.
+#[tokio::test]
+async fn a_message_does_not_go_to_a_model_that_was_chosen_meanwhile() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.pump();
+    f.adapter.hold_config(true);
+    f.dispatch(turn_with_model("t1", "big")).await;
+    asked(&f, 1).await;
+    assert_eq!(f.setting("model"), "big");
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "tiny"})))
+        .await;
+    f.eventually(|f| f.setting("model") == "tiny").await;
+    f.eventually(|f| !f.mapper.lock()[&f.session].changes.is_empty())
+        .await;
+    answer_next(&f, with_model("big", MODELS));
+    asked(&f, 2).await;
+    answer_next(&f, with_model("tiny", MODELS));
+    f.eventually(|f| ended_with(f, "it is for model \\\"big\\\""))
+        .await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+    assert_eq!(f.setting("model"), "tiny");
+}
+
+/// The agent is gone before it said whether it has the model.
+#[tokio::test]
+async fn a_message_whose_agent_leaves_before_it_has_the_model_is_not_sent() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.adapter.hold_config(true);
+    f.dispatch(turn_with_model("t1", "big")).await;
+    asked(&f, 1).await;
+    let gone = json!({"type": "chat/error", "turnId": "t1", "duration": 1,
+        "part": {"kind": "error", "error": {"errorType": "providerExited", "message": "gone"}, "resumable": true}});
+    let chat = f.chat.clone();
+    let gone = serde_json::from_value(gone).unwrap();
+    f.host.dispatcher().dispatch(&chat, gone).unwrap();
+    f.feed(ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    })
+    .await;
+    assert_eq!(f.setting("model"), "small");
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+
+    // Resumed, it asks for its model again.
+    f.adapter.hold_config(false);
+    f.adapter
+        .answer("session/set_config_option", with_model("big", MODELS));
+    f.pump();
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert_eq!(f.setting("model"), "big");
+}
+
+/// A turn that names no model says which it began with. Resumed, it goes to the
+/// one the person has chosen since.
+#[tokio::test]
+async fn a_resumed_message_that_named_no_model_goes_to_the_one_chosen_since() {
+    let mut f = Fixture::started_with(with_model("small", MODELS)).await;
+    f.start_turn("t1").await;
+    let named = |f: &Fixture| {
+        f.chat_state().turns[0]
+            .message
+            .model
+            .as_ref()
+            .unwrap()
+            .id
+            .clone()
+    };
+    let failed = json!({"type": "chat/error", "turnId": "t1", "duration": 1,
+        "part": {"kind": "error", "error": {"errorType": "limit", "message": "no more"}, "resumable": true}});
+    let chat = f.chat.clone();
+    let failed = serde_json::from_value(failed).unwrap();
+    f.host.dispatcher().dispatch(&chat, failed).unwrap();
+    f.feed(ProviderEvent::Exited {
+        session_id: f.session.clone(),
+        reason: "gone".into(),
+    })
+    .await;
+    assert_eq!(named(&f), "small");
+    f.adapter
+        .answer("session/set_config_option", with_model("big", MODELS));
+    f.pump();
+    f.dispatch_on("ahp-session:/s1", changed(json!({"model": "big"})))
+        .await;
+    f.dispatch(json!({"type": "chat/turnResume", "turnId": "t1"}))
+        .await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 2)
+        .await;
+    assert_eq!(f.setting("model"), "big");
+    assert_eq!(f.adapter.calls("session/set_config_option").len(), 1);
+}
+
 #[tokio::test]
 async fn a_message_behind_one_change_that_removes_its_setting_is_not_sent() {
     let f = message_behind_a_model_change(MODELS).await;

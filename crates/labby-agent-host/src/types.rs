@@ -434,6 +434,23 @@ pub struct WaitingInput {
     pub pending: Vec<ahp_types::state::PendingMessage>,
     /// What a client is still writing.
     pub draft: Option<ahp_types::state::Message>,
+    /// What was said in the chats that these messages attach, and that of the
+    /// chat's newest turn.
+    pub attached: Vec<AttachedChat>,
+}
+
+/// What was said in another chat when a message that attaches it was accepted.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AttachedChat {
+    /// The chat's URI.
+    pub resource: String,
+    /// The last turn of it that counts. None when it had none.
+    pub end_turn: Option<String>,
+    /// What was said up to there.
+    pub text: String,
+    /// The earlier part is left out for its length.
+    pub cut: bool,
 }
 
 impl WaitingInput {

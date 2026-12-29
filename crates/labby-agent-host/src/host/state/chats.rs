@@ -36,6 +36,11 @@ fn invalid(message: impl Into<String>) -> RpcError {
 }
 
 impl NewChat {
+    /// Keep what was said in the chats that its first message attaches.
+    pub(in crate::host) fn attach(&mut self, chats: Vec<crate::AttachedChat>) {
+        self.extras.waiting.attached = chats;
+    }
+
     /// Whose chat it copies, if it does.
     pub(in crate::host) fn copies(&self) -> Option<ProviderKind> {
         self.fork.as_ref().map(|_| self.provider)

@@ -1410,7 +1410,12 @@ impl ChatMapper {
         self.orphans += 1;
         let id = format!("user-{at}-{}", self.orphans);
         let noted = self.pending_id.take();
-        let message = message_of(crate::side_chat::without_context(&body), self.pending_from);
+        let own = crate::side_chat::without_context(&body);
+        let (own, attached) = crate::side_chat::without_attached(own);
+        let mut message = message_of(&own, self.pending_from);
+        if !attached.is_empty() {
+            message["attachments"] = json!(attached);
+        }
         if self.live_child && (self.split_waits() || !self.deferred_steer.is_empty()) {
             // Ending the turn now would strand its question or its tool.
             self.deferred_steer.push(DeferredSteer {

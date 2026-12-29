@@ -52,8 +52,10 @@ use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionI
 
 mod activity;
 mod annotations;
+mod attached;
 pub(crate) mod canvases;
 pub(super) mod looks;
+mod models;
 mod past_use;
 pub(super) mod plugins;
 mod replies;
@@ -68,7 +70,7 @@ pub use activity::{AloneAgent, Live, LiveSession, SessionPhase};
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
 pub(super) use telemetry::is_telemetry;
-pub(super) use windows::AutomationAction;
+pub(super) use windows::LaterAction;
 use windows::resume_offers;
 
 mod watches;
@@ -480,6 +482,12 @@ pub(super) struct Core {
     terminals_changed: HashMap<OwnerId, u64>,
     /// The serverSeq of the last change to each owner's number of sessions.
     sessions_changed: HashMap<OwnerId, u64>,
+    /// The models each owner's root state lists.
+    models_shown: HashMap<OwnerId, models::Models>,
+    /// The serverSeq of the last change to the agents as each owner sees them,
+    /// and of the last one for everybody.
+    agents_changed: HashMap<OwnerId, u64>,
+    agents_changed_for_all: u64,
     /// Every shell's follower holds a clone of the sender until its shell has
     /// stopped. `None` once the host opens no more terminals.
     shells: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -580,6 +588,9 @@ impl Core {
             terminals: HashMap::new(),
             terminals_changed: HashMap::new(),
             sessions_changed: HashMap::new(),
+            models_shown: HashMap::new(),
+            agents_changed: HashMap::new(),
+            agents_changed_for_all: 0,
             shells: Some(mpsc::channel(1)),
             ring,
             clients: HashMap::new(),
@@ -1088,6 +1099,7 @@ impl Core {
             .map(|windows| resume_offers(windows, &subs))
             .transpose()?;
         let owner = self.owner_of(conn).unwrap_or_else(|| OwnerId::new(""));
+        self.refresh_models(&owner);
         let key = (owner, client_id.to_owned());
         let known = self.clients.contains_key(&key);
         self.bind_client(conn, client_id)
@@ -1160,13 +1172,12 @@ impl Core {
                 .filter_map(|text| serde_json::from_str(text).ok())
                 .collect();
             let root = floors.get(ahp_types::common::ROOT_RESOURCE_URI);
-            if let Some(changed) = self.sessions_changed.get(&key.0)
-                && root.is_some_and(|floor| changed > floor)
-            {
+            let own = root.map(|floor| self.missed_of_root(&key.0, *floor));
+            for (seq, envelope) in own.into_iter().flatten() {
                 // The ring is every owner's, so it does not hold this one's
-                // count. The last one replaces those before it.
-                let at = actions.partition_point(|a| a["serverSeq"].as_u64() < Some(*changed));
-                actions.insert(at, self.session_count_envelope(&key.0, *changed));
+                // count or models. The last one replaces those before it.
+                let at = actions.partition_point(|a| a["serverSeq"].as_u64() < Some(seq));
+                actions.insert(at, envelope);
             }
             json!({"type": "replay", "actions": actions, "missing": missing})
         } else {
@@ -1233,6 +1244,11 @@ impl Core {
         turns: Option<usize>,
     ) -> Option<Value> {
         let inc = self.visible_inc(conn, uri)?;
+        if kind_of(uri) == Some(Kind::Root)
+            && let Some(owner) = self.owner_of(conn)
+        {
+            self.refresh_models(&owner);
+        }
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
             Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
@@ -2472,7 +2488,11 @@ impl Core {
         client_id: &str,
         opened: &Opened,
     ) -> Result<u64, String> {
-        let parsed = &opened.parsed;
+        let mut parsed = opened.parsed.clone();
+        if let Some(message) = attached::message_in(&mut parsed) {
+            crate::map::models::asked_for(message);
+        }
+        let parsed = &mut parsed;
         let kind = kind_of(channel).ok_or("unknown channel")?;
         let reason = {
             let agent = self.session_of(channel);
@@ -2534,6 +2554,11 @@ impl Core {
         if let Some(reason) = reason {
             return Err(reason);
         }
+        if let Some(message) = attached::message_in(&mut *parsed) {
+            let attached = self.attach_chats(conn, Some(channel), message)?;
+            self.keep_attached(channel, attached);
+        }
+        let parsed = &*parsed;
         let rewind = self.rewind_of(channel, parsed);
         let reopen = self.reopen_of(channel, parsed);
         // Folders reach the other chats with their own copy of the action.
@@ -2850,10 +2875,7 @@ impl Core {
             return;
         }
         can.multiple_working_directories = takes.then(super::server::fixed_first_folder);
-        self.commit_internal(
-            ahp_types::common::ROOT_RESOURCE_URI,
-            action(json!({"type": "root/agentsChanged", "agents": to_value(&agents)})),
-        );
+        self.set_agents(agents);
     }
 
     /// Show clients the host's own settings, and send on what they change.
@@ -3060,11 +3082,12 @@ impl Core {
     fn commit(
         &mut self,
         channel: &str,
-        action: StateAction,
+        mut action: StateAction,
         source: Source,
         origin: Option<Value>,
         from: Option<ConnId>,
     ) -> Result<u64, String> {
+        self.record_model(channel, &mut action);
         let action_type = type_of(&action);
         let kind = kind_of(channel).ok_or_else(|| "unknown channel".to_owned())?;
         if dispatchable::scope_of(&action_type) != Some(kind) {
@@ -3849,13 +3872,6 @@ impl Core {
         })
     }
 
-    /// Whether `uri` is the root and shows another number of sessions since
-    /// `floor`. The replay ring does not hold that.
-    fn missed_session_count(&self, owner: &OwnerId, uri: &str, floor: u64) -> bool {
-        let changed = self.sessions_changed.get(owner);
-        kind_of(uri) == Some(Kind::Root) && changed.is_some_and(|changed| *changed > floor)
-    }
-
     /// Send an owner's clients their number of sessions.
     fn publish_session_count(&mut self, owner: &OwnerId) {
         self.seq += 1;
@@ -4462,6 +4478,9 @@ impl Core {
             }
         }
         self.sync_config(uri);
+        if let Some(owner) = self.sessions.get(uri).map(|entry| entry.owner.clone()) {
+            self.refresh_models(&owner);
+        }
     }
 
     /// The owner's most recently used session of `provider`, under `account` if

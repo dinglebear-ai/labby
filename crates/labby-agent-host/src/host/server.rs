@@ -253,6 +253,15 @@ impl Dispatcher {
         )
     }
 
+    /// What was said in the chats that a message in `chat` attaches.
+    pub(crate) fn attached_chats(
+        &self,
+        chat: &str,
+        message: &ahp_types::state::Message,
+    ) -> Vec<crate::AttachedChat> {
+        self.lock().attached_chats(chat, message)
+    }
+
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
@@ -398,6 +407,9 @@ const MAX_READERS: usize = 2;
 /// Longest wait, once such an agent has read a history out, for it to say how
 /// full its context is. Claude and Codex do so just after they answer the load.
 const CONTEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Longest wait of a message for the history of a chat it attaches.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) struct Inner<S, P, A, M> {
     pub(super) dispatcher: Dispatcher,
@@ -919,8 +931,14 @@ where
     let Some(id) = id.filter(|_| !matches!(method.as_str(), "dispatchAction" | "unsubscribe"))
     else {
         let later = inner.dispatcher.lock().notified(conn, &method, &raw, text);
-        if let Some(later) = later {
-            automations::dispatch(inner, conn, &later).await;
+        match later {
+            Some(later) if dispatchable::chat_id_of(&later.channel).is_some() => {
+                until_read(&inner.dispatcher, conn, &later.action).await;
+                let mut core = inner.dispatcher.lock();
+                core.dispatch_client(conn, &later.channel, later.client_seq, &later.action);
+            }
+            Some(later) => automations::dispatch(inner, conn, &later).await,
+            None => {}
         }
         return;
     };
@@ -965,6 +983,18 @@ where
     if close {
         core.close(conn);
     }
+}
+
+/// Wait while the history is read of the chats that a client's message attaches,
+/// but not for long: what the client sends next waits behind it.
+async fn until_read(dispatcher: &Dispatcher, conn: ConnId, action: &Value) {
+    let read = async {
+        while dispatcher.lock().is_reading_for(conn, action) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    // The message is then refused, saying so.
+    let _late = tokio::time::timeout(READ_WAIT, read).await;
 }
 
 /// Answer a request. While the owner's index could not be read, it is read
@@ -1445,7 +1475,13 @@ where
     A: AccountResolver + 'static,
     M: Mapper<P>,
 {
-    let p: CreateChatParams = params(raw)?;
+    let mut p: CreateChatParams = params(raw)?;
+    if p.initial_message.is_some() {
+        let sent = json!({"type": "chat/turnStarted", "message": raw["initialMessage"]});
+        if inner.dispatcher.lock().read_for(conn, &sent) {
+            until_read(&inner.dispatcher, conn, &sent).await;
+        }
+    }
     let source = inner.dispatcher.lock().source_agent(&p);
     let instructed = source.and_then(|agent| inner.provider.instructed_in(&agent));
     let folder = inner.workspaces.get().and_then(|root| {
@@ -1455,7 +1491,12 @@ where
     let (opened, answer) = oneshot::channel();
     let (uri, jobs) = {
         let mut core = inner.dispatcher.lock();
-        let chat = core.plan_chat(conn, &p, instructed.as_deref(), folder.as_deref())?;
+        let mut chat = core.plan_chat(conn, &p, instructed.as_deref(), folder.as_deref())?;
+        if let Some(message) = &mut p.initial_message {
+            crate::map::models::asked_for(message);
+            let attached = core.attach_chats(conn, None, message);
+            chat.attach(attached.map_err(|why| rpc_error(rpc_codes::INVALID_PARAMS, why))?);
+        }
         if let Some(provider) = chat.copies()
             && inner.provider.cannot_fork(provider)
         {

@@ -13,11 +13,13 @@ use std::collections::HashMap;
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
     ChatInputRequest, ChatInteractivity, ChatState, ConfirmationOptionKind, Customization, Message,
-    PendingMessage, PendingMessageKind, ResponsePart, RootState, SessionActiveClient,
-    SessionLifecycle, SessionState, ToolCallContributor, ToolCallState, TurnState,
+    ModelSelection, PendingMessage, PendingMessageKind, ResponsePart, RootState,
+    SessionActiveClient, SessionLifecycle, SessionState, ToolCallContributor, ToolCallState,
+    TurnState,
 };
 
 use super::state::plugins;
+use crate::map::models;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
@@ -637,32 +639,44 @@ pub(super) fn client_offer_refusal(
     plugins::refusal(session, client)
 }
 
-/// Why a message cannot go out as it says: the agent answers with the model it
-/// is set to, whatever a message names.
+/// What the session's agent said when it started, if one has run since the host
+/// started.
+fn agent_result(session: Option<&SessionState>) -> Option<&Value> {
+    session?.meta.as_ref()?.get("acpSession")
+}
+
+/// Why a message cannot go out as it says: it names a custom agent, or a model
+/// that the agent cannot be set to.
 pub(super) fn message_refusal(session: Option<&SessionState>, message: &Message) -> Option<String> {
     if message.agent.is_some() {
         return Some("this host cannot pick a custom agent for a message".to_owned());
     }
+    if models::is_recorded(message) {
+        return None;
+    }
     let model = message.model.as_ref()?;
-    let offered = session.and_then(|session| session.meta.as_ref()?.get("acpSession"));
-    let key = offered.and_then(crate::map::config::model_option);
-    let config = session.and_then(|session| session.config.as_ref());
-    let current = config.and_then(|config| config.values.get(key.unwrap_or("model")));
-    let Some(current) = current else {
-        if offered.is_none() {
-            // No agent has run since this host started, so which setting is the
-            // model is not known. This is asked again once one does.
-            return None;
-        }
-        return Some("the agent has no model setting, so a message cannot name a model".to_owned());
-    };
-    let plain = model.config.iter().flatten().next().is_none();
-    (!plain || current.as_str() != Some(model.id.as_str())).then(|| {
-        format!(
-            "the agent is not set to model {:?} with these settings; change them with session/configChanged first",
-            model.id
-        )
-    })
+    // Which setting is the model shows once an agent runs. This is asked again
+    // then.
+    let result = agent_result(session)?;
+    models::refusal(result, session?.config.as_ref(), model)
+}
+
+/// Why a steering message cannot go into the running `turn`, which has begun
+/// with its model.
+fn steer_refusal(
+    session: Option<&SessionState>,
+    turn: &Message,
+    message: &Message,
+) -> Option<String> {
+    let model = message.model.as_ref()?;
+    let (result, config) = (agent_result(session)?, session?.config.as_ref()?);
+    // That one can still be on its way to the agent. If another one passes here
+    // meanwhile, the mapper keeps it from the turn.
+    let same = turn.model.as_ref().is_some_and(|own| {
+        let settings = |of: &ModelSelection| of.config.clone().unwrap_or_default();
+        own.id == model.id && settings(own) == settings(model)
+    });
+    (!same && !models::has(result, config, model)).then(|| crate::map::STEERS_MODEL.to_owned())
 }
 
 /// Whether a turn can start at this time: an RFC 3339 timestamp that any turn's
@@ -814,7 +828,11 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
         StateAction::ChatPendingMessageSet(set) if set.id.is_empty() => {
             Some("pending message id is required".to_owned())
         }
-        StateAction::ChatPendingMessageSet(set) => message_refusal(env.agent, &set.message),
+        StateAction::ChatPendingMessageSet(set) => {
+            let turn = active.filter(|_| set.kind == PendingMessageKind::Steering);
+            message_refusal(env.agent, &set.message)
+                .or_else(|| steer_refusal(env.agent, &turn?.message, &set.message))
+        }
         StateAction::ChatPendingMessageRemoved(removed) => {
             pending(chat, &removed.id, Some(&removed.kind))
                 .is_none()

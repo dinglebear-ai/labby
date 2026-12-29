@@ -30,6 +30,7 @@ mod client_tools;
 pub(crate) mod config;
 mod cursors;
 mod elicitation;
+pub(crate) mod models;
 pub(crate) mod offers;
 mod paths;
 mod prompt;
@@ -61,7 +62,7 @@ use crate::provider::{
     MESSAGE_METHOD, OFFERS_METHOD, PROMPT_TAKEN_METHOD, QUOTA_STATUS_METHOD,
     REQUEST_SETTLED_METHOD,
 };
-use crate::{ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
+use crate::{AttachedChat, ProviderEvent, ProviderEventSink, ProviderRuntime, SessionId};
 
 use cursors::Cursors;
 use elicitation::{Folded, FormPlan};
@@ -158,6 +159,9 @@ struct Deferred {
     /// The settings changed ahead of it that the agent has yet to take. It is
     /// not sent if one of these fails; a later change does not count.
     after: HashSet<String>,
+    /// The settings its message names, with the values the agent took for them.
+    /// It is not sent under others, whatever changed meanwhile.
+    asked: Vec<(String, Value)>,
 }
 
 /// A question no chat can show yet: the session's history was replaying, or
@@ -422,6 +426,44 @@ impl Live {
                 .chain(changes)
                 .chain(shown)
                 .any(|(key, value)| restricts(key, value))
+    }
+
+    /// Settings to change on the agent, behind those that wait.
+    fn change(&mut self, change: &[(String, Value)]) {
+        for (key, value) in change {
+            self.changes.retain(|(waiting, _)| waiting != key);
+            self.lost.remove(key);
+            self.retried.take_if(|(retried, _)| retried == key);
+            self.changes.push_back((key.clone(), value.clone()));
+        }
+        if change.len() > 1 {
+            self.together.extend(change.iter().cloned());
+            self.again = false;
+        } else {
+            let changed = |key: &String| change.iter().any(|(changed, _)| changed == key);
+            self.together.retain(|key, _| !changed(key));
+        }
+    }
+
+    /// Change what a message asks for and the agent will not have by its turn:
+    /// all of it when the model is another, since that can reset the rest.
+    /// Returns what is changed.
+    fn pick(&mut self, asked: &[(String, Value)]) -> Vec<(String, Value)> {
+        let other = |(key, value): &&(String, Value)| {
+            let waiting = self.changes.iter().find(|(waits, _)| waits == key);
+            let changing = self.changing.as_ref().filter(|change| change.key == *key);
+            let coming = waiting.map(|(_, value)| value);
+            let coming = coming.or_else(|| changing.map(|change| &change.value));
+            coming.or_else(|| self.config.get(key)) != Some(value)
+        };
+        let change: Vec<_> = match asked.first() {
+            Some(model) if other(&model) => asked.to_vec(),
+            _ => asked.iter().filter(other).cloned().collect(),
+        };
+        if !change.is_empty() {
+            self.change(&change);
+        }
+        change
     }
 
     /// Settings a client changed that the agent has not answered for yet.
@@ -735,35 +777,70 @@ impl AcpMapper {
     ) where
         P: ProviderRuntime + Clone + 'static,
     {
-        let blocks = prompt::to_acp_prompt(message, &annotations(context, message));
-        let (actions, send) = self.with(context.session, |live| {
+        let chats = attached_chats(context.dispatcher, chat, message);
+        let blocks = prompt::to_acp_prompt(message, &annotations(context, message), &chats);
+        let result = agent_result(context.dispatcher, context.session);
+        let asked = models::settings(&result, message);
+        let (actions, send, picked) = self.with(context.session, |live| {
             live.chat = Some(chat.to_owned());
             live.cursors.reopen(turn_id);
             // It was written for a chat that the agent did not go back to.
             let refused = live.refused_turn.take_if(|(refused, _)| refused == turn_id);
-            match refused.map_or(blocks, |(_, why)| Err(why)) {
-                Err(reason) => (live.refuse(turn_id, started_ms, shown, &reason), None),
-                Ok(blocks) if live.holds_prompts() => {
-                    let mut after = live.pending_keys();
-                    after.extend(live.together.keys().cloned());
-                    live.deferred = Some(Deferred {
-                        turn_id: turn_id.to_owned(),
-                        started_ms,
-                        shown,
-                        blocks,
-                        after,
-                    });
-                    (Vec::new(), None)
+            let blocks = match refused.map_or(blocks, |(_, why)| Err(why)) {
+                Err(reason) => {
+                    let actions = live.refuse(turn_id, started_ms, shown, &reason);
+                    return (actions, None, Vec::new());
                 }
-                Ok(blocks) => (
-                    live.mapper().begin_local(turn_id, started_ms, shown),
-                    Some(blocks),
-                ),
+                Ok(blocks) => blocks,
+            };
+            // In one go with holding the prompt back, so that no answer comes
+            // in between.
+            let picked = live.pick(&asked);
+            if !live.holds_prompts() {
+                let actions = live.mapper().begin_local(turn_id, started_ms, shown);
+                return (actions, Some(blocks), picked);
             }
+            let mut after = live.pending_keys();
+            after.extend(live.together.keys().cloned());
+            live.deferred = Some(Deferred {
+                turn_id: turn_id.to_owned(),
+                started_ms,
+                shown,
+                blocks,
+                after,
+                asked,
+            });
+            (Vec::new(), None, picked)
         });
         self.publish(context.dispatcher, context.session, actions);
+        if !picked.is_empty() {
+            self.show_picked(context.dispatcher, context.session, picked);
+            self.next_change(context.provider, context.dispatcher, context.session)
+                .await;
+        }
         if let Some(blocks) = send {
             self.send_prompt(context, turn_id, blocks).await;
+        }
+    }
+
+    /// Show clients the settings that a message changes ahead of itself, as they
+    /// see a change of their own. One that only another setting brings shows once
+    /// the agent has it.
+    fn show_picked(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        mut picked: Vec<(String, Value)>,
+    ) {
+        let config = dispatcher
+            .session_state(&dispatcher.session_uri(session))
+            .and_then(|state| state.config)
+            .unwrap_or_else(config::empty);
+        picked.retain(|(key, value)| config::fits(&config, key, value));
+        let news: Map<String, Value> = picked.into_iter().collect();
+        if !news.is_empty() {
+            let news = json!({"type": "session/configChanged", "config": news});
+            self.publish(dispatcher, session, vec![news]);
         }
     }
 
@@ -1087,7 +1164,17 @@ impl AcpMapper {
                 deferred.shown,
             );
             if refused.is_empty() {
-                return Some((actions, Some((deferred.turn_id, deferred.blocks)), refused));
+                let other = |(key, value): &&(String, Value)| live.config.get(key) != Some(value);
+                let Some((key, value)) = deferred.asked.iter().find(other) else {
+                    return Some((actions, Some((deferred.turn_id, deferred.blocks)), refused));
+                };
+                let now = live.config.get(key);
+                let now = now.map_or_else(|| "nothing".to_owned(), Value::to_string);
+                let error = format!(
+                    "Your message was not sent: it is for {key} {value}, and that was changed to {now} meanwhile. Send it again for the one you want."
+                );
+                actions.extend(live.mapper().close_active("error", now_ms(), Some(&error)));
+                return Some((actions, None, refused));
             }
             // It would run under settings the person had just changed.
             let why: Vec<String> = refused
@@ -1173,6 +1260,21 @@ impl AcpMapper {
                 return;
             }
         }
+        let result = agent_result(context.dispatcher, context.session);
+        let asked = models::settings(&result, message);
+        let other = self.with(context.session, |live| {
+            let other = |(key, value): &(String, Value)| live.config.get(key) != Some(value);
+            asked.iter().any(other)
+        });
+        if other {
+            // It stays pending, and clients see why.
+            pass_through(
+                context.dispatcher,
+                context.session,
+                json!({"method": "_session/steering", "error": STEERS_MODEL, "pendingId": id}),
+            );
+            return;
+        }
         let claim = (message.clone(), origin.clone());
         let sent = self.with(context.session, |live| {
             // It went out beside the agent's own turn, which is this one now.
@@ -1187,7 +1289,8 @@ impl AcpMapper {
         if sent {
             return;
         }
-        match prompt::to_acp_prompt(message, &annotations(context, message)) {
+        let chats = attached_chats(context.dispatcher, chat, message);
+        match prompt::to_acp_prompt(message, &annotations(context, message), &chats) {
             Ok(blocks) => {
                 let uri = context.dispatcher.session_uri(context.session);
                 context.dispatcher.prompted(&uri);
@@ -1635,20 +1738,7 @@ impl AcpMapper {
     where
         P: ProviderRuntime + Clone + 'static,
     {
-        self.with(context.session, |live| {
-            for (key, value) in in_order(change) {
-                live.changes.retain(|(waiting, _)| *waiting != key);
-                live.lost.remove(&key);
-                live.retried.take_if(|(retried, _)| *retried == key);
-                live.changes.push_back((key, value));
-            }
-            if change.len() > 1 {
-                live.together.extend(change.clone());
-                live.again = false;
-            } else {
-                live.together.retain(|key, _| !change.contains_key(key));
-            }
-        });
+        self.with(context.session, |live| live.change(&in_order(change)));
         self.next_change(context.provider, context.dispatcher, context.session)
             .await;
     }
@@ -1792,6 +1882,14 @@ impl AcpMapper {
                     } else if took || newer || change.done.is_some() {
                         if let Some(deferred) = &mut live.deferred {
                             deferred.after.remove(&change.key);
+                            // The agent's own name for the one asked for.
+                            let asked = deferred
+                                .asked
+                                .iter_mut()
+                                .find(|(key, value)| *key == change.key && *value == change.value);
+                            if let (Some((_, value)), Some(now), true) = (asked, now, took) {
+                                value.clone_from(now);
+                            }
                         }
                     } else if again {
                         let why = set_instead(now);
@@ -3105,6 +3203,9 @@ impl Unsettled {
     }
 }
 
+/// Why a steering message with another model than the running turn's is refused.
+pub(crate) const STEERS_MODEL: &str = "the agent cannot change its model or settings in the middle of a turn; queue the message, or leave its model out";
+
 /// Why a setting the agent does not list is refused.
 const NOT_OFFERED: &str = "the agent has no such setting";
 /// Why a setting the agent was too slow to take is refused.
@@ -3120,11 +3221,21 @@ fn set_instead(now: Option<&Value>) -> String {
 
 /// The session's comments on files, if the message names any.
 fn annotations<P>(context: &MapContext<'_, P>, message: &Value) -> prompt::Annotations {
-    if !prompt::names_annotations(message) {
+    if !prompt::names(message, "annotations") {
         return prompt::Annotations::default();
     }
     let session = context.dispatcher.session_uri(context.session);
     context.dispatcher.annotations(&session)
+}
+
+/// What was said in the chats that a message in `chat` attaches.
+fn attached_chats(dispatcher: &Dispatcher, chat: &str, message: &Value) -> Vec<AttachedChat> {
+    if !prompt::names(message, "chat") {
+        return Vec::new();
+    }
+    serde_json::from_value(message.clone())
+        .map(|message| dispatcher.attached_chats(chat, &message))
+        .unwrap_or_default()
 }
 
 /// A change's settings in the order they go to the agent: `mode` last, since

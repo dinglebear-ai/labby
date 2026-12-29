@@ -421,11 +421,12 @@ impl Core {
         self.commit_internal(uri, action(exited));
     }
 
-    /// The root state as `owner` sees it, with the owner's terminals and
-    /// number of sessions.
+    /// The root state as `owner` sees it, with the owner's terminals,
+    /// models and number of sessions.
     pub(super) fn root_for(&self, owner: &OwnerId) -> RootState {
         let terminals = self.terminals_of(owner);
         let mut root = self.root.clone();
+        root.agents = self.agents_for(owner);
         root.active_sessions = Some(self.session_count(owner));
         if !terminals.is_empty() {
             root.terminals = Some(terminals);
