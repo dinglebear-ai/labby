@@ -310,8 +310,15 @@ Qualification order:
    send outcomes remain unqualified. OAuth periodic record cleanup now
    cooperatively stops before a new batch, retains its source lease in the
    actual SQLite worker, and explicitly joins or reports uncertainty at a
-   bounded deadline. A common admission lease and these component receipts
-   alone cannot prove a complete BackgroundWorkers census.
+   bounded deadline. Hosted native config/skill watchers, follow ticks,
+   usage/journal pruners and peer notifier consumers now share cooperative
+   owned lifetimes; native callbacks close before final queued events are
+   observed, and admitted blocking work is not canceled to claim idle.
+   Catalog flush admission closes after producer joins. Actual browser
+   initialization and detached audit work withdraw background proof;
+   configured or changed Git sources do so before effects. These component
+   receipts alone cannot establish complete BackgroundWorkers census,
+   including direct route work and nonempty Artifact follow history.
 4. Reconcile durable provider, terminal, automation, webhook, AgentEvents
    and Code Mode work using verified process and claim identity. Preserve
    existing session state and never replay ambiguous work. AgentHost now
@@ -324,8 +331,11 @@ Qualification order:
    not identify prior-generation processes or prove provider-side completion.
    Code Mode retains the executing leader's admission through terminal
    journal/receipt work and detached local persistence; missing/failed/
-   interrupted receipt writes withdraw proof. Process-scoped promoted-task
-   status and remote outcomes remain unqualified. AgentEvents
+   interrupted receipt writes withdraw proof. A genuinely unused Code Mode
+   source now qualifies only from a known baseline and an actual never-used
+   runner owner, with withdrawal before real execution and an explicit
+   shutdown receipt. Process-scoped promoted-task status and remote
+   outcomes remain unqualified. AgentEvents
    schema v6 now records exact claim identity before dispatch, distinguishes
    never offered from matching acknowledged delivery, and atomically retains
    unknown outcomes across retries, lease expiry and pruning. The attached
@@ -355,8 +365,25 @@ Qualification order:
 
    Typed synchronous upstream RPC answers now settle local calls only;
    transport uncertainty, task or input continuations, and abandoned
-   operations withdraw proof. The configured upstream generation still
-   needs a complete census of discovery, notification and detached work.
+   operations withdraw proof. Actual ordinary HTTP negotiation retains a
+   receipt until canonical pool publication; eager discovery and unsupported
+   transport paths withdraw before actual work. Typed resource/prompt
+   listings, local detached usage writes, subscription reconciliation and
+   local connection closure retain their owner through actual completion;
+   timeout, detachment or forced cleanup never becomes a clean receipt.
+   The configured upstream generation still cannot be accounted for as a
+   whole: `upstream/pool/connection.rs` and `incarnation.rs` expose raw RMCP
+   peer clones; native tasks, Events, relay custom requests, subject/OAuth
+   connections, input continuations, catalog pagination and unsolicited
+   notification refreshes use independent paths. The remaining refactor is
+   a generation-bound, owner-typed peer facade around the existing call and
+   publication abstractions, so every actual dispatch has one admission and
+   terminal outcome owner and asynchronous continuations cannot escape
+   their lease. Preserve existing authorization, route and task semantics;
+   answered synchronous RPCs certify only local replies, and uncertain
+   remote outcomes defer. Until this API boundary and actual current/
+   retired owner settlement are established, no aggregate upstream mark
+   is made.
    Independent local CLI gateway/snippet/skill managers now register their
    exact owner in a separate bounded, serialized durable receipt journal
    before opening shared stores. A same-installation CLI can still run
