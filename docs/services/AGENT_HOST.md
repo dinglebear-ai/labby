@@ -1275,7 +1275,8 @@ Labby on Windows.
 - **Discarding a change.** The one operation, `revert`, makes a file as it is in
   the last commit, in the index too, and deletes a new one. It takes one
   file (`resource`), not a range and not the whole changeset. It cannot be undone,
-  so it carries a `confirmation` for the client to show.
+  so it carries a `confirmation` for the client to show. That is one text for all
+  files, and says that a new one is deleted for good.
   A link, a file with other hard links and a read-only file are replaced rather
   than written to, so what they share is not changed.
 - **Newer edits are safe.** Labby looks again before it changes anything. A
@@ -1330,9 +1331,10 @@ An entry of `listSessions` and `root/sessionSummaryChanged` also has:
 
 | Field | What it says |
 | --- | --- |
-| `activity` | what the chat that gives the entry its status does now, in one line of up to 100 characters: the tool that started last, such as `Running cargo test` or `Read src/main.rs`, or else `Thinking` or `Writing`. There is none without a running turn, nor while all of it waits for a person. The chat (`chat/activityChanged`) and the session (`session/activityChanged`) have the same line. It changes at most twice a second and goes at once when the turn ends, however that is. An update of the list says `""` for one that is gone |
+| `status` | that of one of its chats: one that waits for a person, else one whose last turn failed, else one that runs, else the default chat. So a side chat that failed does not hide a question, and one that runs shows. Of several in the same state the default chat counts, or else the first. Read and archived are the session's own |
+| `activity` | what that chat does now, in one line of up to 100 characters: the tool that started last, such as `Running cargo test` or `Read src/main.rs`, or else `Thinking` or `Writing`. There is none without a running turn, nor while all of it waits for a person; the entry then has the line of another chat that runs, if one does. A chat (`chat/activityChanged`) has its own line, and the session (`session/activityChanged`) that of the entry. It changes at most twice a second and goes at once when the turn ends, however that is. An update of the list says `""` for one that is gone |
 | `project` | the `git` repository around the session's first folder, by its top folder, or that first folder when there is none. A linked worktree counts as its repository, so that the sessions of one project belong together; `workingDirectories` says which worktree it is. A submodule is a project of its own. Labby finds it from the names `git` leaves on the disk, without running `git`, just after the entry first shows |
-| `changes` | how many files in the session's folders differ from the last commit, and the lines added and deleted. Labby counts them when a turn ends and while somebody watches a [changeset](#changesets) of the folder, for all of the owner's sessions there. So edits made otherwise show later, and after a restart nothing shows before the first turn. It is missing when no folder is in a repository or one of them could not be counted. An update of the list says `{}` for counts that are gone |
+| `changes` | how many files in the session's folders differ from the last commit, and the lines added and deleted. That is all that is not committed there, whoever changed it: two sessions in one folder show the same numbers, and after a commit they start again at 0. Labby counts them when a turn ends and while somebody watches a [changeset](#changesets) of the folder, for all of the owner's sessions there. So edits made otherwise show later, and after a restart nothing shows before the first turn. It is missing when no folder is in a repository or one of them could not be counted. An update of the list says `{}` for counts that are gone |
 | `chats` | each chat's `status`, `origin` (for a side chat without the selected text), `interactivity`, and `provider` when it is not the session's |
 
 ### What `initialize` says of the machine
@@ -1360,7 +1362,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/inputRequested`, answered by `chat/inputCompleted` | `elicitation/create`. With `accept`, an answer without a value, of the wrong kind, to a question that was not asked or with an option it does not list is rejected, and so is an `accept` while a required question has neither a submitted answer nor, where it allows them, `freeformValues`; `chat/inputAnswerChanged` is checked the same way for its one answer; the reason says what a valid answer looks like, and the question stays open. An answer that breaks a limit is asked again with the drafts kept. A link to open (`mode` `url`, `http` or `https` only) comes as `url` with no fields: accepting it says the person opened it. Another kind of address reaches clients only under `_meta.acp`, like any request without a mapping. `elicitation/complete` passes through |
 | `chat/responsePart`, `chat/delta`, `chat/reasoning` | `agent_message_chunk`, `agent_thought_chunk` |
 | `chat/toolCallStart`, `chat/toolCallReady`, `chat/toolCallContentChanged`, `chat/toolCallComplete` | `tool_call`, `tool_call_update`. The path of a changed file that is not absolute is made so, from the folder the agent or subagent runs in. In place of a diff that lacks its path or its new text, the content has a note that says so, beside what the tool gave |
-| a last line `[exit code N]` or `[stopped by SIGNAL]` in a command's output | `_meta.terminal_exit` of its tool call, for a command that failed; from an ACP v2 agent, the terminal's `exitStatus`. It comes once, also when the output ends with it already. Claude's adapter says 1 for every failure, so the code in the first line of Claude's output (`Exit code N`) counts instead |
+| a last line `[exit code N]` or `[stopped by SIGNAL]` in a command's output | `_meta.terminal_exit` of its tool call, for a command that failed; from an ACP v2 agent, the terminal's `exitStatus`. It comes once, also when the output ends with it already. Claude's adapter says 1 for every failure, so the code in the first line of Claude's output (`Exit code N`) counts instead. The `error.message` of a failed call is then only `Exit code N` or `Stopped by SIGNAL`, as its output is in `content` |
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
@@ -1596,12 +1598,16 @@ An `@` at the start of a message or after a space completes to a file or folder
 where the chat works, or to another chat of the same owner. Each item of the
 `completions` answer replaces the word from its `@` on with `insertText`, and has
 the `attachment` to send with the message. The channel is a chat, or a session,
-which stands for its working directories.
+which stands for its working directories. `insertText` ends with the name. A client
+adds the space after a file or a chat, and none after a folder, so that a person
+can go on with what is in it.
 
 - **A name with spaces** is in quotes, in the item and while it is typed:
   `@"release notes.md"`.
 - **Order.** Files and folders first, then chats. A name that starts with what
-  was typed comes before a match elsewhere in the path. Case does not matter.
+  was typed comes before a match elsewhere in the path. Last come the names that
+  only have the typed letters in that order: `attst` finds `attached_tests.rs`. For
+  text with a slash the whole path counts. Case does not matter.
 - **Files** are those git tracks or would add, so nothing it ignores, and never
   `.git`. Repositories in the folder that it does not track are listed the same
   way; of a submodule only the folder shows. Without git or a repository Labby
@@ -1612,7 +1618,9 @@ which stands for its working directories.
   make, so a new file can take that long to show.
 - **Several working directories.** A name in another than the first starts with
   the name of its folder.
-- **Chats** are found by title.
+- **Chats** are found by title. One in which no turn has ended yet is not
+  offered, as there is nothing to attach. One that Labby has not read since it
+  started is, since that does not show yet.
 - **On Windows** only chats are offered.
 
 ### Attached chats

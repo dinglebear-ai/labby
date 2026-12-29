@@ -1,7 +1,7 @@
 ---
 title: Phoenix Assistant
 created: "2026-09-16"
-updated: "2026-12-26"
+updated: "2026-12-29"
 ---
 
 # Phoenix Assistant
@@ -12,7 +12,8 @@ no other backend: it starts sessions of Claude, Codex or any other configured
 agent there, mirrors their state with the protocol's own reducers, and shows each
 tool approval for the operator to answer, since the host never
 approves by itself. Sessions start in the working folder on the host that
-the operator sets in Phoenix settings, and Phoenix stops watching a session when
+the operator sets in Phoenix settings, which each [machine](#other-machines) has its own of,
+and Phoenix stops watching a session when
 it leaves it, so the host can stop idle adapters. A dropped connection is reopened
 with a new client id and fresh snapshots, not AHP reconnect replay. A turn goes on in
 the host while the connection is down, so Phoenix looks for it by its id on the next one
@@ -96,12 +97,35 @@ own. The names and choices are the agent's; Phoenix lists none itself.
   Phoenix shows the agent's reason. Picking another agent starts a new chat with
   the next message.
 
+**Threads** lists the chats of the host, each with its project, what it does now, and how
+many lines differ in its folders (see [The session list](AGENT_HOST.md#the-session-list)).
+In the conversation, a command that failed shows what it put out, and its exit code in the
+row of the call.
+
 Access in Phoenix settings is the agent's `mode` setting, by the agent's own name for
 it: the open chat's mode, or, while the next message starts a new chat, the mode that
 one starts with. It follows changes, also those the agent makes. It reads "Agent's
 default" when nothing is picked for a new chat and "Not reported" when the host gives
 no value for the open one. The row is left out when the agent has no `mode` setting or
 the host has not told of one yet.
+
+## Other machines
+
+**Threads** also lets the operator pick a linked Labby or a [device](AGENT_HOST.md#devices),
+when there is one. Phoenix then shows the chats there and starts new ones there. Each machine
+has a connection, chats, drafts, agent settings and a working folder of its own. When a
+machine cannot be opened, the panel says why, and offers the sign-in for a linked Labby. The
+arrows at the top of a chat move it to another machine, and a button then opens it there. See
+[Linked Labbys](AGENT_HOST.md#linked-labbys).
+
+## File changes
+
+A line over the composer counts the files that differ from the last commit in the folders of
+the open chat, whoever changed them. It opens the list of them, and each file shows its changed
+lines. **Discard changes** in an opened file puts that one file back, after a question that names
+it and its folder and says that a new file is deleted. Nothing brings the changes back. When
+the file changes while the question is open, Phoenix discards nothing and asks to look again.
+See [Changesets](AGENT_HOST.md#changesets) for what counts and what the host refuses.
 
 ## When the connection drops
 
@@ -126,14 +150,26 @@ answer, and whether a turn runs. Until then the panel shows what it last had.
 - An answer to an approval or a question is not sent again: the approval comes back with
   the reason, and goes again if the host turns out to have the answer.
 
-## Commands while typing
+## Commands and mentions while typing
 
-When the word at the cursor starts with `/` or `@`, Phoenix asks the agent host
+When the word at the cursor starts with a character that the host announces, `/` or `@`, Phoenix asks the agent host
 what completes it (AHP `completions`, see [Agent host](AGENT_HOST.md)) and lists the
 answer above the composer. It has no commands, files or agents of its own to
-offer. The host answers with the open chat's agent's own commands, for a `/` that starts the
-message, so there is no list for a new chat, for a path later in the message or,
-for now, after `@`. Messages over 16,384 characters are not completed.
+offer. The host answers a `/` that starts the message with the open chat's agent's own
+commands. It answers an `@` with the files and folders where the chat works, and with the
+operator's other chats there (see [Mentions](AGENT_HOST.md#mentions)). There is no list for a
+new chat, or for a path later in the message. The composer names `@` only when the host
+announces it. Messages over 16,384 characters are not completed.
+
+What is picked after an `@` goes with the message as an attachment, and shows as a chip over
+the composer and at the message once it is sent.
+
+- It goes for as long as its name stands in the text. Changing the name takes the
+  attachment away, and pressing the chip takes the name out too. A name that is only typed
+  attaches nothing.
+- Phoenix puts a space after a file or a chat, unless one follows, and none after a
+  folder: typing `/` goes on with what is in it. The space is no part of the name.
+- A message that the host refuses comes back to the composer with what it named.
 
 - Enter inserts the marked item, in place of the word at the cursor. The first item
   that goes on from that word is marked; the up and down arrow keys mark another.
@@ -189,7 +225,9 @@ turn above an earlier one.
 
 Unsupported binary files are rejected with a visible explanation rather than
 silently dropped. A turn requires text or at least one valid attachment, and takes
-at most four; Phoenix says when it leaves out more. The agent host refuses a message
+at most four; Phoenix says when it leaves out more. Files, folders and chats
+[named with `@`](#commands-and-mentions-while-typing) do not count among those: they stay where
+they are, and only their address goes with the message. The agent host refuses a message
 over 4 MiB, so Phoenix checks the size of the whole message before it sends it.
 
 ## Context meter
@@ -213,6 +251,10 @@ The focused suite covers:
 - an approval card that shows the whole input of its call, with hidden characters by their code;
 - a conversation that stays put while an approval or a question waits;
 - the open chat's mode as Access in Phoenix settings, and no such row without one (`phoenix-agent-switch.test.tsx`);
+- files, folders and chats named with `@`, which go and come back with their message (`phoenix-mentions.test.tsx`);
+- the changes of a chat's folders, and a discard that asks first and never hits a newer edit (`phoenix-changes.test.tsx`);
+- the chats of a linked machine, and why one cannot be opened (`phoenix-machines.test.tsx`);
+- what each chat does and changed in the list, and how a command ended (`phoenix-activity.test.tsx`);
 - a chat title that is saved only when it was changed;
 - each unavailable reason in the table above;
 - turns, approvals and questions of another client in the open chat (`phoenix-live-chat.test.tsx`);
