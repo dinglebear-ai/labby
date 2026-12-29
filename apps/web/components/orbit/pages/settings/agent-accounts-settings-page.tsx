@@ -26,6 +26,7 @@ import {
   type SignInTarget,
 } from '@/lib/api/agent-accounts-client'
 import { shareWithMachines, type AgentMachine } from '@/lib/api/agent-relay-client'
+import { useBrowserSession } from '@/lib/auth/session'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
@@ -79,6 +80,9 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
   const [restored] = useState(() => readKeptDraft<AccountDraft>(draftKey))
   const [provider, setProvider] = useState<AgentProvider>(restored?.provider ?? 'claude')
   const [label, setLabel] = useState(restored?.label ?? '')
+  const session = useBrowserSession()
+  const email = session.status === 'authenticated' ? session.user.email : undefined
+  const usedNames = new Set(accounts?.filter(item => item.provider === provider).map(item => item.label))
   // A Claude token, or Codex's command to run on the host, instead of the sign-in.
   const [byHand, setByHand] = useState(restored?.byHand ?? false)
   // The login the gateway's machine already has, instead of a new one.
@@ -182,6 +186,10 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
       return
     }
     if (busy !== undefined || adding || !name) return
+    if (usedNames.has(name)) {
+      setAddError('This agent already has an account with that name. Choose another name or sign in to the existing account.')
+      return
+    }
     if (!byHand && !onMachine) return startSignIn({ provider, label: name, method: provider === 'codex' && !here ? 'chatgpt' : undefined }, `${PROVIDER_NAMES[provider]} ${name}`)
     if (byHand && provider === 'claude' && !secret) return
     setAdding(true)
@@ -387,7 +395,12 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             label="Name"
             htmlFor="agent-account-label"
             description="Your name for this login, such as personal or work."
-            control={<><Input list="agent-account-label-choices" id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} /><datalist id="agent-account-label-choices"><option value="Personal" /><option value="Work" /></datalist></>}
+            control={<>
+              <Input list="agent-account-label-choices" id="agent-account-label" style={SETTINGS_CONTROL_STYLE} value={label} maxLength={64} autoComplete="off" disabled={adding} onChange={(event) => setLabel(event.target.value)} />
+              <datalist id="agent-account-label-choices">
+                {[email, 'personal', 'work'].map(name => name && name.length <= 64 && !usedNames.has(name) ? <option key={name} value={name} /> : null)}
+              </datalist>
+            </>}
           />
           {!onMachine && !byHand && provider === 'codex' ? (
             <SettingsRow label="Sign-in" description="With ChatGPT you sign in once: Labby keeps the login and every machine you share the account with can use it. Codex’s own sign-in stays on one machine, so each needs its own." />

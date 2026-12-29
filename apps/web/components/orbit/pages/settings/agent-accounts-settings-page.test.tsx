@@ -712,3 +712,16 @@ test('the gateway checks a shared Codex login on a joined machine and keeps appr
     }
   } finally { await page.unmount() }
 })
+
+test('a used account name is excluded and rejected before sign-in for that provider', async () => {
+  const page = await open(() => Response.json([claude, codex]))
+  try {
+    const options = [...page.container.querySelectorAll<HTMLOptionElement>('#agent-account-label-choices option')].map(item => item.value)
+    assert.ok(options.includes('work'))
+    assert.ok(!options.includes('personal'))
+    await page.type('agent-account-label', 'personal')
+    await page.submit()
+    assert.match(page.container.textContent ?? '', /already has an account with that name/)
+    assert.ok(!page.calls.some(call => call.action === 'agent_host.accounts.sign_in'))
+  } finally { await page.unmount() }
+})

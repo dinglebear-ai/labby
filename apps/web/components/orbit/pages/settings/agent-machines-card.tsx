@@ -243,7 +243,7 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
                         reason => setError(getErrorMessage(reason, 'Could not list machines.')))
                     }}
                     onChange={(event) => setName(event.target.value)} />
-                  <datalist id="agent-machine-name-choices">{choices.map(choice => <option key={choice} value={choice} />)}</datalist>
+                  <datalist id="agent-machine-name-choices">{[...new Set([...(status?.machines.map(machine => machine.name) ?? []), ...choices])].map(choice => <option key={choice} value={choice} />)}</datalist>
                 </>}
               />
               <SettingsRow
@@ -267,7 +267,9 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
                 label="Its address"
                 htmlFor="agent-join-address"
                 description="Only when the code does not start with an address."
-                control={<Input id="agent-join-address" type="url" style={SETTINGS_CONTROL_STYLE} value={address} placeholder="https://labby.example" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setAddress(event.target.value)} />}
+                control={<><Input id="agent-join-address" list="joined-addresses" type="url" style={SETTINGS_CONTROL_STYLE} value={address} placeholder="https://labby.example" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={(event) => setAddress(event.target.value)} />
+                  <datalist id="joined-addresses">{joined && <option value={joined.url}>{joined.labby}</option>}</datalist>
+                </>}
               />
               <SettingsRow
                 label="Let it open chats here"
