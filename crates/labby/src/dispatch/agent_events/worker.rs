@@ -1,8 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
+use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+
+type DeliveryLease = Arc<dyn RuntimeDrainLease>;
 
 use super::super::codemode_notices::{
     NoticeError, NoticeLevel, PublishNotice, notice_write_error, now_ms, prune,
@@ -158,6 +161,18 @@ fn claim_next(
                 now.saturating_add(LEASE_MS)
             ],
         )?;
+        // Record the exact local attempt before any dispatch is possible.
+        // This row has no cascade link to the mutable retry/notice rows.
+        tx.execute(
+            "INSERT INTO agent_event_attempt_receipts
+             (claim_token,subscription_id,notice_id,generation) VALUES(?1,?2,?3,?4)",
+            params![
+                claim.token,
+                claim.subscription,
+                claim.notice,
+                claim.generation
+            ],
+        )?;
     }
     tx.commit()?;
     Ok(claim)
@@ -208,11 +223,24 @@ fn mark_offered(
             claim.generation
         ],
     )? == 1;
-    if active.is_cancelled() {
+    // The exact receipt and existing notice acknowledgement witness
+    // commit together before the body wrapper can expose any bytes.
+    let recorded = offered
+        && tx.execute(
+            "UPDATE agent_event_attempt_receipts SET offered=1
+             WHERE claim_token=?1 AND subscription_id=?2 AND notice_id=?3 AND generation=?4",
+            params![
+                claim.token,
+                claim.subscription,
+                claim.notice,
+                claim.generation
+            ],
+        )? == 1;
+    if !recorded || active.is_cancelled() {
         return Ok(false);
     }
     tx.commit()?;
-    Ok(offered)
+    Ok(true)
 }
 
 #[derive(Clone, Copy)]
@@ -264,6 +292,33 @@ fn finish(db: &mut Connection, claim: &Claim, result: Finish, now: i64) -> Resul
             Finish::Release => {}
         }
     }
+    // A matching success is a receiver delivery acknowledgment only, not
+    // proof the receiver completed its application work. It may settle
+    // this exact offered attempt, never an older attempt or sticky unknown.
+    if matches!(result, Finish::Outcome(DeliveryOutcome::Received)) {
+        tx.execute(
+            "UPDATE agent_event_attempt_receipts SET offered=0
+             WHERE claim_token=?1 AND subscription_id=?2 AND notice_id=?3 AND generation=?4",
+            params![
+                claim.token,
+                claim.subscription,
+                claim.notice,
+                claim.generation
+            ],
+        )?;
+    }
+    // Unoffered attempts are safe to retire. An offered non-ack folds its
+    // unknown outcome atomically through the deletion trigger.
+    tx.execute(
+        "DELETE FROM agent_event_attempt_receipts
+         WHERE claim_token=?1 AND subscription_id=?2 AND notice_id=?3 AND generation=?4",
+        params![
+            claim.token,
+            claim.subscription,
+            claim.notice,
+            claim.generation
+        ],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -286,7 +341,21 @@ fn defer(db: &Connection, claim: &Claim, at: i64) -> Result<(), NoticeError> {
 }
 
 impl AgentEvents {
+    #[cfg(test)]
     pub(crate) async fn run(self: Arc<Self>, cancel: CancellationToken) {
+        self.run_with_drain(cancel, None).await;
+    }
+
+    /// The source remains unaccounted until persisted prior claims and
+    /// escaped transport outcomes can be reconciled. This lease covers new
+    /// local claim, delivery and settlement work, not that missing proof.
+    pub(crate) async fn run_with_drain(
+        self: Arc<Self>,
+        cancel: CancellationToken,
+        drain: Option<Arc<dyn RuntimeDrainSource>>,
+    ) {
+        // Installation startup binds the shared NoticeStore before public
+        // admission. The delivery worker must never rebind while quarantined.
         let mut pending = JoinSet::new();
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -296,15 +365,25 @@ impl AgentEvents {
                 _ = cancel.cancelled() => break,
                 _ = interval.tick() => {}
                 _ = self.store.published() => {}
-                _ = pending.join_next(), if !pending.is_empty() => {}
+                joined = pending.join_next(), if !pending.is_empty() => {
+                    if matches!(joined, Some(Err(_))) && let Some(source) = &drain {
+                        source.mark_unknown();
+                    }
+                }
             }
             while pending.len() < MAX_IN_FLIGHT && !cancel.is_cancelled() {
                 let Some(keys) = self.authority_keys() else {
                     break;
                 };
+                let lease = match drain.as_ref() {
+                    Some(source) => match source.enter() {
+                        Some(lease) => Some(lease),
+                        None => break,
+                    },
+                    None => None,
+                };
                 let claim = match self
-                    .store
-                    .run_event_settled(move |db| claim_next(db, &keys, now_ms()))
+                    .run_delivery_store(lease.as_ref(), move |db| claim_next(db, &keys, now_ms()))
                     .await
                 {
                     Ok(Some(claim)) => claim,
@@ -331,23 +410,55 @@ impl AgentEvents {
                 let events = self.clone();
                 let cancel = cancel.clone();
                 pending.spawn(async move {
-                    events.deliver(Arc::new(claim), cancel).await;
+                    events.deliver(Arc::new(claim), cancel, lease).await;
                 });
             }
         }
         // All requests see the same cancellation and release their leases;
         // a contended DB can defer recovery until the existing lease expires.
-        while pending.join_next().await.is_some() {}
+        while let Some(joined) = pending.join_next().await {
+            if joined.is_err()
+                && let Some(source) = &drain
+            {
+                source.mark_unknown();
+            }
+        }
+        // Local joins alone cannot prove durable settlement. A failed or
+        // nonclean census withdraws proof; the installation owner, not this
+        // worker, can certify a clean shutdown under exclusive admission.
+        if let Some(source) = &drain
+            && !matches!(self.store.event_receipt_snapshot().await, Ok(evidence) if !evidence.unknown && !evidence.open)
+        {
+            source.mark_unknown();
+        }
     }
 
-    async fn deliver(self: &Arc<Self>, claim: Arc<Claim>, cancel: CancellationToken) {
+    /// Retain the lease inside the actual SQLite closure. Even if a
+    /// delivery cancellation drops the async waiter during an offer/begin
+    /// commit, the blocking worker keeps its share until it exits.
+    async fn run_delivery_store<T: Send + 'static>(
+        &self,
+        lease: Option<&DeliveryLease>,
+        work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
+    ) -> Result<T, NoticeError> {
+        self.store
+            .run_event_settled_retaining(lease.cloned(), work)
+            .await
+    }
+
+    async fn deliver(
+        self: &Arc<Self>,
+        claim: Arc<Claim>,
+        cancel: CancellationToken,
+        lease: Option<DeliveryLease>,
+    ) {
         let started_at = std::time::Instant::now();
         let result = if let Some(authority_cancel) = self.authority_cancellation(&claim.authority) {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Finish::Release,
                 _ = authority_cancel.cancelled() => Finish::Release,
-                result = self.deliver_inner(&claim) => result,
+                result = self.deliver_inner(&claim, lease.as_ref()) => result,
             }
         } else {
             Finish::Release
@@ -371,8 +482,9 @@ impl AgentEvents {
         for attempt in 0..3 {
             let claim_copy = claim.clone();
             match self
-                .store
-                .run_event_settled(move |db| finish(db, &claim_copy, result, now_ms()))
+                .run_delivery_store(lease.as_ref(), move |db| {
+                    finish(db, &claim_copy, result, now_ms())
+                })
                 .await
             {
                 Err(NoticeError::Busy) if attempt < 2 => {
@@ -400,20 +512,23 @@ impl AgentEvents {
         }
     }
 
-    async fn deliver_inner(self: &Arc<Self>, claim: &Arc<Claim>) -> Finish {
+    async fn deliver_inner(
+        self: &Arc<Self>,
+        claim: &Arc<Claim>,
+        lease: Option<&DeliveryLease>,
+    ) -> Finish {
         match self.check_authority(&claim.authority).await {
             EventAuthorityDecision::Current => {}
             EventAuthorityDecision::Revoked => return Finish::Revoke,
             EventAuthorityDecision::RefreshRequired => return Finish::Pause,
         }
-        let attempt = match self.attempt(claim) {
+        let attempt = match self.attempt(claim, lease) {
             Ok(attempt) => attempt,
             Err(_) => return Finish::Outcome(DeliveryOutcome::Stop),
         };
         let copy = claim.clone();
         match self
-            .store
-            .run_event_settled(move |db| begin(db, &copy, now_ms()))
+            .run_delivery_store(lease, move |db| begin(db, &copy, now_ms()))
             .await
         {
             Ok(true) => {}
@@ -435,7 +550,11 @@ impl AgentEvents {
         }
     }
 
-    fn attempt(self: &Arc<Self>, claim: &Arc<Claim>) -> Result<WebhookAttempt, EventError> {
+    fn attempt(
+        self: &Arc<Self>,
+        claim: &Arc<Claim>,
+        lease: Option<&DeliveryLease>,
+    ) -> Result<WebhookAttempt, EventError> {
         let key = |ciphertext| {
             self.open_key(&claim.subscription, ciphertext)
                 .and_then(WebhookSecret::from_bytes)
@@ -443,6 +562,7 @@ impl AgentEvents {
         let witness = {
             let claim = claim.clone();
             let events = self.clone();
+            let lease = lease.cloned();
             Box::new(
                 move |active: CancellationToken| -> futures::future::BoxFuture<'static, std::io::Result<()>> {
                     Box::pin(async move {
@@ -452,8 +572,8 @@ impl AgentEvents {
                         for retry in 0..3 {
                             let claim = claim.clone();
                             let active = active.clone();
-                            match events.store
-                                .run_event_settled(move |db| mark_offered(db, &claim, now_ms(), &active))
+                            match events
+                                .run_delivery_store(lease.as_ref(), move |db| mark_offered(db, &claim, now_ms(), &active))
                                 .await
                             {
                                 Ok(true) => return Ok(()),
@@ -486,4 +606,9 @@ impl AgentEvents {
 }
 
 #[cfg(test)]
+mod admission_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod receipt_tests;

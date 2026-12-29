@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use labby_primitives::action::{ActionSpec, ParamSpec};
+use labby_runtime::RuntimeDrainLease;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -405,6 +406,7 @@ const GRANT_REVOKE_PARAMS: &[ParamSpec] = &[
 #[derive(Clone)]
 pub(crate) struct FileStashService {
     runtime: Arc<FileStashRuntime>,
+    drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
     _access_runtime: Arc<AccessRuntime>,
     page_limit: usize,
     max_query_bytes: usize,
@@ -496,11 +498,20 @@ impl FileStashService {
     ) -> Self {
         Self {
             runtime,
+            drain_lease: None,
             _access_runtime: access_runtime,
             page_limit: page_limit.clamp(1, 200),
             max_query_bytes: max_query_bytes.clamp(1, 1_024),
         }
     }
+    pub(crate) fn admitted(&self) -> Result<Self, ToolError> {
+        let mut service = self.clone();
+        if service.drain_lease.is_none() {
+            service.drain_lease = service.runtime.admit_work().map_err(map_error)?;
+        }
+        Ok(service)
+    }
+
     async fn stores(
         &self,
     ) -> Result<
@@ -510,15 +521,18 @@ impl FileStashService {
         ),
         ToolError,
     > {
+        let admitted = self.admitted()?;
         Ok((
             self.runtime
                 .store()
                 .await
-                .map_err(|_| service_error("service_unavailable", "File Stash is unavailable"))?,
+                .map_err(|_| service_error("service_unavailable", "File Stash is unavailable"))?
+                .with_drain_lease(admitted.drain_lease.clone()),
             self.runtime
                 .blob_store()
                 .await
-                .map_err(|_| service_error("service_unavailable", "File Stash is unavailable"))?,
+                .map_err(|_| service_error("service_unavailable", "File Stash is unavailable"))?
+                .with_drain_lease(admitted.drain_lease),
         ))
     }
     pub(crate) async fn list(
@@ -1031,6 +1045,8 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
     validated_grantee: Option<&PrincipalId>,
     check: impl Future<Output = Result<G, ToolError>> + Send + 'static,
 ) -> Result<Value, ToolError> {
+    let admitted = service.admitted()?;
+    let service = &admitted;
     if matches!(
         action,
         "stash.move"

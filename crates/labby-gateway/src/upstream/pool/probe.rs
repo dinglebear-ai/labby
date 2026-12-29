@@ -401,8 +401,20 @@ impl UpstreamPool {
         {
             return Heartbeat::Stale;
         }
-        match catalog_pagination::list_tools(&observed.peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-            .await
+        match super::capability_call::observe_local_rpc(
+            self,
+            catalog_pagination::list_tools(&observed.peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS),
+            |result| {
+                matches!(
+                    result,
+                    Ok(_)
+                        | Err(catalog_pagination::CatalogPaginationError::Service(
+                            rmcp::ServiceError::McpError(_)
+                        ))
+                )
+            },
+        )
+        .await
         {
             Ok(tools) => {
                 if !self.publish_observed_tools(&observed, tools).await {
@@ -484,8 +496,7 @@ impl UpstreamPool {
             .map_err(anyhow::Error::msg)?;
         let stale_connection = self.remove_connection_binding(&config.name).await;
         if let Some(connection) = stale_connection {
-            connection
-                .shutdown(&config.name, "upstream.reprobe.reconnect")
+            self.close_replaced_connection(connection, &config.name, "upstream.reprobe.reconnect")
                 .await;
         }
         // A skill catalog belongs to the connection that produced it. The peer
@@ -496,7 +507,7 @@ impl UpstreamPool {
 
         let subject = config.oauth.as_ref().and(oauth_subject);
         let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
-        let (conn, tools) = self
+        let (conn, tools, receipt) = self
             .connect_bounded(config, subject, runtime_owner)
             .await
             .map_err(|error| {
@@ -513,6 +524,7 @@ impl UpstreamPool {
         let supports_skills = peer_declares_skills(&conn.peer);
         self.install_connected_tools(config, conn, tools, Some(supports_skills))
             .await?;
+        receipt.settled();
         self.record_success_for(&config.name, UpstreamCapability::Tools)
             .await;
         tracing::info!(

@@ -112,6 +112,7 @@ mod legacy_pooled_events_tests;
 mod legacy_subscriptions;
 mod registration;
 mod relay;
+mod rolling_transport;
 pub use events::{EVENTS_EXTENSION_KEY, UpstreamEventError, UpstreamEvents};
 mod relay_cache;
 mod relay_input;
@@ -120,6 +121,8 @@ mod relay_input;
 mod relay_input_testkit;
 #[cfg(test)]
 mod relay_input_tests;
+#[cfg(test)]
+mod rolling_tests;
 pub use relay::pooled_client_capabilities;
 pub use relay_cache::relay_client_capabilities;
 mod relay_cancellation;
@@ -161,6 +164,7 @@ mod spawn_lock;
 mod stdio_stderr;
 mod stdio_transport;
 mod subscription_schedule;
+mod subscription_workers;
 mod task_route;
 mod task_route_error;
 pub use task_route_error::{TaskRouteError, task_route_protocol_error};
@@ -353,9 +357,41 @@ impl HeaderRecoveryMetricsStore {
     }
 }
 
+/// The existing bulkhead owner also retains rolling admission through queued
+/// work and any parked relay that takes ownership of this permit.
+pub(super) struct UpstreamCallPermit {
+    _semaphore: tokio::sync::OwnedSemaphorePermit,
+    _rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+}
+
+/// A warm-up accepted before spawn owns its local publication, including
+/// queued work after the caller stops waiting. An abnormal task exit cannot
+/// establish clean publication or clear uncertainty.
+struct SnapshotWarmupReceipt {
+    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    complete: bool,
+}
+
+impl SnapshotWarmupReceipt {
+    fn settled(mut self) {
+        self.complete = true;
+    }
+}
+
+impl Drop for SnapshotWarmupReceipt {
+    fn drop(&mut self) {
+        if !self.complete
+            && let Some(source) = &self.source
+        {
+            source.mark_unknown();
+        }
+    }
+}
+
 /// Acquired bulkhead permit plus authoritative admission-path observation.
 pub(super) struct AcquiredUpstreamCallPermit {
-    pub(super) permit: tokio::sync::OwnedSemaphorePermit,
+    pub(super) permit: UpstreamCallPermit,
     pub(super) queued: bool,
 }
 
@@ -364,6 +400,7 @@ pub(super) struct AcquiredUpstreamCallPermit {
 pub struct UpstreamPool {
     /// Immutable process-local identity for this published pool generation.
     revision: u64,
+    rolling_source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
     /// Keeps a checked invocation on one live pool while reload drains wait.
     invocation_barrier: Arc<RwLock<()>>,
     /// Discovered upstream state, keyed by upstream name.
@@ -398,6 +435,8 @@ pub struct UpstreamPool {
     subscription_refresh_pending: Arc<Mutex<BTreeSet<String>>>,
     /// Cancels queued/in-flight subscription reconcile batches during pool drain.
     subscription_reconcile_cancel: CancellationToken,
+    /// Generation-fenced ownership of local subscription setup and workers.
+    subscription_workers: subscription_workers::SubscriptionWorkers,
     /// Native resource URIs acknowledged by each upstream subscription.
     subscription_resources: Arc<RwLock<HashMap<String, BTreeSet<String>>>>,
     /// Lock-free gateway-facing snapshot used by synchronous subscription negotiation.
@@ -779,6 +818,7 @@ impl UpstreamPool {
         let (notification_tx, _notification_rx) = Self::notification_channel();
         Self {
             revision: NEXT_POOL_REVISION.fetch_add(1, Ordering::Relaxed),
+            rolling_source: None,
             invocation_barrier: Arc::new(RwLock::new(())),
             catalog: Arc::new(RwLock::new(catalog_publication::CatalogState::new())),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -792,6 +832,7 @@ impl UpstreamPool {
             prompt_warmup_failures: Arc::default(),
             subscription_refresh_pending: Arc::new(Mutex::new(BTreeSet::new())),
             subscription_reconcile_cancel: CancellationToken::new(),
+            subscription_workers: subscription_workers::SubscriptionWorkers::default(),
             subscription_resources: Arc::new(RwLock::new(HashMap::new())),
             subscribable_resource_uris: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
             oauth_client_cache: None,
@@ -923,19 +964,61 @@ impl UpstreamPool {
         self
     }
 
-    pub(super) async fn acquire_catalog_fanout_permit(
+    /// Attach installation-owned admission before publishing or using the
+    /// pool. Local call permits alone are not whole-source settlement proof.
+    #[must_use]
+    pub fn with_rolling_source(
+        mut self,
+        source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) -> Self {
+        self.rolling_source = source;
+        self
+    }
+
+    fn enter_rolling(&self) -> Result<Option<Arc<dyn labby_runtime::RuntimeDrainLease>>, String> {
+        self.rolling_source
+            .as_ref()
+            .map(|source| {
+                source
+                    .enter()
+                    .ok_or_else(|| "upstream admission is closed for a rolling update".to_string())
+            })
+            .transpose()
+    }
+
+    fn enter_snapshot_warmup(&self) -> Result<SnapshotWarmupReceipt, String> {
+        Ok(SnapshotWarmupReceipt {
+            source: self.rolling_source.clone(),
+            lease: self.enter_rolling()?,
+            complete: false,
+        })
+    }
+
+    pub(super) async fn acquire_catalog_fanout_permit(&self) -> Result<UpstreamCallPermit, String> {
+        let rolling = self.enter_rolling()?;
+        self.acquire_catalog_fanout_permit_owned(rolling).await
+    }
+
+    // The outer fan-out already owns its local operation. Keep the same
+    // admission through the per-peer queue, rather than re-admitting it.
+    async fn acquire_catalog_fanout_permit_owned(
         &self,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+        rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    ) -> Result<UpstreamCallPermit, String> {
         Arc::clone(&self.catalog_fanout_semaphore)
             .acquire_owned()
             .await
+            .map(|permit| UpstreamCallPermit {
+                _semaphore: permit,
+                _rolling: rolling,
+            })
             .map_err(|_| "subject catalog concurrency gate was closed".to_string())
     }
 
     pub(super) async fn acquire_upstream_call_permit(
         &self,
         upstream_name: &str,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    ) -> Result<UpstreamCallPermit, String> {
         self.acquire_upstream_call_permit_observed(upstream_name)
             .await
             .map(|acquired| acquired.permit)
@@ -945,17 +1028,24 @@ impl UpstreamPool {
         &self,
         upstream_name: &str,
     ) -> Result<AcquiredUpstreamCallPermit, String> {
+        let rolling = self.enter_rolling()?;
         let semaphore = self.upstream_call_semaphore(upstream_name).await;
         match Arc::clone(&semaphore).try_acquire_owned() {
             Ok(permit) => Ok(AcquiredUpstreamCallPermit {
-                permit,
+                permit: UpstreamCallPermit {
+                    _semaphore: permit,
+                    _rolling: rolling,
+                },
                 queued: false,
             }),
             Err(tokio::sync::TryAcquireError::NoPermits) => semaphore
                 .acquire_owned()
                 .await
                 .map(|permit| AcquiredUpstreamCallPermit {
-                    permit,
+                    permit: UpstreamCallPermit {
+                        _semaphore: permit,
+                        _rolling: rolling,
+                    },
                     queued: true,
                 })
                 .map_err(|_| format!("upstream `{upstream_name}` concurrency gate was closed")),
@@ -984,7 +1074,8 @@ impl UpstreamPool {
     pub(super) async fn try_acquire_upstream_reconnect_permit(
         &self,
         upstream_name: &str,
-    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, String> {
+    ) -> Result<Option<UpstreamCallPermit>, String> {
+        let rolling = self.enter_rolling()?;
         let permits = u32::try_from(self.call_concurrency)
             .map_err(|_| "upstream concurrency limit is invalid".to_string())?;
         match self
@@ -992,7 +1083,10 @@ impl UpstreamPool {
             .await
             .try_acquire_many_owned(permits)
         {
-            Ok(permit) => Ok(Some(permit)),
+            Ok(permit) => Ok(Some(UpstreamCallPermit {
+                _semaphore: permit,
+                _rolling: rolling,
+            })),
             Err(tokio::sync::TryAcquireError::NoPermits) => Ok(None),
             Err(tokio::sync::TryAcquireError::Closed) => Err(format!(
                 "upstream `{upstream_name}` concurrency gate was closed"
@@ -1041,6 +1135,13 @@ impl UpstreamPool {
     /// Update periodic recovery for an already-published long-lived pool.
     pub(crate) fn set_auto_reconnect(&self, enabled: bool) {
         self.auto_reconnect.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Startup preparation checks that recovery is not currently armed in
+    /// the owner-created fresh pool. This observation is not a drain proof.
+    pub(crate) async fn startup_recovery_is_unarmed(&self) -> bool {
+        let tasks = self.probe_tasks.read().await;
+        !self.auto_reconnect.load(Ordering::Relaxed) && tasks.is_empty()
     }
 
     /// Arm recovery tasks for configured long-lived upstreams.

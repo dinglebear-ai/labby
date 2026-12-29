@@ -1,5 +1,6 @@
 use super::store::{FileStashStore, FileStashStoreError, PendingRecovery, UploadReservation};
 use crate::config::FileStashPreferences;
+use labby_runtime::RuntimeDrainLease;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
@@ -9,7 +10,9 @@ use std::{
     task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+#[cfg(test)]
+use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -28,9 +31,27 @@ pub(crate) struct BlobStore {
     principal_uploads: Arc<Mutex<HashMap<String, Weak<Semaphore>>>>,
     principal_downloads: Arc<Mutex<HashMap<String, Weak<Semaphore>>>>,
     active_uploads: Arc<Mutex<HashSet<String>>>,
+    drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
     #[cfg(test)]
     orphan_snapshot_pause: Arc<Mutex<Option<OrphanSnapshotPause>>>,
 }
+
+/// Retain actual file operations after cancellation of the awaiting future.
+async fn upload_io<T: Send + 'static>(
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
+    op: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        op()
+    })
+    .await
+    .map_err(|_| FileStashStoreError::Unavailable)?
+}
+
+#[cfg(test)]
+#[path = "blob/drain_tests.rs"]
+mod drain_tests;
 
 /// Bounded retries for releasing an abandoned reservation's metadata row
 /// before the janitor takes over. See [`BlobStore::release_reserved_metadata`].
@@ -115,11 +136,18 @@ impl BlobStore {
             principal_uploads: Arc::new(Mutex::new(HashMap::new())),
             principal_downloads: Arc::new(Mutex::new(HashMap::new())),
             active_uploads: Arc::new(Mutex::new(HashSet::new())),
+            drain_lease: None,
             #[cfg(test)]
             orphan_snapshot_pause: Arc::new(Mutex::new(None)),
             store,
             limits: Arc::new(limits),
         }
+    }
+
+    pub(crate) fn with_drain_lease(mut self, lease: Option<Arc<dyn RuntimeDrainLease>>) -> Self {
+        self.store = self.store.with_drain_lease(lease.clone());
+        self.drain_lease = lease;
+        self
     }
 
     pub(crate) async fn reserve(
@@ -190,7 +218,7 @@ impl BlobStore {
         }
         let temp_name = format!("{}.part", upload_id);
         let mut file = match create_regular_exclusive(&self.tmp, &temp_name) {
-            Ok(file) => tokio::fs::File::from_std(file),
+            Ok(file) => file,
             Err(error) => {
                 self.release_reserved_metadata(&upload_id).await;
                 return Err(error);
@@ -216,17 +244,23 @@ impl BlobStore {
                 if written > reservation.reserved_bytes {
                     return Err(FileStashStoreError::LengthMismatch);
                 }
-                file.write_all(&buffer[..read])
-                    .await
-                    .map_err(|_| FileStashStoreError::Unavailable)?;
+                // A cancelled async waiter cannot stop a kernel write. The
+                // actual blocking worker owns the file, buffer and drain lease.
+                (file, buffer) = upload_io(self.drain_lease.clone(), move || {
+                    std::io::Write::write_all(&mut file, &buffer[..read])
+                        .map_err(|_| FileStashStoreError::Unavailable)?;
+                    Ok((file, buffer))
+                })
+                .await?;
             }
             if written != reservation.reserved_bytes {
                 return Err(FileStashStoreError::LengthMismatch);
             }
-            file.sync_all()
-                .await
-                .map_err(|_| FileStashStoreError::Unavailable)?;
-            drop(file);
+            upload_io(self.drain_lease.clone(), move || {
+                file.sync_all()
+                    .map_err(|_| FileStashStoreError::Unavailable)
+            })
+            .await?;
             publish_exclusive(&self.tmp, &temp_name, &self.blobs, &upload_id)?;
             sync_directory(&self.blobs)?;
             sync_directory(&self.tmp)?;
@@ -376,7 +410,7 @@ impl BlobStore {
             return Err(FileStashStoreError::Integrity);
         }
         let admission = DownloadAdmission::new(
-            tokio::fs::File::from_std(file),
+            file,
             download_permit,
             principal_download,
             mcp_permit,
@@ -391,6 +425,8 @@ impl BlobStore {
             cancellation_wait,
             idle_timeout,
             read_deadline: None,
+            read: DownloadRead::default(),
+            drain_lease: self.drain_lease.clone(),
         })
     }
 
@@ -449,6 +485,7 @@ impl BlobStore {
             page_size,
             cancel.clone(),
             Arc::clone(&self.active_uploads),
+            self.drain_lease.clone(),
         )
         .await;
         if damaged.missing > 0 {
@@ -475,7 +512,9 @@ impl BlobStore {
             }
             after = page.last().map(|item| item.0.clone()).unwrap_or_default();
             let blobs = Arc::clone(&self.blobs);
+            let lease = self.drain_lease.clone();
             let found = tokio::task::spawn_blocking(move || {
+                let _lease = lease;
                 let mut found = Damaged::default();
                 for (name, expected) in page {
                     let size = validate_blob_key(&name).and_then(|()| regular_size(&blobs, &name));
@@ -537,7 +576,9 @@ impl BlobStore {
         let upload_id = pending.upload_id.clone();
         let state = pending.state.clone();
         let reserved_bytes = pending.reserved_bytes;
+        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             remove_regular_if_exists(&tmp, &temp_name)?;
             match state.as_str() {
                 "pending" => remove_regular_if_exists(&blobs, &upload_id),
@@ -578,7 +619,9 @@ impl BlobStore {
         let blobs = Arc::clone(&self.blobs);
         let upload_id = pending.upload_id.clone();
         let temp_name = format!("{}.part", pending.upload_id);
+        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             remove_regular_if_exists(&tmp, &temp_name)?;
             remove_regular_if_exists(&blobs, &upload_id)
         })
@@ -679,8 +722,13 @@ impl BlobStore {
         batch_size: usize,
         cancel: CancellationToken,
     ) -> Result<()> {
-        let mut batches =
-            stream_directory_names(Arc::clone(&self.blobs), true, batch_size, cancel.clone());
+        let mut batches = stream_directory_names(
+            Arc::clone(&self.blobs),
+            true,
+            batch_size,
+            cancel.clone(),
+            self.drain_lease.clone(),
+        );
         let mut skipped = Skipped::default();
         loop {
             let batch = tokio::select! {
@@ -724,7 +772,9 @@ impl BlobStore {
             .filter(|name| !referenced.contains(name) && !active.contains(name))
             .collect::<Vec<_>>();
         let directory = Arc::clone(&self.blobs);
+        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             let mut skipped = Skipped::default();
             for name in orphans {
                 if remove_regular_if_exists(&directory, &name).is_err() {
@@ -744,9 +794,11 @@ fn stream_directory_names(
     blob_names: bool,
     batch_size: usize,
     cancel: CancellationToken,
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> tokio::sync::mpsc::Receiver<Result<Vec<String>>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::task::spawn_blocking(move || {
+        let _lease = lease;
         let produce = || -> Result<()> {
             // The typed error surface stays `Unavailable`; the OS error kind is
             // retained in the debug log so an EIO/ENOTDIR is diagnosable.
@@ -811,6 +863,7 @@ fn stream_directory_names(
     _: bool,
     _: usize,
     _: CancellationToken,
+    _: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> tokio::sync::mpsc::Receiver<Result<Vec<String>>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     let _unused = sender.try_send(Err(FileStashStoreError::Unavailable));
@@ -850,9 +903,14 @@ pub(crate) struct OpenedBlob {
     /// Armed only while a disk read is pending. The pause between two reads is
     /// the consumer's and is bounded by whoever feeds that consumer.
     read_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    read: DownloadRead,
+    drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
 }
 
 impl OpenedBlob {
+    pub(crate) fn drain_lease(&self) -> Option<Arc<dyn RuntimeDrainLease>> {
+        self.drain_lease.clone()
+    }
     pub(crate) fn release_handle(&self) -> DownloadRelease {
         self.admission.0.clone()
     }
@@ -868,14 +926,16 @@ impl AsyncRead for OpenedBlob {
         let release = &this.admission.0;
         let expired =
             release.cancel.is_cancelled() || this.cancellation_wait.as_mut().poll(cx).is_ready();
-        let mut held = release.lock();
-        let Some(held) = held.as_mut().filter(|_| !expired) else {
+        let held = release.lock();
+        let Some(held) = held.as_ref().filter(|_| !expired) else {
             return Poll::Ready(Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "File Stash download exceeded its deadline",
             )));
         };
-        let read = Pin::new(&mut held.file).poll_read(cx, buf);
+        let read = this
+            .read
+            .poll_read(cx, buf, &held.file, this.drain_lease.as_ref());
         if read.is_ready() {
             this.read_deadline = None;
             return read;
@@ -894,9 +954,83 @@ impl AsyncRead for OpenedBlob {
     }
 }
 
+/// A single outstanding regular-file read. Tokio's Fs file can hide a
+/// blocking worker beyond its async handle's drop; this owned worker retains
+/// the exact admitted lease and file handle until the actual read returns.
+#[derive(Default)]
+struct DownloadRead {
+    pending: Option<tokio::task::JoinHandle<std::io::Result<Vec<u8>>>>,
+    buffer: Vec<u8>,
+    offset: usize,
+}
+
+fn spawn_download_read(
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
+    op: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static,
+) -> tokio::task::JoinHandle<std::io::Result<Vec<u8>>> {
+    tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        op()
+    })
+}
+
+impl DownloadRead {
+    fn poll_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+        file: &Arc<File>,
+        lease: Option<&Arc<dyn RuntimeDrainLease>>,
+    ) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if self.offset == self.buffer.len() {
+            if self.pending.is_none() {
+                let file = Arc::clone(file);
+                let length = buf.remaining().min(64 * 1024);
+                self.pending = Some(spawn_download_read(lease.cloned(), move || {
+                    let mut bytes = vec![0; length];
+                    let count = loop {
+                        match std::io::Read::read(&mut &*file, &mut bytes) {
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                            result => break result?,
+                        }
+                    };
+                    bytes.truncate(count);
+                    Ok(bytes)
+                }));
+            }
+            let Some(pending) = self.pending.as_mut() else {
+                return Poll::Ready(Err(std::io::Error::other(
+                    "File Stash read was not scheduled",
+                )));
+            };
+            let result = match Pin::new(pending).poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(result) => result,
+            };
+            self.pending = None;
+            self.offset = 0;
+            self.buffer.clear();
+            self.buffer = match result {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(error)) => return Poll::Ready(Err(error)),
+                Err(error) => return Poll::Ready(Err(std::io::Error::other(error))),
+            };
+        }
+        // A caller may offer a smaller buffer after Pending; retain the rest
+        // of the completed read instead of skipping bytes from the file.
+        let count = buf.remaining().min(self.buffer.len() - self.offset);
+        buf.put_slice(&self.buffer[self.offset..self.offset + count]);
+        self.offset += count;
+        Poll::Ready(Ok(()))
+    }
+}
+
 /// What a download occupies: its open file and its concurrency permits.
 struct HeldDownload {
-    file: tokio::fs::File,
+    file: Arc<File>,
     _instance: OwnedSemaphorePermit,
     _principal: OwnedSemaphorePermit,
     _mcp: Option<OwnedSemaphorePermit>,
@@ -918,7 +1052,8 @@ impl DownloadRelease {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Close the file and give the permits back. Later reads fail.
+    /// Release the file and permits. A pending blocking read retains its own
+    /// handle and work lease until it completes. Later reads fail.
     pub(crate) fn release(&self) {
         self.cancel.cancel();
         let held = self.lock().take();
@@ -934,7 +1069,7 @@ struct DownloadAdmission(DownloadRelease);
 
 impl DownloadAdmission {
     fn new(
-        file: tokio::fs::File,
+        file: File,
         instance: OwnedSemaphorePermit,
         principal: OwnedSemaphorePermit,
         mcp: Option<OwnedSemaphorePermit>,
@@ -943,7 +1078,7 @@ impl DownloadAdmission {
     ) -> Self {
         let release = DownloadRelease {
             held: Arc::new(Mutex::new(Some(HeldDownload {
-                file,
+                file: Arc::new(file),
                 _instance: instance,
                 _principal: principal,
                 _mcp: mcp,
@@ -1102,14 +1237,20 @@ async fn remove_unreferenced_tmp(
     batch_size: usize,
     cancel: CancellationToken,
     active_uploads: Arc<Mutex<HashSet<String>>>,
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> Result<()> {
     let directory = Arc::new(
         directory
             .try_clone()
             .map_err(|_| FileStashStoreError::Unavailable)?,
     );
-    let mut batches =
-        stream_directory_names(Arc::clone(&directory), false, batch_size, cancel.clone());
+    let mut batches = stream_directory_names(
+        Arc::clone(&directory),
+        false,
+        batch_size,
+        cancel.clone(),
+        lease.clone(),
+    );
     let mut skipped = Skipped::default();
     loop {
         let batch = tokio::select! {
@@ -1124,7 +1265,9 @@ async fn remove_unreferenced_tmp(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let batch_lease = lease.clone();
         let left = tokio::task::spawn_blocking(move || {
+            let _lease = batch_lease;
             let mut left = Skipped::default();
             for name in names {
                 if batch_cancel.is_cancelled() {
@@ -1202,6 +1345,7 @@ async fn remove_unreferenced_tmp(
     _: usize,
     _: CancellationToken,
     _: Arc<Mutex<HashSet<String>>>,
+    _: Option<Arc<dyn RuntimeDrainLease>>,
 ) -> Result<()> {
     Err(FileStashStoreError::Unavailable)
 }
@@ -1220,7 +1364,7 @@ mod admission_tests {
         let principal = Arc::new(Semaphore::new(1));
         let mcp = Arc::new(Semaphore::new(1));
         let admission = DownloadAdmission::new(
-            tokio::fs::File::from_std(tempfile::tempfile().unwrap()),
+            tempfile::tempfile().unwrap(),
             Arc::clone(&instance).acquire_owned().await.unwrap(),
             Arc::clone(&principal).acquire_owned().await.unwrap(),
             Some(Arc::clone(&mcp).acquire_owned().await.unwrap()),
@@ -1277,8 +1421,13 @@ mod tests {
             std::fs::write(temp.path().join(format!("item{index}")), b"x").unwrap();
         }
         let directory = Arc::new(File::open(temp.path()).unwrap());
-        let mut batches =
-            stream_directory_names(Arc::clone(&directory), false, 2, CancellationToken::new());
+        let mut batches = stream_directory_names(
+            Arc::clone(&directory),
+            false,
+            2,
+            CancellationToken::new(),
+            None,
+        );
         let mut total = 0;
         while let Some(batch) = batches.recv().await {
             let batch = batch.unwrap();
@@ -1289,7 +1438,7 @@ mod tests {
 
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let mut cancelled = stream_directory_names(directory, false, 2, cancel);
+        let mut cancelled = stream_directory_names(directory, false, 2, cancel, None);
         assert!(cancelled.recv().await.is_none());
     }
 
@@ -1758,6 +1907,7 @@ mod tests {
             10,
             CancellationToken::new(),
             Arc::clone(&blobs.active_uploads),
+            None,
         )
         .await
         .unwrap();

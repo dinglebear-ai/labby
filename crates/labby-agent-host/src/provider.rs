@@ -487,6 +487,8 @@ pub struct AcpProviderRuntime {
     spawned: Mutex<Vec<Weak<AdapterProcess>>>,
     /// Set by [`AcpProviderRuntime::shutdown`]; no process starts after it.
     stopped: AtomicBool,
+    update_admission: Option<crate::host::UpdateAdmission>,
+    exit_uncertainty: crate::host::exit_evidence::ExitUncertainty,
 }
 
 impl std::fmt::Debug for AcpProviderRuntime {
@@ -519,6 +521,8 @@ impl AcpProviderRuntime {
             stopping: Mutex::default(),
             spawned: Mutex::default(),
             stopped: AtomicBool::new(false),
+            update_admission: None,
+            exit_uncertainty: Default::default(),
         }
     }
 
@@ -532,6 +536,14 @@ impl AcpProviderRuntime {
     #[must_use]
     pub fn with_accounts(mut self, accounts: Accounts) -> Self {
         self.accounts = Some(accounts);
+        self
+    }
+
+    /// Count each newly admitted provider process through its owning runtime.
+    /// Existing admitted adapters retain their lease while cleanup is pending.
+    #[must_use]
+    pub fn with_update_admission(mut self, admission: crate::host::UpdateAdmission) -> Self {
+        self.update_admission = Some(admission);
         self
     }
 
@@ -664,7 +676,22 @@ impl AcpProviderRuntime {
                 }
                 Arc::clone(processes.entry(key.clone()).or_default())
             };
-            let started = slot.get_or_try_init(|| self.try_spawn(&key)).await.cloned();
+            let started = slot
+                .get_or_try_init(|| async {
+                    let lease = self
+                        .update_admission
+                        .as_ref()
+                        .map_or_else(|| Some(crate::host::UpdateLease::new(())), |enter| enter())
+                        .ok_or_else(|| {
+                            AgentHostError::Unavailable(
+                                "Labby update admission is paused; try again after the update"
+                                    .to_owned(),
+                            )
+                        })?;
+                    self.try_spawn(&key, lease).await
+                })
+                .await
+                .cloned();
             if self.stopped.load(Ordering::Acquire) {
                 if let Ok(process) = &started {
                     process.shutdown(self.config.shutdown_grace).await;
@@ -701,7 +728,11 @@ impl AcpProviderRuntime {
 
     /// [`Self::spawn`], unless it failed again and again just now: each message
     /// of a person asks for a start.
-    async fn try_spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
+    async fn try_spawn(
+        &self,
+        key: &ProcessKey,
+        lease: crate::host::UpdateLease,
+    ) -> Result<Arc<AdapterProcess>> {
         let signed_in = signed_in(key).await;
         if let Some(failing) = lock(&self.failing).get(key)
             && failing.signed_in == signed_in
@@ -717,7 +748,7 @@ impl AcpProviderRuntime {
             let error = json!({"message": why, "data": failing.why});
             return Err(AgentHostError::Provider(error.to_string()));
         }
-        let started = self.spawn(key).await;
+        let started = self.spawn(key, lease).await;
         // Again: a start can renew the sign-in and still fail. A person who signs
         // in during it waits as well, since the file does not say who wrote it.
         let since = self::signed_in(key).await;
@@ -762,11 +793,15 @@ impl AcpProviderRuntime {
     /// else with version 1. An agent that turned v2 down, or broke on it, is
     /// started afresh, since the two versions' `initialize` differ. Only one
     /// that turned it down is not asked again.
-    async fn spawn(&self, key: &ProcessKey) -> Result<Arc<AdapterProcess>> {
+    async fn spawn(
+        &self,
+        key: &ProcessKey,
+        lease: crate::host::UpdateLease,
+    ) -> Result<Arc<AdapterProcess>> {
         let v2 = self.acp_v2.load(Ordering::Relaxed) && !key.lists;
         let mut refused = false;
         if v2 && !lock(&self.v1_only).contains_key(&key.provider) {
-            match self.launch(key, ProtocolVersion::V2).await? {
+            match self.launch(key, ProtocolVersion::V2, lease.clone()).await? {
                 Launch::Ready(process) => return Ok(process),
                 Launch::Refused => refused = true,
                 Launch::Broken(error) => tracing::warn!(
@@ -776,7 +811,7 @@ impl AcpProviderRuntime {
                 ),
             }
         }
-        let started = match self.launch(key, ProtocolVersion::V1).await {
+        let started = match self.launch(key, ProtocolVersion::V1, lease).await {
             Ok(Launch::Ready(process)) => Ok(process),
             Ok(Launch::Refused) => Err(AgentHostError::Provider("no ACP version in common".into())),
             Ok(Launch::Broken(error)) | Err(error) => Err(error),
@@ -803,7 +838,12 @@ impl AcpProviderRuntime {
     }
 
     /// Start an agent and initialise it with this version.
-    async fn launch(&self, key: &ProcessKey, version: ProtocolVersion) -> Result<Launch> {
+    async fn launch(
+        &self,
+        key: &ProcessKey,
+        version: ProtocolVersion,
+        update_lease: crate::host::UpdateLease,
+    ) -> Result<Launch> {
         // Also between two versions: a shutdown is why the first one failed.
         if self.stopped.load(Ordering::Acquire) {
             return Err(stopped_error());
@@ -838,6 +878,8 @@ impl AcpProviderRuntime {
             grace,
             events,
             Arc::clone(&self.client_tools),
+            update_lease.clone(),
+            self.exit_uncertainty.clone(),
         ) {
             Ok(process) => process,
             Err(error) => {
@@ -849,9 +891,11 @@ impl AcpProviderRuntime {
         };
         if let Some(home) = home {
             let exited = process.exited();
+            let lease = process.update_lease();
             let mut stopping = lock(&self.stopping);
             stopping.retain(|one| !one.is_finished());
             stopping.push(tokio::spawn(async move {
+                let _lease = lease;
                 exited.await;
                 home.end().await;
             }));
@@ -1589,7 +1633,16 @@ impl ProviderRuntime for AcpProviderRuntime {
         folder: &std::path::Path,
     ) -> Result<Looked> {
         let (key, session_env) = split_account(provider, account);
-        let process = self.spawn(&key).await?;
+        let lease = self
+            .update_admission
+            .as_ref()
+            .map_or_else(|| Some(crate::host::UpdateLease::new(())), |enter| enter())
+            .ok_or_else(|| {
+                AgentHostError::Unavailable(
+                    "Labby update admission is paused; try again after the update".to_owned(),
+                )
+            })?;
+        let process = self.spawn(&key, lease).await?;
         let guard = SpawnGuard {
             process: Some(Arc::clone(&process)),
             grace: self.config.shutdown_grace,

@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -25,11 +25,13 @@ use labby_runtime::redact::redact_secret_like_segments;
 static NEXT_POOL_PUBLICATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 mod owned_process;
+mod retirement;
 mod status_snapshot;
 use owned_process::{
     OwnedProcess, persisted_runtime_process_still_matches, reap_owned_processes,
     record_process_identity,
 };
+pub(crate) use retirement::RetirementAdmission;
 pub(super) use status_snapshot::RuntimeProcessSnapshotCache;
 
 fn next_pool_publication_generation() -> u64 {
@@ -89,6 +91,9 @@ pub struct GatewayRuntimeHandle {
     published_pool: Arc<ArcSwap<PublishedPoolState>>,
     pool_publication: Arc<tokio::sync::RwLock<()>>,
     pool_changes: tokio::sync::watch::Sender<Option<Arc<UpstreamPool>>>,
+    retired_pools: tokio_util::task::TaskTracker,
+    publication_closed: Arc<AtomicBool>,
+    local_closure_clean: Arc<AtomicBool>,
 }
 
 impl Default for GatewayRuntimeHandle {
@@ -101,6 +106,9 @@ impl Default for GatewayRuntimeHandle {
             })),
             pool_publication: Arc::new(tokio::sync::RwLock::new(())),
             pool_changes,
+            retired_pools: tokio_util::task::TaskTracker::new(),
+            publication_closed: Arc::new(AtomicBool::new(false)),
+            local_closure_clean: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -117,6 +125,9 @@ impl GatewayRuntimeHandle {
         Fut: Future<Output = T>,
     {
         let _publication = self.pool_publication.read().await;
+        if self.publication_closed() {
+            return None;
+        }
         let current = self.published_pool_snapshot();
         if current.generation() != expected_generation
             || current
@@ -137,10 +148,119 @@ impl GatewayRuntimeHandle {
     }
 
     pub async fn swap(&self, pool: Option<Arc<UpstreamPool>>) {
+        self.try_swap(pool).await;
+    }
+
+    pub(crate) fn publication_closed(&self) -> bool {
+        self.publication_closed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_publication_close(&self) {
+        self.publication_closed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn withdraw_local_closure(&self) {
+        self.local_closure_clean.store(false, Ordering::Release);
+    }
+
+    pub(crate) async fn try_swap(&self, pool: Option<Arc<UpstreamPool>>) -> bool {
         // Keep generation allocation, coherent-state publication, and the
         // compatibility watch notification in one total order. Without this
         // lease concurrent swaps could publish generations out of order.
         let _publication = self.pool_publication.write().await;
+        if self.publication_closed() {
+            return false;
+        }
+        if self
+            .current_pool_sync()
+            .is_some_and(|old| pool.as_ref().is_none_or(|new| !Arc::ptr_eq(&old, new)))
+        {
+            // An untracked replacement is not an owned retirement.
+            self.local_closure_clean.store(false, Ordering::Release);
+        }
+        self.publish(pool);
+        true
+    }
+
+    /// Publish and transfer the actual retiring pool to an owned local task
+    /// in the same publication critical section. The retirement admission is
+    /// acquired before any replacement preparation and lasts through drain exit.
+    pub(crate) async fn swap_and_retire(
+        &self,
+        pool: Option<Arc<UpstreamPool>>,
+        admission: RetirementAdmission,
+    ) -> bool {
+        let _publication = self.pool_publication.write().await;
+        if self.publication_closed() {
+            return false;
+        }
+        let old = self
+            .current_pool_sync()
+            .filter(|old| pool.as_ref().is_none_or(|new| !Arc::ptr_eq(old, new)));
+        self.publish(pool);
+        if let Some(old) = old {
+            let mut receipt = retirement::LocalClosure::new(Arc::clone(&self.local_closure_clean));
+            drop(admission.spawn(&self.retired_pools, async move {
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "gateway.reload",
+                    event = "old_pool.drain.start",
+                    phase = "pool.drain.start",
+                    "gateway old upstream pool drain start"
+                );
+                if old
+                    .drain_for_swap_receipt("gateway.reload.after_swap")
+                    .await
+                {
+                    receipt.complete();
+                }
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "gateway.reload",
+                    event = "old_pool.drain.finish",
+                    phase = "pool.drain.finish",
+                    "gateway old upstream pool drain finish"
+                );
+            }));
+        }
+        true
+    }
+
+    /// Close this actual publication domain before joining the retired tracker.
+    /// A successful result covers local pool closure only, not upstream work.
+    pub(crate) async fn close_and_drain_local(&self, retirement_grace: Duration) -> bool {
+        let mut receipt = retirement::LocalClosure::new(Arc::clone(&self.local_closure_clean));
+        self.request_publication_close();
+        // Exact-publication readers may be awaiting an actual request. Do not
+        // turn ordinary bounded shutdown into an unlimited wait on them.
+        let publication = tokio::time::timeout(
+            retirement_grace.min(Duration::from_secs(1)),
+            self.pool_publication.write(),
+        )
+        .await;
+        let publication_closed_in_order = publication.is_ok();
+        self.retired_pools.close();
+        let current = self.current_pool_sync();
+        drop(publication);
+        let (current_closed, retired_joined) = tokio::join!(
+            async {
+                match current {
+                    Some(pool) => pool.drain_for_exit_receipt().await,
+                    None => true,
+                }
+            },
+            tokio::time::timeout(retirement_grace, self.retired_pools.wait()),
+        );
+        if publication_closed_in_order && current_closed && retired_joined.is_ok() {
+            receipt.complete();
+        }
+        drop(receipt);
+        self.local_closure_clean.load(Ordering::Acquire)
+    }
+
+    fn publish(&self, pool: Option<Arc<UpstreamPool>>) {
         self.published_pool.store(Arc::new(PublishedPoolState {
             generation: PoolPublicationGeneration(next_pool_publication_generation()),
             pool: pool.clone(),

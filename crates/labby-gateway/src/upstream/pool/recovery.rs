@@ -57,6 +57,12 @@ impl UpstreamPool {
         F: Future,
     {
         anyhow::ensure!(config.enabled, "upstream `{}` is disabled", config.name);
+        let _rolling = self.enter_rolling().map_err(anyhow::Error::msg)?;
+        // Operator restart may run an arbitrary caller-owned stop/start
+        // hook. That is not a qualified ordinary connection receipt.
+        if let Some(source) = &self.rolling_source {
+            source.mark_unknown();
+        }
         // A runtime swap may publish a fresh pool before its normal lazy-seed
         // reconciliation has run. Restart remains self-contained in that
         // window instead of failing because the catalog row is absent.

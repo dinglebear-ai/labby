@@ -167,10 +167,18 @@ impl StepJournalStore {
     /// backlog doesn't hold SQLite's writer lock in one shot. Returns the total
     /// number of deleted rows.
     pub async fn prune_older_than(&self, cutoff_unix: i64) -> Result<usize, ToolError> {
+        self.prune_with_lease(cutoff_unix, None).await
+    }
+
+    async fn prune_with_lease(
+        &self,
+        cutoff_unix: i64,
+        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    ) -> Result<usize, ToolError> {
         let mut total_deleted: usize = 0;
         loop {
             let deleted = self
-                .with_conn(ConnectionAccess::Write, move |conn| {
+                .with_prune_conn(lease.clone(), move |conn| {
                     let deleted = conn
                         .execute(
                             "DELETE FROM step_journal WHERE rowid IN (
@@ -190,49 +198,112 @@ impl StepJournalStore {
         Ok(total_deleted)
     }
 
+    /// The actual SQLite worker holds its share until the operation returns,
+    /// including when the async prune waiter is cancelled.
+    async fn with_prune_conn<T, F>(
+        &self,
+        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+        op: F,
+    ) -> Result<T, ToolError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, ToolError> + Send + 'static,
+    {
+        self.with_conn(ConnectionAccess::Write, move |conn| {
+            let _worker_lease = lease;
+            op(conn)
+        })
+        .await
+    }
+
+    async fn prune_with_admission(
+        &self,
+        cutoff: i64,
+        drain: Option<&dyn labby_runtime::RuntimeDrainSource>,
+    ) -> Option<Result<usize, ToolError>> {
+        let lease = match drain {
+            Some(source) => Some(source.enter()?),
+            None => None,
+        };
+        Some(self.prune_with_lease(cutoff, lease).await)
+    }
+
     /// Spawn a background loop that periodically prunes journal rows older than
     /// `retention_secs`. Ticks every `interval`; missed ticks are skipped (not
     /// backlogged) so a slow prune never causes a burst of catch-up runs. A
     /// sustained failure (disk full, permissions) escalates to `error` after
     /// three consecutive failures. Mirrors `UsageStore::spawn_prune_loop`.
     pub fn spawn_prune_loop(self: Arc<Self>, retention_secs: i64, interval: std::time::Duration) {
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut consecutive_failures: u32 = 0;
-            loop {
-                ticker.tick().await;
-                let now_unix = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let cutoff = now_unix.saturating_sub(retention_secs);
-                match self.prune_older_than(cutoff).await {
-                    Ok(deleted) => {
-                        consecutive_failures = 0;
-                        if deleted > 0 {
-                            tracing::info!(deleted, "pruned stale Code Mode step-journal rows");
-                        }
+        self.spawn_prune_loop_with_drain(retention_secs, interval, None);
+    }
+
+    /// Register each admitted pruning pass with the owning runtime gate.
+    /// This does not claim that any other background worker is accounted for.
+    pub fn spawn_prune_loop_with_drain(
+        self: Arc<Self>,
+        retention_secs: i64,
+        interval: std::time::Duration,
+        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    ) {
+        tokio::spawn(self.run_prune_loop_owned(
+            retention_secs,
+            interval,
+            drain,
+            tokio_util::sync::CancellationToken::new(),
+        ));
+    }
+
+    /// Hosted worker: cancellation only stops the next pass, never abandons
+    /// an admitted SQLite worker. The caller owns the actual future/join.
+    pub async fn run_prune_loop_owned(
+        self: Arc<Self>,
+        retention_secs: i64,
+        interval: std::time::Duration,
+        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut consecutive_failures: u32 = 0;
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+            let now_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let cutoff = now_unix.saturating_sub(retention_secs);
+            let Some(result) = self.prune_with_admission(cutoff, drain.as_deref()).await else {
+                continue;
+            };
+            match result {
+                Ok(deleted) => {
+                    consecutive_failures = 0;
+                    if deleted > 0 {
+                        tracing::info!(deleted, "pruned stale Code Mode step-journal rows");
                     }
-                    Err(error) => {
-                        consecutive_failures += 1;
-                        if consecutive_failures >= 3 {
-                            tracing::error!(
-                                error = %error,
-                                consecutive_failures,
-                                "Code Mode step-journal prune failed repeatedly"
-                            );
-                        } else {
-                            tracing::warn!(
-                                error = %error,
-                                consecutive_failures,
-                                "Code Mode step-journal prune failed"
-                            );
-                        }
+                }
+                Err(error) => {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 3 {
+                        tracing::error!(
+                            error = %error,
+                            consecutive_failures,
+                            "Code Mode step-journal prune failed repeatedly"
+                        );
+                    } else {
+                        tracing::warn!(
+                            error = %error,
+                            consecutive_failures,
+                            "Code Mode step-journal prune failed"
+                        );
                     }
                 }
             }
-        });
+        }
     }
 
     pub(super) async fn with_conn<T, F>(
@@ -771,3 +842,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600, "journal db must be 0600");
     }
 }
+
+#[cfg(test)]
+#[path = "rolling_prune_tests.rs"]
+mod rolling_prune_tests;

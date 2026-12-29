@@ -2564,3 +2564,26 @@ async fn stopping_one_agent_leaves_what_another_one_started() {
     second.runtime.shutdown().await;
     assert!(!pid_alive(second_pid).await);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn provider_update_admission_refuses_before_spawn_without_recording_provider_failure() {
+    let (events, _) = mpsc::channel(8);
+    let runtime = AcpProviderRuntime::new(ProviderConfig::default(), events)
+        .with_update_admission(Arc::new(|| None));
+    let result = runtime
+        .start(start_request(
+            "fixture",
+            ProviderKind::Codex,
+            launch("fixture", &[]),
+        ))
+        .await;
+    assert!(
+        matches!(result, Err(AgentHostError::Unavailable(_))),
+        "{result:?}"
+    );
+    assert!(lock(&runtime.processes).is_empty());
+    assert!(lock(&runtime.starting).is_empty());
+    assert!(lock(&runtime.failing).is_empty());
+    assert!(lock(&runtime.spawned).is_empty());
+}

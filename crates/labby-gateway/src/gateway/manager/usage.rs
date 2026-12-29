@@ -67,16 +67,19 @@ impl GatewayManager {
         let Some(store) = self.usage_store.clone() else {
             return;
         };
-        store.record_detached(crate::usage::UpstreamCallRecord {
-            upstream_name: usage.origin.to_string(),
-            tool_name: usage.name.chars().take(MAX_CAPABILITY_NAME_CHARS).collect(),
-            capability: usage.capability.to_string(),
-            operation: usage.operation.to_string(),
-            outcome: usage.outcome.to_string(),
-            elapsed_ms: i64::try_from(usage.elapsed.as_millis()).unwrap_or(i64::MAX),
-            subject_scoped: usage.subject_scoped,
-            ..crate::usage::UpstreamCallRecord::attributed_now()
-        });
+        store.record_detached_with_drain(
+            crate::usage::UpstreamCallRecord {
+                upstream_name: usage.origin.to_string(),
+                tool_name: usage.name.chars().take(MAX_CAPABILITY_NAME_CHARS).collect(),
+                capability: usage.capability.to_string(),
+                operation: usage.operation.to_string(),
+                outcome: usage.outcome.to_string(),
+                elapsed_ms: i64::try_from(usage.elapsed.as_millis()).unwrap_or(i64::MAX),
+                subject_scoped: usage.subject_scoped,
+                ..crate::usage::UpstreamCallRecord::attributed_now()
+            },
+            self.rolling_upstream_source.clone(),
+        );
     }
 
     /// Wait, at most `timeout`, for queued usage writes to land. For one-shot

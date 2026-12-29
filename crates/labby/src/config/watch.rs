@@ -24,10 +24,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::update_drain::watch_admission::wait_for_admission;
 use labby_gateway::gateway::manager::GatewayManager;
 use labby_runtime::gateway_config::GatewayConfig;
+use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::log_fmt::live_filter::{FilterUpdate, apply_config_log_filter};
 
@@ -78,7 +81,12 @@ fn watch_enabled() -> bool {
 }
 
 /// Start watching `config_path` and the `.env` beside it for the life of the process.
-pub(crate) fn spawn(manager: Arc<GatewayManager>, config_path: PathBuf) {
+pub(crate) async fn run_owned(
+    manager: Arc<GatewayManager>,
+    config_path: PathBuf,
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
+    cancel: CancellationToken,
+) {
     if !watch_enabled() {
         tracing::info!(
             surface = "cli",
@@ -141,11 +149,20 @@ pub(crate) fn spawn(manager: Arc<GatewayManager>, config_path: PathBuf) {
     // count as already seen. One reconcile now catches it; a reconcile of
     // the file the gateway already runs changes nothing.
     let _ = initial.try_send(());
-    tokio::spawn(async move {
-        // Keep the OS watcher alive for as long as the loop runs.
-        let _watcher = watcher;
-        run(manager, config_path, env_path, rx, state).await;
-    });
+    // The hosted owner retains the actual native watcher and task until its
+    // cooperative stop. Never cancel a reload after it owns admission.
+    drop(initial);
+    run(
+        manager,
+        config_path,
+        env_path,
+        rx,
+        state,
+        drain,
+        cancel,
+        watcher,
+    )
+    .await;
 }
 
 struct WatchState {
@@ -191,10 +208,34 @@ async fn run(
     env_path: PathBuf,
     mut rx: mpsc::Receiver<()>,
     mut state: WatchState,
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
+    cancel: CancellationToken,
+    watcher: notify::RecommendedWatcher,
 ) {
-    while rx.recv().await.is_some() {
+    loop {
+        let event = tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            event = rx.recv() => event,
+        };
+        if event.is_none() {
+            break;
+        }
         // Wait for the burst (truncate, write, rename, chmod...) to settle.
         while tokio::time::timeout(DEBOUNCE, rx.recv()).await == Ok(Some(())) {}
+        // Preserve the pending burst while admission is closed. Read the
+        // latest files only after the gate reopens; nothing is marked seen
+        // while a rolling update is preparing.
+        let lease = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                // A pending file change was not reconciled. Do not claim
+                // this generation settled just because the watcher stopped.
+                if let Some(source) = &drain { source.mark_unknown(); }
+                break;
+            }
+            lease = wait_for_admission(drain.as_ref()) => lease,
+        };
         let current = (
             std::fs::read(&config_path).ok(),
             std::fs::read(&env_path).ok(),
@@ -233,12 +274,28 @@ async fn run(
         let credentials_changed = state.pending_credentials.iter().cloned().collect();
         // Host settings follow the reload's final result, and come from the
         // exact text it applied, never from this earlier read.
-        if let Some(applied) = reload_gateway(&manager, credentials_changed).await {
-            state.pending_credentials.clear();
-            apply_host_sections(&applied, &mut state);
-            if let Some(relay) = crate::dispatch::agent_host::relay::installation_relay() {
-                relay.settings_changed().await;
+        match reload_gateway(&manager, credentials_changed, lease.clone()).await {
+            Ok(Some(applied)) => {
+                state.pending_credentials.clear();
+                apply_host_sections(&applied, &mut state);
+                if let Some(relay) = crate::dispatch::agent_host::relay::installation_relay() {
+                    relay.settings_changed().await;
+                }
             }
+            Ok(None) => {}
+            Err(_) => {
+                if let Some(source) = &drain {
+                    source.mark_unknown();
+                }
+            }
+        }
+    }
+    // Drop the actual native callback owner before observing its last queued
+    // events. A sender that has not stopped keeps this future unjoined.
+    drop(watcher);
+    while rx.recv().await.is_some() {
+        if let Some(source) = &drain {
+            source.mark_unknown();
         }
     }
 }
@@ -250,6 +307,9 @@ struct WatchHost {
     registry_before: Option<bool>,
     applied: Option<(crate::config::LabConfig, toml::Table)>,
     done: Option<tokio::sync::oneshot::Sender<Option<(crate::config::LabConfig, toml::Table)>>>,
+    // Reload reconciliation can outlive the watcher caller. Keep its local
+    // work admitted until the detached host owner is dropped.
+    _lease: Option<Arc<dyn RuntimeDrainLease>>,
 }
 
 impl labby_gateway::gateway::manager::FileChangeHost for WatchHost {
@@ -488,12 +548,15 @@ fn secret_env_upstreams_with(
 async fn reload_gateway(
     manager: &GatewayManager,
     credentials_changed: Vec<String>,
-) -> Option<(crate::config::LabConfig, toml::Table)> {
+    lease: Option<Arc<dyn RuntimeDrainLease>>,
+) -> Result<Option<(crate::config::LabConfig, toml::Table)>, tokio::sync::oneshot::error::RecvError>
+{
     let (done, finished) = tokio::sync::oneshot::channel();
     let host = WatchHost {
         registry_before: None,
         applied: None,
         done: Some(done),
+        _lease: lease,
     };
     match manager
         .reload_after_file_change(ORIGIN, RELOAD_WAIT, credentials_changed, Box::new(host))
@@ -513,7 +576,7 @@ async fn reload_gateway(
             "config.toml change was not applied; the running gateway keeps its previous config"
         ),
     }
-    finished.await.ok().flatten()
+    finished.await
 }
 
 /// Top-level sections whose restart-bound settings differ from the startup file.

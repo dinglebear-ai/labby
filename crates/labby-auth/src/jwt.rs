@@ -127,6 +127,57 @@ impl SigningKeys {
         Self::from_private_key(&private_key)
     }
 
+    /// Load an already persisted Ed25519 key for a quarantined candidate.
+    /// Never create or rotate key material at this boundary.
+    pub(crate) fn load_existing(path: &Path) -> Result<Self, AuthError> {
+        use std::io::Read as _;
+        #[cfg(unix)]
+        let file = {
+            use rustix::fs::{Mode, OFlags, open};
+            let fd = open(
+                path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .map_err(|_| AuthError::Storage("existing signing key unavailable".into()))?;
+            std::fs::File::from(fd)
+        };
+        #[cfg(not(unix))]
+        let file = std::fs::File::open(path)
+            .map_err(|_| AuthError::Storage("existing signing key unavailable".into()))?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| AuthError::Storage("existing signing key unavailable".into()))?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 16 * 1024 {
+            return Err(AuthError::Storage(
+                "existing signing key is unverified".into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(AuthError::InsecurePermissions {
+                    path: path.to_path_buf(),
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        ensure_restrictive_permissions(path)?;
+        let mut raw = Vec::new();
+        file.take(16 * 1024 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| AuthError::Storage("existing signing key unavailable".into()))?;
+        if raw.len() > 16 * 1024 {
+            return Err(AuthError::Storage(
+                "existing signing key is unverified".into(),
+            ));
+        }
+        let key = SigningKey::from_pkcs8_der(&raw)
+            .map_err(|_| AuthError::Storage("existing Ed25519 signing key required".into()))?;
+        Self::from_private_key(&key)
+    }
+
     pub fn issue_access_token(&self, claims: &AccessClaims) -> Result<String, AuthError> {
         let mut header = Header::new(Algorithm::EdDSA);
         header.kid = Some(self.key_id.clone());

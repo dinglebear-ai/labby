@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -34,15 +35,21 @@ const MAX_MESSAGE_BYTES: usize = 1024;
 const MAX_REPLY_BYTES: u64 = 64 * 1024;
 
 static SERVES_RUNNER: OnceLock<()> = OnceLock::new();
+static CHECKER_START_OBSERVER: OnceLock<fn()> = OnceLock::new();
 static CHECKS: Mutex<Checks> = Mutex::new(Checks {
     running: 0,
+    terminal_closed: false,
     idle: None,
     known_good: VecDeque::new(),
 });
 static CHECK_ENDED: Condvar = Condvar::new();
+// A checker dropped through the normal cache/failure path has no joined
+// relay receipt. Never erase this uncertainty in a later successful CLI check.
+static CHECKER_EXIT_UNOBSERVED: AtomicBool = AtomicBool::new(false);
 
 struct Checks {
     running: usize,
+    terminal_closed: bool,
     /// Kept for the next check, so a listing starts one process and not one for
     /// each snippet.
     idle: Option<Checker>,
@@ -78,6 +85,30 @@ impl Checks {
 /// process and a release build refuses to check them.
 pub fn check_snippets_in_runner() {
     SERVES_RUNNER.get_or_init(|| ());
+}
+
+/// Host observer of an actual parser process start. Pure metadata lookup
+/// and an existing idle checker do not invoke it.
+pub fn set_snippet_checker_start_observer(observer: fn()) {
+    let _ = CHECKER_START_OBSERVER.set(observer);
+}
+
+/// Explicit terminal operation for a completed, standalone local CLI store
+/// command only. Do not call on a daemon: normal daemon checks intentionally
+/// retain an idle parser. Fence new parser work, reap the exact idle child
+/// and join its pipe relay. A busy/prior unobserved checker refuses proof.
+pub fn finish_local_snippet_checks() -> bool {
+    let idle = {
+        let mut state = checks();
+        if state.running != 0 || state.terminal_closed {
+            return false;
+        }
+        state.terminal_closed = true;
+        CHECK_ENDED.notify_all();
+        state.idle.take()
+    };
+    let observed = idle.is_none_or(Checker::finish_for_receipt);
+    observed && !CHECKER_EXIT_UNOBSERVED.load(Ordering::Acquire)
 }
 
 /// When a check asked for now gives up on its turn or on a runner that is ready.
@@ -149,10 +180,10 @@ impl Slot {
         let wait = deadline.saturating_duration_since(Instant::now());
         let (mut checks, wait) = CHECK_ENDED
             .wait_timeout_while(checks(), wait, |checks| {
-                checks.running == MAX_CHECKS_AT_ONCE
+                !checks.terminal_closed && checks.running == MAX_CHECKS_AT_ONCE
             })
             .unwrap_or_else(PoisonError::into_inner);
-        if wait.timed_out() {
+        if wait.timed_out() || checks.terminal_closed {
             return Err(busy());
         }
         checks.running += 1;
@@ -170,13 +201,18 @@ impl Drop for Slot {
 /// A runner process that only checks snippets, killed and reaped on drop.
 struct Checker {
     runner: Child,
-    requests: Sender<Vec<u8>>,
+    requests: Option<Sender<Vec<u8>>>,
     /// Closed once the runner stopped answering.
     replies: Receiver<String>,
+    relay: Option<std::thread::JoinHandle<()>>,
+    terminal_cleanup_attempted: bool,
 }
 
 impl Checker {
     fn start(spawn: &RunnerSpawn, deadline: Instant) -> Result<Self, ToolError> {
+        if let Some(observer) = CHECKER_START_OBSERVER.get() {
+            observer();
+        }
         let runner = Command::new(&spawn.program)
             .args(&spawn.args)
             .env_clear()
@@ -189,8 +225,10 @@ impl Checker {
         let (reply_queue, replies) = mpsc::channel();
         let mut checker = Self {
             runner,
-            requests,
+            requests: Some(requests),
             replies,
+            relay: None,
+            terminal_cleanup_attempted: false,
         };
         let (Some(stdin), Some(stdout)) =
             (checker.runner.stdin.take(), checker.runner.stdout.take())
@@ -199,10 +237,12 @@ impl Checker {
         };
         // Pipes have no deadline of their own. Killing the runner ends this
         // thread, and so does dropping `requests`.
-        std::thread::Builder::new()
-            .name("snippet-check".to_string())
-            .spawn(move || relay(stdin, stdout, &request_queue, &reply_queue))
-            .map_err(|error| failed(&format!("could not be read: {error}")))?;
+        checker.relay = Some(
+            std::thread::Builder::new()
+                .name("snippet-check".to_string())
+                .spawn(move || relay(stdin, stdout, &request_queue, &reply_queue))
+                .map_err(|error| failed(&format!("could not be read: {error}")))?,
+        );
         let timeout = deadline.saturating_duration_since(Instant::now());
         match checker.ask(&CodeModeRunnerInput::ProtocolVersion, timeout)? {
             CodeModeRunnerOutput::ProtocolVersion {
@@ -216,6 +256,31 @@ impl Checker {
                 ),
             }),
         }
+    }
+
+    /// Close only this exact idle checker. The parser never evaluates the
+    /// snippet body. Closing its request pipe wakes an idle relay; reaping the
+    /// actual child closes its response pipe. A missing/late relay is unknown.
+    fn finish_for_receipt(mut self) -> bool {
+        // Unlike ordinary failure cleanup, this follows already completed
+        // user work, so it must never block indefinitely on child exit.
+        self.terminal_cleanup_attempted = true;
+        drop(self.requests.take());
+        self.runner.kill().ok();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let observed = poll_until(deadline, || match self.runner.try_wait() {
+            Ok(Some(_)) => Some(true),
+            Ok(None) => None,
+            Err(_) => Some(false),
+        }) && self.relay.take().is_some_and(|relay| {
+            poll_until(deadline, || relay.is_finished().then_some(true)) && relay.join().is_ok()
+        });
+        if !observed {
+            // Drop must not fall back to an unbounded wait. The durable
+            // direct owner stays unresolved and no terminal receipt is made.
+            CHECKER_EXIT_UNOBSERVED.store(true, Ordering::Release);
+        }
+        observed
     }
 
     /// One that died while it was idle says nothing about the next snippet.
@@ -248,7 +313,10 @@ impl Checker {
             serde_json::to_vec(request).map_err(|error| failed(&error.to_string()))?;
         request.push(b'\n');
         // A closed queue means the runner died, which the missing reply says.
-        self.requests.send(request).ok();
+        let Some(requests) = self.requests.as_ref() else {
+            return Err(failed("is closing"));
+        };
+        requests.send(request).ok();
         match self.replies.recv_timeout(timeout) {
             Ok(reply) => {
                 serde_json::from_str(&reply).map_err(|_| failed("sent an unexpected reply"))
@@ -268,10 +336,30 @@ impl Checker {
     }
 }
 
+/// Bounded terminal observation: unknown or timed-out work never qualifies.
+fn poll_until(deadline: Instant, mut observe: impl FnMut() -> Option<bool>) -> bool {
+    loop {
+        if let Some(observed) = observe() {
+            return observed;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
 impl Drop for Checker {
     fn drop(&mut self) {
-        self.runner.kill().ok();
-        self.runner.wait().ok();
+        if !self.terminal_cleanup_attempted {
+            // Preserve the ordinary checker cache/failure cleanup behavior;
+            // it is not a joined relay receipt and can never qualify a
+            // later standalone terminal observation.
+            CHECKER_EXIT_UNOBSERVED.store(true, Ordering::Release);
+            self.runner.kill().ok();
+            self.runner.wait().ok();
+        }
     }
 }
 
@@ -456,6 +544,7 @@ mod tests {
         };
         let mut checks = Checks {
             running: 0,
+            terminal_closed: false,
             idle: None,
             known_good: VecDeque::new(),
         };
@@ -494,3 +583,7 @@ mod tests {
         assert_eq!(error.kind(), "runner_version_mismatch");
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "snippet_check_local_receipt_tests.rs"]
+mod local_receipt_tests;

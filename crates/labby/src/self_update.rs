@@ -6,6 +6,10 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(crate) mod handoff;
+pub(crate) mod rolling;
+pub(crate) mod staging;
+
 const LABEL: &str = "net.labby.auto-update";
 const ASSET: &str = "lab-aarch64-apple-darwin.tar.gz";
 const REPO: &str = "dinglebear-ai/labby";
@@ -750,8 +754,9 @@ async fn automatic_with_catalog(
 }
 
 /// Wait until the server has installed an update and needs a supervised restart.
+/// The optional staging policy never replaces or stops a running server.
 #[cfg(unix)]
-pub(crate) async fn server_update_loop() {
+pub(crate) async fn server_update_loop(stage_updates: bool) {
     let binary = match std::env::current_exe() {
         Ok(binary) => binary,
         Err(error) => {
@@ -761,7 +766,13 @@ pub(crate) async fn server_update_loop() {
         }
     };
     wait_for_installed_update(
-        || automatic(&binary, false, None),
+        || async {
+            if stage_updates {
+                staging::automatic_probe(&binary).await
+            } else {
+                automatic(&binary, false, None).await
+            }
+        },
         Duration::from_mins(1),
         Duration::from_hours(24),
     )
@@ -783,6 +794,9 @@ pub(crate) async fn wait_for_installed_update<F, Fut>(
             Ok(outcome) if outcome.get("installed").and_then(Value::as_bool) == Some(true) => {
                 tracing::info!(version = ?outcome.get("version"), "verified update installed; restarting Labby server");
                 return;
+            }
+            Ok(outcome) if outcome.get("deferred").and_then(Value::as_bool) == Some(true) => {
+                tracing::info!(version = ?outcome.get("version"), reason = ?outcome.get("reason"), "verified update deferred; running server unchanged");
             }
             Ok(_) => tracing::info!("automatic update check: no newer release"),
             Err(error) => {

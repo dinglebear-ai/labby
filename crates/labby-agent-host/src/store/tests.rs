@@ -745,6 +745,37 @@ async fn failed_session_deletion_preserves_extras_and_owner_history() {
     assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
 }
 
+#[tokio::test]
+async fn observed_automation_load_does_not_claim_complete_history_from_omitted_rows() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let (_, _, incomplete) = store.load_automations_observed().await.unwrap();
+    assert!(!incomplete);
+    store
+        .run(|db| {
+            Ok(db.execute_batch(
+                "INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
+         VALUES ('dedup-tombstone', 'fixture', 'a', 1, NULL)",
+            )?)
+        })
+        .await
+        .unwrap();
+    let (_, runs, incomplete) = store.load_automations_observed().await.unwrap();
+    assert!(runs.is_empty() && incomplete);
+
+    let store = SqliteSessionStore::memory().unwrap();
+    store
+        .run(|db| {
+            Ok(db.execute_batch(
+                "INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
+         VALUES ('unreadable', 'fixture', 'a', 0, 'not-json')",
+            )?)
+        })
+        .await
+        .unwrap();
+    let (_, runs, incomplete) = store.load_automations_observed().await.unwrap();
+    assert!(runs.is_empty() && incomplete);
+}
+
 fn look(owner: &str, account: &str, model: &str) -> KeptLook {
     KeptLook {
         owner: OwnerId::new(owner),

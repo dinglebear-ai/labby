@@ -155,6 +155,7 @@ impl LabMcpServer {
                     .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
                 let service = self.file_stash_service();
                 if action == "stash.save_text" {
+                    let service = service.admitted()?;
                     let action = action.to_owned();
                     return tokio::spawn(async move {
                         checked_stash_action(

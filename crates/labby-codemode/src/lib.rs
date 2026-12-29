@@ -128,14 +128,16 @@ pub use namespace_alias::{
     namespace_alias_key, resolve_namespace_alias, unknown_namespace_guidance,
 };
 pub use normalize::normalize_user_code;
-pub use pool::{RunnerPool, RunnerSpawn};
+pub use pool::{CodeModeReceiptOwner, RunnerPool, RunnerSpawn};
 /// Synchronous runner-subprocess entrypoint. Re-exported unchanged: the
 /// consuming binary wires this into its hidden `internal code-mode-runner`
 /// subcommand.
 pub use runner::run_code_mode_runner_stdio;
 pub use schema::validate_code_mode_params_against_schema;
 pub use shape::CodeModeResultShapeMetadata;
-pub use snippet_check::check_snippets_in_runner;
+pub use snippet_check::{
+    check_snippets_in_runner, finish_local_snippet_checks, set_snippet_checker_start_observer,
+};
 pub use trace::{code_mode_execute_trace, redact_trace_value};
 pub use types::{
     CatalogDescriptor, CodeModeCaller, CodeModeCallerCapabilities, CodeModeCatalogKind,

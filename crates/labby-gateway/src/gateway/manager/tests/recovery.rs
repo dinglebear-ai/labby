@@ -344,3 +344,126 @@ async fn invalid_seed_never_arms_the_existing_startup_pool() {
     assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
     pool.drain_for_swap("test.invalid_startup_seed").await;
 }
+
+#[tokio::test]
+async fn configured_startup_defers_recovery_until_exact_generation_is_released() {
+    let name = "deferred-configured-startup";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = GatewayRuntimeHandle::default();
+    let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+    let cfg = recovery_config(name);
+    let pool = Arc::new(UpstreamPool::new());
+    pool.seed_lazy_upstreams(&cfg.upstream).await;
+    runtime.swap(Some(pool.clone())).await;
+    let prepared = manager.try_seed_config_deferred(cfg.clone()).await.unwrap();
+    assert_eq!(pool.upstream_count().await, 1);
+    assert_eq!(manager.current_config().await.upstream[0].name, name);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+    assert!(manager.start_seeded_recovery(prepared).await);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 1);
+    assert!(manager.try_seed_config_deferred(cfg).await.is_err());
+    pool.drain_for_swap("test.deferred_startup").await;
+}
+
+#[tokio::test]
+async fn deferred_startup_token_cannot_arm_replaced_pool_or_config() {
+    let name = "superseded-configured-startup";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = GatewayRuntimeHandle::default();
+    let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+    let cfg = recovery_config(name);
+    let pool = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(pool.clone())).await;
+    let old = manager.try_seed_config_deferred(cfg.clone()).await.unwrap();
+    let current = manager.try_seed_config_deferred(cfg.clone()).await.unwrap();
+    assert!(!manager.start_seeded_recovery(old).await);
+    runtime.swap(Some(pool.clone())).await;
+    assert!(!manager.start_seeded_recovery(current).await);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+}
+
+#[tokio::test]
+async fn queued_pool_replacement_wins_before_deferred_startup_recovery() {
+    let name = "queued-replacement-startup";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = GatewayRuntimeHandle::default();
+    let manager = GatewayManager::new(dir.path().join("config.toml"), runtime.clone());
+    let cfg = recovery_config(name);
+    let pool = Arc::new(UpstreamPool::new());
+    runtime.swap(Some(pool.clone())).await;
+    let prepared = manager.try_seed_config_deferred(cfg).await.unwrap();
+    let generation = runtime.published_pool_snapshot().generation();
+
+    // Tokio's publication lock gives the already queued replacement priority
+    // over the later activation. Hold a read lease to make the order explicit.
+    let (release, wait) = tokio::sync::oneshot::channel::<()>();
+    let held = runtime.apply_to_exact_pool_publication(generation, &pool, || async {
+        wait.await.unwrap();
+    });
+    tokio::pin!(held);
+    assert!(futures::poll!(&mut held).is_pending());
+    let replacement = Arc::new(UpstreamPool::new());
+    let swap = runtime.swap(Some(replacement.clone()));
+    tokio::pin!(swap);
+    assert!(futures::poll!(&mut swap).is_pending());
+    let activate = manager.start_seeded_recovery(prepared);
+    tokio::pin!(activate);
+    assert!(futures::poll!(&mut activate).is_pending());
+
+    release.send(()).unwrap();
+    assert!(held.await.is_some());
+    swap.await;
+    assert!(!activate.await);
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+    assert!(Arc::ptr_eq(
+        &manager.current_pool().await.unwrap(),
+        &replacement
+    ));
+}
+
+#[tokio::test]
+async fn shutdown_refuses_new_config_mutation_and_lazy_pool_publication() {
+    let name = "closed-lazy-publication";
+    UpstreamPool::reset_probe_task_schedule_count_for_tests(name);
+    let dir = tempfile::tempdir().unwrap();
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    manager.seed_config(recovery_config(name)).await;
+    assert!(manager.current_pool().await.is_none());
+    manager.shutdown_upstream_pool().await;
+    assert!(
+        manager
+            .ensure_search_runtime_ready(false, None, None)
+            .await
+            .is_err()
+    );
+    assert!(manager.acquire_config_mutation().await.is_err());
+    assert!(
+        manager
+            .try_seed_config(recovery_config(name))
+            .await
+            .is_err()
+    );
+    assert!(manager.current_pool().await.is_none());
+    assert_eq!(UpstreamPool::probe_task_schedule_count_for_tests(name), 0);
+}
+
+#[tokio::test]
+async fn shutdown_with_held_mutation_owner_is_bounded_and_refuses_next_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    let held = manager.acquire_config_mutation().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), manager.shutdown_upstream_pool())
+        .await
+        .unwrap();
+    drop(held);
+    assert!(manager.acquire_config_mutation().await.is_err());
+}

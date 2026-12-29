@@ -15,6 +15,16 @@ use crate::dispatch::error::ToolError;
 #[cfg(target_os = "macos")]
 mod launchd;
 mod microsandbox_image;
+#[cfg(target_os = "linux")]
+mod rolling;
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn rolling_activate(
+    directory: &Path,
+    stage: &crate::self_update::staging::StagedRelease,
+) -> crate::self_update::handoff::Outcome {
+    rolling::activate(directory, stage).await
+}
 
 const SERVICE_NAME: &str = "labby.service";
 const WATCHDOG_SERVICE_NAME: &str = "labby-watchdog.service";
@@ -981,6 +991,13 @@ fn mark_restore_started() {
 
 /// Returns whether a cut-off change left its release installed.
 async fn prepare_host_service_mutation() -> Result<bool, ToolError> {
+    #[cfg(target_os = "linux")]
+    if rolling::pending_journal() {
+        return Err(ToolError::Sdk {
+            sdk_kind: "rolling_update_recovery_required".into(),
+            message: "An unfinished rolling update owns the service and durable state; inspect its recovery journal before another service mutation".into(),
+        });
+    }
     remove_directory_if_present(Path::new(HOST_SERVICE_RESTORED_GARBAGE))?;
     remove_directory_if_present(&recovery_journal_staging_path(Path::new(
         HOST_SERVICE_ROLLBACK_JOURNAL,
@@ -1866,7 +1883,13 @@ async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
         local_ready,
         local_ready_error,
         ready_owned_by_service,
-        unfinished_change: unfinished_change_at(Path::new(HOST_SERVICE_ROLLBACK_JOURNAL)),
+        unfinished_change: {
+            #[cfg(target_os = "linux")]
+            let rolling = rolling::journal_status();
+            #[cfg(not(target_os = "linux"))]
+            let rolling: Option<String> = None;
+            rolling.or_else(|| unfinished_change_at(Path::new(HOST_SERVICE_ROLLBACK_JOURNAL)))
+        },
     })
 }
 

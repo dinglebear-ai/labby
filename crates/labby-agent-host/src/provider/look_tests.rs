@@ -180,3 +180,17 @@ async fn a_shutdown_ends_a_look() {
     looked.unwrap_err();
     rig.look(ProviderKind::Codex).await.unwrap_err();
 }
+
+#[tokio::test]
+async fn closed_update_admission_refuses_a_look_before_spawn() {
+    let mut rig = Rig::new(&profile(&json!({"result": {}})), false);
+    rig.runtime = Arc::new(
+        AcpProviderRuntime::new(rig.runtime.config.clone(), rig.runtime.events.clone())
+            .with_update_admission(Arc::new(|| None)),
+    );
+    let error = rig.look(ProviderKind::Claude).await.unwrap_err();
+    assert!(error.to_string().contains("update admission is paused"));
+    assert!(rig.methods().is_empty());
+    assert!(rig.is_over());
+    assert!(lock(&rig.runtime.failing).is_empty());
+}

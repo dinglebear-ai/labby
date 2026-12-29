@@ -52,7 +52,19 @@ pub(super) async fn create(
         )));
     }
     plan.set_folder(&folder);
-    let (shell, follower) = Shell::start(&folder, plan.size).map_err(|error| {
+    let lease = dispatcher.enter_terminal_work().ok_or_else(|| {
+        super::state::rpc_error(
+            rpc_codes::INTERNAL_ERROR,
+            "Labby update admission is paused; try again after the update",
+        )
+    })?;
+    let (shell, follower) = Shell::start(
+        &folder,
+        plan.size,
+        lease,
+        dispatcher.terminal_exit_uncertainty.clone(),
+    )
+    .map_err(|error| {
         super::state::rpc_error(
             rpc_codes::INTERNAL_ERROR,
             format!("could not start a shell: {error}"),
@@ -178,6 +190,7 @@ mod unix {
     use tokio::sync::{mpsc, oneshot};
 
     use super::{Decoder, Dispatcher, FRAME, MAX_UNREAD_INPUT};
+    use crate::host::exit_evidence::{ExitUncertainty, ScopeObservation};
 
     /// The least time between two `terminal/data` of one terminal.
     const PACE: Duration = Duration::from_millis(10);
@@ -209,6 +222,9 @@ mod unix {
     struct Running {
         child: Child,
         leader: Option<Pid>,
+        update_lease: super::super::UpdateLease,
+        exit_uncertainty: ExitUncertainty,
+        child_reaped: bool,
     }
 
     impl Shell {
@@ -216,6 +232,8 @@ mod unix {
         pub(in crate::host) fn start(
             folder: &Path,
             (columns, rows): (u16, u16),
+            update_lease: super::super::UpdateLease,
+            exit_uncertainty: ExitUncertainty,
         ) -> Result<(Self, Follower), String> {
             let program = std::env::var_os("SHELL")
                 // The tests need a shell whose language they know.
@@ -247,6 +265,9 @@ mod unix {
                 .id()
                 .and_then(|id| i32::try_from(id).ok())
                 .and_then(Pid::from_raw);
+            if leader.is_none() {
+                exit_uncertainty.retain(update_lease.clone());
+            }
             let (output, keyboard) = terminal.into_split();
             let (input, typed) = mpsc::unbounded_channel();
             let (open, closed) = oneshot::channel();
@@ -258,7 +279,13 @@ mod unix {
                 _open: open,
             };
             let follower = Follower {
-                shell: Running { child, leader },
+                shell: Running {
+                    child,
+                    leader,
+                    update_lease,
+                    exit_uncertainty,
+                    child_reaped: false,
+                },
                 output,
                 keyboard,
                 input: typed,
@@ -358,6 +385,7 @@ mod unix {
                     }
                 };
                 typing.abort();
+                drop(typing.await);
                 if let Some(code) = exited {
                     dispatcher.lock().terminal_exited(&uri, inc, code);
                 }
@@ -392,6 +420,7 @@ mod unix {
                 },
             }
         };
+        shell.child_reaped |= status.is_ok();
         // What it left running would keep the terminal open.
         shell.stop().await;
         let deadline = tokio::time::Instant::now() + LAST_OUTPUT;
@@ -440,20 +469,43 @@ mod unix {
         /// Stop the shell and everything in its session, and reap it.
         async fn stop(&mut self) {
             if let Some(leader) = self.leader {
-                drop(tokio::task::spawn_blocking(move || end_session(leader)).await);
+                let lease = self.update_lease.clone();
+                let observation = self.exit_uncertainty.observing(self.update_lease.clone());
+                let ended = tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
+                    end_session(leader)
+                })
+                .await;
+                observation.finish(matches!(ended, Ok(ScopeObservation::NoMembersObserved)));
                 // Only now: stopped waiting for, it is waited for again.
                 self.leader = None;
+            } else if !self.child_reaped {
+                // No session leader was available, or prior cleanup did not
+                // prove the child ended. No fabricated session observation.
+                self.exit_uncertainty.retain(self.update_lease.clone());
             }
-            // Killed by now, unless the kernel holds it.
-            drop(tokio::time::timeout(GRACE, self.child.wait()).await);
+            // The exact Child wait is separate from scoped member observation.
+            let observation = self.exit_uncertainty.observing(self.update_lease.clone());
+            let reaped = tokio::time::timeout(GRACE, self.child.wait())
+                .await
+                .is_ok_and(|result| result.is_ok());
+            self.child_reaped |= reaped;
+            observation.finish(reaped);
         }
     }
 
     impl Drop for Running {
         fn drop(&mut self) {
+            if self.leader.is_some() || !self.child_reaped {
+                self.exit_uncertainty.retain(self.update_lease.clone());
+            }
             if let Some(leader) = self.leader.take() {
                 // Not waited for: nobody is left to tell.
-                drop(std::thread::Builder::new().spawn(move || end_session(leader)));
+                let lease = self.update_lease.clone();
+                drop(std::thread::Builder::new().spawn(move || {
+                    let _lease = lease;
+                    end_session(leader)
+                }));
             }
         }
     }
@@ -461,7 +513,7 @@ mod unix {
     /// Stop every process of the session that `leader` leads: as a closed
     /// terminal does, and by force after [`GRACE`]. A program that made a
     /// session of its own is no longer in this one, and goes on.
-    fn end_session(leader: Pid) {
+    fn end_session(leader: Pid) -> ScopeObservation {
         const LOOK: Duration = Duration::from_millis(20);
         let start = std::time::Instant::now();
         let mut asked = false;
@@ -469,7 +521,7 @@ mod unix {
             let waited = start.elapsed();
             let members = members(leader);
             let signals: &[Signal] = match &members {
-                Some(members) if members.is_empty() => return,
+                Some(members) if members.is_empty() => return ScopeObservation::NoMembersObserved,
                 // A stopped job acts on the first signal once it goes on.
                 Some(_) if !asked => &[Signal::HUP, Signal::CONT],
                 Some(_) if waited > GRACE => &[Signal::KILL],
@@ -485,7 +537,7 @@ mod unix {
             if waited > 2 * GRACE {
                 let left = members.map(|members| members.len());
                 tracing::warn!(?left, "a closed terminal may have left programs running");
-                return;
+                return ScopeObservation::Unknown;
             }
             std::thread::sleep(LOOK);
         }
@@ -571,7 +623,12 @@ mod unsupported {
     pub(in crate::host) struct Follower(std::convert::Infallible);
 
     impl Shell {
-        pub(in crate::host) fn start(_: &Path, _: (u16, u16)) -> Result<(Self, Follower), String> {
+        pub(in crate::host) fn start(
+            _: &Path,
+            _: (u16, u16),
+            _: super::super::UpdateLease,
+            _: crate::host::exit_evidence::ExitUncertainty,
+        ) -> Result<(Self, Follower), String> {
             Err("terminals work only when Labby runs on Linux or macOS".to_owned())
         }
 

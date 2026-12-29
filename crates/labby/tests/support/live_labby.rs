@@ -590,11 +590,16 @@ impl LiveLabbyGuard {
     }
 
     pub(crate) fn authorize_cli(&self, command: &mut TokioCommand) {
+        self.authorize_unscoped_cli(command);
+        command.arg("--team-id").arg(Self::HARNESS_TEAM_ID);
+    }
+
+    /// Some installation-wide CLI actions explicitly disallow a Team header.
+    /// Keep the fixture credential within this owned guard for those actions.
+    pub(crate) fn authorize_unscoped_cli(&self, command: &mut TokioCommand) {
         command
             .env("LABBY_SERVER_URL", &self.descriptor.base_url)
-            .env("LABBY_MCP_HTTP_TOKEN", &self.credential_canary)
-            .arg("--team-id")
-            .arg(Self::HARNESS_TEAM_ID);
+            .env("LABBY_MCP_HTTP_TOKEN", &self.credential_canary);
     }
 
     pub(crate) async fn restart(&mut self) -> Result<(), String> {

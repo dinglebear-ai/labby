@@ -926,6 +926,9 @@ main() {
     print_banner
     say "[1/2] Install verified Labby binary"
     acquire_transaction_lock
+    if [ -e "$INSTALL_METADATA_DIR/rolling-update-pending" ] || [ -L "$INSTALL_METADATA_DIR/rolling-update-pending" ]; then
+        fail "an unfinished rolling update requires operator recovery before binary installation"
+    fi
     if [ -d "$ACTIVATION_JOURNAL" ]; then
         recover_activation || fail "activation recovery FAILED; journal retained at $ACTIVATION_JOURNAL"
     fi

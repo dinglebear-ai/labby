@@ -99,6 +99,36 @@ pub(super) fn migrate(
     Ok(())
 }
 
+/// Whole-installation relay inventory on the exact current account schema.
+pub(super) fn relay_inventory_empty(db: &Connection) -> Result<bool> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let tables: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+            ('accounts','shared','invites','machines','loans','joined',
+             'borrowed_accounts','borrowed_pools','chatgpt_host')",
+        [],
+        |row| row.get(0),
+    )?;
+    if version != SCHEMA_VERSION || tables != 9 {
+        return Err(AgentHostError::Conflict(
+            "account inventory schema unavailable".into(),
+        ));
+    }
+    Ok(db.query_row(
+        "SELECT NOT (EXISTS(SELECT 1 FROM shared)
+            OR EXISTS(SELECT 1 FROM invites)
+            OR EXISTS(SELECT 1 FROM machines)
+            OR EXISTS(SELECT 1 FROM loans)
+            OR EXISTS(SELECT 1 FROM joined)
+            OR EXISTS(SELECT 1 FROM borrowed_accounts)
+            OR EXISTS(SELECT 1 FROM borrowed_pools)
+            OR EXISTS(SELECT 1 FROM chatgpt_host)
+            OR EXISTS(SELECT 1 FROM accounts WHERE provider='codex' AND sealed IS NOT NULL))",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Insert an account. The first account for an owner and provider becomes
 /// the default, unless it is the machine's own login: that has to be picked.
 pub(super) fn insert(connection: &mut Connection, row: &NewAccount) -> Result<Account> {

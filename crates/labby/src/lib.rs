@@ -83,5 +83,6 @@ pub mod test_support;
 pub mod testkit;
 #[cfg(unix)]
 pub(crate) mod unix_listener;
+mod update_drain;
 
 pub use entrypoint::run;

@@ -240,18 +240,23 @@ fn spawn_code_mode_persistence(
     history_owner: [u8; 32],
     history: CodeModeHistoryEntry,
     source: Option<CodeModeExecutionSource>,
+    receipt: labby_codemode::CodeModeReceiptOwner,
 ) {
     let manager = Arc::clone(manager);
     tokio::spawn(async move {
-        manager
+        let journal_observed = manager
             .flush_step_journal(&execution_id, &journal_owner)
             .await;
+        let run_succeeded = history.ok;
         manager
             .record_code_mode_history(history_owner, history)
             .await;
         if let Some(source) = source {
             manager.record_code_mode_source(source).await;
         }
+        // A local persisted failure does not establish settlement of the
+        // execution's pending effects. Keep uncertainty in that case.
+        receipt.finish(journal_observed && run_succeeded);
     });
 }
 
@@ -755,6 +760,10 @@ impl LabMcpServer {
         } else {
             capability_filter
         };
+        // Scope, route and code-input checks above completed. Subsequent
+        // caller/notice preparation is real execution work, not a catalog
+        // lookup; withdraw the unused-only rolling claim before doing it.
+        manager.withdraw_unused_code_mode_qualification();
         let code_hash = hash_arguments(&Value::String(code.to_string()));
         // V4: random component so a crashing/restarting host can never mint a
         // colliding id (mirror runtime.ts:360 `exec_<ts>_<uuid>`).
@@ -885,10 +894,11 @@ impl LabMcpServer {
             }
         };
         // A joined run is persisted by the leader that executed it.
-        let executes = matches!(&turn, CodeModeTurn::Execute(_));
+        let mut receipt = None;
         let (execution_id, broker_result) = match turn {
             CodeModeTurn::Joined(leader_execution_id, result) => (leader_execution_id, *result),
             CodeModeTurn::Execute(leader) => {
+                receipt = Some(manager.begin_code_mode_receipt_owner());
                 // Keep runner state out of the enclosing MCP dispatch future.
                 // The runner's catalog lookups share the same Tokio worker.
                 let execution = Box::pin(broker.execute_with_trace_context(
@@ -948,7 +958,7 @@ impl LabMcpServer {
                     "gateway codemode failed"
                 );
                 let call_error = err.into_call_error();
-                if executes {
+                if let Some(receipt) = receipt.take() {
                     spawn_code_mode_persistence(
                         manager,
                         execution_id.clone(),
@@ -968,6 +978,7 @@ impl LabMcpServer {
                             match_count: None,
                         },
                         None,
+                        receipt,
                     );
                 }
                 step_buffer_guard.disarm();
@@ -1028,7 +1039,7 @@ impl LabMcpServer {
         let output = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
         let output_tokens = estimate_tokens(&output);
         let is_admin = auth.is_none_or(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"));
-        if executes {
+        if let Some(receipt) = receipt.take() {
             let source = if is_admin && code.len() <= max_source_bytes {
                 Some(CodeModeExecutionSource {
                     execution_id: execution_id.clone(),
@@ -1065,6 +1076,7 @@ impl LabMcpServer {
                     match_count: None,
                 },
                 source,
+                receipt,
             );
         }
         let mut structured = code_mode_execute_trace(&response);

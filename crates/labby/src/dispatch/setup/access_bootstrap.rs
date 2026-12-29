@@ -26,6 +26,10 @@ use super::types::{
 
 const JOURNAL_DIR: &str = "bootstrap-prepares";
 const MAX_ACTIVE_PREPARES: usize = 4;
+// Terminal journals can survive prior setups; scan them all up to a
+// separate hard limit rather than accepting a truncated inventory.
+#[cfg(unix)]
+const MAX_CANDIDATE_PREPARE_ENTRIES: usize = 256;
 const MAX_TTL_SECONDS: u64 = 600;
 
 #[derive(Serialize)]
@@ -161,6 +165,55 @@ async fn abort_partial_prepare<T>(
             "credential publication failed; partial prepare is non-active and requires cleanup: {cleanup}"
         ))),
     }
+}
+
+/// Read-only candidate precondition under the caller's installation lock.
+///
+/// Normal startup reconciles partially published, active, or revoked
+/// prepares and may activate durable authority or delete exact output files
+/// outside the installation backup. A quarantined candidate must not do
+/// that work. Only a complete inventory of already terminal journals can
+/// pass this narrow check; it is not proof of Access readiness.
+#[cfg(unix)]
+pub(crate) fn check_candidate_prepare_journals(
+    lifecycle: &InstallationLifecycleLock,
+) -> anyhow::Result<()> {
+    let paths = lifecycle.paths();
+    existing_installation_id(paths)?;
+    let directory = paths.root().join(JOURNAL_DIR);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => anyhow::bail!("candidate access-bootstrap journal directory is unverified"),
+    }
+    for (index, entry) in fs::read_dir(&directory)?.enumerate() {
+        if index >= MAX_CANDIDATE_PREPARE_ENTRIES {
+            anyhow::bail!("candidate access-bootstrap journal inventory exceeds the bound");
+        }
+        let path = entry?.path();
+        let Some(prepare_id) = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|_| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        else {
+            anyhow::bail!(
+                "candidate access-bootstrap journal inventory contains an unexpected entry"
+            );
+        };
+        let journal = read_journal(paths, prepare_id)
+            .map_err(|_| anyhow::anyhow!("candidate access-bootstrap journal is unverified"))?;
+        if journal.version != 1
+            || !matches!(
+                journal.state,
+                PrepareJournalState::Consumed | PrepareJournalState::Cleaned
+            )
+        {
+            anyhow::bail!(
+                "candidate access-bootstrap journal requires normal startup reconciliation"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Reconcile every bounded prepare journal before the daemon begins serving.
@@ -929,3 +982,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "access_bootstrap_candidate_tests.rs"]
+mod candidate_tests;

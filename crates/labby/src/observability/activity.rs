@@ -64,11 +64,7 @@ impl ActorKeyDeriver {
     }
 
     pub fn load_or_create_from_path(path: &Path) -> Result<Self> {
-        if let Some(secret) = env_non_empty(ACTOR_KEY_SECRET_ENV) {
-            return Self::from_secret(secret);
-        }
-
-        if let Some(secret) = read_secret_from_dotenv(path)? {
+        if let Some(secret) = existing_secret(path)? {
             return Self::from_secret(secret);
         }
 
@@ -79,6 +75,21 @@ impl ActorKeyDeriver {
             false,
         )
         .with_context(|| format!("write {ACTOR_KEY_SECRET_ENV} to {}", path.display()))?;
+        Self::from_secret(secret)
+    }
+
+    /// Resolve an existing actor key without creating or updating a secret.
+    /// The caller may already own the dotenv recovery lock; this path does
+    /// not enter the writer and must refuse if no usable secret exists.
+    pub fn load_existing() -> Result<Self> {
+        Self::load_existing_from_path(&dotenv_path()?)
+    }
+
+    /// Same environment precedence and file parser as ordinary startup,
+    /// without creating a directory, file, or lock when the key is missing.
+    pub fn load_existing_from_path(path: &Path) -> Result<Self> {
+        let secret = existing_secret(path)?
+            .ok_or_else(|| anyhow!("{ACTOR_KEY_SECRET_ENV} is not configured"))?;
         Self::from_secret(secret)
     }
 
@@ -95,6 +106,13 @@ impl ActorKeyDeriver {
         let digest = mac.finalize().into_bytes();
         Some(ActorKey(Arc::from(hex::encode(digest))))
     }
+}
+
+fn existing_secret(path: &Path) -> Result<Option<String>> {
+    if let Some(secret) = env_non_empty(ACTOR_KEY_SECRET_ENV) {
+        return Ok(Some(secret));
+    }
+    read_secret_from_dotenv(path)
 }
 
 fn read_secret_from_dotenv(path: &Path) -> Result<Option<String>> {
@@ -170,3 +188,7 @@ mod tests {
         assert!(!contents.contains("alice"));
     }
 }
+
+#[cfg(test)]
+#[path = "activity_existing_tests.rs"]
+mod existing_tests;

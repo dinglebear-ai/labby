@@ -16,7 +16,7 @@ use crate::dispatch::helpers::path_input_error;
 use crate::installation::{InstallationLifecycleLock, InstallationPaths};
 
 const MANIFEST_VERSION: u32 = 1;
-const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
+pub(crate) const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 /// Agent sessions' working folders, relative to the installation root. They
 /// hold whatever an agent builds, links included, and are not durable state.
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
@@ -203,19 +203,49 @@ fn lock_for_recovery(
     paths: &InstallationPaths,
 ) -> Result<(
     InstallationLifecycleLock,
+    crate::installation::bridge_lock::RecoveryLease,
     Option<labby_browser::BrowserStorageLock>,
 )> {
     let lifecycle = InstallationLifecycleLock::acquire_recovery(paths)?;
+    let bridges = crate::installation::bridge_lock::RecoveryLease::acquire(paths)
+        .context("local bridge durable state is still owned")?;
     let database = paths.root().join("browser/browser.db");
     let browser = labby_browser::BrowserStorageLock::acquire_existing(&database)
         .with_context(|| format!("lock browser storage {}", database.display()))?;
-    Ok((lifecycle, browser))
+    Ok((lifecycle, bridges, browser))
 }
 
-fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<DurableStateManifest> {
+fn durable_sources(paths: &InstallationPaths) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
     collect_files(paths.root(), paths.root(), &mut sources)?;
-    for external in configured_external_files(paths, Unreadable::Refuse)? {
+    add_external_sources(
+        paths,
+        sources,
+        configured_external_files(paths, Unreadable::Refuse)?,
+    )
+}
+
+fn durable_sources_with_external(
+    paths: &InstallationPaths,
+    external: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    collect_files(paths.root(), paths.root(), &mut sources)?;
+    add_external_sources(paths, sources, external)
+}
+
+fn add_external_sources(
+    paths: &InstallationPaths,
+    mut sources: Vec<PathBuf>,
+    external: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    for external in external {
+        ensure!(
+            !external
+                .strip_prefix(paths.root())
+                .is_ok_and(rolling_control_path),
+            "configured durable state conflicts with rolling-update admission control"
+        );
         if external.exists() && !external.starts_with(paths.root()) {
             validate_regular_source(&external)?;
             sources.push(external);
@@ -223,11 +253,14 @@ fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<Durabl
     }
     sources.sort();
     sources.dedup();
+    sources.retain(|source| *source != paths.lifecycle_lock());
+    Ok(sources)
+}
+
+fn export_locked(paths: &InstallationPaths, destination: &Path) -> Result<DurableStateManifest> {
+    let sources = durable_sources(paths)?;
     let mut entries = Vec::new();
     for (index, source) in sources.into_iter().enumerate() {
-        if source == paths.lifecycle_lock() {
-            continue;
-        }
         let payload = PathBuf::from("payload").join(format!("{index:08}"));
         let target = destination.join(&payload);
         let (size, sha256, mode) = secure_copy_and_digest(&source, &target)?;
@@ -273,10 +306,20 @@ fn verify_bundle_locked(
     reject_symlink_chain(bundle)?;
     validate_secure_metadata(bundle, &fs::symlink_metadata(bundle)?)?;
     validate_regular_source(&bundle.join("manifest.json"))?;
-    let canonical_payload_root = fs::canonicalize(bundle.join("payload"))?;
     let raw = fs::read(bundle.join("manifest.json")).context("read durable-state manifest")?;
+    verify_manifest_payloads(bundle, expected_root, &raw)
+}
+
+fn verify_manifest_payloads(
+    bundle: &Path,
+    expected_root: Option<&Path>,
+    raw: &[u8],
+) -> Result<DurableStateManifest> {
+    reject_symlink_chain(bundle)?;
+    validate_secure_metadata(bundle, &fs::symlink_metadata(bundle)?)?;
+    let canonical_payload_root = fs::canonicalize(bundle.join("payload"))?;
     let manifest: DurableStateManifest =
-        serde_json::from_slice(&raw).context("parse durable-state manifest")?;
+        serde_json::from_slice(raw).context("parse durable-state manifest")?;
     ensure!(
         manifest.manifest_version == MANIFEST_VERSION,
         "unsupported durable-state manifest version {}",
@@ -338,6 +381,233 @@ fn verify_bundle_locked(
     Ok(manifest)
 }
 
+/// Non-secret, exact bundle reference from the rolling controller's private marker.
+#[cfg(unix)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CandidateRecoveryReference {
+    pub(crate) bundle: PathBuf,
+    pub(crate) manifest_sha256: String,
+    pub(crate) key_path: PathBuf,
+}
+
+/// Holds the same extra storage owners used by offline recovery. The daemon
+/// already owns the installation lifecycle; never reacquire or bypass it.
+#[cfg(unix)]
+pub(crate) struct CandidateRecoveryProof {
+    pub(crate) reference: CandidateRecoveryReference,
+    root: PathBuf,
+    storage_directories: BTreeSet<PathBuf>,
+    covered_files: BTreeSet<PathBuf>,
+    storage_started: std::sync::atomic::AtomicBool,
+    storage_verified: std::sync::atomic::AtomicBool,
+    owners: std::sync::Mutex<Option<CandidateRecoveryOwners>>,
+}
+
+#[cfg(unix)]
+struct CandidateRecoveryOwners {
+    _bridges: crate::installation::bridge_lock::RecoveryLease,
+    _browser: Option<labby_browser::BrowserStorageLock>,
+    config: crate::config::host_write::HostConfigLock,
+    dotenv: crate::config::host_write::HostConfigLock,
+}
+
+#[cfg(unix)]
+pub(crate) struct CandidateStorageQualification {
+    owner: std::sync::Arc<CandidateRecoveryProof>,
+    probe: crate::storage_health::CandidateStorageProbe,
+}
+
+#[cfg(unix)]
+impl CandidateRecoveryProof {
+    /// The server loaded configuration and environment before lifecycle
+    /// acquisition. Ensure its selected startup generation is exactly the
+    /// still-owned, authenticated file generation, without exposing contents.
+    pub(crate) fn matches_startup_config(&self, config: &crate::config::LabConfig) -> Result<bool> {
+        let owners = self
+            .owners
+            .lock()
+            .map_err(|_| anyhow!("candidate recovery owner unavailable"))?;
+        let owner = owners
+            .as_ref()
+            .context("candidate recovery owner unavailable")?;
+        let checked = crate::config::load_toml_from_held_lock(&owner.config)?;
+        Ok(
+            serde_json::to_value(checked)? == serde_json::to_value(config)?
+                && crate::config::candidate_dotenv_matches(owner.dotenv.path())?,
+        )
+    }
+
+    /// Identity-bearing stores may not be newly created or redirected during
+    /// candidate initialization. The exact existing canonical file must have
+    /// been authenticated in the verified manifest.
+    pub(crate) fn covers_existing_file(&self, path: &Path) -> bool {
+        self.covered_files.contains(path)
+    }
+
+    pub(crate) fn owners_live(&self) -> bool {
+        self.owners.lock().is_ok_and(|owners| owners.is_some())
+    }
+
+    /// Only called by the exact gate after durable marker retirement and
+    /// immediately before admitting new requests/startup effects. The
+    /// failed/uncertain marker path never releases these owners.
+    pub(crate) fn release_owners(&self) -> bool {
+        let Ok(mut owners) = self.owners.lock() else {
+            return false;
+        };
+        let Some(owners) = owners.take() else {
+            return false;
+        };
+        drop(owners);
+        true
+    }
+
+    /// Probe each actual covered directory and an explicitly selected local
+    /// Stash root. A missing/aliased/uncovered directory cannot qualify.
+    pub(crate) fn start_storage(
+        self: &std::sync::Arc<Self>,
+        selected_stash: Option<&Path>,
+    ) -> Result<CandidateStorageQualification> {
+        use std::sync::atomic::Ordering;
+        ensure!(
+            !self.storage_started.swap(true, Ordering::AcqRel),
+            "candidate storage observation was already attempted"
+        );
+        let mut directories = self.storage_directories.clone();
+        if let Some(stash) = selected_stash {
+            ensure!(
+                stash.is_absolute() && stash.starts_with(&self.root),
+                "selected File Stash storage is not covered by candidate recovery"
+            );
+            directories.insert(stash.to_path_buf());
+        }
+        let probe =
+            crate::storage_health::CandidateStorageProbe::start(directories.into_iter().collect())?;
+        Ok(CandidateStorageQualification {
+            owner: self.clone(),
+            probe,
+        })
+    }
+
+    pub(crate) fn storage_verified(&self) -> bool {
+        self.storage_verified
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(unix)]
+impl CandidateStorageQualification {
+    /// A timeout is sticky. Retain this owner and actual probe through hold;
+    /// a late OS observation never promotes the candidate.
+    pub(crate) async fn observe(&mut self) -> bool {
+        let verified = self.probe.observe().await.is_ok();
+        if verified {
+            self.owner
+                .storage_verified
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        verified
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn verify_candidate_recovery(
+    lifecycle: &InstallationLifecycleLock,
+    reference: &CandidateRecoveryReference,
+) -> Result<CandidateRecoveryProof> {
+    ensure_supported_platform()?;
+    let paths = lifecycle.paths();
+    let bundle = &reference.bundle;
+    require_bundle(bundle)?;
+    check_bundle_location("rolling backup", bundle, paths)?;
+    ensure!(
+        bundle.is_absolute() && fs::canonicalize(bundle)? == *bundle,
+        "candidate backup must be canonical"
+    );
+    let bridges = crate::installation::bridge_lock::RecoveryLease::acquire(paths)?;
+    let browser = labby_browser::BrowserStorageLock::acquire_existing(
+        &paths.root().join("browser/browser.db"),
+    )?;
+    // Config and dotenv writers already serialize on these exact host locks.
+    // Use the held config reader below rather than recursively acquiring it.
+    let config_lock = crate::config::host_write::HostConfigLock::acquire(&paths.config_toml())?;
+    let dotenv_lock = crate::config::host_write::HostConfigLock::acquire(&paths.dotenv())?;
+    let key = read_recovery_key(&reference.key_path, paths, bundle)?;
+    let raw = authenticated_manifest(bundle, &key)?;
+    ensure!(
+        hex::encode(Sha256::digest(&raw)) == reference.manifest_sha256,
+        "candidate backup manifest differs from controller proof"
+    );
+    let manifest = verify_manifest_payloads(bundle, Some(paths.root()), &raw)?;
+    let external =
+        configured_external_files_with_lock(paths, Unreadable::Refuse, Some(&config_lock))?;
+    // Existing bundles may contain host lock placeholders. They are not
+    // application data; the actual held inode is the synchronization proof.
+    let config_control = paths.root().join("config.toml.lock");
+    let dotenv_control = paths.root().join(".env.lock");
+    let is_control = |path: &Path| path == config_control || path == dotenv_control;
+    ensure!(
+        !external.iter().any(|path| is_control(path)),
+        "configured external durable state conflicts with host lock"
+    );
+    let mut storage_directories = BTreeSet::from([paths.root().to_path_buf()]);
+    for source in external
+        .iter()
+        .chain(manifest.entries.iter().map(|entry| &entry.source))
+    {
+        if !is_control(source) {
+            storage_directories.insert(
+                source
+                    .parent()
+                    .context("covered storage missing parent")?
+                    .to_path_buf(),
+            );
+        }
+    }
+    let sources = durable_sources_with_external(paths, external)?;
+    let expected: BTreeSet<_> = manifest
+        .entries
+        .iter()
+        .filter(|entry| !is_control(&entry.source))
+        .map(|entry| &entry.source)
+        .collect();
+    ensure!(
+        sources
+            .iter()
+            .filter(|path| !is_control(path))
+            .collect::<BTreeSet<_>>()
+            == expected,
+        "candidate durable inventory differs from verified backup"
+    );
+    let covered_files = expected.into_iter().cloned().collect();
+    for entry in manifest.entries {
+        if is_control(&entry.source) {
+            continue;
+        }
+        validate_regular_source(&entry.source)?;
+        let (size, digest) = digest_file(&entry.source)?;
+        ensure!(
+            size == entry.size && digest == entry.sha256 && file_mode(&entry.source)? == entry.mode,
+            "candidate durable state differs from verified backup"
+        );
+    }
+    Ok(CandidateRecoveryProof {
+        reference: reference.clone(),
+        root: paths.root().to_path_buf(),
+        storage_directories,
+        covered_files,
+        storage_started: std::sync::atomic::AtomicBool::new(false),
+        storage_verified: std::sync::atomic::AtomicBool::new(false),
+        owners: std::sync::Mutex::new(Some(CandidateRecoveryOwners {
+            _bridges: bridges,
+            _browser: browser,
+            config: config_lock,
+            dotenv: dotenv_lock,
+        })),
+    })
+}
+
 /// Restore a bundle. `confirm` sees what will happen after everything has been
 /// verified and before anything is changed; its error stops the restore.
 pub fn restore_bundle(
@@ -394,32 +664,91 @@ fn require_bundle(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Read the key before the installation is locked, so an unusable setting is
-/// refused while nothing has been changed.
-fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
-    let path = std::env::var_os(RECOVERY_KEY_ENV)
+fn configured_recovery_key_path() -> Result<PathBuf> {
+    Ok(std::env::var_os(RECOVERY_KEY_ENV)
         .map(PathBuf::from)
         .ok_or_else(|| {
             invalid(
                 "LABBY_RECOVERY_KEY_PATH must name the separately stored recovery authentication key",
             )
-        })?;
+        })?)
+}
+
+/// Metadata and an actual same-user open, without reading key contents. This
+/// is an availability preflight; export revalidates before authenticating.
+#[cfg(feature = "gateway")]
+pub(crate) fn preflight_recovery_key() -> Result<()> {
+    ensure_supported_platform()?;
+    let paths = InstallationPaths::resolve()?;
+    let path = configured_recovery_key_path()?;
+    open_recovery_key(&path, &paths, None)
+        .map(drop)
+        .map_err(|error| path_input_error(RECOVERY_KEY_ENV, &path, error))
+}
+
+/// Read the key before the installation is locked, so an unusable setting is
+/// refused while nothing has been changed.
+fn recovery_key(paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
+    let path = configured_recovery_key_path()?;
     read_recovery_key(&path, paths, bundle)
         .map_err(|error| path_input_error(RECOVERY_KEY_ENV, &path, error))
 }
 
-fn read_recovery_key(path: &Path, paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
+fn open_recovery_key(
+    path: &Path,
+    paths: &InstallationPaths,
+    bundle: Option<&Path>,
+) -> Result<fs::File> {
     ensure!(
         path.is_absolute(),
         "recovery authentication key path must be absolute"
     );
+    validate_regular_source(path)?;
+    let resolved = fs::canonicalize(path)?;
+    let bundle = bundle
+        .map(canonicalize_external_allow_missing)
+        .transpose()?;
     ensure!(
-        !path.starts_with(paths.root()) && !path.starts_with(bundle),
+        !resolved.starts_with(paths.root())
+            && bundle
+                .as_ref()
+                .is_none_or(|bundle| !resolved.starts_with(bundle)),
         "recovery authentication key must be stored outside Labby state and the backup bundle"
     );
-    validate_regular_source(path)?;
-    validate_recovery_key_metadata(path)?;
-    let key = fs::read(path).context("read recovery authentication key")?;
+    // The opened descriptor is the same file actually used for HMAC. Check
+    // its metadata and identity rather than reopening a mutable pathname.
+    let expected = fs::symlink_metadata(&resolved)?;
+    let opened = fs::File::open(&resolved).context("open recovery authentication key")?;
+    let metadata = opened.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "recovery authentication key is not a regular file"
+    );
+    validate_secure_metadata(&resolved, &metadata)?;
+    validate_recovery_key_metadata(&resolved, &metadata)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        ensure!(
+            expected.dev() == metadata.dev() && expected.ino() == metadata.ino(),
+            "recovery authentication key changed during open"
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = expected;
+    ensure!(
+        metadata.len() >= 32,
+        "recovery authentication key must contain at least 32 bytes"
+    );
+    Ok(opened)
+}
+
+fn read_recovery_key(path: &Path, paths: &InstallationPaths, bundle: &Path) -> Result<Vec<u8>> {
+    let mut opened = open_recovery_key(path, paths, Some(bundle))?;
+    let mut key = Vec::new();
+    opened
+        .read_to_end(&mut key)
+        .context("read recovery authentication key")?;
     ensure!(
         key.len() >= 32,
         "recovery authentication key must contain at least 32 bytes"
@@ -435,11 +764,17 @@ fn write_bundle_authentication(bundle: &Path, key: &[u8]) -> Result<()> {
 }
 
 fn verify_bundle_authentication(bundle: &Path, key: &[u8]) -> Result<()> {
+    authenticated_manifest(bundle, key).map(drop)
+}
+
+fn authenticated_manifest(bundle: &Path, key: &[u8]) -> Result<Vec<u8>> {
     validate_regular_source(&bundle.join("manifest.hmac"))?;
     let signature = fs::read_to_string(bundle.join("manifest.hmac"))?;
     let signature = hex::decode(signature.trim()).context("invalid recovery authentication tag")?;
+    validate_regular_source(&bundle.join("manifest.json"))?;
     let manifest = fs::read(bundle.join("manifest.json"))?;
-    verify_authentication(key, &manifest, &signature)
+    verify_authentication(key, &manifest, &signature)?;
+    Ok(manifest)
 }
 
 fn authentication_tag(key: &[u8], manifest: &[u8]) -> Result<Vec<u8>> {
@@ -910,6 +1245,13 @@ fn recover_interrupted_restore_with_hook(
             entry.target != paths.root().join("browser/browser.db.lock"),
             "restore journal targets browser ownership lock"
         );
+        ensure!(
+            !entry
+                .target
+                .strip_prefix(paths.root())
+                .is_ok_and(rolling_control_path),
+            "restore journal targets rolling-update admission control"
+        );
         if entry.target.starts_with(paths.root()) {
             reject_symlinks_below(paths.root(), &entry.target)?;
         } else {
@@ -1107,8 +1449,20 @@ fn configured_external_files(
     paths: &InstallationPaths,
     unreadable: Unreadable,
 ) -> Result<Vec<PathBuf>> {
+    configured_external_files_with_lock(paths, unreadable, None)
+}
+
+fn configured_external_files_with_lock(
+    paths: &InstallationPaths,
+    unreadable: Unreadable,
+    config_lock: Option<&crate::config::host_write::HostConfigLock>,
+) -> Result<Vec<PathBuf>> {
     if paths.config_toml().is_file() {
-        match crate::config::load_toml(&[paths.config_toml()]) {
+        let config = match config_lock {
+            Some(lock) => crate::config::load_toml_from_held_lock(lock),
+            None => crate::config::load_toml(&[paths.config_toml()]),
+        };
+        match config {
             Ok(config) if config.file_stash.root.is_some() => {
                 let stash_root = crate::config::file_stash_root_path(&config)?;
                 ensure!(
@@ -1246,7 +1600,9 @@ fn trusted_restore_destinations(
             entry.source.strip_prefix(&manifest.installation_root)
         {
             ensure!(
-                safe_relative(relative) && relative != Path::new("browser/browser.db.lock"),
+                safe_relative(relative)
+                    && relative != Path::new("browser/browser.db.lock")
+                    && !rolling_control_path(relative),
                 "unsafe installation-relative restore path"
             );
             paths.root().join(relative)
@@ -1258,6 +1614,12 @@ fn trusted_restore_destinations(
             );
             entry.source.clone()
         };
+        ensure!(
+            !destination
+                .strip_prefix(paths.root())
+                .is_ok_and(rolling_control_path),
+            "restore destination targets rolling-update admission control"
+        );
         if destination.starts_with(paths.root()) {
             reject_symlinks_below(paths.root(), &destination)?;
         }
@@ -1283,14 +1645,37 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
             "durable state contains symlink: {}",
             path.display()
         );
+        let relative = path.strip_prefix(root)?;
+        // The local drain socket and quarantine fence are control-plane state,
+        // not durable data. A stopped/crashed daemon may leave a stale socket.
+        // Never export, remove or restore those exact reserved paths.
+        if rolling_control_path(relative) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+                let correct_kind = if relative == Path::new("rolling-update.sock") {
+                    metadata.file_type().is_socket()
+                } else {
+                    metadata.is_file() && metadata.nlink() == 1
+                };
+                ensure!(
+                    correct_kind
+                        && metadata.uid() == nix::unistd::Uid::effective().as_raw()
+                        && metadata.mode() & 0o077 == 0,
+                    "insecure rolling-update control path"
+                );
+                continue;
+            }
+            #[cfg(not(unix))]
+            bail!("rolling-update control path is unsupported on this platform");
+        }
         if metadata.is_dir() {
             validate_secure_metadata(&path, &metadata)?;
-            if !is_recreated(path.strip_prefix(root)?) {
+            if !is_recreated(relative) {
                 collect_files(root, &path, out)?;
             }
         } else {
             validate_regular_source(&path)?;
-            let relative = path.strip_prefix(root)?;
             if relative != Path::new("lifecycle.lock")
                 && relative != Path::new("browser/browser.db.lock")
                 && relative != Path::new(RESTORE_JOURNAL)
@@ -1301,6 +1686,14 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
         }
     }
     Ok(())
+}
+
+fn rolling_control_path(relative: &Path) -> bool {
+    relative == Path::new("rolling-update.sock")
+        || relative == Path::new("rolling-update-quarantine.json")
+        || relative == Path::new(crate::installation::bridge_lock::ADMISSION_FILE)
+        || relative == Path::new(crate::installation::bridge_lock::STORE_FILE)
+        || relative == Path::new(crate::installation::bridge_lock::LOCAL_CLI_FILE)
 }
 
 /// Folders whose content is not durable state: agents' working files, logs, and
@@ -1350,11 +1743,10 @@ fn validate_secure_metadata(path: &Path, metadata: &fs::Metadata) -> Result<()> 
     Ok(())
 }
 
-fn validate_recovery_key_metadata(path: &Path) -> Result<()> {
+fn validate_recovery_key_metadata(path: &Path, metadata: &fs::Metadata) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        let metadata = fs::symlink_metadata(path)?;
         ensure!(
             metadata.uid() == nix::unistd::Uid::effective().as_raw()
                 && metadata.mode().trailing_zeros() >= 6,
@@ -1363,7 +1755,7 @@ fn validate_recovery_key_metadata(path: &Path) -> Result<()> {
         );
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = (path, metadata);
     Ok(())
 }
 fn reject_symlink_chain(path: &Path) -> Result<()> {

@@ -18,6 +18,10 @@ use rmcp::{ErrorData, RoleServer};
 
 use crate::mcp::server::LabMcpServer;
 
+#[cfg(feature = "gateway")]
+#[path = "tool_tasks/rolling_receipts.rs"]
+mod rolling_receipts;
+
 pub(crate) const TOOL_TASK_PREFIX: &str = "labby:tooltask:";
 /// Default inline window (`code_mode.task_after_ms`); configured per gateway.
 #[cfg(all(test, feature = "gateway"))]
@@ -55,6 +59,8 @@ pub(crate) fn tasks_negotiated(context: &RequestContext<RoleServer>) -> bool {
 #[derive(Default)]
 pub(crate) struct ToolTaskRegistry {
     manager: rmcp::task_manager::TaskManager,
+    #[cfg(feature = "gateway")]
+    receipts: rolling_receipts::PromotedReceipts,
     /// Task id to (owner, retain-until). rmcp keeps a task for its TTL plus
     /// one more TTL window, so each entry lives as long as its own task can.
     owners: Mutex<HashMap<String, (String, Instant)>>,
@@ -320,6 +326,14 @@ mod promote {
                 .with_ttl_ms(ttl_ms)
                 .with_poll_interval_ms(POLL_INTERVAL_MS);
             let span = tracing::Span::current();
+            // Acquire before publishing the promoted owner. The operation
+            // runs independently of the initiating tools/call request.
+            let receipt = self
+                .gateway_manager
+                .as_ref()
+                .map(|manager| manager.begin_code_mode_receipt_owner());
+            let operation_ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let successful_operation = Arc::clone(&operation_ok);
             let mut task = registry.manager.spawn(options, move |task| {
                 let task_id = format!("{TOOL_TASK_PREFIX}{}", task.task_id());
                 Box::pin(
@@ -375,11 +389,26 @@ mod promote {
                             )
                             .await;
                         }
+                        // This witness is intentionally separate from the
+                        // SDK's subsequent terminal publication.
+                        if matches!(&result, Ok(result) if result.is_error != Some(true))
+                            && !task.is_cancel_requested()
+                        {
+                            successful_operation.store(true, std::sync::atomic::Ordering::Release);
+                        }
                         result.map_err(TaskExit::Error)
                     }
                     .instrument(span),
                 )
             });
+            if let Some(receipt) = receipt {
+                registry.receipts.retain(
+                    task.task_id.clone(),
+                    receipt,
+                    operation_ok,
+                    Duration::from_millis(ttl_ms.saturating_mul(2)),
+                );
+            }
             {
                 let mut owners = lock(&registry.owners);
                 let now = Instant::now();
@@ -440,6 +469,13 @@ impl LabMcpServer {
             .route_runtime
             .tool_tasks
             .detailed(task_id, &self.tool_task_owner(context))?;
+        #[cfg(feature = "gateway")]
+        if let Some(id) = task_id.strip_prefix(TOOL_TASK_PREFIX) {
+            self.route_runtime
+                .tool_tasks
+                .receipts
+                .observe(id, detailed.task.status);
+        }
         Ok(GetTaskResult::new(detailed))
     }
 
@@ -457,6 +493,8 @@ impl LabMcpServer {
             return Err(ErrorData::invalid_params("task already terminal", None));
         }
         let id = &task_id[TOOL_TASK_PREFIX.len()..];
+        #[cfg(feature = "gateway")]
+        registry.receipts.cancel_requested(id);
         registry.manager.cancel_task(id).map_err(|_| not_found())
     }
 

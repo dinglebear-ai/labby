@@ -78,3 +78,52 @@ async fn drain_for_exit_is_repeatable_and_accepts_an_empty_pool() {
     assert_eq!(pool.connection_count_for_tests().await, 0);
     UpstreamPool::new().drain_for_exit().await;
 }
+
+#[derive(Default)]
+struct ShutdownProof(std::sync::atomic::AtomicBool);
+
+impl labby_runtime::RuntimeDrainSource for ShutdownProof {
+    fn enter(&self) -> Option<std::sync::Arc<dyn labby_runtime::RuntimeDrainLease>> {
+        None
+    }
+
+    fn mark_accounted(&self) -> bool {
+        unreachable!("local shutdown never qualifies the complete source")
+    }
+
+    fn mark_unknown(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn clean_empty_local_shutdown_does_not_withdraw_source_proof() {
+    let source = std::sync::Arc::new(ShutdownProof::default());
+    let pool = UpstreamPool::new().with_rolling_source(Some(source.clone()));
+    pool.drain_for_exit().await;
+    assert!(!source.0.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn invocation_grace_expiry_withdraws_before_ordinary_exit() {
+    let source = std::sync::Arc::new(ShutdownProof::default());
+    let pool = UpstreamPool::new().with_rolling_source(Some(source.clone()));
+    let _active = pool.invocation_barrier.read().await;
+    pool.drain_for_exit_within(Duration::from_millis(5), Duration::from_secs(1))
+        .await;
+    assert!(source.0.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn pending_local_worker_at_exit_deadline_withdraws_source_proof() {
+    let source = std::sync::Arc::new(ShutdownProof::default());
+    let pool = UpstreamPool::new().with_rolling_source(Some(source.clone()));
+    let worker = pool.lifecycle_tasks.spawn(std::future::pending::<()>());
+    pool.drain_for_exit_within(Duration::from_millis(5), Duration::from_millis(20))
+        .await;
+    assert!(source.0.load(std::sync::atomic::Ordering::SeqCst));
+    // Test-only cleanup; the ordinary exit fallback has not invented a join.
+    assert!(!worker.is_finished());
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+}

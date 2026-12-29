@@ -94,13 +94,28 @@ fn readable<R, T>(
         .map(Ok)
 }
 
+#[cfg(test)]
 pub(super) fn load(db: &Connection) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>)> {
+    load_observed(db).map(|(records, runs, _)| (records, runs))
+}
+
+fn load_observed(db: &Connection) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>, bool)> {
+    // A retained dedup tombstone contains no run outcome. Existing history
+    // pruning and damaged-row tolerance remain unchanged; neither can be
+    // interpreted as a complete ledger for rolling settlement.
+    let mut incomplete = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_automation_runs WHERE state IS NULL)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     let mut query = db.prepare("SELECT resource, record FROM agent_automations ORDER BY id")?;
     let records = query
         .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
         .filter_map(|row| {
             let next = "it does not run; create it again if it is still needed";
-            readable(row, next, |record| serde_json::from_str(&record))
+            let observed = readable(row, next, |record| serde_json::from_str(&record));
+            incomplete |= observed.is_none();
+            observed
         })
         .collect::<Result<_>>()?;
     let mut query = db.prepare(
@@ -120,7 +135,7 @@ pub(super) fn load(db: &Connection) -> Result<(Vec<AutomationRecord>, Vec<RunRec
             ))
         })?
         .filter_map(|row| {
-            readable(
+            let observed = readable(
                 row,
                 "it does not start or go on; run its automation again if that is needed",
                 |(owner, request_id, state, event): (String, _, _, Option<String>)| {
@@ -133,10 +148,12 @@ pub(super) fn load(db: &Connection) -> Result<(Vec<AutomationRecord>, Vec<RunRec
                         answered: None,
                     })
                 },
-            )
+            );
+            incomplete |= observed.is_none();
+            observed
         })
         .collect::<Result<_>>()?;
-    Ok((records, runs))
+    Ok((records, runs, incomplete))
 }
 
 impl SqliteSessionStore {
@@ -156,8 +173,17 @@ impl SqliteSessionStore {
 
     /// Every automation, oldest first, and the runs kept for them, oldest
     /// first.
+    #[cfg(test)]
     pub(crate) async fn load_automations(&self) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>)> {
         self.run(load).await
+    }
+
+    /// Same tolerated catalogue recovery, with explicit loss-of-evidence
+    /// observation for owners. A false flag is not a whole-source proof.
+    pub(crate) async fn load_automations_observed(
+        &self,
+    ) -> Result<(Vec<AutomationRecord>, Vec<RunRecord>, bool)> {
+        self.run(load_observed).await
     }
 
     pub(crate) async fn put_automation(&self, record: &AutomationRecord) -> Result<()> {
@@ -216,9 +242,20 @@ impl SqliteSessionStore {
 
     /// Store where a run is now. The stored event goes when `run` has none.
     pub(crate) async fn put_run(&self, run: &RunRecord) -> Result<()> {
+        self.put_run_with_observation(run, false).await.map(|_| ())
+    }
+
+    /// Report whether the unique stored run row actually received the write.
+    /// A missing row remains tolerated by the existing caller, but cannot be
+    /// a receipt that the corresponding terminal outcome was persisted.
+    pub(crate) async fn put_run_observed(&self, run: &RunRecord) -> Result<bool> {
+        self.put_run_with_observation(run, true).await
+    }
+
+    async fn put_run_with_observation(&self, run: &RunRecord, observe: bool) -> Result<bool> {
         let run = run.clone();
         self.transact(move |tx| {
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE agent_automation_runs SET over = ?2, state = ?3,
                  event = CASE WHEN ?4 THEN event END WHERE resource = ?1",
                 params![
@@ -231,7 +268,26 @@ impl SqliteSessionStore {
             if run.is_over() {
                 prune(tx, run.owner.as_str(), &run.state.automation)?;
             }
-            Ok(())
+            // Pruning in the same transaction can remove the row or leave only
+            // a dedup tombstone. Neither proves a retained terminal receipt.
+            // Observation failure does not change the existing update result.
+            let retained = observe
+                && updated == 1
+                && tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM agent_automation_runs
+                 WHERE resource = ?1 AND owner = ?2 AND automation = ?3
+                 AND state IS NOT NULL AND over = ?4)",
+                        params![
+                            run.state.resource,
+                            run.owner.as_str(),
+                            run.state.automation,
+                            run.is_over()
+                        ],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false);
+            Ok(retained)
         })
         .await
     }

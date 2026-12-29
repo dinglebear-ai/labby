@@ -266,6 +266,7 @@ pub(super) async fn connect_upstream_with_client(
     runtime_owner: Option<&UpstreamRuntimeOwner>,
     shared_client: Option<&reqwest::Client>,
     budgets: HttpTransportBudgets,
+    rolling_source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> anyhow::Result<(UpstreamConnection, Vec<rmcp::model::Tool>)> {
     connect_upstream_with_handler(
         config,
@@ -276,6 +277,7 @@ pub(super) async fn connect_upstream_with_client(
         shared_client,
         (),
         budgets,
+        rolling_source,
     )
     .await
 }
@@ -295,8 +297,9 @@ pub(super) async fn connect_upstream_with_handler<H: ClientHandler + Clone>(
     shared_client: Option<&reqwest::Client>,
     handler: H,
     budgets: HttpTransportBudgets,
+    rolling_source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)> {
-    connect_upstream_with_handler_and_notifications(
+    connect_upstream_with_handler_and_notifications_observed(
         config,
         subject,
         oauth_client_cache,
@@ -306,6 +309,7 @@ pub(super) async fn connect_upstream_with_handler<H: ClientHandler + Clone>(
         handler,
         None,
         budgets,
+        rolling_source,
     )
     .await
 }
@@ -320,6 +324,33 @@ pub(super) fn connect_upstream_with_handler_and_notifications<'a, H: ClientHandl
     handler: H,
     notification_interceptor: Option<RelayNotificationInterceptor>,
     budgets: HttpTransportBudgets,
+) -> impl Future<Output = anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)>> + Send + 'a
+{
+    connect_upstream_with_handler_and_notifications_observed(
+        config,
+        subject,
+        oauth_client_cache,
+        runtime_origin,
+        runtime_owner,
+        shared_client,
+        handler,
+        notification_interceptor,
+        budgets,
+        None,
+    )
+}
+
+fn connect_upstream_with_handler_and_notifications_observed<'a, H: ClientHandler + Clone + 'a>(
+    config: &'a UpstreamConfig,
+    subject: Option<&'a str>,
+    oauth_client_cache: Option<&'a OauthClientCache>,
+    runtime_origin: Option<&'a str>,
+    runtime_owner: Option<&'a UpstreamRuntimeOwner>,
+    shared_client: Option<&'a reqwest::Client>,
+    handler: H,
+    notification_interceptor: Option<RelayNotificationInterceptor>,
+    budgets: HttpTransportBudgets,
+    rolling_source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> impl Future<Output = anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)>> + Send + 'a
 {
     // Heap-own all transport state machines once, keeping the generic relay
@@ -352,6 +383,7 @@ pub(super) fn connect_upstream_with_handler_and_notifications<'a, H: ClientHandl
                     handler,
                     notification_interceptor.clone(),
                     budgets,
+                    rolling_source,
                 )
                 .await
             }
@@ -388,6 +420,7 @@ pub(super) fn connect_upstream_with_handler_and_notifications<'a, H: ClientHandl
                     handler,
                     notification_interceptor.clone(),
                     budgets,
+                    rolling_source,
                 )
                 .await
             }
@@ -454,6 +487,7 @@ pub(super) async fn connect_upstream(
         runtime_owner,
         None,
         HttpTransportBudgets::default(),
+        None,
     )
     .await
 }
@@ -589,6 +623,7 @@ pub(super) async fn connect_http_upstream<H: ClientHandler + Clone>(
         handler,
         None,
         HttpTransportBudgets::default(),
+        None,
     )
     .await
 }
@@ -602,6 +637,7 @@ async fn connect_http_upstream_with_notifications<H: ClientHandler + Clone>(
     handler: H,
     notification_interceptor: Option<RelayNotificationInterceptor>,
     budgets: HttpTransportBudgets,
+    rolling_source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)> {
     if config.lifecycle == Some(UpstreamLifecycle::Initialize) {
         return connect_http_upstream_once(
@@ -614,6 +650,7 @@ async fn connect_http_upstream_with_notifications<H: ClientHandler + Clone>(
             LifecycleAttempt::LegacyInitialize,
             notification_interceptor,
             budgets,
+            rolling_source,
         )
         .await;
     }
@@ -627,6 +664,7 @@ async fn connect_http_upstream_with_notifications<H: ClientHandler + Clone>(
         LifecycleAttempt::Modern,
         notification_interceptor.clone(),
         budgets,
+        rolling_source.clone(),
     )
     .await
     {
@@ -635,6 +673,12 @@ async fn connect_http_upstream_with_notifications<H: ClientHandler + Clone>(
             let Some(attempt) = compatibility_retry(&error, LifecycleTransport::Network) else {
                 return Err(error);
             };
+            // The first local transport/negotiation failed. Even when the
+            // compatibility retry succeeds, it cannot certify the first
+            // connection's settlement.
+            if let Some(source) = &rolling_source {
+                source.mark_unknown();
+            }
             log_fallback(&config.name, upstream_transport(config), attempt, &error);
             connect_http_upstream_once(
                 url,
@@ -646,6 +690,7 @@ async fn connect_http_upstream_with_notifications<H: ClientHandler + Clone>(
                 attempt,
                 notification_interceptor,
                 budgets,
+                rolling_source,
             )
             .await
             .map_err(explain_failed_fallback)
@@ -712,6 +757,7 @@ async fn connect_http_upstream_once<H: ClientHandler>(
     lifecycle: LifecycleAttempt,
     notification_interceptor: Option<RelayNotificationInterceptor>,
     budgets: HttpTransportBudgets,
+    rolling_source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> anyhow::Result<(UpstreamConnection<H>, Vec<rmcp::model::Tool>)> {
     tracing::info!(
         surface = "dispatch", service = "upstream.pool",
@@ -774,6 +820,7 @@ async fn connect_http_upstream_once<H: ClientHandler>(
         let worker = WorkerTransport::spawn(worker);
         let worker =
             OrderedRelayNotificationTransport::new(worker, notification_interceptor.clone());
+        let worker = super::rolling_transport::RollingTransport::new(worker, rolling_source);
         let service = match lifecycle {
             LifecycleAttempt::Modern => UpstreamClientService::Direct(
                 Box::pin(
@@ -821,6 +868,7 @@ async fn connect_http_upstream_once<H: ClientHandler>(
     let worker = StreamableHttpClientWorker::new(capped, transport_config);
     let worker = WorkerTransport::spawn(worker);
     let worker = OrderedRelayNotificationTransport::new(worker, notification_interceptor);
+    let worker = super::rolling_transport::RollingTransport::new(worker, rolling_source);
     let service =
         match lifecycle {
             LifecycleAttempt::Modern => UpstreamClientService::Direct(

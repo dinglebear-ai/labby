@@ -27,6 +27,10 @@ use super::redact::{hide, redact_line, redact_value};
 use super::rpc::{self, Incoming};
 use super::v2::{self, Asked, Translator};
 use super::writers;
+use crate::host::{
+    UpdateLease,
+    exit_evidence::{ExitObservation, ExitUncertainty, ScopeObservation},
+};
 use crate::{
     AgentHostError, OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, Result, SessionId,
     Turnstile,
@@ -217,10 +221,10 @@ pub(super) struct AdapterProcess {
     kill: Arc<Notify>,
     /// How long it gets to exit by itself when its last lease ends.
     grace: Duration,
-    /// Its name in [`detached::RUN_ENV`], and whether what it left running
-    /// outside its process group was stopped.
+    /// Its name in [`detached::RUN_ENV`] and the existing scoped cleanup
+    /// attempt's observation, not a complete descendant exit receipt.
     run: String,
-    detached: OnceCell<()>,
+    detached: OnceCell<ScopeObservation>,
     next_id: AtomicU64,
     pending: Arc<Mutex<Pending>>,
     routing: Arc<Mutex<Routing>>,
@@ -240,6 +244,8 @@ pub(super) struct AdapterProcess {
     /// The sign-in it was given. It is taken out of what the agent says, where a
     /// message has it whole; an agent can still spread it over several.
     secrets: Vec<String>,
+    _update_lease: UpdateLease,
+    exit_uncertainty: ExitUncertainty,
 }
 
 /// How many processes were started.
@@ -299,6 +305,7 @@ impl Drop for Lease {
 
 impl AdapterProcess {
     /// Spawn an adapter with `env` on top of the allowlist and the spec's own.
+    #[allow(clippy::too_many_arguments)] // Explicit runtime ownership and admission seams.
     pub(super) fn spawn(
         provider: ProviderKind,
         spec: &LaunchSpec,
@@ -306,6 +313,8 @@ impl AdapterProcess {
         grace: Duration,
         events: ProviderEventSink,
         client_tools: Arc<ClientTools>,
+        update_lease: UpdateLease,
+        exit_uncertainty: ExitUncertainty,
     ) -> Result<Arc<Self>> {
         // Codex reads `.codex/config.toml` in its working folder as project
         // config, so a Codex adapter runs in its own home, not wherever Labby
@@ -354,6 +363,9 @@ impl AdapterProcess {
                 spec.command
             ))
         })?;
+        // A successful spawn must retain unknown outcome evidence until
+        // its exact child is observed reaped; loss of the watcher is not exit.
+        let exit_observation = exit_uncertainty.observing(update_lease.clone());
         crate::stop_before_labby(child.id());
         let stdin = child.stdin.take();
         let stdout = child
@@ -370,7 +382,9 @@ impl AdapterProcess {
             provider,
             pid: child.id(),
             claude_config,
-            stdin: Mutex::new(stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill)))),
+            stdin: Mutex::new(
+                stdin.map(|stdin| spawn_writer(stdin, Arc::clone(&kill), update_lease.clone())),
+            ),
             exit,
             kill: Arc::clone(&kill),
             grace,
@@ -385,6 +399,8 @@ impl AdapterProcess {
             leases: Mutex::new(0),
             v2: Mutex::default(),
             client_tools,
+            _update_lease: update_lease,
+            exit_uncertainty,
             number: STARTED.fetch_add(1, Ordering::Relaxed),
             // Labby's accounts are for Claude and Codex. What another agent is
             // given is what a client signed in with.
@@ -405,7 +421,11 @@ impl AdapterProcess {
             child,
             kill,
             exited,
-            async move { drop(tokio::join!(stdout_done, errors)) },
+            async move {
+                let (stdout, stderr) = tokio::join!(stdout_done, errors);
+                stdout.is_ok() && stderr.is_ok()
+            },
+            exit_observation,
             Arc::clone(&process),
             events.clone(),
         ));
@@ -881,11 +901,21 @@ impl AdapterProcess {
     /// Stop what the adapter started outside its process group. Once for each
     /// adapter; a second caller waits for the first.
     async fn stop_detached(&self) {
-        let stop = || detached::stop(&self.run, self.grace);
+        let stop = || async {
+            let observation = self.exit_uncertainty.observing(self._update_lease.clone());
+            let scope = detached::stop(&self.run, self.grace, self._update_lease.clone()).await;
+            observation.finish(scope == ScopeObservation::NoMembersObserved);
+            scope
+        };
         self.detached.get_or_init(stop).await;
     }
 
-    /// Whether it has stopped, with all it started.
+    pub(super) fn update_lease(&self) -> UpdateLease {
+        self._update_lease.clone()
+    }
+
+    /// Whether the existing detached cleanup attempt ended. Its scoped
+    /// observation is not proof that all descendants or remote work stopped.
     pub(super) fn is_over(&self) -> bool {
         self.detached.initialized()
     }
@@ -951,7 +981,8 @@ async fn watch_exit(
     mut child: Child,
     kill: Arc<Notify>,
     exited: watch::Sender<Option<String>>,
-    output_done: impl Future<Output = ()>,
+    output_done: impl Future<Output = bool>,
+    exit_observation: ExitObservation,
     process: Arc<AdapterProcess>,
     events: ProviderEventSink,
 ) {
@@ -965,13 +996,16 @@ async fn watch_exit(
             child.wait().await
         }
     };
+    let reaped = status.is_ok();
     let reason = match status {
         Ok(status) => format!("{provider} adapter exited: {status}"),
         Err(error) => format!("{provider} adapter exit unknown: {error}"),
     };
     // Let the reader deliver what the adapter wrote before it exited; a tool
     // holding stdout open only delays this by the bound.
-    let _drained = tokio::time::timeout(STDOUT_DRAIN, output_done).await;
+    let drained = tokio::time::timeout(STDOUT_DRAIN, output_done)
+        .await
+        .is_ok_and(|observed| observed);
     process.alive.store(false, Ordering::Release);
     // Fail every waiting host request; dropping the senders does that.
     lock(&process.pending).clear();
@@ -997,6 +1031,7 @@ async fn watch_exit(
         }
     };
     tokio::join!(tell, process.stop_detached());
+    exit_observation.finish(reaped && drained);
 }
 
 /// `value` as an absolute path when it names something relative to `base`.
@@ -1021,9 +1056,14 @@ pub(super) fn anchored(value: &str, base: &std::path::Path, program: bool) -> St
 /// Own stdin and write whole frames in order until the queue closes.
 /// A write failure stops the adapter, so requests already queued fail through
 /// the exit watcher instead of waiting forever.
-fn spawn_writer(mut stdin: ChildStdin, kill: Arc<Notify>) -> mpsc::Sender<String> {
+fn spawn_writer(
+    mut stdin: ChildStdin,
+    kill: Arc<Notify>,
+    lease: UpdateLease,
+) -> mpsc::Sender<String> {
     let (frames, mut queue) = mpsc::channel::<String>(OUTBOUND_FRAMES);
     tokio::spawn(async move {
+        let _lease = lease;
         while let Some(frame) = queue.recv().await {
             let written = async {
                 stdin.write_all(frame.as_bytes()).await?;

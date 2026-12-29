@@ -108,3 +108,53 @@ fn public_cli_requires_and_authenticates_external_recovery_key() {
     assert!(!replayed.status.success());
     assert!(String::from_utf8_lossy(&replayed.stderr).contains("recovery authentication failed"));
 }
+
+#[cfg(feature = "gateway")]
+#[test]
+fn service_user_recovery_preflight_checks_availability_without_bundle_or_key_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    let external = temp.path().join("external.key");
+    private_write(&external, &[7_u8; 32]);
+    let too_short = temp.path().join("short.key");
+    private_write(&too_short, &[8_u8; 31]);
+    let in_root = home.join("inside.key");
+    private_write(&in_root, &[9_u8; 32]);
+    let other = temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let alias_inside = other.join("..").join("home/inside.key");
+    let broad = temp.path().join("broad.key");
+    private_write(&broad, &[1_u8; 32]);
+    fs::set_permissions(&broad, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let check = |key: Option<&Path>| {
+        let mut command = command(&home);
+        command
+            .env_clear()
+            .env("LABBY_HOME", &home)
+            .env("HOME", &home);
+        if let Some(key) = key {
+            command.env("LABBY_RECOVERY_KEY_PATH", key);
+        }
+        command
+            .args(["internal", "recovery-key-check"])
+            .output()
+            .unwrap()
+    };
+    let valid = check(Some(&external));
+    assert!(valid.status.success());
+    assert!(valid.stdout.is_empty());
+    for invalid in [
+        None,
+        Some(too_short.as_path()),
+        Some(in_root.as_path()),
+        Some(alias_inside.as_path()),
+        Some(broad.as_path()),
+        Some(Path::new("relative.key")),
+    ] {
+        assert!(!check(invalid).status.success());
+    }
+    assert_eq!(fs::read(&external).unwrap(), [7_u8; 32]);
+}

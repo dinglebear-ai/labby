@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use labby_runtime::gateway_config::UpstreamConfig;
+use labby_runtime::gateway_config::{UpstreamConfig, UpstreamTransport};
 
 use super::super::types::UpstreamRuntimeOwner;
 use super::connect::connect_upstream_with_client;
@@ -99,6 +99,49 @@ impl BoundedConnectError {
     }
 }
 
+/// A first-polled local connection operation remains unsettled through
+/// publication. Dropping a successful but unpublished connection does not
+/// establish a clean transport close.
+pub(super) struct ConnectReceipt {
+    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    published: bool,
+}
+
+impl ConnectReceipt {
+    pub(super) fn pending(pool: &UpstreamPool) -> Self {
+        Self {
+            source: pool.rolling_source.clone(),
+            published: false,
+        }
+    }
+
+    fn begin(pool: &UpstreamPool, config: &UpstreamConfig, subject: Option<&str>) -> Self {
+        let receipt = Self::pending(pool);
+        if (config.effective_transport() != Some(UpstreamTransport::Http)
+            || config.oauth.is_some()
+            || subject.is_some())
+            && let Some(source) = &receipt.source
+        {
+            source.mark_unknown();
+        }
+        receipt
+    }
+
+    pub(super) fn settled(mut self) {
+        self.published = true;
+    }
+}
+
+impl Drop for ConnectReceipt {
+    fn drop(&mut self) {
+        if !self.published
+            && let Some(source) = &self.source
+        {
+            source.mark_unknown();
+        }
+    }
+}
+
 impl UpstreamPool {
     /// Connect CONFIG and list its tools. Dropping the connect, as a timeout or
     /// a waiting reconcile does here, also reaps a stdio child that was still
@@ -108,20 +151,27 @@ impl UpstreamPool {
         config: &UpstreamConfig,
         subject: Option<&str>,
         runtime_owner: Option<&UpstreamRuntimeOwner>,
-    ) -> Result<(UpstreamConnection, Vec<rmcp::model::Tool>), BoundedConnectError> {
+    ) -> Result<(UpstreamConnection, Vec<rmcp::model::Tool>, ConnectReceipt), BoundedConnectError>
+    {
         let limit = upstream_discovery_timeout(config, self.request_timeout);
-        let connect = connect_upstream_with_client(
-            config,
-            subject,
-            self.oauth_client_cache.as_ref(),
-            self.runtime_origin.as_deref(),
-            runtime_owner,
-            Some(&self.shared_http_client),
-            super::transport_config::HttpTransportBudgets {
-                concurrency: self.call_concurrency,
-                request_timeout: self.request_timeout,
-            },
-        );
+        let connect = async {
+            let receipt = ConnectReceipt::begin(self, config, subject);
+            let (connection, tools) = connect_upstream_with_client(
+                config,
+                subject,
+                self.oauth_client_cache.as_ref(),
+                self.runtime_origin.as_deref(),
+                runtime_owner,
+                Some(&self.shared_http_client),
+                super::transport_config::HttpTransportBudgets {
+                    concurrency: self.call_concurrency,
+                    request_timeout: self.request_timeout,
+                },
+                self.rolling_source.clone(),
+            )
+            .await?;
+            Ok((connection, tools, receipt))
+        };
         tokio::select! {
             biased;
             () = self.pending_reconciles.requested(&config.name) => {

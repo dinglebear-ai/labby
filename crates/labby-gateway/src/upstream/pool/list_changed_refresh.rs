@@ -26,7 +26,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 
 use super::UpstreamPool;
 
@@ -95,6 +97,8 @@ pub struct ListChangedRefresher {
     workers: Workers,
     forward: ListChangedForwarder,
     coalesce_window: Duration,
+    tasks: TaskTracker,
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
 }
 
 impl ListChangedRefresher {
@@ -119,7 +123,42 @@ impl ListChangedRefresher {
             workers: Arc::default(),
             forward: Arc::new(forward),
             coalesce_window,
+            tasks: TaskTracker::new(),
+            drain: None,
         }
+    }
+
+    /// Attach the process-local admission owner before scheduling work.
+    #[must_use]
+    pub fn with_drain_source(mut self, source: Option<Arc<dyn RuntimeDrainSource>>) -> Self {
+        self.drain = source;
+        self
+    }
+
+    /// Cancel this pool generation's tasks exactly as Drop does, and join all
+    /// local futures (including tasks that just removed their map entry).
+    /// An admitted refresh interrupted by cancellation withdraws its proof.
+    pub async fn shutdown(self) {
+        let workers = self.abort_workers();
+        self.tasks.close();
+        for worker in workers {
+            if worker.await.is_err_and(|error| error.is_panic())
+                && let Some(source) = &self.drain
+            {
+                source.mark_unknown();
+            }
+        }
+        self.tasks.wait().await;
+    }
+
+    fn abort_workers(&self) -> Vec<JoinHandle<()>> {
+        lock_workers(&self.workers)
+            .drain()
+            .map(|(_, worker)| {
+                worker.handle.abort();
+                worker.handle
+            })
+            .collect()
     }
 
     /// Record `kinds` as pending for `upstream` and make sure a worker will
@@ -145,12 +184,13 @@ impl ListChangedRefresher {
             worker.pending = worker.pending.union(kinds);
             return;
         }
-        let handle = tokio::spawn(run_worker(
+        let handle = self.tasks.spawn(run_worker(
             Arc::clone(&self.pool),
             Arc::clone(&self.workers),
             Arc::clone(&self.forward),
             upstream.to_string(),
             self.coalesce_window,
+            self.drain.clone(),
         ));
         workers.insert(
             upstream.to_string(),
@@ -179,9 +219,7 @@ impl ListChangedRefresher {
 
 impl Drop for ListChangedRefresher {
     fn drop(&mut self) {
-        for (_, worker) in lock_workers(&self.workers).drain() {
-            worker.handle.abort();
-        }
+        drop(self.abort_workers());
     }
 }
 
@@ -235,6 +273,7 @@ async fn run_worker(
     forward: ListChangedForwarder,
     upstream: String,
     coalesce_window: Duration,
+    drain: Option<Arc<dyn RuntimeDrainSource>>,
 ) {
     let mut entry = EntryGuard {
         workers: Arc::clone(&workers),
@@ -258,8 +297,47 @@ async fn run_worker(
             }
             kinds
         };
+        // Keep the pending batch parked during reversible closure. No RPC
+        // starts until actual admission; cancellation after admission is
+        // conservatively unknown, never a remote settlement receipt.
+        let mut work = RefreshWork::admit(drain.clone()).await;
         pool.refresh_after_list_changed(&upstream, kinds).await;
         forward(&upstream, kinds);
+        work.completed = true;
+    }
+}
+
+struct RefreshWork {
+    source: Option<Arc<dyn RuntimeDrainSource>>,
+    _lease: Option<Arc<dyn RuntimeDrainLease>>,
+    completed: bool,
+}
+impl RefreshWork {
+    async fn admit(source: Option<Arc<dyn RuntimeDrainSource>>) -> Self {
+        let lease = if let Some(source) = &source {
+            loop {
+                if let Some(lease) = source.enter() {
+                    break Some(lease);
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        } else {
+            None
+        };
+        Self {
+            source,
+            _lease: lease,
+            completed: false,
+        }
+    }
+}
+impl Drop for RefreshWork {
+    fn drop(&mut self) {
+        if !self.completed
+            && let Some(source) = &self.source
+        {
+            source.mark_unknown();
+        }
     }
 }
 

@@ -22,6 +22,7 @@ mod authenticate;
 pub(crate) mod automations;
 mod backlog;
 mod dispatchable;
+pub(crate) mod exit_evidence;
 mod moving;
 mod owners;
 mod replay;
@@ -50,6 +51,31 @@ pub use server::{
     Skipped, agent_info, default_agents,
 };
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
+
+/// An installation-owned admission token. The host retains it while accepted
+/// work is live; dropping the final clone releases the installation's lease.
+#[derive(Clone)]
+pub struct UpdateLease {
+    _lease: std::sync::Arc<dyn Send + Sync>,
+}
+
+impl UpdateLease {
+    pub fn new(lease: impl Send + Sync + 'static) -> Self {
+        Self {
+            _lease: std::sync::Arc::new(lease),
+        }
+    }
+}
+
+impl std::fmt::Debug for UpdateLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateLease").finish_non_exhaustive()
+    }
+}
+
+/// Refuse a new start when the installation is holding update admission.
+pub type UpdateAdmission = std::sync::Arc<dyn Fn() -> Option<UpdateLease> + Send + Sync>;
+
 pub use window::Outbound;
 
 pub(crate) use dispatchable::{Cuts, file_uri, new_chat_uri, takes, text_uri, tool_call_id_of};

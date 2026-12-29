@@ -420,6 +420,7 @@ async fn action_impl(
         .map_err(map_principal_error)?;
     let stash = service(&state);
     if action == "stash.save_text" {
+        let stash = stash.admitted()?;
         let response = tokio::spawn(async move {
             checked_action(
                 &stash,
@@ -1063,7 +1064,7 @@ async fn upload_impl(
         .unwrap_or_default();
     crate::dispatch::file_stash::capture_observation_details(None, None, Some(declared));
     validate_transfer_headers(&headers)?;
-    let svc = service(&state);
+    let svc = service(&state).admitted()?;
     let stream = body.into_data_stream().map_err(std::io::Error::other);
     let reader = StreamReader::new(stream);
     let cancel = CancellationToken::new();
@@ -1274,6 +1275,7 @@ impl HeldBlob {
                 release.clone(),
                 blob.idle_timeout,
                 peer,
+                blob.drain_lease(),
             )
             .instrument(tracing::Span::current()),
         );
@@ -1345,6 +1347,7 @@ async fn release_when_idle(
     release: crate::file_stash::DownloadRelease,
     idle: std::time::Duration,
     peer: Option<SocketAddr>,
+    lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
 ) {
     let expired = async {
         let mut transferred = 0;
@@ -1363,11 +1366,14 @@ async fn release_when_idle(
             // buffer is free. A slow client drains it for far longer than the
             // deadline before the body is read again.
             if let Some(peer) = peer {
-                let now_queued =
-                    tokio::task::spawn_blocking(move || send_queue::unacknowledged_bytes(peer))
-                        .await
-                        .ok()
-                        .flatten();
+                let poll_lease = lease.clone();
+                let now_queued = tokio::task::spawn_blocking(move || {
+                    let _lease = poll_lease;
+                    send_queue::unacknowledged_bytes(peer)
+                })
+                .await
+                .ok()
+                .flatten();
                 if now_queued.is_some() {
                     if queued.is_some() && queued != now_queued {
                         progress = tokio::time::Instant::now();

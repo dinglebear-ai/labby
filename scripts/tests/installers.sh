@@ -859,6 +859,25 @@ PYTHON
     if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_CHANNEL=dev >"$case_root/out" 2>"$case_root/err"; then fail "empty dev channel fell back"; fi
 }
 
+test_pending_rolling_guard_refuses_binary_activation() {
+    local case_root="$test_root/rolling-guard"
+    local fixtures="$case_root/fixtures" fake_bin="$case_root/bin" home="$case_root/home"
+    mkdir -p "$fixtures" "$home"
+    make_fake_tools "$fake_bin" "$fixtures"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_release "$fixtures" v2.0.0 release-v2
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 >/dev/null 2>&1
+    cp "$home/bin/.labby-install/receipt" "$case_root/receipt.before"
+    printf 'fixture-transaction\n' > "$home/bin/.labby-install/rolling-update-pending"
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v2.0.0 >"$case_root/out" 2>"$case_root/err"; then
+        fail "unfinished rolling transition permitted installer activation"
+    fi
+    assert_contains "$case_root/err" "unfinished rolling update"
+    [ "$("$home/bin/labby")" = release-v1 ] || fail "rolling guard changed binary"
+    cmp "$case_root/receipt.before" "$home/bin/.labby-install/receipt" || fail "rolling guard changed receipt"
+    assert_contains "$home/bin/.labby-install/rolling-update-pending" fixture-transaction
+}
+
 test_expected_installation_guard() {
     local case_root="$test_root/expected-state"
     local fixtures="$case_root/fixtures" fake_bin="$case_root/bin" home="$case_root/home"
@@ -1476,6 +1495,17 @@ EOF
     run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 >/dev/null
     assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" '<string>--auto-update</string>'
     assert_contains "$home/binary-calls" 'update --auto-update disable'
+    if grep -Fq -- '--stage-updates' "$home/Library/LaunchAgents/ai.dinglebear.labby.plist"; then
+        fail "stage-only mode must remain opt-in"
+    fi
+    run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 LABBY_SERVICE_STAGE_UPDATES=1 >/dev/null
+    assert_contains "$home/Library/LaunchAgents/ai.dinglebear.labby.plist" '<string>--stage-updates</string>'
+    if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=0 LABBY_SERVICE_STAGE_UPDATES=1 >"$case_root/out" 2>"$case_root/err"; then
+        fail "accepted stage-only without auto-update"
+    fi
+    if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 LABBY_SERVICE_STAGE_UPDATES=invalid >"$case_root/out" 2>"$case_root/err"; then
+        fail "accepted invalid stage-only mode"
+    fi
     rm "$home/binary-calls"
     if run_macos_service "$home" "$fake_bin" install LABBY_SERVICE_AUTO_UPDATE=1 LABBY_TEST_CURL_FAIL=1 LABBY_TEST_HEALTH_ATTEMPTS=1 >"$case_root/out" 2>"$case_root/err"; then
         fail "unhealthy combined server install succeeded"
@@ -2517,6 +2547,7 @@ test_launchd_propagates_launchctl_failures
 test_checksum_mismatch_fails_closed_and_preserves_prior_binary
 test_latest_selects_newest_release_with_platform_asset
 test_release_channels
+test_pending_rolling_guard_refuses_binary_activation
 test_expected_installation_guard
 test_anonymous_discovery_fails_closed_and_ignores_tokens
 test_pinned_jq_bootstrap_and_checksum
