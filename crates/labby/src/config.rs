@@ -2967,6 +2967,7 @@ fn reject_leftover_virtual_server_limits(raw: &str) -> Result<()> {
 pub enum ConfigScalarValue {
     Bool(bool),
     I64(i64),
+    Decimal(f64),
     String(String),
     StringList(Vec<String>),
     UnsetOptional,
@@ -3065,6 +3066,7 @@ fn set_toml_scalar_path(
     }
     item[*leaf] = toml_edit::Item::Value(match value {
         ConfigScalarValue::Bool(value) => toml_edit::Value::from(value),
+        ConfigScalarValue::Decimal(value) => toml_edit::Value::from(value),
         ConfigScalarValue::I64(value) => toml_edit::Value::from(value),
         ConfigScalarValue::String(value) => toml_edit::Value::from(value),
         ConfigScalarValue::StringList(values) => {
@@ -3219,96 +3221,22 @@ fn sync_config_parent(_parent: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_json::Value {
-    match path {
-        "output.format" => serde_json::json!(cfg.output.format),
-        "mcp.transport" => serde_json::json!(cfg.mcp.transport),
-        "mcp.host" => serde_json::json!(cfg.mcp.host),
-        "mcp.port" => serde_json::json!(cfg.mcp.port),
-        "mcp.allowed_hosts" => serde_json::json!(cfg.mcp.allowed_hosts),
-        "log.filter" => serde_json::json!(cfg.log.filter),
-        "log.format" => serde_json::json!(cfg.log.format),
-        "local_logs.retention_days" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.retention_days)
-            )
-        }
-        "local_logs.max_bytes" => {
-            serde_json::json!(cfg.local_logs.as_ref().and_then(|value| value.max_bytes))
-        }
-        "local_logs.queue_capacity" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.queue_capacity)
-            )
-        }
-        "local_logs.subscriber_capacity" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.subscriber_capacity)
-            )
-        }
-        "api.cors_origins" => serde_json::json!(cfg.api.cors_origins),
-        "web.assets_dir" => {
-            serde_json::json!(
-                cfg.web
-                    .assets_dir
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-            )
-        }
-        "public_urls.app" => {
-            serde_json::json!(cfg.public_urls.as_ref().and_then(|value| value.app.clone()))
-        }
-        "public_urls.mcp_gateway" => serde_json::json!(
-            cfg.public_urls
-                .as_ref()
-                .and_then(|value| value.mcp_gateway.clone())
-        ),
-        "services.built_in_upstream_apis_enabled" => {
-            serde_json::json!(cfg.services.built_in_upstream_apis_enabled)
-        }
-        "services.tailscale.tailnet" => serde_json::json!(cfg.services.tailscale.tailnet),
-        "admin.enabled" => serde_json::json!(cfg.admin.enabled),
-        "code_mode.trace_params" => serde_json::json!(cfg.code_mode.trace_params),
-        "code_mode.timeout_ms" => serde_json::json!(cfg.code_mode.timeout_ms),
-        "code_mode.max_source_bytes" => serde_json::json!(cfg.code_mode.max_source_bytes),
-        "code_mode.max_response_bytes" => serde_json::json!(cfg.code_mode.max_response_bytes),
-        "code_mode.max_response_tokens" => serde_json::json!(cfg.code_mode.max_response_tokens),
-        "code_mode.max_programmatic_response_bytes" => {
-            serde_json::json!(cfg.code_mode.max_programmatic_response_bytes)
-        }
-        "code_mode.token_estimate_divisor" => {
-            serde_json::json!(cfg.code_mode.token_estimate_divisor)
-        }
-        "code_mode.max_log_entries" => serde_json::json!(cfg.code_mode.max_log_entries),
-        "code_mode.max_log_bytes" => serde_json::json!(cfg.code_mode.max_log_bytes),
-        "gateway_import_mode" => serde_json::json!(cfg.gateway_import_mode),
-        "gateway.extra_stdio_commands" => serde_json::json!(cfg.gateway.extra_stdio_commands),
-        "upstream_request_timeout_ms" => serde_json::json!(cfg.upstream_request_timeout_ms),
-        "upstream_relay_timeout_ms" => serde_json::json!(cfg.upstream_relay_timeout_ms),
-        "web.disable_auth" => serde_json::json!(cfg.web.disable_auth),
-        "auth" => serde_json::to_value(&cfg.auth).unwrap_or(serde_json::Value::Null),
-        "code_mode.enabled" => serde_json::json!(cfg.code_mode.enabled),
-        "gateway.auto_reconnect" => serde_json::json!(cfg.gateway.auto_reconnect),
-        "gateway.disable_spawn_guard" => serde_json::json!(cfg.gateway.disable_spawn_guard),
-        "oauth.machines" => {
-            serde_json::to_value(&cfg.oauth.machines).unwrap_or(serde_json::Value::Null)
-        }
-        "upstream" => serde_json::to_value(&cfg.upstream).unwrap_or(serde_json::Value::Null),
-        "upstream_pending" => {
-            serde_json::to_value(&cfg.upstream_pending).unwrap_or(serde_json::Value::Null)
-        }
-        "upstream_import_tombstones" => {
-            serde_json::to_value(&cfg.upstream_import_tombstones).unwrap_or(serde_json::Value::Null)
-        }
-        "protected_mcp_routes" => {
-            serde_json::to_value(&cfg.protected_mcp_routes).unwrap_or(serde_json::Value::Null)
-        }
-        _ => serde_json::Value::Null,
+    let config = serde_json::to_value(cfg).unwrap_or_default();
+    let value = names::value_at(&config, path)
+        .or_else(|| {
+            names::setting(path)?
+                .old_keys
+                .iter()
+                .find_map(|old| names::value_at(&config, old))
+        })
+        .cloned()
+        .unwrap_or_default();
+    if names::setting(path).is_some() {
+        value
+    } else if path.contains("secret") || path.contains("password") || path.contains("token") {
+        serde_json::Value::Null
+    } else {
+        crate::dispatch::setup::redact_value(value)
     }
 }
 

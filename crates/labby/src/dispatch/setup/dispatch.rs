@@ -130,9 +130,20 @@ async fn dispatch_inner(
             .await
         }
         "settings.config.update" => {
+            let entries = parse_update_entries(params)?;
+            if caller != SetupCaller::Operator
+                && entries.iter().any(|entry| {
+                    crate::config::names::setting(&entry.key)
+                        .is_some_and(|row| row.edit == crate::config::names::Edit::Operator)
+                })
+            {
+                return Err(ToolError::Forbidden {
+                    message: "Only the operator can change this setting".into(),
+                    required_scopes: Vec::new(),
+                });
+            }
             #[cfg(feature = "gateway")]
             {
-                let entries = parse_update_entries(params)?;
                 let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
                 crate::config::followed::may_change(&keys)?;
             }
@@ -1541,7 +1552,7 @@ mod tests {
         let updated = dispatch(
             "settings.config.update",
             json!({
-                "section": "surfaces",
+                "section": "core",
                 "confirm": true,
                 "entries": [{
                     "key": "mcp.port",
@@ -1567,7 +1578,7 @@ mod tests {
         let err = dispatch(
             "settings.config.update",
             json!({
-                "section": "surfaces",
+                "section": "core",
                 "confirm": true,
                 "entries": [{
                     "key": "mcp.port",
@@ -1611,7 +1622,7 @@ mod tests {
         let err = dispatch(
             "settings.config.update",
             json!({
-                "section": "surfaces",
+                "section": "core",
                 "confirm": true,
                 "entries": [{
                     "key": "mcp.port",
@@ -1662,7 +1673,7 @@ mod tests {
         .await
         .expect("settings env update");
 
-        assert_eq!(updated["values"]["LABBY_LOG"], "labby=debug");
+        assert_eq!(updated["values"]["log.filter"], "labby=debug");
         assert!(
             std::fs::read_to_string(&env_file)
                 .unwrap()
