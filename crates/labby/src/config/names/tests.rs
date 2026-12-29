@@ -80,8 +80,13 @@ async fn legacy_google_dotenv_keeps_the_issuer_callback_and_access_list() {
         state.config.public_url.as_ref().unwrap().as_str(),
         "https://app.example.test/"
     );
+    let labby_auth::oauth_provider::InboundProviderRuntime::Google(google) =
+        state.inbound_provider.as_ref()
+    else {
+        panic!("expected Google sign-in");
+    };
     assert_eq!(
-        state.google().redirect_uri.as_str(),
+        google.redirect_uri.as_str(),
         "https://app.example.test/auth/google/callback"
     );
 }
