@@ -164,6 +164,11 @@ const EMBEDDED_FILES: &[(&str, &str, &str)] = &[
         "scripts/package.json",
         include_str!("../../../plugins/labby/.apm/skills/making-pages/scripts/package.json"),
     ),
+    (
+        "making-pages",
+        "scripts/package-lock.json",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/scripts/package-lock.json"),
+    ),
 ];
 
 /// Whether `uri` is the `SKILL.md` of a skill embedded in this binary.
