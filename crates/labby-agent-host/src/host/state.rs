@@ -3781,8 +3781,10 @@ impl Core {
         }
     }
 
-    /// The root catalog entry of a session, aggregated over its chats as the
-    /// session channel specification describes.
+    /// The root catalog entry of a session, aggregated over its chats: of the
+    /// one that [drives it](driver) the status, and the first line on what goes
+    /// on from there. The session channel specification has a chat that waits or
+    /// failed go before the default chat. Here one that runs does too.
     fn session_summary(&self, uri: &str) -> Value {
         let Some(entry) = self.sessions.get(uri) else {
             return Value::Null;
