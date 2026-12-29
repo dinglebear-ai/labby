@@ -742,6 +742,9 @@ pub async fn run() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    // From here every setting is under one name; see `config/names.rs`.
+    config::names::settle(&config, starts_daemon);
+
     // Resolve config.toml + env precedence once, for the small set of
     // preferences read by deep call sites without direct config access.
     config::install_resolved_preferences(&config);

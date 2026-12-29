@@ -22,6 +22,7 @@ pub mod followed;
 pub mod host_write;
 #[cfg(test)]
 mod host_write_tests;
+pub(crate) mod names;
 pub(crate) mod onepassword;
 mod paths;
 pub(crate) mod secret_files;
@@ -31,7 +32,7 @@ pub(crate) mod watch;
 
 pub use env_writer::{EnvCredential, write_env_pairs, write_service_creds};
 #[cfg(test)]
-use paths::resolve_usage_telemetry_enabled;
+use paths::resolve_records_enabled;
 pub(crate) use paths::{access_db_path, file_stash_root_path, home_dir};
 pub use paths::{
     codemode_journal_db_path, codemode_journal_enabled, config_toml_path, dotenv_path,
@@ -131,8 +132,22 @@ pub(crate) fn process_code_mode_enabled() -> bool {
 /// Parse a boolean env flag using the standard truthy set
 /// (`1` / `true` / `TRUE` / `yes` / `YES`). Absent or any other value is false.
 pub(crate) fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+    std::env::var(name).is_ok_and(|value| env_flag(&value))
+}
+
+fn env_flag(value: &str) -> bool {
+    matches!(value, "1" | "true" | "TRUE" | "yes" | "YES")
+}
+
+/// What the variable `name` says about a switch: on for what `on` takes, off
+/// for `0`, `false`, `no` or `off`. Anything else says nothing, so
+/// `config.toml` decides.
+fn env_switch(name: &str, on: impl Fn(&str) -> bool) -> Option<bool> {
+    let raw = std::env::var(name).ok()?;
+    if on(&raw) {
+        return Some(true);
+    }
+    (names::switch(&raw) == Some(false)).then_some(false)
 }
 
 fn parse_bounded_ms(raw: &str, max: u64) -> Option<u64> {
@@ -206,18 +221,18 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
         Ordering::Release,
     );
     RESOLVED_DEV_MODE.store(
-        std::env::var("LABBY_DEV_MODE").as_deref() == Ok("1")
-            || config.api.dev_mode.unwrap_or(false),
+        // Only `1` turns this one on, because it lets more pages call Labby.
+        env_switch("LABBY_DEV_MODE", |raw| raw == "1").unwrap_or(config.api.dev_mode == Some(true)),
         Ordering::Release,
     );
     RESOLVED_WIDGET_CALLBACKS.store(
-        env_flag_enabled("LABBY_CODE_MODE_WIDGET_CALLBACKS")
-            || config.code_mode.widget_callbacks.unwrap_or(false),
+        env_switch("LABBY_CODE_MODE_WIDGET_CALLBACKS", env_flag)
+            .unwrap_or(config.code_mode.widget_callbacks == Some(true)),
         Ordering::Release,
     );
     RESOLVED_INSTALL_ANDROID_SDK.store(
-        env_flag_enabled("LABBY_ENABLE_ANDROID_SDK")
-            || config.setup.install_android_sdk.unwrap_or(false),
+        env_switch("LABBY_ENABLE_ANDROID_SDK", env_flag)
+            .unwrap_or(config.setup.install_android_sdk == Some(true)),
         Ordering::Release,
     );
     let symbols = std::env::var("LABBY_SYMBOLS")
@@ -373,6 +388,9 @@ pub struct LabConfig {
     /// OAuth callback relay preferences.
     #[serde(default)]
     pub oauth: OauthPreferences,
+    /// Programs that Labby starts.
+    #[serde(default, skip_serializing_if = "ProgramPreferences::is_empty")]
+    pub programs: ProgramPreferences,
     /// Admin tool settings.
     #[serde(default)]
     pub admin: AdminPreferences,
@@ -1137,6 +1155,83 @@ pub struct McpPreferences {
     /// MCP files extension (`io.modelcontextprotocol/files`) relay settings.
     #[serde(default)]
     pub files: Option<McpFilesPreferences>,
+    /// When clients hear that the tool list changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<McpCatalogPreferences>,
+    /// Another program on this machine that signs people in for Labby.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_host: Option<TrustedHostPreferences>,
+}
+
+/// `[mcp.catalog]`: how changes to the tool list are bundled before clients
+/// hear of them. Read when Labby starts; each key's own environment variable
+/// wins over it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpCatalogPreferences {
+    /// Wait this long for more changes, in milliseconds. Default: 250.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_ms: Option<u64>,
+    /// Hold a change back for at most this long. Default: 5000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hold_ms: Option<u64>,
+    /// Changes within the window before the log warns. Default: 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_after_changes: Option<u64>,
+    /// Length of that window, in seconds. Default: 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_window_secs: Option<u64>,
+}
+
+/// `[mcp.trusted_host]`: a program on this machine that Labby lets sign people
+/// in over its Unix socket. Read when Labby starts; each key's own environment
+/// variable wins over it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedHostPreferences {
+    /// Default: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Name of the program's key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Its public key (Ed25519, base64url).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+    /// Name of the key before, while changing keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_key_id: Option<String>,
+    /// The public key before, while changing keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_public_key: Option<String>,
+    /// Number to raise when that program starts over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    /// Socket of that program's own tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket_path: Option<String>,
+}
+
+/// `[programs]`: programs that Labby starts, by name or full path. Read when
+/// Labby starts; each key's own environment variable wins over it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramPreferences {
+    /// Git for Code Mode (`LABBY_CODE_MODE_GIT_EXE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
+    /// Tailscale (`LABBY_TAILSCALE_BIN`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale: Option<String>,
+    /// The 1Password command line (`LABBY_OP_PROGRAM`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
+}
+
+impl ProgramPreferences {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// When Labby carries file bytes for its callers instead of handing them an
@@ -1334,6 +1429,10 @@ pub struct AuthFileConfig {
     /// Overridden by `LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY`.
     #[serde(default)]
     pub codex_issuer_compatibility: Option<bool>,
+    /// Permission names accepted at the main address.
+    /// Overridden by `LABBY_AUTH_SCOPES_SUPPORTED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes_supported: Option<Vec<String>>,
 }
 
 const DEFAULT_CLIENT_REDIRECT_URI_PATTERNS: &[&str] = &[
@@ -1745,6 +1844,13 @@ pub(crate) fn resolve_auth_with_env(
             "LABBY_GOOGLE_CALLBACK_PATH",
             config.google_callback_path.clone(),
         );
+        if let Some(scopes) = config.scopes_supported.as_ref() {
+            insert_if_some(
+                &mut merged,
+                "LABBY_AUTH_SCOPES_SUPPORTED",
+                Some(scopes.join(",")),
+            );
+        }
         if let Some(scopes) = config.google_scopes.as_ref() {
             insert_if_some(&mut merged, "LABBY_GOOGLE_SCOPES", Some(scopes.join(",")));
         }
@@ -2361,6 +2467,10 @@ impl FileStashPreferences {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OauthPreferences {
+    /// Port for a sign-in started from `labby mcp`; `0` or nothing takes a
+    /// free one. `LABBY_STDIO_OAUTH_CALLBACK_PORT` wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<u16>,
     /// Named callback relay targets.
     #[serde(default)]
     pub machines: BTreeMap<String, OauthMachineConfig>,
@@ -2669,6 +2779,7 @@ pub(crate) const OWNED_TOP_LEVEL_KEYS: &[&str] = &[
     "public_urls",
     "gateway",
     "openapi",
+    "programs",
 ];
 
 /// The sections `LabConfig::apply_gateway_config` writes. A gateway mutation
@@ -6610,7 +6721,7 @@ services = ["removed-service"]
         assert_eq!(file_mode(&bak_path), 0o600, ".env.bak.* must be healed");
     }
 
-    // usage_telemetry_enabled() delegates to the pure resolve_usage_telemetry_enabled()
+    // usage_telemetry_enabled() delegates to the pure resolve_records_enabled()
     // so these tests never need to mutate process env (this crate forbids
     // `unsafe`, and `std::env::set_var`/`remove_var` are `unsafe fn` as of
     // Rust 2024) — same shape as the resolve_web_ui_auth_disabled_values
@@ -6618,7 +6729,7 @@ services = ["removed-service"]
     #[test]
     fn usage_telemetry_enabled_defaults_true_when_unset() {
         assert!(
-            resolve_usage_telemetry_enabled(None),
+            resolve_records_enabled(None),
             "usage telemetry must default to enabled when the env var is unset"
         );
     }
@@ -6626,7 +6737,7 @@ services = ["removed-service"]
     #[test]
     fn usage_telemetry_enabled_false_when_set_to_1() {
         assert!(
-            !resolve_usage_telemetry_enabled(Some("1")),
+            !resolve_records_enabled(Some("1")),
             "usage telemetry must be disabled when the env var is \"1\""
         );
     }
@@ -6634,11 +6745,11 @@ services = ["removed-service"]
     #[test]
     fn usage_telemetry_enabled_true_for_other_values() {
         assert!(
-            resolve_usage_telemetry_enabled(Some("true")),
+            resolve_records_enabled(Some("true")),
             "only the exact value \"1\" should disable usage telemetry"
         );
         assert!(
-            resolve_usage_telemetry_enabled(Some("0")),
+            resolve_records_enabled(Some("0")),
             "\"0\" is not the disable sentinel; telemetry stays enabled"
         );
     }

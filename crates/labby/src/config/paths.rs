@@ -150,20 +150,22 @@ pub fn codemode_journal_db_path() -> Result<PathBuf> {
     labby_db("codemode_journal.db")
 }
 pub fn codemode_journal_enabled() -> bool {
-    std::env::var("LABBY_CODE_MODE_JOURNAL_DISABLED")
-        .ok()
-        .as_deref()
-        != Some("1")
+    resolve_records_enabled(
+        std::env::var("LABBY_CODE_MODE_JOURNAL_DISABLED")
+            .ok()
+            .as_deref(),
+    )
 }
 pub fn usage_telemetry_enabled() -> bool {
-    resolve_usage_telemetry_enabled(
+    resolve_records_enabled(
         std::env::var("LABBY_GATEWAY_USAGE_DISABLED")
             .ok()
             .as_deref(),
     )
 }
-pub(super) fn resolve_usage_telemetry_enabled(raw: Option<&str>) -> bool {
-    raw != Some("1")
+/// Whether records are kept, from the variable that turns them off.
+pub(super) fn resolve_records_enabled(raw: Option<&str>) -> bool {
+    raw.and_then(super::names::switch) != Some(true)
 }
 
 #[cfg(test)]

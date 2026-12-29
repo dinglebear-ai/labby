@@ -392,6 +392,62 @@ pub struct CodeModeConfig {
     /// the run's `timeout_ms` budget, so it is bounded here instead.
     #[serde(default = "default_code_mode_input_wait_ms")]
     pub input_wait_ms: u64,
+    /// Whether the steps of each run are kept for the run history. Default: on.
+    /// `LABBY_CODE_MODE_JOURNAL_DISABLED=1` wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<bool>,
+    /// Results larger than this are saved as an artifact, in bytes; `0` never
+    /// saves one unasked. Default: 24576.
+    /// `LABBY_CODE_MODE_AUTO_ARTIFACT_THRESHOLD_BYTES` wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_auto_bytes: Option<u64>,
+    /// The processes that run the programs. Read when Labby starts.
+    #[serde(default, skip_serializing_if = "CodeModeRunnerConfig::is_empty")]
+    pub runner: CodeModeRunnerConfig,
+}
+
+/// `[code_mode.runner]`: the processes that run Code Mode programs.
+///
+/// Read when Labby starts; each key's own environment variable wins over it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeModeRunnerConfig {
+    /// Runners kept ready. `0` starts one for each run. Default: 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_size: Option<u64>,
+    /// Extra runners started when all of them are busy. Default: 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<u64>,
+    /// Runs before a runner is replaced. Default: 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recycle_after: Option<u64>,
+    /// Another runner program, by its full path. Default: Labby itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// `process` (default) or `microsandbox`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Program that starts the virtual machines, by its full path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_program: Option<String>,
+    /// Image of the virtual machines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_image: Option<String>,
+    /// Virtual machines at the same time. Default: 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_max: Option<u64>,
+    /// How long starting one may take, in milliseconds. Default: 5000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_start_timeout_ms: Option<u64>,
+    /// Rules for programs that run whole workloads, as JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_rules_json: Option<String>,
+}
+
+impl CodeModeRunnerConfig {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Default ceiling on one forwarded Code Mode input wait (30 minutes).
@@ -438,6 +494,9 @@ impl Default for CodeModeConfig {
             task_promotion: true,
             task_after_ms: DEFAULT_CODE_MODE_TASK_AFTER_MS,
             input_wait_ms: DEFAULT_CODE_MODE_INPUT_WAIT_MS,
+            journal: None,
+            artifact_auto_bytes: None,
+            runner: CodeModeRunnerConfig::default(),
         }
     }
 }
@@ -2690,6 +2749,32 @@ pub struct GatewayPreferences {
     /// to discard. Overridden by `LABBY_GW_UPSTREAM_STDERR` env var.
     #[serde(default)]
     pub upstream_stderr_level: Option<String>,
+    /// Lock stdio servers in a sandbox: `off` (default), `landlock` or
+    /// `bubblewrap`. Read when Labby starts. `LABBY_STDIO_SANDBOX_REQUIRED`
+    /// and `LABBY_STDIO_SANDBOX_BACKEND` win over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<StdioSandbox>,
+    /// Calls to one server at the same time. Default: 8. Read when Labby
+    /// starts. `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT` wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_calls_per_server: Option<u64>,
+    /// Reload when `config.toml` or `.env` is saved. Default: on.
+    /// `LABBY_CONFIG_WATCH` wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_config: Option<bool>,
+    /// Count which tools are used. Default: on. Read when Labby starts.
+    /// `LABBY_GATEWAY_USAGE_DISABLED=1` wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_counts: Option<bool>,
+}
+
+/// What stdio servers are locked in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StdioSandbox {
+    Off,
+    Landlock,
+    Bubblewrap,
 }
 
 // ─── Resolved public URLs ────────────────────────────────────────────────────
