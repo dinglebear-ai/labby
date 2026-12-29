@@ -18,6 +18,8 @@ use tracing::instrument::WithSubscriber as _;
 
 use crate::access::AccessRuntime;
 use crate::dispatch::error::ToolError;
+use crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
+use crate::dispatch::gateway::manager::GatewayManager;
 
 /// The auth layer's subject for the static token.
 const STATIC_BEARER: &str = "static-bearer";
@@ -125,12 +127,24 @@ impl OwnerGate for AdministratorGate {
 }
 
 async fn webhook_call(
-    manager: &crate::dispatch::gateway::manager::GatewayManager,
+    manager: &GatewayManager,
     subject: &str,
     tool: &str,
     arguments: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
-    let caller = PaletteCaller::admin(Some(subject), None);
+    // Keep the owner as caller. Choose the upstream sign-in before discovery
+    // and execution, since retrying a failed call could post twice.
+    let mut caller = PaletteCaller::admin(Some(subject), None);
+    if let Some((upstream, _)) = labby_codemode::split_namespaced_id(tool)
+        && let Some(oauth) = manager.upstream_oauth_manager(upstream)
+        && !oauth.has_credentials(subject).await.map_err(|e| e.kind())?
+        && oauth
+            .has_credentials(SHARED_GATEWAY_OAUTH_SUBJECT)
+            .await
+            .map_err(|e| e.kind())?
+    {
+        caller.oauth_subject = SHARED_GATEWAY_OAUTH_SUBJECT.to_owned();
+    }
     let id = format!("mcp:{tool}");
     // An error's own text can hold what was sent.
     let failed = |error: ToolError| {
