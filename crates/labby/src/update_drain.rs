@@ -880,7 +880,11 @@ impl DrainGate {
                     .is_some_and(|proof| proof.owners_live() && proof.storage_verified());
             }
             result.candidate_sha256 = Some(marker.expected_sha256.clone());
-            result.reason = Some("candidate_application_readiness_unproven");
+            result.reason = Some(if result.external_local_clear {
+                "candidate_application_readiness_unproven"
+            } else {
+                "local_cli_ownership_unsettled"
+            });
             #[cfg(unix)]
             let recovery_proven = marker.recovery.is_none() || result.storage_precondition;
             #[cfg(not(unix))]
@@ -949,7 +953,7 @@ impl DrainGate {
         // Cancel remains available even after an owner withdraws evidence.
         // A committed fence never expires; recovery explicitly cancels it.
         if (!proven || !inner.application_ready) && !matches!(command, Command::Cancel { .. }) {
-            if result.bridge_excluded && !result.external_local_clear {
+            if result.baseline_known && !result.external_local_clear {
                 result.reason = Some("local_cli_ownership_unsettled");
             }
             if let Some(transaction) = &inner.transaction {
