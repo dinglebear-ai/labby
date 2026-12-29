@@ -118,7 +118,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "expose_skills",
                 ty: "string[]",
                 required: false,
-                description: "Skills that clients list, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice, which is every skill for a new source",
+                description: "Skills that clients list, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice. New marketplaces and plugin commands start unlisted",
             },
             ParamSpec {
                 name: "expose_agents",
@@ -141,7 +141,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "skills",
                 ty: "string[]",
                 required: false,
-                description: "Skills that clients list, each `name` or `plugin:name`, `*` for any text; the others are found only through Code Mode. null lists every skill, omit to change nothing",
+                description: "Skills that clients list, each `name` or `plugin:name`, `*` for any text; the others are found only through Code Mode. null restores the source default, omit to change nothing",
             },
             ParamSpec {
                 name: "agents",

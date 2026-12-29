@@ -9,7 +9,7 @@
 //! root = "plugins/kit"  # optional; use only this folder of the repository
 //! path = "skills"       # optional; default is every folder that commonly holds skills
 //! interval_secs = 300   # optional; how often to fetch
-//! expose_skills = ["review-*"]     # optional; default is every skill
+//! expose_skills = ["review-*"]     # optional; see defaults below
 //! expose_agents = ["review-kit:*"] # optional; default is no subagent
 //! ```
 
@@ -62,7 +62,7 @@ pub struct GitSkillSourceConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_secs: Option<u64>,
     /// Skills that clients list, each a name or `plugin:name`, in which `*` stands
-    /// for any text. Omit to list every skill. Only Code Mode finds the others.
+    /// for any text. Marketplaces and plugin commands start unlisted. Other skills start listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expose_skills: Option<Vec<String>>,
     /// Subagents to give to the chats that Labby starts, in the same form. Omit

@@ -12,7 +12,14 @@ fn valid_skill_md(name: &str) -> String {
 }
 
 fn load_test_skill(name: &str, dir: &Path) -> Result<LocalSkill, SkillLoadError> {
-    load_skill(name, dir, &mut LocalLoadCounters::default(), None, &|_| {})
+    load_skill(
+        name,
+        dir,
+        None,
+        &mut LocalLoadCounters::default(),
+        None,
+        &|_| {},
+    )
 }
 
 #[test]

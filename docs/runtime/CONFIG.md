@@ -351,7 +351,7 @@ ref = "main"          # optional; default: the remote's default branch
 root = "plugins/kit"  # optional; use only this folder of the repository
 path = "skills"       # optional; default: every folder that commonly holds skills
 interval_secs = 300   # optional; default 300, minimum 30
-expose_skills = ["review-*"]       # optional; default: every skill
+expose_skills = ["review-*"]       # optional; see defaults below
 expose_agents = ["review-kit:*"]   # optional; default: no subagent
 ```
 
@@ -361,7 +361,9 @@ for inside it, and `path` starts there. Labby keeps up to 128 sources.
 `expose_skills` picks the skills that clients list, and `expose_agents` the
 [subagents](../services/SKILL_SOURCES.md#subagents) that chats started by Labby
 get. An entry is a name, or `plugin:name`, in which `*` stands for any text. An
-empty list picks nothing. Skills that are not picked are
+empty list picks nothing. Without a list, an auto-discovered marketplace and
+plugin commands start unlisted. Ordinary skill repositories and explicit
+`path` directories keep listing their skills. Skills that are not picked are
 [found through Code Mode](../services/SKILL_SOURCES.md#listed-or-found) and take
 no name or room from one that is.
 

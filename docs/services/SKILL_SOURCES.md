@@ -46,6 +46,17 @@ of them. A skill is a folder with a `SKILL.md`.
 | 5 | `dist/plugins/*/skills/`, `plugins/*/skills/`, `plugins/*/.apm/skills/` |
 | 6 | `.agents/skills/`, `.claude/skills/`, then every other `.<tool>/skills/` by name |
 | 7 | `<tool>-plugin/skills/` by name |
+| 8 | Each plugin’s `commands/*.md`, as single-file skills |
+
+A command starts unlisted. Its filename without `.md` must be a valid skill
+name. Labby supplies missing name and description fields and leaves argument
+placeholders in the instructions. For example, `expose_skills = ["kit:brief"]`
+lists `kit`’s `commands/brief.md`. A native skill takes precedence over a
+command with the same name at the same exposure level.
+
+Without `expose_skills`, auto-discovered marketplaces start with no skills
+listed. Ordinary repositories and explicit skill paths keep listing their
+native skills.
 
 Plugins that a marketplace lists from another repository are not fetched until
 you [add one](#plugins-in-other-repositories). Symlinks are never followed. A `SKILL.md` at

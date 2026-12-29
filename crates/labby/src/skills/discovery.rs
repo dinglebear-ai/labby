@@ -30,7 +30,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::plugin_layout::{child_dirs, confined, join, local_plugins};
+use crate::plugin_layout::{all_plugins, child_dirs, confined, join, local_plugins};
 
 use super::local::{SkillRoot, is_checkout_skill};
 
@@ -77,6 +77,18 @@ pub(super) fn skill_folders(
     finder.manifests();
     finder.plugin_folders();
     finder.tool_folders();
+    // Commands come last so a native skill of the same name wins.
+    for plugin in all_plugins(checkout) {
+        let folder = join(&plugin.dir, "commands");
+        if finder.known(&folder).is_none()
+            && let Some(path) = confined(checkout, &folder)
+        {
+            finder.push(&folder, path, None);
+            if let Some(root) = finder.known(&folder) {
+                root.commands = true;
+            }
+        }
+    }
     let Finder {
         mut found, full, ..
     } = finder;

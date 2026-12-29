@@ -127,7 +127,7 @@ export interface SkillSource {
   remote_plugins?: ListedPlugin[]
   /** MCP servers of its plugins. */
   servers?: PluginServer[]
-  /** The skills that clients list: every one when absent. */
+  /** Explicit skill selection. When absent, marketplaces and commands start unlisted. */
   expose_skills?: string[]
   /** The subagents that chats get. */
   expose_agents?: string[]

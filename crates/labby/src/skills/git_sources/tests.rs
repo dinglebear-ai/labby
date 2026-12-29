@@ -864,3 +864,61 @@ async fn what_a_source_does_not_expose_is_loaded_last_and_unlisted() {
         "nothing to tell anyone about"
     );
 }
+
+#[tokio::test]
+async fn plugin_commands_are_single_file_skills_and_start_unlisted() {
+    let remote = upstream();
+    let commands = remote.path().join("plugins/kit/commands");
+    write(
+        &commands.join("brief.md"),
+        "---\ndescription: Make a brief\n---\nSummarize $ARGUMENTS.",
+    );
+    write(&commands.join("plain.md"), "Plain instructions.");
+    write(&commands.join("other.txt"), "Not a command.");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("brief.md", commands.join("linked.md")).unwrap();
+    run(remote.path(), &["add", "-A"]);
+    run(remote.path(), &["commit", "--quiet", "-m", "commands"]);
+    let home = tempfile::tempdir().unwrap();
+    let mut config = source(remote.path());
+    sync_source(home.path(), &config).await.unwrap();
+    let load = |config: &GitSkillSourceConfig| {
+        let roots = load_order([cached_exposed(home.path(), config).unwrap()]);
+        super::super::local::load_skill_roots_bounded(&roots, None)
+            .unwrap()
+            .skills
+    };
+    let skills = load(&config);
+    assert_eq!(skills.len(), 3);
+    assert!(!skills["alpha"].unlisted);
+    assert!(skills["brief"].unlisted && skills["plain"].unlisted);
+    let brief = &skills["brief"];
+    assert_eq!(brief.entry.frontmatter["description"], "Make a brief");
+    assert_eq!(brief.files.len(), 1);
+    assert!(
+        brief.files[&first_party_skill_uri("brief", SKILL_MD_FILE)]
+            .ends_with(b"Summarize $ARGUMENTS.")
+    );
+    config.expose_skills = Some(vec!["kit:brief".into()]);
+    let picked = load(&config);
+    assert!(!picked["brief"].unlisted && picked["plain"].unlisted);
+    config.path = Some("skills".into());
+    assert_eq!(load(&config).len(), 1);
+}
+
+#[tokio::test]
+async fn a_marketplace_lists_no_skills_until_picked() {
+    let remote = upstream();
+    write(
+        &remote.path().join(".claude-plugin/marketplace.json"),
+        r#"{"plugins":[{"name":"kit","source":"."}]}"#,
+    );
+    run(remote.path(), &["add", "-A"]);
+    run(remote.path(), &["commit", "--quiet", "-m", "marketplace"]);
+    let home = tempfile::tempdir().unwrap();
+    let mut config = source(remote.path());
+    sync_source(home.path(), &config).await.unwrap();
+    assert!(cached_exposed(home.path(), &config).unwrap()[0].unlisted);
+    config.expose_skills = Some(vec!["alpha".into()]);
+    assert!(!cached_exposed(home.path(), &config).unwrap()[0].unlisted);
+}

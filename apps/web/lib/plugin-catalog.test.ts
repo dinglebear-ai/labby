@@ -56,3 +56,8 @@ test('plugins of other repositories come once, with a free name to add them unde
   assert.equal(sourceNameFor('Beads', []), 'beads')
   assert.equal(sourceNameFor('My Plugin!', ['my-plugin', 'my-plugin-2']), 'my-plugin-3')
 })
+
+test('turning on the last unlisted command keeps an explicit selection', () => {
+  const plugins = catalogPlugins([source({ skills: [skill('kit', 'brief', 'unlisted')] })])
+  assert.deepEqual(exposeList(plugins, 'team', 'skill', { plugin: 'kit', names: new Set(['brief']), on: true }), ['kit:*'])
+})

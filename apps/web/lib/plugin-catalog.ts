@@ -72,7 +72,8 @@ export function remotePlugins(sources: readonly SkillSource[]): RemotePlugin[] {
 /**
  * The `expose_` list that turns `changed` of one plugin on or off and leaves the
  * rest of its source as it is. A plugin that is on as a whole stays so when it
- * gets something new. `null` is the default for skills: every one is listed.
+ * gets something new. A newly enabled command or marketplace needs an explicit
+ * selection even when it is the only skill in the source.
  */
 export function exposeList(
   plugins: readonly CatalogPlugin[],
@@ -86,7 +87,7 @@ export function exposeList(
     if (plugin.source !== source) continue
     const items = plugin.items.filter((item) => item.kind === kind)
     const on = items.filter((item) => plugin.name === changed.plugin && changed.names.has(item.name) ? changed.on : item.on)
-    if (on.length < items.length) everything = false
+    if (on.length < items.length || items.some((item) => !item.on)) everything = false
     if (!on.length) continue
     if (on.length === items.length) list.push(`${plugin.name}:*`)
     else list.push(...on.map((item) => `${plugin.name}:${item.name}`))

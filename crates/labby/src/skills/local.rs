@@ -280,17 +280,43 @@ fn open_local_skill_file(
     }
 }
 
-/// Read one skill directory into an entry, or explain why it was skipped.
+/// A command has no skill directory. Supply missing skill metadata while
+/// keeping its instructions and argument placeholders verbatim.
+pub(super) fn command_skill(name: &str, text: &str) -> String {
+    let text = text.trim_start_matches('\u{feff}');
+    if let Ok(fields) = parse_skill_md_frontmatter(text) {
+        let mut header = String::new();
+        if !fields.contains_key("name") {
+            header.push_str(&format!("name: {name}\n"));
+        }
+        if !fields.contains_key("description") {
+            header.push_str(&format!("description: Run the {name} command\n"));
+        }
+        return format!(
+            "---\n{header}{}",
+            text.split_once('\n').map_or("", |(_, rest)| rest)
+        );
+    }
+    format!("---\nname: {name}\ndescription: Run the {name} command\n---\n{text}")
+}
+
+/// Read one skill directory or Markdown command into an entry.
 fn load_skill(
     name: &str,
     dir: &Path,
+    command: Option<std::fs::Metadata>,
     counters: &mut LocalLoadCounters,
     admission: Option<(LocalLoadLimits, usize, usize, usize)>,
     after_stat: &impl Fn(&Path),
 ) -> Result<LocalSkill, SkillLoadError> {
     let mut found = Vec::new();
     let scan_started = Instant::now();
-    collect_files(dir, dir, &mut found, counters).map_err(SkillLoadError::Invalid)?;
+    let is_command = command.is_some();
+    if let Some(meta) = command {
+        found.push((SKILL_MD_FILE.to_owned(), dir.to_owned(), meta));
+    } else {
+        collect_files(dir, dir, &mut found, counters).map_err(SkillLoadError::Invalid)?;
+    }
     counters.scan_nanos = counters
         .scan_nanos
         .saturating_add(scan_started.elapsed().as_nanos() as u64);
@@ -363,6 +389,11 @@ fn load_skill(
         counters.read_nanos = counters
             .read_nanos
             .saturating_add(read_started.elapsed().as_nanos() as u64);
+        if is_command && bytes.len() <= allowed {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| SkillLoadError::Invalid("command is not valid UTF-8".into()))?;
+            bytes = command_skill(name, text).into_bytes();
+        }
         if bytes.len() > allowed {
             let Some((limits, _, local_bytes, _)) = admission else {
                 return Err(SkillLoadError::Invalid(format!(
@@ -459,6 +490,8 @@ pub(crate) struct SkillRoot {
     pub(crate) source: Option<String>,
     /// The folder of the checkout this is, `.` for its top level.
     pub(crate) folder: String,
+    /// Direct Markdown files in a plugin's commands folder.
+    pub(super) commands: bool,
     /// Load only these skill folders, when set.
     pub(crate) only: Option<BTreeSet<String>>,
     /// A folder found besides the source's main ones: left out by itself when
@@ -475,6 +508,7 @@ impl SkillRoot {
             path,
             source: None,
             folder: ".".to_string(),
+            commands: false,
             only: None,
             extra: false,
             unlisted: false,
@@ -487,9 +521,33 @@ impl SkillRoot {
             path,
             source: Some(source.to_string()),
             folder: folder.to_string(),
+            commands: false,
             only: None,
             extra: false,
             unlisted: false,
+        }
+    }
+
+    pub(super) fn entry_name<'a>(
+        &self,
+        path: &'a Path,
+        meta: &std::fs::Metadata,
+    ) -> Option<&'a str> {
+        let name = path.file_name()?.to_str()?;
+        if self.commands {
+            let name = name.strip_suffix(".md")?;
+            return (meta.is_file() && labby_runtime::skills::is_valid_skill_name(name))
+                .then_some(name);
+        }
+        (meta.is_dir() && (self.source.is_none() || is_checkout_skill(name, path))).then_some(name)
+    }
+
+    #[cfg(feature = "skills")]
+    pub(super) fn skill_path(&self, name: &str) -> PathBuf {
+        if self.commands {
+            self.path.join(format!("{name}.md"))
+        } else {
+            self.path.join(name)
         }
     }
 
@@ -630,16 +688,9 @@ fn load_skill_roots_with_hook(
                     continue;
                 }
             };
-            if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            let Some(name) = skill_root.entry_name(&path, &metadata) else {
                 continue;
             };
-            if source.is_some() && !is_checkout_skill(name, &path) {
-                // Not a skill: a repository's docs, sources, or `.git`.
-                continue;
-            }
             if !skill_root.offers(name) {
                 continue;
             }
@@ -676,7 +727,14 @@ fn load_skill_roots_with_hook(
             loaded.counters.directories_scanned += 1;
             let admission =
                 limits.map(|limits| (limits, loaded.skills.len(), local_bytes, local_resources));
-            match load_skill(name, &path, &mut loaded.counters, admission, after_stat) {
+            match load_skill(
+                name,
+                &path,
+                skill_root.commands.then_some(metadata),
+                &mut loaded.counters,
+                admission,
+                after_stat,
+            ) {
                 Ok(mut skill) => {
                     skill.unlisted = skill_root.unlisted;
                     local_bytes += skill.byte_len();

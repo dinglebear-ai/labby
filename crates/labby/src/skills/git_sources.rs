@@ -177,6 +177,11 @@ fn split_exposed(
     roots: Vec<SkillRoot>,
 ) -> Vec<SkillRoot> {
     let Some(patterns) = source.expose_skills.as_deref() else {
+        let marketplace = source.path.is_none() && crate::plugin_layout::is_marketplace(checkout);
+        let mut roots = roots;
+        for root in &mut roots {
+            root.unlisted = marketplace || root.commands;
+        }
         return roots;
     };
     let plugins = PluginNames::of_checkout(checkout, &source.name);
@@ -608,7 +613,7 @@ pub(crate) struct SourceStatus {
     pub(crate) skills: Vec<SourceSkill>,
     /// Subagents in the served checkout, with whether chats get each one.
     pub(crate) agents: Vec<SourceAgent>,
-    /// What the source exposes: every skill when there is no list.
+    /// Explicit skill selection, if set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) expose_skills: Option<Vec<String>>,
     pub(crate) expose_agents: Vec<String>,
@@ -735,6 +740,11 @@ const MAX_SKILL_MD_BYTES: u64 = labby_runtime::skills::limits::MAX_SKILL_RESOURC
 
 /// The `SKILL.md` of one skill folder.
 fn read_skill_md(dir: &Path) -> Option<String> {
+    if std::fs::symlink_metadata(dir).ok()?.is_file() {
+        let name = dir.file_stem()?.to_str()?;
+        let text = read_capped(dir, MAX_SKILL_MD_BYTES)?;
+        return Some(super::local::command_skill(name, &text));
+    }
     read_capped(&dir.join(SKILL_MD_FILE), MAX_SKILL_MD_BYTES)
 }
 
@@ -874,7 +884,7 @@ fn list_folder(
     live: &Live<'_>,
 ) {
     for name in offered_skills(root) {
-        let dir = root.path.join(&name);
+        let dir = root.skill_path(&name);
         let known = listed.iter().position(|item| item.skill.name == name);
         if let Some(known) = known
             && listed[known].skill.status != "invalid"
@@ -929,7 +939,19 @@ fn list_folder(
 
 /// Names of the skill folders `root` offers, sorted.
 fn offered_skills(root: &SkillRoot) -> Vec<String> {
-    let mut names = skill_dirs(&root.path);
+    let Ok(entries) = std::fs::read_dir(&root.path) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && let Some(name) = root.entry_name(&path, &meta)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
     names.retain(|name| root.offers(name));
     names
 }
@@ -1439,18 +1461,30 @@ pub(crate) fn read_skill(source: &str, skill: &str) -> Result<SkillReadout, Sync
         .find(|status| status.name == source)
         .and_then(|status| status.skills.into_iter().find(|item| item.name == skill))
         .ok_or_else(missing)?;
-    let dir = cached_folders(&runtime.home, &config)
+    let root = cached_folders(&runtime.home, &config)
         .into_iter()
         .flatten()
         .find(|root| root.folder == listed.folder)
-        .map(|root| root.path.join(skill))
-        .filter(|dir| real_dir(dir))
         .ok_or_else(missing)?;
+    let dir = root.skill_path(skill);
+    if root
+        .entry_name(
+            &dir,
+            &std::fs::symlink_metadata(&dir).map_err(|_| missing())?,
+        )
+        .is_none()
+    {
+        return Err(missing());
+    }
     let skill_md = read_skill_md(&dir).ok_or_else(missing)?;
     Ok(SkillReadout {
         source: source.to_string(),
         skill: listed,
-        files: skill_files(&dir),
+        files: if root.commands {
+            vec![SKILL_MD_FILE.to_owned()]
+        } else {
+            skill_files(&dir)
+        },
         skill_md,
     })
 }

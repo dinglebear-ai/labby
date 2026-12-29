@@ -48,11 +48,19 @@ pub(crate) struct AgentPaths {
 /// Folders a plugin's own manifest can be in, in the order they are read.
 const MANIFEST_FOLDERS: [&str; 4] = [".claude-plugin", ".codex-plugin", ".plugin", ""];
 
+const MARKETPLACES: [&str; 2] = [".claude-plugin", ".agents/plugins"];
+
+pub(crate) fn is_marketplace(checkout: &Path) -> bool {
+    MARKETPLACES
+        .iter()
+        .any(|dir| read_manifest(checkout, dir, "marketplace.json").is_some())
+}
+
 /// The plugins a repository lists and holds itself, in manifest order. One that
 /// several manifests list appears once for each.
 pub(crate) fn local_plugins(checkout: &Path) -> Vec<LocalPlugin> {
     let mut plugins = Vec::new();
-    for folder in [".claude-plugin", ".agents/plugins"] {
+    for folder in MARKETPLACES {
         let Some(manifest) = read_manifest(checkout, folder, "marketplace.json") else {
             continue;
         };
@@ -125,7 +133,7 @@ pub(crate) struct RemotePlugin {
 /// each once. Nothing here fetches one.
 pub(crate) fn remote_plugins(checkout: &Path) -> Vec<RemotePlugin> {
     let mut plugins: Vec<RemotePlugin> = Vec::new();
-    for folder in [".claude-plugin", ".agents/plugins"] {
+    for folder in MARKETPLACES {
         let manifest = read_manifest(checkout, folder, "marketplace.json");
         let entries = manifest
             .as_ref()
