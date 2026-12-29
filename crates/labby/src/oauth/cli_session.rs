@@ -1329,6 +1329,7 @@ mod tests {
 
     #[tokio::test]
     async fn non_login_targets_keep_existing_transport_behavior() {
+        drop(rustls::crypto::ring::default_provider().install_default());
         assert!(
             token(&Url::parse("http://127.0.0.1:8765/").unwrap())
                 .await
