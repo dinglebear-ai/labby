@@ -41,6 +41,11 @@ export const phoenixTestHost: PhoenixHost = {
   watched: () => undefined,
   onChange: () => () => undefined,
   moves: async () => [],
+  online: () => true,
+  fileChanges: () => undefined,
+  followChanges: () => () => undefined,
+  readContent: async () => ({ kind: 'text', text: '' }),
+  discardChange: async () => undefined,
 }
 
 export function installPhoenixTestHost(): void {

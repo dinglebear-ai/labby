@@ -18,6 +18,7 @@ import { accessMode, PhoenixAgentPicker, useAgentChoices } from './phoenix-agent
 import { PhoenixAgentQuestion } from './phoenix-agent-question'
 import { PhoenixCompletionMenu, usePhoenixCompletions } from './phoenix-completions'
 import { PhoenixApprovalCard } from './phoenix-approval-card'
+import { PhoenixChanges } from './phoenix-changes'
 import { PhoenixConversation } from './phoenix-conversation'
 import { PhoenixMoveMenu, usePhoenixMoves } from './phoenix-move'
 import { useIsDesktop, useOptionalConsoleShell } from './console-shell-context'
@@ -808,6 +809,7 @@ export function PhoenixAvailability() {
       </div>
       {missed >= 0 && <Button data-visible-label size="sm" variant="outline" className="mx-3.5 mb-2 shrink-0 self-center" onClick={showMissed}><ArrowDownUp aria-hidden size={13}/>{cards[missed].label}</Button>}
       <div aria-label="Suggested prompts" className="phoenix-suggest">{suggestions.map((suggestion) => <button key={suggestion} type="button" disabled={sending} onClick={() => void sendTurn(suggestion)} className="phoenix-chip">{suggestion}</button>)}</div>
+      {sessionId ? <PhoenixChanges key={sessionId} host={agentHost} sessionId={sessionId}/> : null}
       <form ref={composerRef} onSubmit={submit} className="phoenix-composer">
         {error && <p role="alert" className="text-xs text-aurora-status-error">{error}</p>}
         {agentChoices.live && agentChoices.error && !modelMenuOpen && <p role="alert" className="text-xs text-aurora-status-error">{agentChoices.error}</p>}

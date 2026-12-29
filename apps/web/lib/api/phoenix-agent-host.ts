@@ -4,19 +4,22 @@
 // only keeps one connection, mirrors the root, session and chat channels, and
 // answers the calls Phoenix's panel makes.
 import { listAgentSessionMoves, type AgentSessionMove } from './agent-moves-client.ts'
-import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type CompletionItemKind, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
+import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type ChangesetOperationTargetKind, type CompletionItemKind, type ContentEncoding, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
 import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
 import { phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
+import { MOST_READ, PhoenixDiscardError, contentOf, type PhoenixContent, type PhoenixFolderChanges } from './phoenix-changes.ts'
 import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixApprovalOption, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
 const IN_PROGRESS = 8
 const CLOSED = 'This chat was closed somewhere else'
+/** The operation of a changeset that puts one file back. */
+export const DISCARD = 'revert'
 
 /** What to say of the earlier messages that a chat restored after a restart does not show, if it has some. */
 function unreadHistory(meta: Record<string, unknown> | undefined): string | undefined {
@@ -76,6 +79,18 @@ export async function openBrowserClient(): Promise<AgentHostClient> {
   client.connect()
   return client
 }
+
+/** AHP's code for a request that names a state which is not the current one any more. */
+const CONFLICT = -32011
+
+/** The code of a refusal that the host itself sent. Nothing when the request had no answer. */
+const refusalCode = (reason: unknown): number | undefined => {
+  const code = (reason as { code?: unknown } | undefined)?.code
+  return typeof code === 'number' ? code : undefined
+}
+
+/** What the host said, without the client's note that it was a call. */
+const saidBy = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason)).replace(/^RPC error -?\d+: /, '')
 
 function uuid(): string {
   return globalThis.crypto.randomUUID()
@@ -191,6 +206,11 @@ export class PhoenixAgentHost {
   private readonly settingViews = new Map<string, { config: unknown; view: PhoenixSettings }>()
   /** What each state of a chat reads as; the reducers never change a state in place. */
   private readonly views = new WeakMap<ChatState, { view: PhoenixChatView; others?: AgentHostSession; session: PhoenixSession }>()
+  /** One entry for each place that shows the file changes of a session. */
+  private readonly followers = new Set<{ sessionId: string }>()
+  /** Why a changeset could not be subscribed to. */
+  private readonly changeErrors = new Map<string, string>()
+  private readonly changeViews = new Map<string, PhoenixFolderChanges[]>()
   /** Chats that were only answered, whose refusals this connection listens to. */
   private readonly answered = new Set<string>()
 
@@ -231,7 +251,7 @@ export class PhoenixAgentHost {
 
   private async connection(): Promise<AgentHostClient> {
     if (this.client?.connectionState.status === 'connected') return this.client
-    this.opening ??= this.connect().finally(() => { this.opening = undefined; this.changed() })
+    this.opening ??= this.connect().finally(() => { this.opening = undefined; this.syncChanges(); this.changed() })
     return this.opening
   }
 
@@ -289,6 +309,7 @@ export class PhoenixAgentHost {
     this.failure = undefined
     this.removed.clear()
     this.gone.clear()
+    this.changeErrors.clear()
     void this.pump(client, this.generation, client.attachSubscription(ROOT))
     const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
     checkWanted()
@@ -311,6 +332,7 @@ export class PhoenixAgentHost {
   private applySnapshot(snapshot: Snapshot) {
     if (snapshot.resource.startsWith('ahp-chat:')) this.chats.set(snapshot.resource, snapshot.state as ChatState)
     else this.mirror.applySnapshot(snapshot)
+    if (snapshot.resource.startsWith('ahp-session:')) this.syncChanges()
     this.changed()
   }
 
@@ -338,6 +360,7 @@ export class PhoenixAgentHost {
       const before = this.mirror.getSession(envelope.channel)?._meta?.acpSession
       this.mirror.apply(envelope)
       if (action.type === 'session/configChanged' || action.type === 'session/metaChanged') this.noteSettings(envelope.channel, before)
+      if (action.type === 'session/changesetsChanged') this.syncChanges()
     }
     this.changed()
   }
@@ -453,6 +476,7 @@ export class PhoenixAgentHost {
     const uri = this.mirror.getSession(sessionId)?.defaultChat
     const chat = uri ? this.chats.get(uri) : undefined
     if (uri && chat?.activeTurn) this.chats.set(uri, chatReducer(chat, cancelled(chat.activeTurn)))
+    this.syncChanges()
     this.changed()
   }
 
@@ -719,6 +743,92 @@ export class PhoenixAgentHost {
     return phoenixCompletions(items, offset)
   }
 
+  /** Whether what is shown here follows the host now. */
+  online(): boolean {
+    return this.connected
+  }
+
+  /** The changesets of a session, one for each of its folders. */
+  private changesetsOf(sessionId: string) {
+    // A template with a part to fill in is for one turn, and needs that turn.
+    return (this.mirror.getSession(sessionId)?.changesets ?? []).filter(({ uriTemplate }) => uriTemplate.startsWith('ahp-changeset:') && !uriTemplate.includes('{'))
+  }
+
+  /**
+   * What differs in the folders of a watched session, for as long as somebody
+   * follows it. Nothing when the host lists none. The same object until it differs.
+   */
+  fileChanges(sessionId: string): PhoenixFolderChanges[] | undefined {
+    const changesets = this.changesetsOf(sessionId)
+    if (changesets.length === 0) return undefined
+    const view = changesets.map(({ uriTemplate: uri, label, description }): PhoenixFolderChanges => {
+      const state = this.subscribed.has(uri) ? this.mirror.changesets.get(uri) : undefined
+      const error = this.changeErrors.get(uri)
+      return { uri, label, folder: description ?? '', ...(state ? { state } : {}), ...(error ? { error } : {}) }
+    })
+    const known = this.changeViews.get(sessionId)
+    const same = known?.length === view.length && view.every((folder, index) => (['uri', 'label', 'folder', 'state', 'error'] as const).every((key) => folder[key] === known[index][key]))
+    if (known && same) return known
+    this.changeViews.set(sessionId, view)
+    return view
+  }
+
+  /**
+   * Keeps `fileChanges` of a session up to date until the returned function is
+   * called. The host looks at the folders every few seconds meanwhile.
+   */
+  followChanges(sessionId: string): () => void {
+    const follower = { sessionId }
+    if (![...this.followers].some((each) => each.sessionId === sessionId)) for (const { uriTemplate } of this.changesetsOf(sessionId)) this.changeErrors.delete(uriTemplate)
+    this.followers.add(follower)
+    this.syncChanges()
+    return () => { if (this.followers.delete(follower)) this.syncChanges() }
+  }
+
+  /** Subscribes to the changesets that somebody follows, and to no others. */
+  private syncChanges() {
+    const { client, generation } = this
+    if (!client || !this.connected) return
+    const wanted = new Set([...this.followers].flatMap(({ sessionId }) => this.removed.has(sessionId) ? [] : this.changesetsOf(sessionId).map(({ uriTemplate }) => uriTemplate)))
+    for (const uri of this.subscribed) {
+      if (!uri.startsWith('ahp-changeset:') || wanted.has(uri)) continue
+      this.subscribed.delete(uri)
+      void client.unsubscribe(uri).catch(() => undefined)
+    }
+    for (const uri of wanted) {
+      if (this.subscribed.has(uri) || this.subscribing.has(uri) || this.changeErrors.has(uri)) continue
+      void this.subscribeOnce(client, uri).catch((reason: unknown) => {
+        if (generation !== this.generation) return
+        this.changeErrors.set(uri, saidBy(reason))
+        this.changed()
+      // It can have been let go, or become another one, meanwhile.
+      }).then(() => this.syncChanges())
+    }
+  }
+
+  /** What stands at a content address of a changed file. */
+  async readContent(uri: string): Promise<PhoenixContent> {
+    const client = await this.connection()
+    const read = await client.request('resourceRead', { channel: ROOT, uri, encoding: 'utf-8' as ContentEncoding, position: 0, length: MOST_READ }).catch((reason: unknown) => { throw new Error(saidBy(reason), { cause: reason }) })
+    return contentOf(read)
+  }
+
+  /**
+   * Makes one file as the last commit has it, if it still is as `nonce` says.
+   * That cannot be undone, so it is asked for once and on no other connection.
+   */
+  async discardChange(changeset: string, { id, nonce }: { id: string; nonce: string }): Promise<void> {
+    const { client } = this
+    if (!client || !this.connected) throw new PhoenixDiscardError('The connection to the agent host is down, so nothing was changed.')
+    try {
+      await client.request('invokeChangesetOperation', { channel: changeset, operationId: DISCARD, target: { kind: 'resource' as ChangesetOperationTargetKind.Resource, resource: id, nonce } })
+    } catch (reason) {
+      const code = refusalCode(reason)
+      if (code !== undefined) throw new PhoenixDiscardError(saidBy(reason), code === CONFLICT)
+      throw new PhoenixDiscardError('The agent host did not answer, so the changes may or may not have been discarded. Look at the file again.')
+    }
+  }
+
   async rename(sessionId: string, title: string): Promise<PhoenixSessionSummary> {
     await this.subscribe(sessionId)
     const client = await this.connection()
@@ -813,6 +923,8 @@ export class PhoenixAgentHost {
     // The end of the connection is no drop to recover from.
     this.generation += 1
     this.watching.clear()
+    this.followers.clear()
+    this.changeViews.clear()
     const client = this.client
     this.client = undefined
     this.subscribed.clear()
@@ -832,7 +944,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
 
 let shared: { identity: string; host: PhoenixAgentHost } | undefined
 let testHost: PhoenixHost | undefined
