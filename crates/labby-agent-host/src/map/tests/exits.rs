@@ -110,8 +110,10 @@ async fn an_exit_that_is_told_already_is_not_told_twice() {
     .await;
     assert_eq!(texts(&call), ["a\n[exit code 2]"], "{call}");
     // Claude's adapter knows only that it failed, and Claude the code.
+    let mut claude = printed("Exit code 7\nboom\n");
+    claude["_meta"]["claudeCode"] = json!({"toolName": "Bash"});
     let one = exit(json!(1), Value::Null);
-    let call = shown(vec![printed("Exit code 7\nboom\n"), ended("failed", one)]).await;
+    let call = shown(vec![claude, ended("failed", one)]).await;
     assert_eq!(texts(&call), ["Exit code 7\nboom\n[exit code 7]"], "{call}");
     assert_eq!(call["error"]["message"], "Exit code 7");
     // What the call shows of itself is its output, wherever it came from.
@@ -153,4 +155,27 @@ async fn an_exit_in_the_content_is_the_error_too() {
         assert_eq!(texts(&call), [shown], "{call}");
         assert_eq!(call["error"]["message"], error);
     }
+}
+
+/// Another agent's code is the code, whatever its command printed.
+#[tokio::test]
+async fn only_claudes_first_line_can_tell_the_code() {
+    let one = exit(json!(1), Value::Null);
+    let call = shown(vec![printed("Exit code 7\nboom\n"), ended("failed", one)]).await;
+    assert_eq!(texts(&call), ["Exit code 7\nboom\n[exit code 1]"], "{call}");
+    assert_eq!(call["error"]["message"], "Exit code 1");
+}
+
+/// A file that a failed tool shows can end like a command's output.
+#[tokio::test]
+async fn only_a_command_ends_with_a_code() {
+    let mut update = ended("failed", json!({"kind": "read"}));
+    let shown = "a log\n[exit code 2]";
+    update["content"] = json!([{"type": "content", "content": {"type": "text", "text": shown}}]);
+    let call = self::shown(vec![ended("in_progress", json!({})), update.clone()]).await;
+    assert_eq!(call["error"]["message"], shown, "{call}");
+    // Unless its agent says that there was one.
+    update["_meta"] = exit(json!(2), Value::Null)["_meta"].clone();
+    let call = self::shown(vec![ended("in_progress", json!({})), update]).await;
+    assert_eq!(call["error"]["message"], "Exit code 2", "{call}");
 }

@@ -145,6 +145,8 @@ struct Call {
     terminal_id: Option<String>,
     /// How its command ended, when it did not end well.
     exit: Option<String>,
+    /// Claude's adapter reports it.
+    claudes: bool,
 }
 
 impl Call {
@@ -1718,6 +1720,7 @@ impl ChatMapper {
             let code = field(exit, "exit_code").as_i64();
             exit_note(text(exit, "signal"), code)
         });
+        call.claudes |= meta.get("claudeCode").is_some();
         let exited = exit.as_ref().is_some_and(|exit| call.exit != *exit);
         call.exit = exit.unwrap_or_else(|| call.exit.take());
         if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
@@ -2281,7 +2284,9 @@ fn tool_content(turn_id: &str, call: &Call) -> Value {
 fn tool_complete(turn_id: &str, call: &mut Call, raw_output: Option<&Value>) -> Value {
     let success = call.status.as_deref() == Some("completed");
     let content = call_content(call, raw_output);
-    let message = ending(&content).unwrap_or_else(|| content_text(&content));
+    let command = call.exit.is_some() || call.kind.as_deref() == Some("execute");
+    let ending = ending(&content).filter(|_| command || call.terminal_id.is_some());
+    let message = ending.unwrap_or_else(|| content_text(&content));
     call.finished = true;
     let mut result = json!({"success": success, "pastTenseMessage": call.display_name});
     if !content.is_empty() {
@@ -2510,7 +2515,9 @@ fn call_content(call: &Call, raw_output: Option<&Value>) -> Vec<Value> {
     if let Some(exit) = &call.exit {
         match content.iter_mut().rfind(|block| is_text(block)) {
             Some(last) => {
-                let shown = with_exit(text(last, "text").unwrap_or_default(), exit);
+                let output = text(last, "text").unwrap_or_default();
+                let told = told_exit(output).filter(|_| call.claudes && exit == "[exit code 1]");
+                let shown = with_exit(output, told.as_deref().unwrap_or(exit));
                 last["text"] = json!(shown);
             }
             None => content.push(json!({"type": "text", "text": exit})),
@@ -2543,15 +2550,16 @@ fn ending(content: &[Value]) -> Option<String> {
     Some(format!("Stopped by {signal}"))
 }
 
+/// The [`exit_note`] of the code that Claude tells in the first line of a failed
+/// command's output. Its adapter says 1 whatever the code was.
+fn told_exit(output: &str) -> Option<String> {
+    let first = output.lines().next()?;
+    let code = first.strip_prefix("Exit code ")?.trim().parse().ok()?;
+    exit_note(None, Some(code))
+}
+
 /// A command's output with the note on how it ended, once.
 fn with_exit(output: &str, exit: &str) -> String {
-    // Claude's adapter says 1 whatever the code was, and Claude tells the real
-    // one in the first line.
-    let told = output.lines().next().and_then(|first| {
-        let code = first.strip_prefix("Exit code ")?.trim().parse().ok()?;
-        exit_note(None, Some(code)).filter(|_| exit == "[exit code 1]")
-    });
-    let exit = told.as_deref().unwrap_or(exit);
     let output = output.trim_end_matches('\n');
     if output.ends_with(exit) {
         output.to_owned()
