@@ -7,6 +7,8 @@ import { Check, CircleAlert, Copy, Loader2, Plus } from 'lucide-react'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { OrbitBadge, OrbitButton } from '@/components/orbit/orbit-page'
 import { SETTINGS_CONTROL_STYLE, SettingsCard, SettingsRow, SettingsToggle } from '@/components/settings/SettingsChrome'
+import { setupApi } from '@/lib/api/setup-client'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
 import {
   OauthRelayApiError,
@@ -57,6 +59,7 @@ function CheckResult({ check }: { check: CheckState }): React.ReactElement {
 
 /** Settings › OAuth relay: the machines a sign-in callback can be passed on to. */
 export function RelaySettingsPage(): React.ReactElement {
+  const [machines, setMachines] = useState<Awaited<ReturnType<typeof setupApi.suggest>>>()
   const [list, setList] = useState<RelayList>()
   const [loadError, setLoadError] = useState<string>()
   const [checks, setChecks] = useState<Record<string, CheckState>>({})
@@ -95,6 +98,10 @@ export function RelaySettingsPage(): React.ReactElement {
   useEffect(() => {
     const controller = new AbortController()
     void load(controller.signal)
+    void setupApi.suggest('oauth_relay.target', undefined, controller.signal).then(
+      answer => { if (!controller.signal.aborted) setMachines(answer) },
+      reason => { if (!controller.signal.aborted) setMachines({ choices: [], more: false, problem: reason.message }) },
+    )
     return () => controller.abort()
   }, [load])
 
@@ -278,6 +285,19 @@ export function RelaySettingsPage(): React.ReactElement {
       {list ? (
         <form onSubmit={(event) => { event.preventDefault(); if (complete) void save() }}>
           <SettingsCard title={editing ? `Edit ${editing.relay.machine_id}` : 'Add a relay'}>
+            <SettingsRow label="Machine" layout="stacked"
+              description={machines?.problem ?? 'Pick a machine to fill in its Tailscale IP and a suggested name.'}
+              control={<Select disabled={saving || !machines?.choices?.length} value="" onValueChange={index => {
+                const machine = machines?.choices[Number(index)]
+                if (machine) change({ target: String(machine.value), ...(!editing && { name: machine.label.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 64) }) })
+              }}>
+                <SelectTrigger aria-label="Choose relay machine" style={SETTINGS_CONTROL_STYLE}>
+                  <SelectValue placeholder={!machines ? 'Looking for machines…' : machines.choices?.length ? 'Choose a machine' : 'No machines found'} />
+                </SelectTrigger>
+                <SelectContent>{machines?.choices?.map((machine, index) =>
+                  <SelectItem key={index} value={String(index)}>{machine.label} · {machine.value}</SelectItem>
+                )}</SelectContent>
+              </Select>} />
             {editing ? null : (
               <SettingsRow
                 layout="stacked"
@@ -298,7 +318,7 @@ export function RelaySettingsPage(): React.ReactElement {
               layout="stacked"
               label="Note (optional)"
               htmlFor="relay-note"
-              control={<Input id="relay-note" style={SETTINGS_CONTROL_STYLE} value={note} maxLength={200} autoComplete="off" disabled={saving} onChange={(event) => change({ note: event.target.value })} />}
+              control={<Input id="relay-note" list="relay-notes" placeholder="Choose or write a note" style={SETTINGS_CONTROL_STYLE} value={note} maxLength={200} autoComplete="off" disabled={saving} onChange={(event) => change({ note: event.target.value })} />}
             />
             <SettingsRow
               control={
@@ -309,6 +329,7 @@ export function RelaySettingsPage(): React.ReactElement {
               }
             />
             {saveError ? <Problem>{saveError}</Problem> : null}
+            <datalist id="relay-notes"><option value="Development machine" /><option value="SSH session" /></datalist>
           </SettingsCard>
         </form>
       ) : null}
