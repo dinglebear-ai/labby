@@ -365,21 +365,8 @@ fn try_folder_in(paths: &InstallationPaths, folder: &Path) -> (bool, String) {
                 .to_owned(),
         );
     }
-    // Everything in that folder is handed to whoever opens the console.
-    let served = std::env::var_os("LABBY_WEB_ASSETS_DIR")
-        .map(PathBuf::from)
-        .into_iter()
-        .chain(
-            crate::config::load_toml(&[paths.config_toml()])
-                .ok()
-                .and_then(|config| config.web.assets_dir),
-        )
-        .any(|served| folder.starts_with(served));
-    if served {
-        return (
-            false,
-            "Choose another folder: Labby shows the files in this one to browsers.".to_owned(),
-        );
+    if let Err(error) = requested::check_private_location(paths, folder) {
+        return (false, error.to_string());
     }
     if folder.is_file() {
         return (false, "That is a file, not a folder.".to_owned());

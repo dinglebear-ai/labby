@@ -127,3 +127,18 @@ fn a_request_can_be_withdrawn() {
     assert!(cancel(&at.paths).unwrap());
     assert!(!cancel(&at.paths).unwrap());
 }
+
+#[test]
+fn a_folder_served_after_the_request_is_not_written() {
+    let at = installation();
+    ask(&at.paths).unwrap();
+    fs::write(
+        at.paths.config_toml(),
+        format!("[web]\nassets_dir = '{}'\n", at.folder.display()),
+    )
+    .unwrap();
+    let lock = InstallationLifecycleLock::acquire_daemon(&at.paths).unwrap();
+    let outcome = make_requested(&lock, Some(&at.folder), Some(&at.key)).unwrap();
+    assert!(outcome.problem.unwrap().contains("browsers"));
+    assert!(stored(&at.folder).unwrap().is_empty());
+}

@@ -136,6 +136,7 @@ fn make(
     let name = format!("{NAME_START}{}", at.strftime("%Y-%m-%d-%H%M%S"));
     let bundle = folder.join(&name);
     check_bundle_location("backup.folder", &bundle, paths)?;
+    check_private_location(paths, folder)?;
     let key = read_recovery_key(key, paths, &bundle)?;
     let database = paths.root().join("browser/browser.db");
     let _browser = labby_browser::BrowserStorageLock::acquire_existing(&database)
@@ -203,6 +204,7 @@ pub(crate) fn check(
     let bundle = folder.join(name);
     require_bundle(&bundle)?;
     check_bundle_location("name", &bundle, paths)?;
+    check_private_location(paths, folder)?;
     let key = read_recovery_key(key, paths, &bundle)?;
     verify_bundle_authentication(&bundle, &key)?;
     verify_bundle_locked(&bundle, None)
@@ -211,6 +213,26 @@ pub(crate) fn check(
 /// Whether `key` can be used for a bundle in `folder`.
 pub(crate) fn try_key(paths: &InstallationPaths, folder: &Path, key: &Path) -> Result<()> {
     read_recovery_key(key, paths, folder).map(drop)
+}
+
+/// Recheck at startup because the directory served by the console can change
+/// between choosing the folder and writing a backup.
+pub(crate) fn check_private_location(paths: &InstallationPaths, folder: &Path) -> Result<()> {
+    let folder = super::canonicalize_external_allow_missing(folder)?;
+    let config = crate::config::load_toml_from_fixed_root(&[paths.config_toml()])?;
+    for served in std::env::var_os("LABBY_WEB_ASSETS_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(config.web.assets_dir)
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        let served = super::canonicalize_external_allow_missing(&std::path::absolute(served)?)?;
+        ensure!(
+            !folder.starts_with(served),
+            "Choose another folder: Labby shows the files in this one to browsers."
+        );
+    }
+    Ok(())
 }
 
 /// Whether bundles can be written to `folder`; makes it when it is missing.
@@ -233,6 +255,7 @@ pub(crate) fn make_key(paths: &InstallationPaths) -> Result<PathBuf> {
         .context("the installation has no parent directory")?;
     let directory = parent.join("labby-recovery-key");
     let path = directory.join("recovery.key");
+    check_private_location(paths, &directory)?;
     if path.exists() {
         read_recovery_key(&path, paths, &directory.join("no-bundle"))?;
         return Ok(path);
