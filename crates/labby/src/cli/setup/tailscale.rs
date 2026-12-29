@@ -579,7 +579,8 @@ fn callback_to_allow(saved: &SavedServer, url: &str) -> Option<String> {
     let kind = match setting(saved, "LABBY_AUTH_PROVIDER").or_else(|| auth?.provider.as_deref()) {
         Some(provider) => Kind::parse(provider)?,
         None => {
-            setting(saved, "LABBY_GOOGLE_CLIENT_ID").or_else(|| auth?.google_client_id.as_deref())?;
+            setting(saved, "LABBY_GOOGLE_CLIENT_ID")
+                .or_else(|| auth?.google_client_id.as_deref())?;
             Kind::Google
         }
     };
