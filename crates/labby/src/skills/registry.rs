@@ -1218,12 +1218,13 @@ impl ArtifactSkillMaterializationCache {
             return Ok(skill);
         }
         let materialized = store.materialize_skill_revision(artifact_id, revision_id, name)?;
-        let text_files = materialized
+        // Artifact files are UTF-8 by contract, unlike a folder's.
+        let files = materialized
             .resources
             .into_iter()
             .map(|(uri, bytes)| {
                 String::from_utf8(bytes)
-                    .map(|text| (uri, text))
+                    .map(|text| (uri, text.into_bytes()))
                     .map_err(|_| ArtifactError::SkillVerification)
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
@@ -1231,7 +1232,7 @@ impl ArtifactSkillMaterializationCache {
             key,
             Arc::new(LocalSkill {
                 entry: materialized.skill.entry,
-                files: Arc::new(text_files),
+                files: Arc::new(files),
             }),
         ))
     }
@@ -1388,7 +1389,7 @@ pub(crate) fn project_artifact_generation_cached(
             Err(error) => return Err(error),
         };
         if let Some((_, _, totals)) = &mut startup {
-            let bytes = materialized.files.values().map(String::len).sum::<usize>();
+            let bytes = materialized.files.values().map(Vec::len).sum::<usize>();
             let candidate = AdmissionTotals {
                 skills: totals.skills + 1,
                 bytes: totals.bytes + bytes,

@@ -51,6 +51,9 @@ that repository as its own source. Symlinks are never followed. A `SKILL.md` at
 the top level of the repository itself is not served. At most 256 folders are
 scanned for one source.
 
+A skill may hold any kind of file, fonts and pictures included. Only its
+`SKILL.md` has to be text. A file that is not text is read as base64 `blob`.
+
 **One skill, several folders.** Repositories often hold one copy of a skill per
 tool, and those copies usually differ. Each name is served once, from the first
 folder in the order above whose copy is valid. The order depends only on the

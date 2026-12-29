@@ -49,7 +49,9 @@ const MAX_LOCAL_SKILL_FILE_BYTES: u64 = limits::MAX_SKILL_RESOURCE_BYTES as u64;
 #[derive(Debug, Clone)]
 pub(crate) struct LocalSkill {
     pub(crate) entry: SkillEntry,
-    pub(crate) files: std::sync::Arc<BTreeMap<String, String>>,
+    /// Exact bytes by URI. Only `SKILL.md` has to be text; a skill may carry
+    /// fonts, pictures and other binary files.
+    pub(crate) files: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,22 +385,22 @@ fn load_skill(
                 counters: *counters,
             }));
         }
-        let body = String::from_utf8(bytes).map_err(|_| {
-            SkillLoadError::Invalid(format!("{} is not valid UTF-8", path.display()))
-        })?;
-        retained_bytes += body.len();
+        retained_bytes += bytes.len();
         let uri = first_party_skill_uri(name, &relative);
         // Digest computed from the same bytes that will be served.
         let hash_started = Instant::now();
-        let resource = SkillResource::from_bytes(uri.clone(), body.as_bytes());
+        let resource = SkillResource::from_bytes(uri.clone(), &bytes);
         counters.hash_nanos = counters
             .hash_nanos
             .saturating_add(hash_started.elapsed().as_nanos() as u64);
         resources.push(resource);
         if relative == SKILL_MD_FILE {
-            skill_md = Some(body.clone());
+            let text = String::from_utf8(bytes.clone()).map_err(|_| {
+                SkillLoadError::Invalid(format!("{} is not valid UTF-8", path.display()))
+            })?;
+            skill_md = Some(text);
         }
-        files.insert(uri, body);
+        files.insert(uri, bytes);
     }
 
     let Some(skill_md) = skill_md else {
@@ -716,7 +718,7 @@ fn load_skill_roots_with_hook(
 
 impl LocalSkill {
     pub(super) fn byte_len(&self) -> usize {
-        self.files.values().map(String::len).sum()
+        self.files.values().map(Vec::len).sum()
     }
 
     fn resource_len(&self) -> usize {

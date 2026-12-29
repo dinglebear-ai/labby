@@ -178,7 +178,12 @@ fn bundled_skills() -> Vec<LocalSkill> {
                 resources: Some(resources),
                 meta: None,
             },
-            files: files.into(),
+            files: std::sync::Arc::new(
+                files
+                    .into_iter()
+                    .map(|(uri, body)| (uri, body.into_bytes()))
+                    .collect(),
+            ),
         });
     }
     built
@@ -206,7 +211,7 @@ mod tests {
     fn notice_production_embedded_skill_explains_receipt_and_authority() {
         let skills = bundled();
         let skill = skills.get("using-codemode").unwrap();
-        let body = &skill.files[&skill.entry.uri];
+        let body = std::str::from_utf8(&skill.files[&skill.entry.uri]).unwrap();
         for term in [
             "ack_notifications",
             "notification_inbox",
@@ -223,6 +228,7 @@ mod tests {
             .entry
             .uri
             .replace("SKILL.md", "references/code-mode.md")];
+        let reference = std::str::from_utf8(reference).unwrap();
         for term in [
             "POST /v1/notifications/agent",
             "lab:admin",
@@ -277,7 +283,7 @@ mod tests {
                 let digest = labby_runtime::skills::parse_digest(&resource.digest)
                     .expect("a well-formed digest");
                 assert!(
-                    digest.matches(body.as_bytes()),
+                    digest.matches(body),
                     "digest does not match served bytes for {}",
                     resource.uri
                 );
@@ -292,7 +298,7 @@ mod tests {
         // discrepancy. Both sides come from the same embedded bytes here, so
         // this is provable rather than hopeful — assert it instead of assuming.
         for (name, skill) in bundled() {
-            let body = &skill.files[&skill.entry.uri];
+            let body = std::str::from_utf8(&skill.files[&skill.entry.uri]).expect("text");
             let parsed = parse_skill_md_frontmatter(body).expect("parses");
             compare_frontmatter(&skill.entry.frontmatter, &parsed)
                 .unwrap_or_else(|error| panic!("{name}: {error}"));

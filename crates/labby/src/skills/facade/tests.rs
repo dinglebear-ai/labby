@@ -522,8 +522,8 @@ fn artifact_context(visibility: SkillVisibility) -> SkillRegistryContext {
             meta: None,
         },
         files: Arc::new(BTreeMap::from([
-            (manifest.to_owned(), body.to_owned()),
-            (support.to_owned(), notes.to_owned()),
+            (manifest.to_owned(), body.as_bytes().to_vec()),
+            (support.to_owned(), notes.as_bytes().to_vec()),
         ])),
     };
     let providers = FirstPartySkillProviders::from_artifact_skills([(
@@ -872,8 +872,8 @@ async fn overlapping_artifact_resource_requires_access_to_every_owner() {
                 meta: None,
             },
             files: Arc::new(BTreeMap::from([
-                (manifest.to_owned(), body),
-                (shared_uri.to_owned(), shared.to_owned()),
+                (manifest.to_owned(), body.into_bytes()),
+                (shared_uri.to_owned(), shared.as_bytes().to_vec()),
             ])),
         }
     };

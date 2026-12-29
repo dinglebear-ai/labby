@@ -17,7 +17,7 @@ use super::local;
 #[derive(Debug, Clone)]
 struct SnapshotSkill {
     validated: ValidatedSkill,
-    files: Arc<BTreeMap<String, String>>,
+    files: Arc<BTreeMap<String, Vec<u8>>>,
 }
 
 /// Immutable provider whose descriptor and bytes come from one verified snapshot.
@@ -374,7 +374,7 @@ impl FirstPartySkillProviders {
         let mut resources = 0;
         for provider in [&self.bundled, &self.operator_local] {
             for skill in provider.skills.values() {
-                let skill_bytes = skill.files.values().map(String::len).sum::<usize>();
+                let skill_bytes = skill.files.values().map(Vec::len).sum::<usize>();
                 bytes += skill_bytes;
                 max_skill_bytes = max_skill_bytes.max(skill_bytes);
                 resources += skill.files.len();
@@ -545,12 +545,17 @@ impl SkillProvider for SnapshotSkillProvider {
                     limit: request.max_bytes,
                 });
             }
+            let representation = if std::str::from_utf8(bytes).is_ok() {
+                labby_runtime::skills::SkillResourceRepresentation::Text
+            } else {
+                labby_runtime::skills::SkillResourceRepresentation::Blob
+            };
             let result = SkillResourceReadResult {
                 skill_id: request.skill_id.clone(),
                 resource_id: request.resource_id.clone(),
-                bytes: bytes.as_bytes().to_vec(),
+                bytes: bytes.clone(),
                 media_type: None,
-                representation: labby_runtime::skills::SkillResourceRepresentation::Text,
+                representation,
             };
             ensure_deadline(started, request.deadline.timeout)?;
             result.validate_for(request)?;
@@ -579,14 +584,14 @@ mod tests {
             digest: labby_runtime::skills::ResourceDigest::of_bytes(body.as_bytes()).to_wire(),
             size: body.len() as u64,
         }];
-        let mut files = BTreeMap::from([(manifest.clone(), body)]);
+        let mut files = BTreeMap::from([(manifest.clone(), body.into_bytes())]);
         if let Some(uri) = extra_uri {
             resources.push(SkillResource {
                 uri: uri.to_string(),
                 digest: labby_runtime::skills::ResourceDigest::of_bytes(b"extra").to_wire(),
                 size: b"extra".len() as u64,
             });
-            files.insert(uri.to_string(), "extra".to_owned());
+            files.insert(uri.to_string(), b"extra".to_vec());
         }
         let entry = SkillEntry {
             uri: manifest.clone(),
@@ -625,7 +630,7 @@ mod tests {
                 }]),
                 meta: None,
             },
-            files: Arc::new(BTreeMap::from([(manifest, body)])),
+            files: Arc::new(BTreeMap::from([(manifest, body.into_bytes())])),
         }
     }
 
@@ -884,7 +889,10 @@ mod tests {
                 }]),
                 meta: None,
             },
-            files: Arc::new(BTreeMap::from([(manifest.to_owned(), body.to_owned())])),
+            files: Arc::new(BTreeMap::from([(
+                manifest.to_owned(),
+                body.as_bytes().to_vec(),
+            )])),
         };
         let access = ArtifactSkillAccess {
             ownership: LibraryOwnership::canonical(
@@ -924,7 +932,7 @@ mod tests {
                     }]),
                     meta: None,
                 },
-                files: Arc::new(BTreeMap::from([(manifest.to_owned(), body)])),
+                files: Arc::new(BTreeMap::from([(manifest.to_owned(), body.into_bytes())])),
             };
             let access = ArtifactSkillAccess {
                 ownership: LibraryOwnership::canonical(

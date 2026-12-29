@@ -614,7 +614,7 @@ fn artifact_skill(name: &str) -> (LocalSkill, ArtifactSkillAccess) {
                 }]),
                 meta: None,
             },
-            files: Arc::new(BTreeMap::from([(manifest, body)])),
+            files: Arc::new(BTreeMap::from([(manifest, body.into_bytes())])),
         },
         ArtifactSkillAccess {
             ownership: LibraryOwnership::canonical(

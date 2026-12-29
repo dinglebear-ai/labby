@@ -30,9 +30,37 @@ fn loads_a_well_formed_skill_and_digests_what_it_serves() {
     for resource in resources {
         let body = skill.files.get(&resource.uri).expect("served bytes");
         let digest = labby_runtime::skills::parse_digest(&resource.digest).expect("valid digest");
-        assert!(digest.matches(body.as_bytes()));
+        assert!(digest.matches(body));
     }
     assert!(resources.iter().any(|r| r.uri == skill.entry.uri));
+}
+
+#[test]
+fn a_binary_file_is_served_as_it_is_and_only_skill_md_has_to_be_text() {
+    let font = [0x77, 0x4f, 0x46, 0x32, 0x00, 0xff, 0xfe];
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("fonts");
+    write(&dir, "SKILL.md", &valid_skill_md("fonts"));
+    fs::create_dir_all(dir.join("assets")).expect("assets");
+    fs::write(dir.join("assets/inter.woff2"), font).expect("font");
+
+    let skill = load_test_skill("fonts", &dir).expect("loads");
+    let (uri, bytes) = skill
+        .files
+        .iter()
+        .find(|(uri, _)| uri.ends_with("/assets/inter.woff2"))
+        .expect("the font is served");
+    assert_eq!(bytes, &font);
+    let resources = skill.entry.resources.as_ref().expect("manifest");
+    let listed = resources.iter().find(|r| &r.uri == uri).expect("listed");
+    assert_eq!(listed.size, font.len() as u64);
+
+    fs::write(dir.join("SKILL.md"), font).expect("broken SKILL.md");
+    let error = load_test_skill("fonts", &dir).expect_err("SKILL.md must be text");
+    assert!(
+        matches!(&error, SkillLoadError::Invalid(reason) if reason.ends_with("SKILL.md is not valid UTF-8")),
+        "{error:?}"
+    );
 }
 
 #[test]
