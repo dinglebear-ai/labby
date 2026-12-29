@@ -195,3 +195,98 @@ async fn a_further_chats_line_is_its_own() {
     assert_eq!(chats[1]["origin"]["kind"], "user", "{chats}");
     assert!(chats[1]["status"].is_number());
 }
+
+/// One entry of the list, once `wanted` fits its status and its line. The
+/// updates sent since `first`, which was listed at message AT, lead to the same.
+async fn stands(alice: &mut Client, (at, first): &(usize, Value), wanted: (u32, Option<&str>)) {
+    let mut now = Value::Null;
+    for _ in 0..100 {
+        let list = alice
+            .call("listSessions", json!({"channel": "ahp-root://"}))
+            .await;
+        now = list["result"]["items"][0].clone();
+        let mut told = first.as_object().unwrap().clone();
+        for m in &alice.seen[*at..] {
+            if m["method"] == "root/sessionSummaryChanged" {
+                told.extend(m["params"]["changes"].as_object().unwrap().clone());
+            }
+        }
+        told.retain(|key, value| key != "activity" || value != "");
+        assert_eq!(Value::Object(told), now);
+        let status = now["status"].as_u64().unwrap() as u32 & 31;
+        if (status, now["activity"].as_str()) == wanted {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("not {wanted:?}: {now}");
+}
+
+#[tokio::test]
+async fn the_chat_that_needs_a_person_most_speaks_for_its_session() {
+    const IDLE: u32 = 1;
+    const FAILED: u32 = 2;
+    const RUNS: u32 = 8;
+    const WAITS: u32 = 24;
+    let (host, ..) = host(Limits::default());
+    let (mut alice, first, _) = busy(&host).await;
+    let tell = |chat: &str, news: Value| host.dispatcher().dispatch(chat, action(news)).unwrap();
+    let over = |turn: &str| json!({"type": "chat/turnComplete", "turnId": turn, "duration": 1});
+    let [two, three] = ["ahp-chat:/two", "ahp-chat:/three"];
+    for chat in [two, three] {
+        let made = json!({"channel": S1, "chat": chat});
+        let made = alice.call("createChat", made).await;
+        assert!(made.get("error").is_none(), "{made}");
+    }
+    let list = alice
+        .call("listSessions", json!({"channel": "ahp-root://"}))
+        .await;
+    let from = (alice.seen.len(), list["result"]["items"][0].clone());
+    let start = async |alice: &Client, chat: &str, seq: i64, id: &str| {
+        let mut start = turn(id);
+        start["message"]["text"] = json!("hold");
+        alice.dispatch(chat, seq, start).await;
+    };
+    tell(&first, over("t1"));
+    stands(&mut alice, &from, (IDLE, None)).await;
+
+    // One beside the default chat runs.
+    start(&alice, two, 2, "t2").await;
+    stands(&mut alice, &from, (RUNS, Some("Thinking"))).await;
+    // It fails, and the default one goes on.
+    let failed = json!({"type": "chat/error", "turnId": "t2", "duration": 1,
+        "part": {"kind": "error", "resumable": true,
+            "error": {"errorType": "providerError", "message": "out of credit"}}});
+    tell(two, failed);
+    stands(&mut alice, &from, (FAILED, None)).await;
+    start(&alice, &first, 3, "t3").await;
+    stands(&mut alice, &from, (FAILED, Some("Thinking"))).await;
+    // Another asks, which the failed one must not hide.
+    start(&alice, three, 4, "t4").await;
+    alice
+        .wait(|m| action_of(m, "chat/turnStarted") && m["params"]["channel"] == three)
+        .await;
+    for news in [
+        json!({"type": "chat/toolCallStart", "turnId": "t4", "toolCallId": "ask",
+            "toolName": "Bash", "displayName": "rm -rf build"}),
+        json!({"type": "chat/toolCallReady", "turnId": "t4", "toolCallId": "ask",
+            "invocationMessage": "rm -rf build"}),
+    ] {
+        tell(three, news);
+    }
+    stands(&mut alice, &from, (WAITS, Some("Thinking"))).await;
+    tell(&first, over("t3"));
+    stands(&mut alice, &from, (WAITS, None)).await;
+
+    // And back.
+    let stop = json!({"type": "chat/turnCancelled", "turnId": "t4", "duration": 1});
+    tell(three, stop);
+    stands(&mut alice, &from, (FAILED, None)).await;
+    start(&alice, three, 5, "t5").await;
+    stands(&mut alice, &from, (FAILED, Some("Thinking"))).await;
+    let gone = alice.call("disposeChat", json!({"channel": two})).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+    stands(&mut alice, &from, (RUNS, Some("Thinking"))).await;
+    tell(three, over("t5"));
+    stands(&mut alice, &from, (IDLE, None)).await;
+}

@@ -90,6 +90,7 @@ pub(super) use watches::Grant;
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
 const STATUS_ERROR: u32 = 2;
 const STATUS_INPUT_NEEDED: u32 = 24;
+const STATUS_IN_PROGRESS: u32 = 8;
 const STATUS_IDLE: u32 = 1;
 
 pub(super) type ConnId = u64;
@@ -3782,38 +3783,12 @@ impl Core {
         };
         let state = &entry.state;
         let modified = entry.modified_at().to_owned();
-        let mut chats = Vec::new();
-        let mut contributor: Option<(bool, &str, u32, Option<&String>)> = None;
-        for chat in &state.chats {
-            chats.push(listed_chat(chat));
-            let is_default = state.default_chat.as_deref() == Some(chat.resource.as_str());
-            let newer = contributor.is_none_or(|(default, at, _, _)| {
-                !default && (is_default || chat.modified_at.as_str() > at)
-            });
-            if newer {
-                contributor = Some((
-                    is_default,
-                    &chat.modified_at,
-                    chat.status,
-                    chat.activity.as_ref(),
-                ));
-            }
-        }
-        let (mut activity, mut activity_text) = contributor.map_or(
-            (state.status & ACTIVITY_MASK, None),
-            |(_, _, status, text)| (status & ACTIVITY_MASK, text),
-        );
-        for wanted in [STATUS_ERROR, STATUS_INPUT_NEEDED] {
-            if let Some(chat) = state
-                .chats
-                .iter()
-                .find(|c| c.status & ACTIVITY_MASK == wanted)
-            {
-                activity = wanted;
-                activity_text = chat.activity.as_ref();
-                break;
-            }
-        }
+        let chats: Vec<Value> = state.chats.iter().map(listed_chat).collect();
+        let driver = driver(state);
+        let mut activity = driver.map_or(state.status, |chat| chat.status) & ACTIVITY_MASK;
+        // A chat that waits or failed can do nothing itself while others go on.
+        let mut lines = driver.into_iter().chain(&state.chats);
+        let activity_text = lines.find_map(|chat| chat.activity.as_ref());
         if state.lifecycle == SessionLifecycle::Failed {
             activity = STATUS_ERROR;
         }
@@ -5092,6 +5067,27 @@ fn replaced_by_next(channel: &str, action: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The chat whose status a session has in the list: one that waits for a
+/// person, else one that failed, else one that runs, else the default chat, or
+/// without one the chat that changed last. Of several in one state the default
+/// chat counts, or else the first, so that chats that run side by side do not
+/// take turns.
+fn driver(state: &SessionState) -> Option<&ChatSummary> {
+    let default = state.default_chat.as_deref();
+    let default = state
+        .chats
+        .iter()
+        .find(|chat| default == Some(&chat.resource));
+    [STATUS_INPUT_NEEDED, STATUS_ERROR, STATUS_IN_PROGRESS]
+        .into_iter()
+        .find_map(|wanted| {
+            let mut chats = default.into_iter().chain(&state.chats);
+            chats.find(|chat| chat.status & ACTIVITY_MASK == wanted)
+        })
+        .or(default)
+        .or_else(|| state.chats.iter().max_by_key(|chat| &chat.modified_at))
 }
 
 /// A chat's entry in the list of sessions.
