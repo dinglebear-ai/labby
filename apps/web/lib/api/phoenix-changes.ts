@@ -41,11 +41,14 @@ export const MOST_READ = 512 << 10
 export class PhoenixDiscardError extends Error {
   /** The file is not as it was shown any more. */
   readonly changed: boolean
+  /** The host did not answer, so nobody knows whether it was discarded after all. */
+  readonly unknown: boolean
 
-  constructor(message: string, changed = false) {
+  constructor(message: string, why?: 'changed' | 'unknown') {
     super(message)
     this.name = 'PhoenixDiscardError'
-    this.changed = changed
+    this.changed = why === 'changed'
+    this.unknown = why === 'unknown'
   }
 }
 
@@ -57,6 +60,11 @@ function pathOf(uri: string): string {
   } catch {
     return path
   }
+}
+
+/** Whether the folder is in no git repository, so there is nothing to compare it with. */
+export function isOutsideGit({ state, error }: PhoenixFolderChanges): boolean {
+  return !error && state?.status === 'error' && state.error?.errorType === 'notARepository'
 }
 
 /** The changed files of a folder, by path. */

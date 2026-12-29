@@ -67,6 +67,41 @@ test('a machine that cannot be opened says why, and whether to sign in to it', a
   assert.match(String((await why(async () => [], { status: () => new Promise(() => undefined) }, 20))?.[1]), /attic did not answer within 0\.02 seconds/)
 })
 
+test('a machine that is left while it connects is opened anew by whoever comes back', { timeout: 5_000 }, async (t) => {
+  const host = scriptedAgentHost()
+  const waiting: Array<() => void> = []
+  const phoenix = new PhoenixAgentHost(async () => { await new Promise<void>((resolve) => waiting.push(resolve)); return host.open() }, async () => ['claude'], [])
+  t.after(() => phoenix.shutdown())
+  const left = assert.rejects(phoenix.status(), /closed its agent host connection/)
+  await phoenix.shutdown()
+  const back = phoenix.status()
+  await t.waitFor(() => assert.equal(waiting.length, 2))
+  // The one that was left comes through first, and does not pass for the end of the other.
+  waiting[0]()
+  await left
+  const also = phoenix.list()
+  waiting[1]()
+  assert.equal((await back).available, true)
+  await also
+  assert.deepEqual([waiting.length, phoenix.online()], [2, true])
+})
+
+test('what cannot be reached is told in plain words, wherever it was needed', async (t) => {
+  for (const [machine, name] of [['attic', 'attic'], ['', 'the agent host']]) {
+    const host = scriptedAgentHost()
+    host.away = true
+    const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [], machine)
+    t.after(() => phoenix.shutdown())
+    const plain = { message: new RegExp(`^Phoenix could not connect to ${name}\\.`) }
+    await assert.rejects(phoenix.send('ahp-session:/s1', 'hi'), plain)
+    await assert.rejects(phoenix.readContent('file:///work/app/a.rs'), plain)
+    host.away = false
+    host.patience = 200
+    host.answers.resourceRead = () => new Promise(() => undefined)
+    await assert.rejects(phoenix.readContent('file:///work/app/a.rs'), { message: /^The agent host did not answer/ })
+  }
+})
+
 test('a sign-in to a linked Labby opens only a web address', async (t) => {
   const { fetch: had } = globalThis
   t.after(() => { globalThis.fetch = had })

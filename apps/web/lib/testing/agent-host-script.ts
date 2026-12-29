@@ -35,6 +35,10 @@ export function scriptedAgentHost() {
     channels: {} as Record<string, unknown>,
     /** Answers to requests. One that throws a `HostError` refuses. */
     answers: {} as Record<string, (params: Params) => unknown>,
+    /** Channels whose `subscribe` is never answered. */
+    mute: [] as string[],
+    /** How long a client waits for an answer, in milliseconds. */
+    patience: undefined as number | undefined,
     /** Whether a new connection is refused, or never answered. */
     away: false as boolean | 'silent',
     opened: 0,
@@ -46,7 +50,7 @@ export function scriptedAgentHost() {
       const [near, end] = InMemoryTransport.pair()
       far = end
       void serve(end)
-      const client = new AhpClient(near)
+      const client = new AhpClient(near, { requestTimeoutMs: host.patience })
       client.connect()
       return client as unknown as AgentHostClient
     },
@@ -84,7 +88,7 @@ export function scriptedAgentHost() {
     initialize: () => ({ protocolVersion: '1.1.0', serverSeq: seq, snapshots: [{ resource: 'ahp-root://', fromSeq: seq, state: { agents: host.agents } }], ...host.hello }),
     listSessions: () => ({ items: host.sessions }),
     resolveSessionConfig: () => ({ schema: { type: 'object', properties: {} }, values: {} }),
-    subscribe: ({ channel }) => snapshot(String(channel)),
+    subscribe: ({ channel }) => host.mute.includes(String(channel)) ? new Promise(() => undefined) : snapshot(String(channel)),
   }
 
   async function serve(end: NonNullable<typeof far>) {

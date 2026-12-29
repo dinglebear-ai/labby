@@ -138,7 +138,10 @@ test('one file is discarded as it was shown, and a refusal says why', async (t) 
   assert.deepEqual(host.requests.at(-1)?.params, { channel: CHANGESET, operationId: 'revert', target: { kind: 'resource', resource: file.id, nonce: 'seen' } })
   const refusal = async (error: Error) => {
     host.answers.invokeChangesetOperation = () => { throw error }
-    return phoenix.discardChange(CHANGESET, file).then(() => undefined, (reason: PhoenixDiscardError) => [reason instanceof PhoenixDiscardError, reason.message, reason.changed])
+    return phoenix.discardChange(CHANGESET, file).then(() => undefined, (reason: PhoenixDiscardError) => {
+      assert.equal(reason.unknown, false)
+      return [reason instanceof PhoenixDiscardError, reason.message, reason.changed]
+    })
   }
   assert.deepEqual(await refusal(new HostError(-32011, 'this file has changed since it was shown')), [true, 'this file has changed since it was shown', true])
   assert.deepEqual(await refusal(new HostError(-32600, 'this is a link, and only plain files can be put back')), [true, 'this is a link, and only plain files can be put back', false])
@@ -151,4 +154,35 @@ test('when the connection drops during a discard, nobody knows whether it happen
   host.drop()
   await answer
   assert.equal(host.requests.filter(({ method }) => method === 'invokeChangesetOperation').length, 1, 'it is not asked again')
+})
+
+test('a discard without an answer is told apart from a refusal, and the list is asked for anew', async (t) => {
+  const { host, phoenix, when, files } = await openChat(t, (host) => {
+    host.patience = 500
+    addChangeset(host, [changesetFile('a.rs')])
+    host.answers.invokeChangesetOperation = () => new Promise(() => undefined)
+  })
+  phoenix.followChanges(SESSION)
+  await when(() => files().length === 1)
+  host.channels[CHANGESET] = { status: 'ready', files: [] }
+  const reason = await phoenix.discardChange(CHANGESET, { id: 'x', nonce: 'n' }).catch((reason: unknown) => reason)
+  assert.ok(reason instanceof PhoenixDiscardError && reason.unknown)
+  await when(() => phoenix.fileChanges(SESSION)?.[0].state?.files.length === 0)
+  assert.deepEqual(host.watched('ahp-changeset:'), [CHANGESET])
+})
+
+test('a changeset whose answer does not come in time is let go, since the host can still take it up', async (t) => {
+  const { host, phoenix, when } = await openChat(t, (host) => { host.patience = 500; addChangeset(host, []); host.mute = [CHANGESET] })
+  phoenix.followChanges(SESSION)
+  await when(() => phoenix.fileChanges(SESSION)?.[0].error !== undefined)
+  assert.match(phoenix.fileChanges(SESSION)![0].error!, /did not answer/)
+  await when(() => host.watched('ahp-changeset:').length === 0)
+})
+
+test('a chat that was closed elsewhere has no changes to wait for', async (t) => {
+  const { host, phoenix, when, files } = await openChat(t, (host) => { addChangeset(host, [changesetFile('a.rs')]) })
+  phoenix.followChanges(SESSION)
+  await when(() => files().length === 1)
+  host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: SESSION })
+  await when(() => phoenix.fileChanges(SESSION) === undefined)
 })

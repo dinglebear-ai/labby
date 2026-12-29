@@ -5,7 +5,7 @@
 // answers the calls Phoenix's panel makes.
 import { listAgentSessionMoves, type AgentSessionMove } from './agent-moves-client.ts'
 import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type ChangesetOperationTargetKind, type CompletionItemKind, type ContentEncoding, type SessionSummary, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
-import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
+import { AhpClient, AhpClientError, AhpStateMirror, RpcError, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
@@ -99,6 +99,12 @@ const refusalCode = (reason: unknown): number | undefined => {
 
 /** What the host said, without the client's note that it was a call. */
 const saidBy = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason)).replace(/^RPC error -?\d+: /, '')
+
+/** Whether a request ended without a word from the host: too late, or with its connection. */
+const isUnanswered = (reason: unknown): boolean => reason instanceof AhpClientError && !(reason instanceof RpcError)
+
+/** `reason`, in plain words when it is only the client's. */
+const plainly = (reason: unknown): unknown => isUnanswered(reason) ? new Error('The agent host did not answer, or the connection to it was lost.', { cause: reason }) : reason
 
 /** A chat as the list shows it. */
 function listed(summary: SessionSummary): PhoenixSessionSummary {
@@ -228,6 +234,8 @@ export class PhoenixAgentHost {
   private knownViews: ReadonlyMap<string, PhoenixSessionSummary> = new Map()
   /** Guidance whose answer from the host is waited for, by its id. */
   private readonly steered = new Map<string, (rejectionReason?: string) => void>()
+  /** The same by chat. The host tells a refusal there, so a chat is not let go before. */
+  private readonly unanswered = new Map<string, Promise<unknown>>()
   private triggers = ['/']
   // Sessions another client closed, or closed the first chat of: nothing more is said on them.
   private readonly removed = new Set<string>()
@@ -301,7 +309,16 @@ export class PhoenixAgentHost {
 
   private async connection(): Promise<AgentHostClient> {
     if (this.client?.connectionState.status === 'connected') return this.client
-    this.opening ??= this.connect().finally(() => { this.opening = undefined; this.syncChanges(); this.changed() })
+    if (!this.opening) {
+      const flight: Promise<AgentHostClient> = this.connect().finally(() => {
+        // One that was let go ends late, when the next can be under way.
+        if (this.opening !== flight) return
+        this.opening = undefined
+        this.syncChanges()
+        this.changed()
+      })
+      this.opening = flight
+    }
     return this.opening
   }
 
@@ -333,16 +350,20 @@ export class PhoenixAgentHost {
   // chat Phoenix watches is subscribed again; the fresh snapshots replace the old state.
   private async connect(): Promise<AgentHostClient> {
     const shutdowns = this.shutdowns
-    const client = await this.open()
+    const client = await this.open().catch((reason: unknown) => { throw this.unreachable(reason) })
     try {
       await this.startOn(client, () => {
         if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent host connection')
       })
     } catch (reason) {
       void client.shutdown().catch(() => undefined)
-      throw reason
+      throw isUnanswered(reason) ? this.unreachable(reason) : reason
     }
     return client
+  }
+
+  private unreachable(cause: unknown): Error {
+    return new Error(`Phoenix could not connect to ${this.machine || 'the agent host'}. Check that ${this.machine ? 'it' : 'Labby'} runs and can be reached, then try again.`, { cause })
   }
 
   private async startOn(client: AgentHostClient, checkWanted: () => void): Promise<void> {
@@ -369,7 +390,14 @@ export class PhoenixAgentHost {
     this.client = client
     this.openedAt = Date.now()
     // A channel that fails here stays unsubscribed, so the next read of it subscribes again.
-    for (const sessionId of [...this.watching]) await this.restore(client, sessionId).catch(() => undefined)
+    for (const sessionId of [...this.watching]) {
+      // Let go meanwhile. What is watched now is the business of the next connection.
+      if (client !== this.client) break
+      await this.restore(client, sessionId).catch(() => undefined)
+    }
+    checkWanted()
+    // What the list says of each chat can have changed while nobody heard of it.
+    if (this.known.size > 0) void this.list().catch(() => undefined)
   }
 
   private async restore(client: AgentHostClient, sessionId: string): Promise<void> {
@@ -504,7 +532,8 @@ export class PhoenixAgentHost {
         else if (event.type === 'sessionRemoved') {
           this.gone.add(event.params.session)
           this.sessionClosed(event.params.session)
-        } else if (event.type === 'sessionSummaryChanged') this.noteSummary(event.params.session, event.params.changes)
+        } else if (event.type === 'sessionAdded') this.noteSummary(event.params.summary.resource, {}, event.params.summary)
+        else if (event.type === 'sessionSummaryChanged') this.noteSummary(event.params.session, event.params.changes)
       }
     } catch (error) {
       failure = error
@@ -521,8 +550,7 @@ export class PhoenixAgentHost {
     this.changed()
   }
 
-  private noteSummary(sessionId: string, changes: Partial<SessionSummary>) {
-    const before = this.known.get(sessionId)
+  private noteSummary(sessionId: string, changes: Partial<SessionSummary>, before = this.known.get(sessionId)) {
     if (!before) return
     const now = { ...before, ...changes, resource: sessionId }
     this.known.set(sessionId, now)
@@ -567,7 +595,7 @@ export class PhoenixAgentHost {
 
   private async subscribeOn(client: AgentHostClient, uri: string) {
     const generation = this.generation
-    const { result, subscription } = await client.subscribe(uri)
+    const { result, subscription } = await client.subscribe(uri).catch((reason: unknown) => { throw plainly(reason) })
     // Answered on a socket replaced meanwhile: the new one subscribes for itself.
     if (generation !== this.generation) return
     this.subscribed.add(uri)
@@ -799,6 +827,10 @@ export class PhoenixAgentHost {
         this.steered.set(id, (reason) => { clearTimeout(timer); resolve(reason) })
       }).finally(() => this.steered.delete(id))
       : undefined
+    if (answered) {
+      const flight: Promise<unknown> = Promise.all([this.unanswered.get(chat), answered]).finally(() => { if (this.unanswered.get(chat) === flight) this.unanswered.delete(chat) })
+      this.unanswered.set(chat, flight)
+    }
     client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id, message: userMessage(input, attachments) } as unknown as StateAction)
     const refused = await answered
     if (refused) throw new Error(`The agent host refused this message: ${refused}`)
@@ -843,7 +875,7 @@ export class PhoenixAgentHost {
    * follows it. Nothing when the host lists none. The same object until it differs.
    */
   fileChanges(sessionId: string): PhoenixFolderChanges[] | undefined {
-    const changesets = this.changesetsOf(sessionId)
+    const changesets = this.removed.has(sessionId) ? [] : this.changesetsOf(sessionId)
     if (changesets.length === 0) return undefined
     const view = changesets.map(({ uriTemplate: uri, label, description }): PhoenixFolderChanges => {
       const state = this.subscribed.has(uri) ? this.mirror.changesets.get(uri) : undefined
@@ -883,6 +915,8 @@ export class PhoenixAgentHost {
       if (this.subscribed.has(uri) || this.subscribing.has(uri) || this.changeErrors.has(uri)) continue
       void this.subscribeOnce(client, uri).catch((reason: unknown) => {
         if (generation !== this.generation) return
+        // The host can still take up what it did not answer in time.
+        if (refusalCode(reason) === undefined) void client.unsubscribe(uri).catch(() => undefined)
         this.changeErrors.set(uri, saidBy(reason))
         this.changed()
       // It can have been let go, or become another one, meanwhile.
@@ -893,7 +927,7 @@ export class PhoenixAgentHost {
   /** What stands at a content address of a changed file. */
   async readContent(uri: string): Promise<PhoenixContent> {
     const client = await this.connection()
-    const read = await client.request('resourceRead', { channel: ROOT, uri, encoding: 'utf-8' as ContentEncoding, position: 0, length: MOST_READ }).catch((reason: unknown) => { throw new Error(saidBy(reason), { cause: reason }) })
+    const read = await client.request('resourceRead', { channel: ROOT, uri, encoding: 'utf-8' as ContentEncoding, position: 0, length: MOST_READ }).catch((reason: unknown) => { throw new Error(saidBy(plainly(reason)), { cause: reason }) })
     return contentOf(read)
   }
 
@@ -908,9 +942,18 @@ export class PhoenixAgentHost {
       await client.request('invokeChangesetOperation', { channel: changeset, operationId: DISCARD, target: { kind: 'resource' as ChangesetOperationTargetKind.Resource, resource: id, nonce } })
     } catch (reason) {
       const code = refusalCode(reason)
-      if (code !== undefined) throw new PhoenixDiscardError(saidBy(reason), code === CONFLICT)
-      throw new PhoenixDiscardError('The agent host did not answer, so the changes may or may not have been discarded. Look at the file again.')
+      if (code !== undefined) throw new PhoenixDiscardError(saidBy(reason), code === CONFLICT ? 'changed' : undefined)
+      this.lookAgain(client, changeset)
+      throw new PhoenixDiscardError('The agent host did not answer, so the changes may or may not have been discarded. Look at the list again.', 'unknown')
     }
+  }
+
+  /** Asks for a changeset anew, on a connection that may not have told of its last changes. */
+  private lookAgain(client: AgentHostClient, changeset: string) {
+    if (client !== this.client || !this.subscribed.delete(changeset)) return
+    void client.unsubscribe(changeset).catch(() => undefined)
+    this.syncChanges()
+    this.changed()
   }
 
   async rename(sessionId: string, title: string): Promise<PhoenixSessionSummary> {
@@ -934,8 +977,14 @@ export class PhoenixAgentHost {
    */
   async release(sessionId: string): Promise<void> {
     const chat = this.mirror.getSession(sessionId)?.defaultChat
-    const client = this.client
     this.watching.delete(sessionId)
+    const answered = chat && this.unanswered.get(chat)
+    if (answered) {
+      await answered
+      // Somebody came back to it meanwhile.
+      if (this.watching.has(sessionId)) return
+    }
+    const client = this.client
     for (const uri of [chat, sessionId]) {
       if (!uri || !this.subscribed.has(uri)) continue
       this.forgetSettings(uri)
@@ -1011,6 +1060,7 @@ export class PhoenixAgentHost {
     this.changeViews.clear()
     const client = this.client
     this.client = undefined
+    this.opening = undefined
     this.subscribed.clear()
     this.chats.clear()
     this.rejected.clear()
@@ -1076,7 +1126,9 @@ async function unreachableReason(accounts: AgentHostAccounts, cause: unknown): P
     if (status === 401 || status === 403) return `Phoenix needs a Labby administrator sign-in: ${detail}`
     return `Phoenix could not reach the agent host: ${detail}`
   }
-  return 'Phoenix could not open its connection to the agent host. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (cause instanceof Error && cause.message ? ` (${cause.message})` : '')
+  // What the connection itself said, where Phoenix put it in plain words.
+  const said = cause instanceof Error && cause.cause instanceof Error ? cause.cause : cause
+  return 'Phoenix could not open its connection to the agent host. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (said instanceof Error && said.message ? ` (${said.message})` : '')
 }
 
 /** A linked machine whose agent host could not be opened. */

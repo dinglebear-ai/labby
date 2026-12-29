@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import { scriptedAgentHost } from '../testing/agent-host-script.ts'
 import { AGENT_HOST_LOST, PhoenixAgentHost, agentHostAttachments, openPhoenixHost, recoveryWaitResult, type AgentHostClient } from './phoenix-agent-host.ts'
 import { PhoenixApiError } from './phoenix-client.ts'
 import { projectAgentHostChat, type AgentHostChat } from './phoenix-agent-host-projection.ts'
@@ -813,4 +814,20 @@ test('a connection that fails its handshake, or comes after Phoenix let the host
   answer()
   await assert.rejects(opening, /closed its agent host connection/)
   assert.deepEqual(closed, ['refused', 'late'])
+})
+
+test('the list knows a chat that was added since, and what changed while the connection was down', async (t) => {
+  const host = scriptedAgentHost()
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [5, 5])
+  t.after(() => phoenix.shutdown())
+  const when = (ready: () => boolean) => t.waitFor(() => assert.ok(ready(), String(ready)), { timeout: 5_000 })
+  await phoenix.list()
+  await phoenix.read('ahp-session:/s1')
+  const added = 'ahp-session:/new'
+  host.notify('root/sessionAdded', { channel: 'ahp-root://', summary: { resource: added, title: 'New', provider: 'claude', status: 8 } })
+  host.notify('root/sessionSummaryChanged', { channel: 'ahp-root://', session: added, changes: { activity: 'Reading files' } })
+  await when(() => phoenix.summaries().get(added)?.activity === 'Reading files')
+  host.sessions = [{ ...host.sessions[0], project: { uri: 'file:///work/app', displayName: 'app' } }]
+  host.drop()
+  await when(() => phoenix.summaries().get('ahp-session:/s1')?.project === 'app')
 })
