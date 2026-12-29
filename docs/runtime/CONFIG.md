@@ -348,11 +348,15 @@ Labby can serve skills straight from git repositories and keep them current:
 name = "team"                                   # lowercase letters, digits, '-'
 url = "https://github.com/acme/agent-skills.git"
 ref = "main"          # optional; default: the remote's default branch
+root = "plugins/kit"  # optional; use only this folder of the repository
 path = "skills"       # optional; default: every folder that commonly holds skills
 interval_secs = 300   # optional; default 300, minimum 30
 expose_skills = ["review-*"]       # optional; default: every skill
 expose_agents = ["review-kit:*"]   # optional; default: no subagent
 ```
+
+`root` is for one plugin of a repository that holds many. Everything is looked
+for inside it, and `path` starts there. Labby keeps up to 128 sources.
 
 `expose_skills` picks the skills that clients list, and `expose_agents` the
 [subagents](../services/SKILL_SOURCES.md#subagents) that chats started by Labby

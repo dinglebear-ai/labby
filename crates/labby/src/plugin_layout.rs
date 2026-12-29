@@ -3,8 +3,8 @@
 //! Three manifests name plugins: `.claude-plugin/marketplace.json`,
 //! `.agents/plugins/marketplace.json`, and, for a repository that is a plugin
 //! itself, `.claude-plugin/plugin.json`. This module resolves the plugins whose
-//! files are in the checkout. An entry that points at another repository is
-//! skipped; nothing here fetches.
+//! files are in the checkout, and names the ones that a marketplace lists from
+//! another repository; nothing here fetches.
 //!
 //! A repository controls its own tree and manifests, so every path is untrusted:
 //! [`relative`] refuses one that could leave the repository, and [`confined`]
@@ -103,6 +103,94 @@ pub(crate) fn all_plugins(checkout: &Path) -> Vec<LocalPlugin> {
         }
     }
     plugins
+}
+
+/// A plugin that a marketplace lists from another repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemotePlugin {
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) category: Option<String>,
+    /// Its repository: `https://` or SSH, with no login in it.
+    pub(crate) url: String,
+    /// The branch, tag or commit the marketplace names.
+    pub(crate) git_ref: Option<String>,
+    /// Its folder in that repository, empty for the top level.
+    pub(crate) root: String,
+}
+
+/// The plugins that the marketplaces of a checkout list from other repositories,
+/// each once. Nothing here fetches one.
+pub(crate) fn remote_plugins(checkout: &Path) -> Vec<RemotePlugin> {
+    let mut plugins: Vec<RemotePlugin> = Vec::new();
+    for folder in [".claude-plugin", ".agents/plugins"] {
+        let manifest = read_manifest(checkout, folder, "marketplace.json");
+        let entries = manifest
+            .as_ref()
+            .and_then(|manifest| manifest.get("plugins"));
+        for entry in entries.and_then(Value::as_array).into_iter().flatten() {
+            if let Some(plugin) = remote_plugin(entry)
+                && !plugins.iter().any(|known| known.name == plugin.name)
+            {
+                plugins.push(plugin);
+            }
+        }
+    }
+    plugins
+}
+
+fn remote_plugin(entry: &Value) -> Option<RemotePlugin> {
+    let text = |value: &Value, key: &str| {
+        let text = value.get(key)?.as_str()?.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    let source = entry.get("source")?;
+    let (url, root) = match source.get("source")?.as_str()? {
+        "github" => (text(source, "repo")?, None),
+        "url" => (text(source, "url")?, text(source, "path")),
+        "git-subdir" => (text(source, "url")?, Some(text(source, "path")?)),
+        _ => return None,
+    };
+    let interface = entry.get("interface");
+    Some(RemotePlugin {
+        name: text(entry, "name")?,
+        description: text(entry, "description"),
+        category: text(entry, "category")
+            .or_else(|| interface.and_then(|interface| text(interface, "category"))),
+        url: remote_url(&url)?,
+        git_ref: text(source, "sha").or_else(|| text(source, "ref")),
+        root: relative("", root.as_deref().unwrap_or_default())?,
+    })
+}
+
+/// A repository a marketplace may send someone to. `owner/name` is on GitHub.
+/// A local path, another scheme, or an address with a login in it is refused.
+fn remote_url(url: &str) -> Option<String> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        let host = rest.split('/').next().unwrap_or_default();
+        return (!host.is_empty() && !host.contains('@')).then(|| url.to_string());
+    }
+    if let Some(rest) = url
+        .strip_prefix("git@")
+        .or_else(|| url.strip_prefix("ssh://git@"))
+    {
+        return (!rest.starts_with(['-', '/', ':'])).then(|| url.to_string());
+    }
+    let mut parts = url.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let plain = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '-'])
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    let short = parts.next().is_none() && plain(owner) && plain(name);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    short.then(|| format!("https://github.com/{owner}/{name}.git"))
 }
 
 /// The path a marketplace entry gives for a plugin in the same repository.

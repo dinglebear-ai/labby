@@ -34,7 +34,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "skill_sources.list",
-        description: "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, and sync status of each",
+        description: "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, and sync status of each",
         destructive: false,
         requires_admin: true,
         params: &[],
@@ -95,6 +95,12 @@ pub const ACTIONS: &[ActionSpec] = &[
                 ty: "string",
                 required: false,
                 description: "Branch, tag, or commit to follow; default is the remote's default branch",
+            },
+            ParamSpec {
+                name: "root",
+                ty: "string",
+                required: false,
+                description: "The one folder of the repository to use, such as a plugin that a marketplace lists from it; omit for the whole repository",
             },
             ParamSpec {
                 name: "path",

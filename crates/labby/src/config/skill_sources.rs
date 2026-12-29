@@ -6,6 +6,7 @@
 //! name = "team"
 //! url = "https://github.com/acme/agent-skills.git"
 //! ref = "main"          # optional; default is the remote's default branch
+//! root = "plugins/kit"  # optional; use only this folder of the repository
 //! path = "skills"       # optional; default is every folder that commonly holds skills
 //! interval_secs = 300   # optional; how often to fetch
 //! expose_skills = ["review-*"]     # optional; default is every skill
@@ -21,7 +22,7 @@ pub const DEFAULT_SKILL_SOURCE_INTERVAL_SECS: u64 = 300;
 /// Smallest accepted fetch interval, so a typo cannot hammer a git host.
 pub const MIN_SKILL_SOURCE_INTERVAL_SECS: u64 = 30;
 /// Most git skill sources one Labby keeps in sync.
-pub const MAX_SKILL_SOURCES: usize = 32;
+pub const MAX_SKILL_SOURCES: usize = 128;
 /// Most entries in one `expose_` list.
 const MAX_EXPOSED: usize = 1024;
 
@@ -47,7 +48,12 @@ pub struct GitSkillSourceConfig {
     /// Branch, tag, or commit to follow. Omit to follow the remote's default branch.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
-    /// Directory inside the repository that holds one folder per skill, and
+    /// The folder of the repository to use, such as one plugin of many. Omit for
+    /// the whole repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Directory inside the repository, or its `root`, that holds one folder per
+    /// skill, and
     /// the only one served. Omit to find the repository's skill folders; empty
     /// for its top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,7 +141,8 @@ impl SkillsPreferences {
             {
                 return Err(format!("source {name:?} has an invalid ref"));
             }
-            if let Some(path) = &source.path {
+            for (key, path) in [("root", &source.root), ("path", &source.path)] {
+                let Some(path) = path else { continue };
                 let trimmed = path.trim_matches('/');
                 if path.starts_with('/')
                     || path.contains('\\')
@@ -147,7 +154,7 @@ impl SkillsPreferences {
                         .any(|part| part == ".." || part == "." || part.starts_with('-'))
                 {
                     return Err(format!(
-                        "source {name:?} path must be a relative directory inside the repository"
+                        "source {name:?} {key} must be a relative directory inside the repository"
                     ));
                 }
             }
@@ -181,6 +188,7 @@ mod tests {
             name: name.into(),
             url: url.into(),
             git_ref: None,
+            root: None,
             path: None,
             interval_secs: None,
             expose_skills: None,
@@ -239,6 +247,9 @@ mod tests {
         let mut drive = source("a", "https://x/y");
         drive.path = Some("C:private-skills".into());
         assert!(check(vec![drive]).is_err());
+        let mut bad_root = source("a", "https://x/y");
+        bad_root.root = Some("plugins/../..".into());
+        assert!(check(vec![bad_root]).is_err());
         let mut fast = source("a", "https://x/y");
         fast.interval_secs = Some(1);
         assert!(check(vec![fast]).is_err());

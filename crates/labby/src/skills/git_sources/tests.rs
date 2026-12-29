@@ -41,6 +41,7 @@ fn source(url: &Path) -> GitSkillSourceConfig {
         name: "team".into(),
         url: url.display().to_string(),
         git_ref: None,
+        root: None,
         path: None,
         interval_secs: None,
         expose_skills: None,
@@ -66,7 +67,7 @@ fn cached_root(home: &Path, source: &GitSkillSourceConfig) -> Option<SkillRoot> 
 fn source_skills(
     source: &str,
     root: &Path,
-    taken: &mut std::collections::BTreeSet<String>,
+    taken: &mut BTreeSet<String>,
     live: &Live<'_>,
 ) -> Vec<SourceSkill> {
     let config = self::source(root);
@@ -329,7 +330,7 @@ fn source_skills_report_description_shadowing_and_invalid_skills() {
         &skill_md("taken", "dup"),
     );
     write(&root.path().join("broken/SKILL.md"), "no frontmatter");
-    let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
+    let mut taken = BTreeSet::from(["taken".to_string()]);
     write(
         &root.path().join("gamma/SKILL.md"),
         &skill_md("gamma", "valid here"),
@@ -359,7 +360,7 @@ fn source_skills_report_description_shadowing_and_invalid_skills() {
     assert!(taken.contains("alpha"));
 
     // A refused source serves none of its skills and claims no names.
-    let mut taken = std::collections::BTreeSet::from(["taken".to_string()]);
+    let mut taken = BTreeSet::from(["taken".to_string()]);
     let mut loaded = super::super::local::LocalSkillLoad::default();
     loaded.refuse(
         super::super::local::SourceUnit::main("team"),
@@ -392,7 +393,7 @@ fn source_skills_report_description_shadowing_and_invalid_skills() {
         &skill_md("missing", "x"),
     );
     for (stalled, reason) in [(None, "not in the published"), (Some("behind"), "behind")] {
-        let mut taken = std::collections::BTreeSet::new();
+        let mut taken = BTreeSet::new();
         let skills = source_skills("team", root.path(), &mut taken, &live(&[], stalled));
         let missing = skills.iter().find(|skill| skill.name == "missing").unwrap();
         assert_eq!(missing.status, "invalid");

@@ -655,6 +655,7 @@ mod tests {
             skills: BTreeMap::from([(
                 manifest,
                 Arc::new(SnapshotSkill {
+                    unlisted: false,
                     validated,
                     files: Arc::new(files),
                 }),

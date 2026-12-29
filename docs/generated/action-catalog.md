@@ -187,7 +187,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupSnapshot` | cli, mcp, api, web |
 | `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
-| `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`path: string`<br>`interval_secs: integer`<br>`expose_skills: string[]`<br>`expose_agents: string[]` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`root: string`<br>`path: string`<br>`interval_secs: integer`<br>`expose_skills: string[]`<br>`expose_agents: string[]` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.expose` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skills: string[]`<br>`agents: string[]` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.read` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skill*: string` | `SkillSourceSkill` | mcp, api |

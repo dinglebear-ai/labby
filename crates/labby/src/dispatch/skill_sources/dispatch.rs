@@ -30,6 +30,8 @@ struct AddParams {
     #[serde(default, rename = "ref")]
     git_ref: Option<String>,
     #[serde(default)]
+    root: Option<String>,
+    #[serde(default)]
     path: Option<String>,
     #[serde(default)]
     interval_secs: Option<u64>,
@@ -180,6 +182,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 name: params.name.trim().to_string(),
                 url: params.url.trim().to_string(),
                 git_ref: blank_to_none(params.git_ref),
+                root: blank_to_none(params.root),
                 // An explicit empty path selects the repository root; only an
                 // omitted path searches for skill folders.
                 path: params.path.map(|path| path.trim().to_string()),

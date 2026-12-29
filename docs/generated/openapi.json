@@ -8539,6 +8539,9 @@
           "ref": {
             "type": "string"
           },
+          "root": {
+            "type": "string"
+          },
           "url": {
             "type": "string"
           }

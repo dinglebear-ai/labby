@@ -47,8 +47,8 @@ of them. A skill is a folder with a `SKILL.md`.
 | 6 | `.agents/skills/`, `.claude/skills/`, then every other `.<tool>/skills/` by name |
 | 7 | `<tool>-plugin/skills/` by name |
 
-Plugins that a marketplace lists from another repository are not fetched; add
-that repository as its own source. Symlinks are never followed. A `SKILL.md` at
+Plugins that a marketplace lists from another repository are not fetched until
+you [add one](#plugins-in-other-repositories). Symlinks are never followed. A `SKILL.md` at
 the top level of the repository itself is not served. At most 256 folders are
 scanned for one source.
 
@@ -81,6 +81,22 @@ skill, listed or not, and an unlisted one can also be read by its URI.
 Unlisted skills are loaded after all others. They never take a name or room from
 a listed one, whichever source it is in, and one folder's unlisted skills that
 break a [limit](#limits) are left out by themselves.
+
+## Plugins in other repositories
+
+A marketplace often lists plugins that live elsewhere. `skill_sources.list` names
+them under `remote_plugins`, each with its description and with the `url`, `ref`
+and `root` that `skill_sources.add` takes, and `added_as` once a source has it.
+Labby fetches nothing before you add it. Entries that point to a local path, use
+another scheme than `https://` or SSH, or have a login in the address are left
+out.
+
+An added plugin is a source like any other: it has its own name, stays in sync,
+and can be removed alone. `expose_skills = []` adds it with nothing listed.
+
+**Gateway, Plugins** in the web UI shows all of this by plugin: a switch for each
+skill and subagent, and the plugins of your marketplaces with a button to add
+one, which starts with everything off.
 
 ## Subagents
 

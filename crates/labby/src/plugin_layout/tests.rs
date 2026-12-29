@@ -133,3 +133,52 @@ fn names_and_agents_come_from_the_manifests() {
         Some(("", &None))
     );
 }
+
+#[test]
+fn a_marketplace_names_plugins_of_other_repositories() {
+    let dir = tempfile::tempdir().unwrap();
+    file(
+        dir.path(),
+        ".claude-plugin/marketplace.json",
+        r#"{"plugins":[
+            {"name":"here","source":"./plugins/here"},
+            {"name":"short","description":"Short","category":"tools","source":{"source":"github","repo":"acme/short","ref":"v1"}},
+            {"name":"sub","source":{"source":"git-subdir","url":"https://git.example/acme/many.git","path":"./plugins/sub","ref":"main","sha":"0123456789012345678901234567890123456789"}},
+            {"name":"ssh","source":{"source":"url","url":"git@git.example:acme/one.git"}},
+            {"name":"login","source":{"source":"url","url":"https://me:secret@git.example/x.git"}},
+            {"name":"local","source":{"source":"url","url":"/etc"}},
+            {"name":"file","source":{"source":"url","url":"file:///etc"}},
+            {"name":"helper","source":{"source":"url","url":"ext::sh -c x"}},
+            {"name":"option","source":{"source":"url","url":"--upload-pack=x"}},
+            {"name":"up","source":{"source":"git-subdir","url":"acme/many","path":"../up"}},
+            {"name":"package","source":{"source":"npm","package":"x"}}
+        ]}"#,
+    );
+    file(
+        dir.path(),
+        ".agents/plugins/marketplace.json",
+        r#"{"plugins":[{"name":"short","source":{"source":"url","url":"https://git.example/other.git"}}]}"#,
+    );
+    let plugin = |name: &str, url: &str, git_ref: Option<&str>, root: &str| RemotePlugin {
+        name: name.to_string(),
+        description: (name == "short").then(|| "Short".to_string()),
+        category: (name == "short").then(|| "tools".to_string()),
+        url: url.to_string(),
+        git_ref: git_ref.map(str::to_string),
+        root: root.to_string(),
+    };
+    let sha = "0123456789012345678901234567890123456789";
+    assert_eq!(
+        remote_plugins(dir.path()),
+        [
+            plugin("short", "https://github.com/acme/short.git", Some("v1"), ""),
+            plugin(
+                "sub",
+                "https://git.example/acme/many.git",
+                Some(sha),
+                "plugins/sub"
+            ),
+            plugin("ssh", "git@git.example:acme/one.git", None, ""),
+        ]
+    );
+}

@@ -69,12 +69,26 @@ export interface SkillReadout {
   skill_md: string
 }
 
+/** A marketplace's plugin in another repository, with what adding it as a source takes. */
+export interface ListedPlugin {
+  name: string
+  description?: string
+  category?: string
+  url: string
+  ref?: string
+  root?: string
+  /** The source that already has it. */
+  added_as?: string
+}
+
 /** One git repository Labby ingests skills from, as `skill_sources.list` reports it. */
 export interface SkillSource {
   name: string
   /** Configured remote with any `user:password@` removed. */
   url: string
   ref?: string
+  /** The one folder of the repository that is used. */
+  root?: string
   path?: string
   interval_secs: number
   /** Commit currently served, once a fetch has succeeded. */
@@ -85,6 +99,8 @@ export interface SkillSource {
   skills: SourceSkill[]
   /** Subagents in the served commit. Absent from an older Labby. */
   agents?: SourceAgent[]
+  /** Plugins that its marketplace lists from other repositories. */
+  remote_plugins?: ListedPlugin[]
   /** The skills that clients list: every one when absent. */
   expose_skills?: string[]
   /** The subagents that chats get. */
@@ -99,8 +115,10 @@ export interface SkillSourceInput {
   name: string
   url: string
   ref?: string
+  root?: string
   path?: string
   interval_secs?: number
+  expose_skills?: string[]
 }
 
 interface SkillSourceList {
@@ -184,9 +202,16 @@ export function syncSkillSources(name?: string) {
 export function addSkillSource(input: SkillSourceInput) {
   const params: SkillSourceInput = { name: input.name.trim(), url: input.url.trim() }
   if (input.ref?.trim()) params.ref = input.ref.trim()
+  if (input.root?.trim()) params.root = input.root.trim()
   if (input.path?.trim()) params.path = input.path.trim()
+  if (input.expose_skills) params.expose_skills = input.expose_skills
   if (input.interval_secs !== undefined) params.interval_secs = input.interval_secs
   return call('skill_sources.add', params)
+}
+
+/** Pick what one source gives out. `null` goes back to the default; a list left out stays. */
+export function exposeSkillSource(name: string, change: { skills?: string[] | null; agents?: string[] | null }) {
+  return call('skill_sources.expose', { name, ...change })
 }
 
 /** Remove a source; its skills stop being served. */

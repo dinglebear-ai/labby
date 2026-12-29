@@ -72,7 +72,11 @@ fn position(entries: &toml_edit::ArrayOfTables, name: &str) -> Option<usize> {
 fn fill(entry: &mut toml_edit::Table, source: &GitSkillSourceConfig) {
     entry["name"] = toml_edit::value(&source.name);
     entry["url"] = toml_edit::value(source.url.trim());
-    for (key, value) in [("ref", &source.git_ref), ("path", &source.path)] {
+    for (key, value) in [
+        ("ref", &source.git_ref),
+        ("root", &source.root),
+        ("path", &source.path),
+    ] {
         match value {
             Some(value) => entry[key] = toml_edit::value(value),
             None => {
@@ -200,6 +204,7 @@ mod tests {
             name: name.into(),
             url: "https://github.com/acme/skills.git".into(),
             git_ref: Some("main".into()),
+            root: None,
             path: None,
             interval_secs: Some(600),
             expose_skills: None,

@@ -1,0 +1,189 @@
+'use client'
+
+import * as React from 'react'
+import { toast } from 'sonner'
+import { Bot, Brain, Check, Loader2, Package, Plus, RefreshCw } from 'lucide-react'
+
+import { AppHeader } from '@/components/app-header'
+import { OrbitBadge, OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn } from '@/components/orbit/orbit-page'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
+import { addSkillSource, exposeSkillSource, listSkillSources, syncSkillSources, type SkillSource } from '@/lib/api/skill-sources-client'
+import { catalogPlugins, exposeList, remotePlugins, sourceNameFor, type CatalogPlugin, type ItemKind, type RemotePlugin } from '@/lib/plugin-catalog'
+import { getErrorMessage } from '@/lib/utils'
+
+type View = 'have' | 'more'
+const KINDS: { kind: ItemKind; title: string; hint: string }[] = [
+  { kind: 'skill', title: 'Skills', hint: 'On: every client lists it. Off: agents still find it through Code Mode.' },
+  { kind: 'agent', title: 'Subagents', hint: 'On: Claude and Codex chats that Labby starts can use it.' },
+]
+
+/** `3 of 5`, or a dash when a plugin has none of that kind. */
+export function onCount(plugin: CatalogPlugin, kind: ItemKind): string {
+  const items = plugin.items.filter((item) => item.kind === kind)
+  return items.length ? `${items.filter((item) => item.on).length} of ${items.length}` : '—'
+}
+
+/** Gateway · Plugins: what every added repository holds, and what clients and chats get of it. */
+export function PluginsPage() {
+  const [sources, setSources] = React.useState<SkillSource[]>([])
+  const [loading, setLoading] = React.useState(true)
+  const [error, setError] = React.useState<string | null>(null)
+  const [busy, setBusy] = React.useState<string | null>(null)
+  const [filter, setFilter] = React.useState('')
+  const [view, setView] = React.useState<View>('have')
+  const [open, setOpen] = React.useState<{ source: string; name: string } | null>(null)
+
+  const load = React.useCallback(async (signal?: AbortSignal) => {
+    setLoading(true)
+    try {
+      const next = await listSkillSources(signal)
+      if (signal?.aborted) return
+      setSources(next)
+      setError(null)
+    } catch (cause) {
+      if (!signal?.aborted) setError(getErrorMessage(cause, 'Unable to load plugins.'))
+    } finally {
+      if (!signal?.aborted) setLoading(false)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
+
+  const plugins = catalogPlugins(sources)
+  const remote = remotePlugins(sources)
+  const detail = open ? plugins.find((plugin) => plugin.source === open.source && plugin.name === open.name) : undefined
+
+  const change = async (plugin: CatalogPlugin, kind: ItemKind, names: string[], on: boolean) => {
+    const list = exposeList(plugins, plugin.source, kind, { plugin: plugin.name, names: new Set(names), on })
+    setBusy(`${kind}/${names.join()}`)
+    try {
+      setSources(await exposeSkillSource(plugin.source, kind === 'skill' ? { skills: list } : { agents: list }))
+      await load()
+    } catch (cause) {
+      toast.error(getErrorMessage(cause, 'The change could not be saved.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const add = async (plugin: RemotePlugin) => {
+    const name = sourceNameFor(plugin.name, sources.map((source) => source.name))
+    setBusy(`add/${plugin.name}`)
+    try {
+      // Added with its skills off, so nothing reaches a client before it is picked.
+      await addSkillSource({ name, url: plugin.url, ref: plugin.ref, root: plugin.root, expose_skills: [] })
+      const added = (await syncSkillSources(name)).find((source) => source.name === name)
+      if (added?.last_error) toast.error(`${plugin.name}: ${added.last_error}`)
+      else toast.success(`Added ${plugin.name}. Pick what to turn on.`)
+      await load()
+      setView('have')
+    } catch (cause) {
+      toast.error(getErrorMessage(cause, `${plugin.name} could not be added.`))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const needle = filter.trim().toLowerCase()
+  const has = (...texts: (string | undefined)[]) => !needle || texts.some((text) => text?.toLowerCase().includes(needle))
+  const rows = plugins.filter((plugin) => has(plugin.name, plugin.source, ...plugin.items.flatMap((item) => [item.name, item.description])))
+  const moreRows = remote.filter((plugin) => has(plugin.name, plugin.description, plugin.category, plugin.url))
+
+  const columns: OrbitColumn<CatalogPlugin>[] = [
+    { id: 'plugin', label: 'Plugin', width: '1.6fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">{plugin.name}</OrbitCellName> },
+    { id: 'source', label: 'Repository', width: '1fr', render: (plugin) => <span className="orbit-mono orbit-muted">{plugin.source}</span> },
+    { id: 'skills', label: 'Skills on', width: '.7fr', render: (plugin) => <span>{onCount(plugin, 'skill')}</span> },
+    { id: 'agents', label: 'Subagents on', width: '.7fr', render: (plugin) => <span>{onCount(plugin, 'agent')}</span> },
+  ]
+  const moreColumns: OrbitColumn<RemotePlugin>[] = [
+    { id: 'plugin', label: 'Plugin', width: '1fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">{plugin.name}</OrbitCellName> },
+    { id: 'description', label: 'Description', width: '2fr', render: (plugin) => <span className="orbit-muted" title={plugin.description}>{plugin.description ?? '—'}</span> },
+    { id: 'from', label: 'From', width: '1.3fr', render: (plugin) => <span className="orbit-mono orbit-muted" title={`${plugin.url}${plugin.root ? ` · ${plugin.root}` : ''} · listed by ${plugin.marketplace}`}>{plugin.url.replace(/^https:\/\/(github\.com\/)?/, '').replace(/\.git$/, '')}</span> },
+  ]
+
+  return (
+    <>
+      <AppHeader breadcrumbs={[{ label: 'Gateway' }, { label: 'Plugins' }]} />
+      <div className="orbit-page" data-orbit-gateway data-plugins-page>
+        <OrbitPageHead
+          eyebrow="Gateway"
+          title="Plugins"
+          sub="What your repositories hold, by plugin. Pick the skills that every client lists and the subagents that chats get. Nothing else of a plugin runs."
+          actions={<div className="orbit-chips" role="group" aria-label="View">
+            <button type="button" className="orbit-filter-chip" aria-pressed={view === 'have'} onClick={() => setView('have')}>Yours<span className="orbit-chip-count">{plugins.length}</span></button>
+            <button type="button" className="orbit-filter-chip" aria-pressed={view === 'more'} onClick={() => setView('more')}>More in your marketplaces<span className="orbit-chip-count">{remote.length}</span></button>
+          </div>}
+        />
+        {error ? <OrbitBanner title="Plugins are unavailable." action={<OrbitButton onClick={() => void load()}>Retry</OrbitButton>}>{error}</OrbitBanner> : null}
+        <OrbitToolbar search={filter} onSearch={setFilter} placeholder="Filter by plugin, skill, subagent or repository">
+          <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />
+        </OrbitToolbar>
+        {view === 'have' ? (
+          <OrbitTable
+            columns={columns}
+            rows={rows}
+            rowKey={(plugin) => `${plugin.source}/${plugin.name}`}
+            rowLabel={(plugin) => `${plugin.name} from ${plugin.source}`}
+            onOpen={(plugin) => setOpen({ source: plugin.source, name: plugin.name })}
+            empty={loading ? 'Loading plugins…' : plugins.length === 0 ? 'Nothing yet. Add a repository on the Skills page.' : undefined}
+          />
+        ) : (
+          <OrbitTable
+            columns={moreColumns}
+            rows={moreRows}
+            rowKey={(plugin) => `${plugin.url} ${plugin.root ?? ''}`}
+            rowLabel={(plugin) => plugin.name}
+            empty={loading ? 'Loading plugins…' : remote.length === 0 ? 'None of your repositories lists a plugin from another one.' : undefined}
+            trailing={(plugin) => plugin.added_as
+              ? <OrbitBadge tone="success"><Check size={12} aria-hidden="true" /> Added</OrbitBadge>
+              : <OrbitButton aria-label={`Add ${plugin.name}`} icon={busy === `add/${plugin.name}` ? <Loader2 className="animate-spin" /> : <Plus />} disabled={busy !== null} onClick={() => void add(plugin)}>Add</OrbitButton>}
+          />
+        )}
+      </div>
+
+      <Sheet open={Boolean(detail)} onOpenChange={(next) => { if (!next) setOpen(null) }}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-[min(640px,92vw)]">
+          {detail ? <>
+            <SheetHeader>
+              <SheetTitle>{detail.name}</SheetTitle>
+              <SheetDescription>From {detail.source}</SheetDescription>
+            </SheetHeader>
+            <div className="grid gap-6 px-4 pb-6">
+              {KINDS.map(({ kind, title, hint }) => {
+                const items = detail.items.filter((item) => item.kind === kind)
+                if (!items.length) return null
+                const all = items.every((item) => item.on)
+                return <section key={kind} className="grid gap-2" aria-label={title}>
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="text-sm font-semibold">{title}</h3>
+                    <OrbitButton tone="ghost" disabled={busy !== null} onClick={() => void change(detail, kind, items.map((item) => item.name), !all)}>{all ? 'Turn all off' : 'Turn all on'}</OrbitButton>
+                  </div>
+                  <p className="text-xs text-aurora-text-muted">{hint}</p>
+                  <ul className="grid gap-3">
+                    {items.map((item) => {
+                      const id = `${kind}-${item.name}`
+                      return <li key={id} className="flex items-start gap-3">
+                        {kind === 'skill' ? <Brain className="mt-0.5 size-4 shrink-0 text-aurora-text-muted" aria-hidden="true" /> : <Bot className="mt-0.5 size-4 shrink-0 text-aurora-text-muted" aria-hidden="true" />}
+                        <label htmlFor={id} className="grid min-w-0 flex-1 gap-0.5">
+                          <span className="font-mono text-xs">{item.name}</span>
+                          {item.description ? <span className="line-clamp-2 text-xs text-aurora-text-muted" title={item.description}>{item.description}</span> : null}
+                          {item.notes.map((note) => <span key={note} className="text-xs text-aurora-text-muted">{note}</span>)}
+                        </label>
+                        <Switch id={id} aria-label={item.name} checked={item.on} disabled={busy !== null} onCheckedChange={(on) => void change(detail, kind, [item.name], on)} />
+                      </li>
+                    })}
+                  </ul>
+                </section>
+              })}
+            </div>
+          </> : null}
+        </SheetContent>
+      </Sheet>
+    </>
+  )
+}

@@ -6456,6 +6456,12 @@
         "description": "Branch, tag, or commit to follow; default is the remote's default branch"
       },
       {
+        "name": "root",
+        "ty": "string",
+        "required": false,
+        "description": "The one folder of the repository to use, such as a plugin that a marketplace lists from it; omit for the whole repository"
+      },
+      {
         "name": "path",
         "ty": "string",
         "required": false,
@@ -6471,7 +6477,7 @@
         "name": "expose_skills",
         "ty": "string[]",
         "required": false,
-        "description": "Skills to serve, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice, which is every skill for a new source"
+        "description": "Skills that clients list, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice, which is every skill for a new source"
       },
       {
         "name": "expose_agents",
@@ -6515,7 +6521,7 @@
         "name": "skills",
         "ty": "string[]",
         "required": false,
-        "description": "Skills to serve, each `name` or `plugin:name`, `*` for any text; an empty list serves none, null serves every skill, omit to change nothing"
+        "description": "Skills that clients list, each `name` or `plugin:name`, `*` for any text; the others are found only through Code Mode. null lists every skill, omit to change nothing"
       },
       {
         "name": "agents",
@@ -6539,7 +6545,7 @@
   {
     "service": "skill_sources",
     "action": "skill_sources.list",
-    "description": "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, and sync status of each",
+    "description": "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, and sync status of each",
     "destructive": false,
     "requires_admin": true,
     "required_scopes": [

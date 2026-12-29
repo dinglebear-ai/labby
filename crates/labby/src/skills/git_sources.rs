@@ -51,7 +51,7 @@ use serde::Serialize;
 
 use crate::chat_library::{self, PluginNames, SourceAgent};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
-use crate::plugin_layout::{read_capped, real_dir};
+use crate::plugin_layout::{confined, read_capped, real_dir, remote_plugins};
 
 use super::discovery::{skill_dirs, skill_folders};
 use super::local::SkillRoot;
@@ -146,21 +146,26 @@ fn checkout_folders(
     if current.url != url_key(&source.url) || current.git_ref != ref_key(source) {
         return None;
     }
-    let checkout = layout.checkouts().join(&current.commit);
-    if !real_dir(&checkout) {
-        return None;
-    }
+    let checkout = used_folder(&layout.checkouts().join(&current.commit), source)?;
     skill_folders(&checkout, &source.name, source.path.as_deref())
 }
 
-/// The live checkout of a source and its commit's folder, whether or not it
-/// holds skills.
+/// The part of a checkout that the source uses.
+fn used_folder(checkout: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> {
+    if !real_dir(checkout) {
+        return None;
+    }
+    confined(checkout, source.root.as_deref().unwrap_or_default())
+}
+
+/// The live checkout of a source, whether or not it holds skills.
 fn live_checkout(home: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> {
     let layout = Layout::new(home, &source.name);
     let current = read_current(&layout)?;
-    let dir = layout.checkouts().join(&current.commit);
-    (current.url == url_key(&source.url) && current.git_ref == ref_key(source) && real_dir(&dir))
-        .then_some(dir)
+    if current.url != url_key(&source.url) || current.git_ref != ref_key(source) {
+        return None;
+    }
+    used_folder(&layout.checkouts().join(&current.commit), source)
 }
 
 /// A source's folders, split into the skills it exposes and, as further
@@ -203,7 +208,7 @@ fn exposed_folders(
 ) -> Option<Vec<SkillRoot>> {
     let roots = checkout_folders(home, source, current)?;
     let checkouts = Layout::new(home, &source.name).checkouts();
-    let checkout = checkouts.join(&current.commit);
+    let checkout = used_folder(&checkouts.join(&current.commit), source)?;
     Some(split_exposed(&checkout, source, roots))
 }
 
@@ -588,6 +593,8 @@ pub(crate) struct SourceStatus {
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pub(crate) git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
     pub(crate) interval_secs: u64,
     /// Commit in use, if any. Its skills are not served while the whole source
@@ -604,6 +611,10 @@ pub(crate) struct SourceStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) expose_skills: Option<Vec<String>>,
     pub(crate) expose_agents: Vec<String>,
+    /// Plugins that its marketplace lists from other repositories. Each can be
+    /// added as a source of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) remote_plugins: Vec<ListedPlugin>,
     pub(crate) syncing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_attempt_at: Option<String>,
@@ -611,6 +622,57 @@ pub(crate) struct SourceStatus {
     pub(crate) last_success_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_error: Option<String>,
+}
+
+/// One plugin of a marketplace that is in another repository, with what
+/// `skill_sources.add` takes for it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct ListedPlugin {
+    pub(crate) name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) category: Option<String>,
+    pub(crate) url: String,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub(crate) git_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) root: Option<String>,
+    /// The source that already has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) added_as: Option<String>,
+}
+
+/// Two spellings of one repository are the same here.
+fn repository(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    url.strip_suffix(".git").unwrap_or(url).to_ascii_lowercase()
+}
+
+/// The plugins that the marketplace in `checkout` lists from other repositories.
+fn listed_plugins(checkout: &Path, configured: &[GitSkillSourceConfig]) -> Vec<ListedPlugin> {
+    let plugins = remote_plugins(checkout).into_iter();
+    let listed = plugins.map(|plugin| {
+        let root = (!plugin.root.is_empty()).then_some(plugin.root);
+        let same = |source: &&GitSkillSourceConfig| {
+            let used = source.root.as_deref().map(|root| root.trim_matches('/'));
+            repository(&source.url) == repository(&plugin.url)
+                && used.is_none_or(|used| Some(used) == root.as_deref())
+        };
+        ListedPlugin {
+            added_as: configured
+                .iter()
+                .find(same)
+                .map(|source| source.name.clone()),
+            name: plugin.name,
+            description: plugin.description,
+            category: plugin.category,
+            url: plugin.url,
+            git_ref: plugin.git_ref,
+            root,
+        }
+    });
+    listed.collect()
 }
 
 /// One folder of a source's checkout that holds skills.
@@ -709,7 +771,7 @@ fn folder_refusal<'a>(
 struct Live<'a> {
     rejected: &'a [super::local::LocalSkillRejection],
     /// Manifest URIs that are served.
-    uris: std::collections::BTreeSet<&'a str>,
+    uris: BTreeSet<&'a str>,
     /// Why the generation lags the directories, if it does.
     stalled: Option<String>,
 }
@@ -752,7 +814,7 @@ fn skill_status(
     root: &SkillRoot,
     name: &str,
     uri: &str,
-    taken: &std::collections::BTreeSet<String>,
+    taken: &BTreeSet<String>,
     live: &Live<'_>,
 ) -> (&'static str, Option<String>) {
     if taken.contains(name) {
@@ -804,7 +866,7 @@ fn list_folder(
     root: &SkillRoot,
     plugins: &PluginNames,
     listed: &mut Vec<Listed>,
-    taken: &mut std::collections::BTreeSet<String>,
+    taken: &mut BTreeSet<String>,
     live: &Live<'_>,
 ) {
     for name in offered_skills(root) {
@@ -1004,6 +1066,7 @@ impl Runtime {
             name: source.name.clone(),
             url: redact(source.url.trim()),
             git_ref: source.git_ref.clone(),
+            root: source.root.clone(),
             path: source.path.clone(),
             interval_secs: source.interval_secs(),
             commit,
@@ -1012,6 +1075,9 @@ impl Runtime {
             agents: chat_library::current().agents_of(&source.name),
             expose_skills: source.expose_skills.clone(),
             expose_agents: source.expose_agents.clone().unwrap_or_default(),
+            remote_plugins: live_checkout(&self.home, source)
+                .map(|checkout| listed_plugins(&checkout, &self.prefs().sources))
+                .unwrap_or_default(),
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,
@@ -1049,7 +1115,7 @@ impl Runtime {
                         && rejection.reason != "active_skill_collision"
                 })
             })
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         // Bundled skills are always served first.
         taken.extend(
             super::EMBEDDED_FILES

@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import React, { act } from 'react'
+
+import { installTestDom } from '@/lib/testing/dom-install.ts'
+import type { SkillSource } from '@/lib/api/skill-sources-client.ts'
+
+installTestDom()
+Object.defineProperty(globalThis, 'self', { configurable: true, value: window })
+Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class { observe() {} unobserve() {} disconnect() {} } })
+for (const name of ['NodeFilter', 'HTMLInputElement'] as const) Object.defineProperty(globalThis, name, { configurable: true, value: window[name] })
+
+const team = (): SkillSource => ({
+  name: 'team', url: 'https://git.example/team.git', interval_secs: 300, syncing: false, commit: 'abc',
+  skills: [{ name: 'tidy', plugin: 'review-kit', uri: 'skill://labby/tidy/SKILL.md', status: 'served' }],
+  agents: [{ name: 'security-reviewer', plugin: 'review-kit', path: 'agents/s.md', description: 'Reviews', status: 'off', codex_native: false, codex_lost: ['tools'] }],
+  remote_plugins: [{ name: 'Far', url: 'https://github.com/acme/far.git', ref: 'v1', root: 'plugins/far' }],
+})
+
+test('a switch exposes one subagent, and a marketplace plugin is added with its skills off', async () => {
+  const [{ renderClient }, { ShellRoute }, { PluginsPage }, { __setBrowserSessionStateForTests }] = await Promise.all([
+    import('@/lib/testing/dom-test-utils.tsx'),
+    import('@/components/console/orbit-shell.test-helpers.tsx'),
+    import('./plugins-page.tsx'),
+    import('@/lib/auth/session-store.ts'),
+  ])
+  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'admin' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', isAdmin: true })
+  const calls: { action: string; params: Record<string, unknown> }[] = []
+  let sources = [team()]
+  const previous = globalThis.fetch
+  globalThis.fetch = async (_input, init) => {
+    const { action, params } = JSON.parse(String(init?.body ?? '{"action":"GET"}')) as { action: string; params: Record<string, unknown> }
+    if (action.startsWith('skill_sources.') && action !== 'skill_sources.list') calls.push({ action, params })
+    if (action === 'skill_sources.expose') sources = [{ ...sources[0], agents: sources[0].agents?.map((agent) => ({ ...agent, status: 'exposed' as const })) }]
+    if (action === 'skill_sources.add') sources = [{ ...sources[0], remote_plugins: [{ ...team().remote_plugins![0], added_as: 'far' }] }, { ...team(), name: 'far', skills: [], agents: [], remote_plugins: [] }]
+    return new Response(JSON.stringify({ sources }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  const view = await renderClient(<ShellRoute pathname="/plugins"><PluginsPage /></ShellRoute>)
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
+  const click = async (selector: string) => {
+    const found = document.querySelector(selector)
+    assert.ok(found, selector)
+    await act(async () => { found.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+    await settle()
+  }
+  try {
+    await settle()
+    assert.match(view.container.textContent ?? '', /review-kit.*1 of 1.*0 of 1/)
+    await click('[aria-label="review-kit from team"]')
+    assert.match(document.body.textContent ?? '', /Codex does not hold it to its tools/)
+    await click('[role="switch"][aria-label="security-reviewer"]')
+    assert.deepEqual(calls, [{ action: 'skill_sources.expose', params: { name: 'team', agents: ['review-kit:*'] } }])
+    assert.equal(document.querySelector('[role="switch"][aria-label="security-reviewer"]')?.getAttribute('aria-checked'), 'true')
+
+    const more = [...view.container.querySelectorAll('button')].find((button) => button.textContent?.startsWith('More in'))
+    await act(async () => { more?.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+    assert.match(view.container.textContent ?? '', /acme\/far/)
+    await click('[aria-label="Add Far"]')
+    assert.deepEqual(calls.slice(1), [
+      { action: 'skill_sources.add', params: { name: 'far', url: 'https://github.com/acme/far.git', ref: 'v1', root: 'plugins/far', expose_skills: [] } },
+      { action: 'skill_sources.sync', params: { name: 'far' } },
+    ])
+  } finally {
+    await view.unmount()
+    globalThis.fetch = previous
+  }
+})
