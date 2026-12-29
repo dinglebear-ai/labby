@@ -372,7 +372,7 @@ impl AgentTokenVerifier for AgentMcpTokens {
 
 #[cfg(test)]
 #[path = "mcp_tokens/static_token_tests.rs"]
-mod static_token_tests;
+pub(super) mod static_token_tests;
 
 #[cfg(test)]
 mod tests;

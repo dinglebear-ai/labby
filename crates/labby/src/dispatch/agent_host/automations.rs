@@ -119,32 +119,44 @@ impl OwnerGate for AdministratorGate {
             let subject = self.subject(owner).await.map_err(str::to_owned)??;
             let manager = crate::dispatch::gateway::current_gateway_manager()
                 .ok_or("Labby's gateway is not running")?;
-            let caller = PaletteCaller::admin(Some(&subject), None);
-            let id = format!("mcp:{tool}");
-            // An error's own text can hold what was sent.
-            let failed = |error: ToolError| {
-                format!(
-                    "{}; check that Code Mode is on, that the tool is there and that its upstream is connected for you",
-                    error.kind()
-                )
-            };
-            let known = manager.palette_descriptor(&caller, &id).await;
-            let known = known.map_err(failed)?;
-            let request = PaletteExecuteRequest {
-                id,
-                params: serde_json::Value::Object(arguments),
-                expected_contract_hash: known.contract_hash,
-                confirm_destructive: known.destructive,
-            };
-            // The gateway logs what an upstream says of a failure, which can
-            // hold what was sent. The agent host logs the kind of it.
-            let done = manager
-                .palette_execute(&caller, request)
-                .with_subscriber(tracing::Dispatch::none());
-            done.await.map(drop).map_err(failed)
+            webhook_call(&manager, &subject, tool, arguments).await
         })
     }
 }
+
+async fn webhook_call(
+    manager: &crate::dispatch::gateway::manager::GatewayManager,
+    subject: &str,
+    tool: &str,
+    arguments: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let caller = PaletteCaller::admin(Some(subject), None);
+    let id = format!("mcp:{tool}");
+    // An error's own text can hold what was sent.
+    let failed = |error: ToolError| {
+        format!(
+            "{}; check that Code Mode is on, that the tool is there and that its upstream is connected for you",
+            error.kind()
+        )
+    };
+    let known = manager.palette_descriptor(&caller, &id).await;
+    let known = known.map_err(failed)?;
+    let request = PaletteExecuteRequest {
+        id,
+        params: serde_json::Value::Object(arguments),
+        expected_contract_hash: known.contract_hash,
+        confirm_destructive: known.destructive,
+    };
+    // The gateway logs what an upstream says of a failure, which can
+    // hold what was sent. The agent host logs the kind of it.
+    let done = manager
+        .palette_execute(&caller, request)
+        .with_subscriber(tracing::Dispatch::none());
+    done.await.map(drop).map_err(failed)
+}
+
+#[cfg(test)]
+mod webhook_tests;
 
 #[cfg(test)]
 mod tests {

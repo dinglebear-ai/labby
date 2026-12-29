@@ -199,7 +199,7 @@ async fn an_agent_is_not_taken_for_its_owner() {
 
 /// The main Labby, as far as this one sees it: an upstream somebody signed in
 /// to with OAuth. It serves one tool, and only to that sign-in.
-async fn main_labby() -> Fixture {
+pub(in crate::dispatch::agent_host) async fn main_labby() -> Fixture {
     let mut fixture = Fixture::new().await;
     let manager = Arc::try_unwrap(fixture.manager).unwrap_or_else(|_| panic!("it is shared"));
     fixture.manager = Arc::new(manager.with_code_mode_runner_spawn(test_labby_runner_spawn()));
