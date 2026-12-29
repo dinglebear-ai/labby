@@ -1340,8 +1340,9 @@ In the web UI, a line over Phoenix's composer counts the files that differ in th
 folders of the open chat. It opens the list, and each file its changed lines, which the
 browser works out from the two contents. Files over 512 KiB and files that are no text show
 without their lines. Phoenix is subscribed while the chat is open in a page that is
-seen. **Discard changes** is offered in an opened file, for that file only. The question names
-the file and its folder, and Phoenix sends the `nonce` of the version it shows, so what
+seen. **Discard changes** is offered in an opened file, for that file only, once what differs in it
+shows. The question names the file and its folder, and says so when the contents could not be read,
+as for a link that leads nowhere. Phoenix sends the `nonce` of the version it shows, so what
 changed since is never discarded unseen. When the file changes meanwhile, or the host
 refuses, nothing is discarded and Phoenix says why; it never tries again by itself.
 

@@ -240,8 +240,11 @@ test('Discard waits until what is there now is drawn', async (t) => {
   const button = () => panel.labelled('Discard changes…')[0]
   await panel.openList()
   await panel.show('odd.txt')
+  // Some never can, such as a link that leads nowhere in the place of a file.
   assert.match(panel.detail(), /could not be read/)
-  assert.equal(button().disabled, true, 'nobody has seen what would go')
+  await panel.press('Discard changes…')
+  assert.match(panel.question()!.textContent!, /Phoenix could not show its contents\./)
+  await panel.press('Cancel')
   await panel.show('src/main.rs')
   assert.equal(button().disabled, false)
   const read = panel.host.answers.resourceRead
@@ -253,6 +256,7 @@ test('Discard waits until what is there now is drawn', async (t) => {
   await act(async () => answer())
   await panel.when(() => button().disabled === false)
   await panel.press('Discard changes…')
+  assert.doesNotMatch(panel.question()!.textContent!, /could not show/)
   await panel.press('Discard changes')
   assert.deepEqual(panel.discards().map(({ target }) => (target as { nonce: string }).nonce), ['n2'])
 })

@@ -83,7 +83,7 @@ export function PhoenixChanges({ host, sessionId }: { host: PhoenixHost; session
 }
 
 /** A change that is about to be discarded, as it was when the person asked for it. */
-interface Asked { folder: PhoenixFolderChanges; file: PhoenixChangedFile & { nonce: string }; label: string; question: string }
+interface Asked { folder: PhoenixFolderChanges; file: PhoenixChangedFile & { nonce: string }; label: string; question: string; /** Its contents could not be read. */ unseen: boolean }
 
 function ChangesDialog({ host, folders, online, open, onOpenChange }: { host: PhoenixHost; folders?: PhoenixFolderChanges[]; online: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   const [shown, setShown] = useState<string>()
@@ -136,8 +136,8 @@ function FolderChanges({ host, folder, online, shown, onShow, onDiscard }: { hos
           <span className="phoenix-change-kind" data-kind={file.kind}>{KINDS[file.kind]}</span>
           {file.added === undefined || file.removed === undefined ? null : <ChangedLines added={file.added} removed={file.removed}/>}
         </button>
-        {isShown ? <ChangeDetail host={host} file={file}>{(drawn) => discard && nonce
-          ? <Button type="button" data-visible-label size="sm" variant="outline" className="self-start" disabled={!ready || !drawn} onClick={() => onDiscard({ folder, file: { ...file, nonce }, label: discard.label, question: question ?? 'Discard the uncommitted changes in this file? This cannot be undone.' })}>{`${discard.label}…`}</Button>
+        {isShown ? <ChangeDetail host={host} file={file}>{({ drawn, error }) => discard && nonce
+          ? <Button type="button" data-visible-label size="sm" variant="outline" className="self-start" disabled={!ready || !drawn} onClick={() => onDiscard({ folder, file: { ...file, nonce }, label: discard.label, question: question ?? 'Discard the uncommitted changes in this file? This cannot be undone.', unseen: error !== undefined })}>{`${discard.label}…`}</Button>
           : null}</ChangeDetail> : null}
       </li>
     })}</ul> : null}
@@ -153,7 +153,7 @@ function FilePath({ path }: { path: string }) {
 }
 
 /** Asks once more before one file loses its changes for good. */
-function DiscardDialog({ host, asked: { folder, file, label, question }, folders, online, onClose }: { host: PhoenixHost; asked: Asked; folders?: PhoenixFolderChanges[]; online: boolean; onClose: (done: boolean) => void }) {
+function DiscardDialog({ host, asked: { folder, file, label, question, unseen }, folders, online, onClose }: { host: PhoenixHost; asked: Asked; folders?: PhoenixFolderChanges[]; online: boolean; onClose: (done: boolean) => void }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string>()
   const current = folders?.find(({ uri }) => uri === folder.uri)
@@ -182,7 +182,7 @@ function DiscardDialog({ host, asked: { folder, file, label, question }, folders
     <AlertDialogContent className="max-h-[calc(100svh-1rem)] overflow-y-auto border-aurora-border-strong bg-aurora-panel-strong text-aurora-text-primary">
       <AlertDialogHeader>
         <AlertDialogTitle className="text-base wrap-anywhere">Discard the changes in {visible(file.path.slice(file.path.lastIndexOf('/') + 1))}?</AlertDialogTitle>
-        <AlertDialogDescription className="text-aurora-text-muted">{question}{file.kind === 'new' && !/\bdeleted?\b/i.test(question) ? ' It is a new file, so it is deleted.' : ''}</AlertDialogDescription>
+        <AlertDialogDescription className="text-aurora-text-muted">{question}{file.kind === 'new' && !/\bdeleted?\b/i.test(question) ? ' It is a new file, so it is deleted.' : ''}{unseen ? ' Phoenix could not show its contents.' : ''}</AlertDialogDescription>
       </AlertDialogHeader>
       <dl className="phoenix-discard-place">
         <dt>File</dt><dd>{visible(file.path)}</dd>
@@ -217,15 +217,16 @@ function useSides(host: PhoenixHost, { before, after, nonce, size }: PhoenixChan
   }, [host, wanted, isLarge, before, after])
   // What was read before the file changed again counts as nothing.
   const { before: old, after: now, error } = read?.host === host && read.wanted === wanted ? read : {}
-  return { before: old, after: now, error, drawn: isLarge || Boolean(old && now), again: () => setAttempt((count) => count + 1) }
+  // There is no more to see of one that cannot be read, such as a link that leads nowhere.
+  return { before: old, after: now, error, drawn: isLarge || error !== undefined || Boolean(old && now), again: () => setAttempt((count) => count + 1) }
 }
 
 /** An opened file: what differs in it, and what can be done once that shows as the file is now. */
-function ChangeDetail({ host, file, children }: { host: PhoenixHost; file: PhoenixChangedFile; children: (drawn: boolean) => React.ReactNode }) {
+function ChangeDetail({ host, file, children }: { host: PhoenixHost; file: PhoenixChangedFile; children: (sides: ReturnType<typeof useSides>) => React.ReactNode }) {
   const sides = useSides(host, file)
   return <div className="phoenix-change-detail">
     <ChangedText file={file} sides={sides}/>
-    {children(sides.drawn)}
+    {children(sides)}
   </div>
 }
 
