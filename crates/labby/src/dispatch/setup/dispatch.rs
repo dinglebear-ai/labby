@@ -980,6 +980,7 @@ fn assert_action_count_const() {
 }
 
 #[cfg(test)]
+#[path = "dispatch"]
 mod tests {
     #![allow(clippy::await_holding_lock, clippy::panic)]
 
