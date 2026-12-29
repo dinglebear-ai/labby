@@ -15,7 +15,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DISCARD, type PhoenixHost } from '@/lib/api/phoenix-agent-host'
-import { MOST_READ, changeTotals, changedFiles, type PhoenixChangedFile, type PhoenixContent, type PhoenixFolderChanges } from '@/lib/api/phoenix-changes'
+import { MOST_READ, PhoenixDiscardError, changeTotals, changedFiles, isOutsideGit, type PhoenixChangedFile, type PhoenixContent, type PhoenixFolderChanges } from '@/lib/api/phoenix-changes'
 import { diffLines, foldUnchanged, type DiffLine } from '@/lib/line-diff'
 import { visible } from './phoenix-approval-card'
 
@@ -33,7 +33,10 @@ function reasonOf({ state, error }: PhoenixFolderChanges): string | undefined {
   return error ?? (state?.status === 'error' ? state.error?.message ?? 'The agent host gave no reason.' : undefined)
 }
 
-const isLooking = (folder: PhoenixFolderChanges) => !reasonOf(folder) && (!folder.state || folder.state.status === 'computing')
+const isLooking = (folder: PhoenixFolderChanges) => !reasonOf(folder) && (!folder.state || ['computing', 'recomputing'].includes(folder.state.status))
+
+/** What to say where the agent host is there, and has no changes to follow, as for a chat that was closed. */
+const NO_LIST = 'The agent host keeps no file changes of this chat any more.'
 
 /** Whether somebody can see this page. */
 function usePageVisible(): boolean {
@@ -65,14 +68,15 @@ export function PhoenixChanges({ host, sessionId }: { host: PhoenixHost; session
   // The host looks at the folders again and again for this, so nobody follows what nobody sees.
   useEffect(() => seen ? host.followChanges(sessionId) : undefined, [host, seen, sessionId])
   // A connection that is made again has no list for a moment, which does not close the one that is open.
-  if (!folders && !open) return null
-  const totals = changeTotals(folders ?? [])
+  const compared = folders?.filter((folder) => !isOutsideGit(folder))
+  if (!compared?.length && !open) return null
+  const totals = changeTotals(compared ?? [])
   return <>
     <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)} className="phoenix-changes-entry">
       <FileDiff aria-hidden/>
       {totals.files > 0
         ? <><span>{count(totals.files, 'file')} changed</span><ChangedLines {...totals}/></>
-        : <span>{!folders || folders.some(isLooking) ? 'Looking for file changes…' : folders.some(reasonOf) ? 'File changes could not be read' : 'No file changes'}</span>}
+        : <span>{!compared || compared.some(isLooking) ? 'Looking for file changes…' : compared.some(reasonOf) ? 'File changes could not be read' : 'No file changes'}</span>}
     </button>
     <ChangesDialog host={host} folders={folders} online={online} open={open} onOpenChange={setOpen}/>
   </>
@@ -99,7 +103,7 @@ function ChangesDialog({ host, folders, online, open, onOpenChange }: { host: Ph
         {online ? null : <p role="status" className="phoenix-notice">The connection to the agent host is down, so this list may be out of date.</p>}
         <p role="status" className={notice ? 'phoenix-notice' : 'sr-only'}>{notice}</p>
         {folders?.map((folder) => <FolderChanges key={folder.uri} host={host} folder={folder} online={online} shown={shown} onShow={setShown} onDiscard={(next) => { setNotice(undefined); setAsked(next) }}/>)}
-        {folders ? null : <p role="status" className="phoenix-meta">Looking for file changes…</p>}
+        {folders ? null : <p role="status" className="phoenix-meta">{online ? NO_LIST : 'Looking for file changes…'}</p>}
       </div>
       {asked ? <DiscardDialog host={host} asked={asked} online={online} folders={folders} onClose={(done) => {
         setAsked(undefined)
@@ -110,14 +114,16 @@ function ChangesDialog({ host, folders, online, open, onOpenChange }: { host: Ph
 }
 
 function FolderChanges({ host, folder, online, shown, onShow, onDiscard }: { host: PhoenixHost; folder: PhoenixFolderChanges; online: boolean; shown?: string; onShow: (file?: string) => void; onDiscard: (asked: Asked) => void }) {
-  const files = useMemo(() => changedFiles(folder), [folder])
+  const outside = isOutsideGit(folder)
+  const files = useMemo(() => outside ? [] : changedFiles(folder), [folder, outside])
   const reason = reasonOf(folder)
   const discard = folder.state?.operations?.find(({ id, scopes }) => id === DISCARD && scopes.some((scope) => String(scope) === 'resource'))
   const ready = online && !reason && discard && !['running', 'disabled'].includes(discard.status)
   const question = typeof discard?.confirmation === 'string' ? discard.confirmation : discard?.confirmation?.markdown
   return <section aria-label={`Changes in ${visible(folder.folder || folder.label)}`} className="phoenix-changes-folder">
     <h3><Folder aria-hidden/><span>{visible(folder.folder || folder.label)}</span></h3>
-    {reason ? <p role="alert" className="phoenix-agent-error">The changes here could not be read: {reason}</p>
+    {outside ? <p className="phoenix-meta">This is not a git repository, so there is nothing to compare its files with.</p>
+      : reason ? <p role="alert" className="phoenix-agent-error">The changes here could not be read: {reason}</p>
       : isLooking(folder) ? <p role="status" className="phoenix-meta">Looking for file changes…</p>
         : files.length === 0 ? <p className="phoenix-meta">Nothing differs from the last commit.</p> : null}
     {files.length > 0 ? <ul>{files.map((file) => {
@@ -130,10 +136,9 @@ function FolderChanges({ host, folder, online, shown, onShow, onDiscard }: { hos
           <span className="phoenix-change-kind" data-kind={file.kind}>{KINDS[file.kind]}</span>
           {file.added === undefined || file.removed === undefined ? null : <ChangedLines added={file.added} removed={file.removed}/>}
         </button>
-        {isShown ? <div className="phoenix-change-detail">
-          <ChangedText host={host} file={file}/>
-          {discard && nonce ? <Button type="button" data-visible-label size="sm" variant="outline" className="self-start" disabled={!ready} onClick={() => onDiscard({ folder, file: { ...file, nonce }, label: discard.label, question: question ?? 'Discard the uncommitted changes in this file? This cannot be undone.' })}>{`${discard.label}…`}</Button> : null}
-        </div> : null}
+        {isShown ? <ChangeDetail host={host} file={file}>{(drawn) => discard && nonce
+          ? <Button type="button" data-visible-label size="sm" variant="outline" className="self-start" disabled={!ready || !drawn} onClick={() => onDiscard({ folder, file: { ...file, nonce }, label: discard.label, question: question ?? 'Discard the uncommitted changes in this file? This cannot be undone.' })}>{`${discard.label}…`}</Button>
+          : null}</ChangeDetail> : null}
       </li>
     })}</ul> : null}
   </section>
@@ -152,11 +157,13 @@ function DiscardDialog({ host, asked: { folder, file, label, question }, folders
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string>()
   const current = folders?.find(({ uri }) => uri === folder.uri)
+  const unread = current && reasonOf(current)
   const now = current?.state?.files.find(({ id }) => id === file.id)
   // While the list is read again nobody knows yet, so nothing can be confirmed either.
   const known = current !== undefined && !isLooking(current)
   const changed = busy ? undefined
-    : online && folders && !current ? 'The list of changes was read again while this question was open. Look at the file again before you discard anything.'
+    : online && !current ? folders ? 'The list of changes was read again while this question was open. Look at the file again before you discard anything.' : NO_LIST
+    : unread ? `The changes in this folder cannot be read now: ${unread}`
     : !known || now?.nonce === file.nonce ? undefined
     : now ? 'This file changed while this question was open. Look at it again before you discard anything.' : 'This file has no changes here any more.'
   const stop = problem ?? changed
@@ -166,12 +173,13 @@ function DiscardDialog({ host, asked: { folder, file, label, question }, folders
       await host.discardChange(folder.uri, file)
       onClose(true)
     } catch (reason) {
-      setProblem(reason instanceof Error ? reason.message : 'The agent host did not say why.')
+      const why = reason instanceof Error ? reason.message : 'The agent host did not say why.'
+      setProblem(reason instanceof PhoenixDiscardError && reason.unknown ? why : `Not discarded: ${why}`)
       setBusy(false)
     }
   }
   return <AlertDialog open onOpenChange={(open) => { if (!open && !busy) onClose(false) }}>
-    <AlertDialogContent className="border-aurora-border-strong bg-aurora-panel-strong text-aurora-text-primary">
+    <AlertDialogContent className="max-h-[calc(100svh-1rem)] overflow-y-auto border-aurora-border-strong bg-aurora-panel-strong text-aurora-text-primary">
       <AlertDialogHeader>
         <AlertDialogTitle className="text-base wrap-anywhere">Discard the changes in {visible(file.path.slice(file.path.lastIndexOf('/') + 1))}?</AlertDialogTitle>
         <AlertDialogDescription className="text-aurora-text-muted">{question}{file.kind === 'new' && !/\bdeleted?\b/i.test(question) ? ' It is a new file, so it is deleted.' : ''}</AlertDialogDescription>
@@ -180,7 +188,7 @@ function DiscardDialog({ host, asked: { folder, file, label, question }, folders
         <dt>File</dt><dd>{visible(file.path)}</dd>
         <dt>Folder</dt><dd>{visible(folder.folder || folder.label)}</dd>
       </dl>
-      {stop ? <p role="alert" className="phoenix-agent-error">{problem ? `Not discarded: ${problem}` : stop}</p> : online ? null : <p role="status" className="phoenix-meta">Wait until the connection to the agent host is back.</p>}
+      {stop ? <p role="alert" className="phoenix-agent-error">{stop}</p> : online ? null : <p role="status" className="phoenix-meta">Wait until the connection to the agent host is back.</p>}
       <AlertDialogFooter>
         <AlertDialogCancel disabled={busy}>{stop ? 'Go back' : 'Cancel'}</AlertDialogCancel>
         {stop ? null : <AlertDialogAction disabled={busy || !online || !known} onClick={(event) => { event.preventDefault(); void discard() }} className="bg-destructive text-destructive-foreground hover:bg-destructive/90 focus-visible:ring-destructive/30">{busy ? 'Discarding…' : label}</AlertDialogAction>}
@@ -207,12 +215,22 @@ function useSides(host: PhoenixHost, { before, after, nonce, size }: PhoenixChan
     )
     return () => { stale = true }
   }, [host, wanted, isLarge, before, after])
-  return { ...(read?.host === host && read.wanted === wanted ? read : {}), again: () => setAttempt((count) => count + 1) }
+  // What was read before the file changed again counts as nothing.
+  const { before: old, after: now, error } = read?.host === host && read.wanted === wanted ? read : {}
+  return { before: old, after: now, error, drawn: isLarge || Boolean(old && now), again: () => setAttempt((count) => count + 1) }
+}
+
+/** An opened file: what differs in it, and what can be done once that shows as the file is now. */
+function ChangeDetail({ host, file, children }: { host: PhoenixHost; file: PhoenixChangedFile; children: (drawn: boolean) => React.ReactNode }) {
+  const sides = useSides(host, file)
+  return <div className="phoenix-change-detail">
+    <ChangedText file={file} sides={sides}/>
+    {children(sides.drawn)}
+  </div>
 }
 
 /** What differs in one file. */
-function ChangedText({ host, file }: { host: PhoenixHost; file: PhoenixChangedFile }) {
-  const { before, after, error, again } = useSides(host, file)
+function ChangedText({ file, sides: { before, after, error, again } }: { file: PhoenixChangedFile; sides: ReturnType<typeof useSides> }) {
   if (error) return <><p role="alert" className="phoenix-agent-error">This file could not be read: {error}</p><Button type="button" data-visible-label size="sm" variant="ghost" className="self-start" onClick={again}>Read it again</Button></>
   const large = file.size !== undefined && file.size > MOST_READ ? { size: file.size } : [before, after].find((side) => side?.kind === 'large')
   if (large) return <p className="phoenix-meta">This file is too large to show here{'size' in large && large.size ? ` (${sizeText(large.size)})` : ''}. Phoenix shows files of up to {sizeText(MOST_READ)}.</p>

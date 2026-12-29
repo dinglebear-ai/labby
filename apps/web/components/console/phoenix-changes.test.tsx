@@ -193,10 +193,68 @@ test('looking, nothing changed and a folder that cannot be read', async (t) => {
   await panel.when(() => panel.entry()?.textContent === 'Looking for file changes…')
   panel.host.tell(CHANGESET, { type: 'changeset/statusChanged', status: 'ready' })
   await panel.when(() => panel.entry()?.textContent === 'No file changes')
-  panel.host.tell(CHANGESET, { type: 'changeset/statusChanged', status: 'error', error: { errorType: 'noRepository', message: 'this folder is in no git repository' } })
+  panel.host.tell(CHANGESET, { type: 'changeset/statusChanged', status: 'recomputing' })
+  await panel.when(() => panel.entry()?.textContent === 'Looking for file changes…')
+  panel.host.tell(CHANGESET, { type: 'changeset/statusChanged', status: 'error', error: { errorType: 'gitFailed', message: 'git did not answer in 60 seconds' } })
   await panel.when(() => panel.entry()?.textContent === 'File changes could not be read')
   await panel.openList()
-  assert.match(panel.dialog()!.querySelector('[role=alert]')!.textContent!, /this folder is in no git repository/)
+  assert.match(panel.dialog()!.querySelector('[role=alert]')!.textContent!, /git did not answer in 60 seconds/)
+})
+
+test('a folder outside git is no error, and a chat with no other folder says nothing of file changes', async (t) => {
+  const outside = { type: 'changeset/statusChanged', status: 'error', error: { errorType: 'notARepository', message: 'this folder is not in a git repository' } }
+  const panel = await openPhoenix(t, (host, contents) => { usual(host, contents); addChangeset(host, [], { folder: '/work/notes', id: 'c2' }) })
+  await panel.when(() => panel.entry()?.textContent?.includes('1 file changed') === true)
+  panel.host.tell('ahp-changeset:/c2', outside)
+  await panel.openList()
+  const notes = () => document.querySelector('[aria-label="Changes in /work/notes"]')!
+  await panel.when(() => /not a git repository/.test(notes().textContent!))
+  assert.equal(panel.dialog()!.querySelector('[role=alert]'), null)
+  panel.host.tell(CHANGESET, { type: 'changeset/fileRemoved', fileId: changesetFile('src/main.rs').id })
+  await panel.when(() => panel.entry()?.textContent === 'No file changes')
+  panel.host.tell(CHANGESET, outside)
+  await panel.settle()
+  assert.ok(panel.dialog(), 'an open list stays')
+  await panel.escape()
+  await panel.when(() => panel.entry() === null)
+})
+
+test('the list of a chat that is closed elsewhere does not look for ever', async (t) => {
+  const panel = await openPhoenix(t, usual)
+  await panel.openList()
+  await panel.show('src/main.rs')
+  await panel.press('Discard changes…')
+  panel.host.notify('root/sessionRemoved', { channel: 'ahp-root://', session: SESSION })
+  await panel.when(() => /no file changes of this chat any more/.test(panel.question()?.textContent ?? ''))
+  await panel.press('Go back')
+  assert.match(panel.dialog()!.textContent!, /no file changes of this chat any more/)
+  assert.doesNotMatch(panel.dialog()!.textContent!, /Looking for file changes/)
+})
+
+test('Discard waits until what is there now is drawn', async (t) => {
+  const panel = await openPhoenix(t, (host, contents) => {
+    usual(host, contents)
+    addChangeset(host, [changesetFile('odd.txt', { folder: '/work/docs' })], { folder: '/work/docs', id: 'c2' })
+    host.answers.invokeChangesetOperation = () => ({})
+  })
+  const button = () => panel.labelled('Discard changes…')[0]
+  await panel.openList()
+  await panel.show('odd.txt')
+  assert.match(panel.detail(), /could not be read/)
+  assert.equal(button().disabled, true, 'nobody has seen what would go')
+  await panel.show('src/main.rs')
+  assert.equal(button().disabled, false)
+  const read = panel.host.answers.resourceRead
+  let answer = () => {}
+  panel.host.answers.resourceRead = (params) => new Promise((resolve) => { const last = answer; answer = () => { last(); resolve(read(params)) } })
+  panel.host.tell(CHANGESET, { type: 'changeset/fileSet', file: changesetFile('src/main.rs', { nonce: 'n2' }) })
+  await panel.when(() => /Reading the change/.test(panel.detail()))
+  assert.equal(button().disabled, true)
+  await act(async () => answer())
+  await panel.when(() => button().disabled === false)
+  await panel.press('Discard changes…')
+  await panel.press('Discard changes')
+  assert.deepEqual(panel.discards().map(({ target }) => (target as { nonce: string }).nonce), ['n2'])
 })
 
 test('a chat without a folder says nothing of file changes', async (t) => {
@@ -230,6 +288,7 @@ test('discarding asks first, names the file and the folder, and starts on Cancel
   await panel.press('Discard changes…')
   const said = panel.question()!.textContent!
   assert.match(said, /Discard the changes in main\.rs\?.*This cannot be undone.*src\/main\.rs.*\/work\/app/)
+  assert.match(panel.question()!.className, /max-h-\[calc\(100svh-1rem\)\] overflow-y-auto/, 'a small screen can scroll to the answers')
   assert.equal(document.activeElement?.textContent, 'Cancel')
   await panel.press('Cancel')
   assert.deepEqual([panel.question(), panel.discards()], [null, []])
@@ -301,6 +360,31 @@ test('a refusal says why, and is not tried again', async (t) => {
   assert.match(panel.question()!.querySelector('[role=alert]')!.textContent!, /Not discarded: a merge left this file with conflicts/)
   assert.deepEqual([...panel.question()!.querySelectorAll('button')].map((button) => button.textContent), ['Go back'])
   assert.equal(panel.discards().length, 1)
+})
+
+test('a discard without an answer is not called one that did not happen', async (t) => {
+  const panel = await openPhoenix(t, (host, contents) => { usual(host, contents); host.patience = 500; host.answers.invokeChangesetOperation = () => new Promise(() => undefined) })
+  await panel.openList()
+  await panel.show('src/main.rs')
+  await panel.press('Discard changes…')
+  await panel.press('Discard changes')
+  await panel.when(() => panel.question()?.querySelector('[role=alert]') !== null)
+  assert.match(panel.question()!.textContent!, /may or may not have been discarded/)
+  assert.doesNotMatch(panel.question()!.textContent!, /Not discarded/)
+  assert.equal(panel.host.log.filter((line) => line === `subscribe ${CHANGESET}`).length, 2, 'the list is asked for anew')
+})
+
+test('a folder that cannot be read while the question is open does not say that the file has no changes', async (t) => {
+  const panel = await openPhoenix(t, usual)
+  await panel.openList()
+  await panel.show('src/main.rs')
+  await panel.press('Discard changes…')
+  panel.host.tell(CHANGESET, { type: 'changeset/statusChanged', status: 'error', error: { errorType: 'tooManyFiles', message: 'more than 3000 files are changed' } }, { type: 'changeset/fileRemoved', fileId: changesetFile('src/main.rs').id })
+  await panel.when(() => /cannot be read now: more than 3000 files are changed/.test(panel.question()?.textContent ?? ''))
+  assert.doesNotMatch(panel.question()!.textContent!, /no changes here/)
+  panel.host.tell(CHANGESET, { type: 'changeset/statusChanged', status: 'recomputing' })
+  await panel.when(() => panel.question()?.querySelector('[role=alert]') === null)
+  assert.equal([...panel.question()!.querySelectorAll('button')].at(-1)!.disabled, true, 'nobody knows yet')
 })
 
 test('one discard at a time, and none while the connection is down', async (t) => {
