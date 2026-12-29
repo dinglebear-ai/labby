@@ -4,6 +4,9 @@ import { useMemo, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import useSWR from 'swr'
 import { z } from 'zod'
+import { assertGatewayAuthorityCurrent } from '@/lib/api/gateway-request'
+import { getBrowserSessionEpoch } from '@/lib/auth/session-store'
+import { Input } from '@/components/ui/input'
 import { gatewayApi } from '@/lib/api/gateway-client'
 import { gatewayDetailHref } from '@/lib/api/gateway-config'
 import { useUpstreamOauthStatus } from '@/lib/hooks/use-upstream-oauth'
@@ -22,12 +25,12 @@ import { AURORA_DENSE_META, AURORA_MUTED_LABEL } from '@/components/aurora/token
 import { useGatewaySnapshots, useGatewayMutations, useLoadouts, useProtectedMcpRoutes, useSupportedServices } from '@/lib/hooks/use-gateways'
 import type { Gateway, GatewayLoadout, LoadoutApp, LoadoutServer, LoadoutPreview } from '@/lib/types/gateway'
 import { cn, getErrorMessage } from '@/lib/utils'
-import { LOADOUT_CAPABILITIES, LoadoutFormDialog } from '@/components/loadouts/loadout-form-dialog'
+import { emptyLoadout, LOADOUT_CAPABILITIES, LoadoutFormDialog } from '@/components/loadouts/loadout-form-dialog'
 import { OpenLoadout } from '@/components/loadouts/open-loadout'
 import { LoadoutProfileLayout } from '@/components/loadouts/loadout-profile-row'
 import { portableLoadoutFilename, portableLoadoutSource, type LoadoutExportTarget } from '@/components/loadouts/loadout-portability'
 import { useMayOpenPage } from '@/components/auth/page-access'
-import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
+import { useBrowserSession } from '@/lib/auth/session'
 
 export function filterLoadouts(loadouts: GatewayLoadout[], query: string): GatewayLoadout[] {
   const needle = query.trim().toLocaleLowerCase()
@@ -49,10 +52,14 @@ const EXPORT_TARGETS: Array<[LoadoutExportTarget, string]> = [
 ]
 
 function downloadLoadout(loadout: GatewayLoadout, target: LoadoutExportTarget) {
-  const url = URL.createObjectURL(new Blob([portableLoadoutSource(loadout, target)], { type: 'application/json' }))
+  downloadJson(portableLoadoutFilename(loadout, target), portableLoadoutSource(loadout, target))
+}
+
+function downloadJson(filename: string, source: string) {
+  const url = URL.createObjectURL(new Blob([source], { type: 'application/json' }))
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = portableLoadoutFilename(loadout, target)
+  anchor.download = filename
   anchor.click()
   URL.revokeObjectURL(url)
 }
@@ -108,7 +115,7 @@ function ServerRequirement({ server, plan, local }: {
   const mayOpen = useMayOpenPage()
   const missing = plan.missing.includes(id)
   const signedOut = status.data?.authenticated === false ||
-    local?.warnings.some(w => w.code === 'auth_failed' || w.code === 'auth_required')
+    (plan.local.includes(id) && local?.warnings.some(w => w.code === 'auth_failed' || w.code === 'auth_required'))
   const href = missing ? (connect === 'plugin' ? '/plugins/' : '/gateways/')
     : signedOut ? gatewayDetailHref(local?.id ?? id) : null
   const state = missing ? 'Missing' : signedOut ? 'Signed out'
@@ -122,10 +129,32 @@ function ServerRequirement({ server, plan, local }: {
   </div>
 }
 
-function AppView({ name, app, canInspect }: { name: string; app: LoadoutApp; canInspect: boolean }) {
-  const { data: plan, error } = useSWR(canInspect ? ['loadout-preview', getBrowserSessionContextIdentity(), name, app] : null,
+function AppView({ name, app, canInspect, save }: {
+  name: string; app: LoadoutApp; canInspect: boolean
+  save?: (draft: GatewayLoadout) => Promise<GatewayLoadout>
+}) {
+  const [saving, setSaving] = useState(false)
+  const { data: plan, error } = useSWR(canInspect ? ['loadout-preview', name, app] : null,
     () => gatewayApi.previewLoadout(new Blob([JSON.stringify({ name, app })])), { shouldRetryOnError: false })
   const { data: gateways } = useGatewaySnapshots(Boolean(plan?.local.length))
+  // Only the server-validated portable file can leave this view. Never serialize
+  // the local policy, the server snapshots or the rest of the connection plan.
+  const source = plan && !error ? JSON.stringify(plan.file, null, 2) : null
+  async function saveCopy(copyName: string) {
+    if (!save || saving) return
+    const epoch = getBrowserSessionEpoch()
+    setSaving(true)
+    try {
+      const { file } = await gatewayApi.previewLoadout(new Blob([JSON.stringify({ name: copyName, app })]))
+      assertGatewayAuthorityCurrent(epoch)
+      await save({ ...emptyLoadout(), name: file.name, app: file.app })
+      toast.success('Saved ' + file.name + ' in this workspace.')
+    } catch {
+      toast.error('Could not save. Use a unique public name and check your workspace.')
+    } finally {
+      setSaving(false)
+    }
+  }
   return <div className="grid gap-4 p-4">
     <div className="flex flex-wrap gap-3 text-sm">
       <span>Skills · {app.skills.join(' · ') || 'None'}</span>
@@ -139,6 +168,28 @@ function AppView({ name, app, canInspect }: { name: string; app: LoadoutApp; can
           {canInspect && (error ? ' · Status unavailable' : ' · Checking…')}</p>}
     </div>}
     <LoadoutPages app={app} />
+    {source && <div className="grid gap-2 border-t border-aurora-border-subtle pt-3">
+      <div className="flex flex-wrap gap-2">
+        <OrbitButton icon={<Download />} onClick={() => downloadJson(portableLoadoutFilename({ name }), source)}>Export app</OrbitButton>
+        <OrbitButton icon={<Clipboard />} onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(source)
+            toast.success('Copied the portable loadout.')
+          } catch {
+            toast.error('Clipboard unavailable. Use Export app.')
+          }
+        }}>Copy to share</OrbitButton>
+        {save && <form className="flex flex-wrap gap-2" onSubmit={event => {
+          event.preventDefault()
+          void saveCopy(String(new FormData(event.currentTarget).get('name')).trim())
+        }}>
+          <Input className="w-44 dark:bg-transparent placeholder:text-aurora-text-muted" name="name" required maxLength={128} aria-label="New public name" placeholder="New public name" />
+          <OrbitButton type="submit" disabled={saving}>Save a copy</OrbitButton>
+        </form>}
+      </div>
+      <p className="gw-meta">Share the JSON file. Recipients supply their own endpoints and sign-ins. Access stays unchanged.</p>
+    </div>}
+    {error && <p role="alert">Could not verify this file for sharing.</p>}
   </div>
 }
 
@@ -206,7 +257,7 @@ export function LoadoutsPage() {
       <OrbitPageHead
         eyebrow="Gateway"
         title="Loadouts"
-        sub="Named tool sets you hand to a caller instead of everything. Export them to Claude Code, Codex, Gemini or APM."
+        sub="Open an app or choose which tools a caller can use. Export tool sets to Claude Code, Codex, Gemini or APM."
         badge={loadouts.length ? { tone: 'success', label: loadouts.length + ' configured' } : undefined}
         actions={canManage ? <>
           {canInspect && !isLoading && !error &&
@@ -223,7 +274,7 @@ export function LoadoutsPage() {
         className={cn('text-aurora-text-primary', ['light', 'dark'].includes(active.app.theme) && active.app.theme)}
         title={active.name}
         actions={<OrbitButton onClick={() => void select(available.slice(1), false)}>Back to {available[1] ?? 'Labby'}</OrbitButton>}>
-        <AppView key={active.name} name={active.name} app={active.app} canInspect={canInspect} />
+        <AppView key={active.name} name={active.name} app={active.app} canInspect={canInspect} save={canManage ? addLoadout : undefined} />
       </OrbitCard>}
       <OrbitToolbar search={query} onSearch={setQuery} placeholder="Filter loadouts">
         <OrbitButton tone="ghost" icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} aria-label="Refresh loadouts" title="Refresh loadouts" disabled={isValidating} onClick={() => void refreshLoadouts()} />
@@ -255,7 +306,7 @@ export function LoadoutsPage() {
           {loadout.app ? openButton(loadout) : <p className="gw-meta">{loadout.upstreams.length ? loadout.upstreams.join(' · ') : 'No MCP servers'}{loadout.services.length ? ` · plugins: ${loadout.services.join(' · ')}` : ''}</p>}
           <span className="gw-tile-foot">
             <span title={mounts.join(', ') || undefined}>{protectedRoutesLoading || protectedRoutesError ? 'Route state unavailable' : mounts.length ? `Route ${mounts.join(', ')}` : 'Not hosted'}</span>
-            <span>{loadout.app ? loadout.app.servers.length + ' required servers · ' + loadout.app.pages.length + ' pages' : loadout.upstreams.length + ' servers · ' + loadout.services.length + ' plugins'}</span>
+            <span>{loadout.app ? 'Servers · ' + loadout.app.servers.length + ' / Pages · ' + loadout.app.pages.length : loadout.upstreams.length + ' servers · ' + loadout.services.length + ' plugins'}</span>
           </span>
         </article>
       })}</div>

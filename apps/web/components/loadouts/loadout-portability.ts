@@ -29,7 +29,7 @@ export function portableLoadoutSource(loadout: GatewayLoadout, target: LoadoutEx
   return `${JSON.stringify(portableLoadoutManifest(loadout, target), null, 2)}\n`
 }
 
-export function portableLoadoutFilename(loadout: GatewayLoadout, target: LoadoutExportTarget = 'apm'): string {
+export function portableLoadoutFilename(loadout: Pick<GatewayLoadout, 'name'>, target: LoadoutExportTarget = 'apm'): string {
   const safeName = loadout.name.trim().toLocaleLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'loadout'
   return target === 'apm' ? `${safeName}.loadout.json` : `${safeName}.${target}.loadout.json`
 }

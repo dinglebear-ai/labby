@@ -104,13 +104,19 @@ needs no preview, server-list or login permission.
 ## Workspace behavior
 
 The active app selects its own server, skill and agent references, pages
-and theme together in the Loadouts view. Back restores the preceding selection.
+and theme together in the Loadouts view. Light and dark apply within the app
+card. Other theme identifiers retain the console colors. Back restores the
+preceding selection in this tab. Reloading resets the view.
 These are local choices. They do not reconfigure chats, install plugins,
 change access, or modify the console theme. A manager can follow a repair
 link to the existing server or plugin controls. Navigation requires a click
 and never starts sign-in or a server mutation.
 
-Save a copy in the selected Team with a new public name. Export and clipboard
-sharing use just the validated file above. The recipient provides the endpoint
-and credentials. No link names, local policy, bindings or access grants travel
-with it. The recipient chooses whether and where to import the file.
+After a successful preview, use **Save a copy** with a new public name to
+store the active app in the current workspace. This requires management
+access and creates an empty route selection. **Export app** downloads the
+validated file. **Copy to share** puts the same JSON on the clipboard.
+Review public text before sharing the file with another installation,
+a Team or a marketplace repository. The recipient chooses where to import
+it and provides the endpoint and credentials. No link names, local policy,
+bindings or access grants travel with it.
