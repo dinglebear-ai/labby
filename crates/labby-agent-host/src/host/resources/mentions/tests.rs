@@ -159,6 +159,32 @@ async fn a_walk_stays_out_of_labbys_own_folder_and_links() {
     );
 }
 
+/// It would keep its place among the few lists that are made at once.
+#[tokio::test]
+async fn a_walk_does_not_wait_for_a_disk_that_hangs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "").unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let (answer, disk) = std::sync::mpsc::channel::<()>();
+    let ask = move || {
+        disk.recv().ok();
+        Ok(())
+    };
+    let asked = patiently(&folder, Duration::from_millis(50), ask).await;
+    assert_eq!(asked.unwrap_err()["errorType"], "timedOut");
+    let none: [String; 0] = [];
+    assert_eq!(names(&folder, None).await, none);
+    drop(answer);
+    let again = async {
+        while names(&folder, None).await != ["a"] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), again)
+        .await
+        .unwrap();
+}
+
 #[test]
 fn names_that_start_with_the_text_come_first() {
     assert_eq!(rank("src/main.rs", "main"), Some(0));
@@ -200,7 +226,10 @@ fn a_huge_folder_is_searched_quickly() {
         names: Arc::new(names),
     };
     // None is there, so none is shown, after no more than a few looks.
-    assert!(search(&[folder], "file4", 40).is_empty());
+    let fits = search(std::slice::from_ref(&folder), "file4", 40);
+    assert_eq!(fits.len(), 40 * SPARE);
+    let fits: Vec<_> = fits.iter().map(|(_, at)| (0, *at)).collect();
+    assert!(folder.look_up(&fits, 40).is_empty());
     // Far more than it takes, on a machine with much else to do.
     assert!(
         began.elapsed() < Duration::from_secs(20),

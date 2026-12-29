@@ -370,13 +370,21 @@ fn folder_of(uri: &str) -> Option<PathBuf> {
     let (host, path) = named.split_at(named.find('/')?);
     let here = host.is_empty()
         || host.eq_ignore_ascii_case("localhost")
-        || own_name().is_some_and(|own| host.eq_ignore_ascii_case(own.trim()));
+        || own_name().is_some_and(|own| host.eq_ignore_ascii_case(&own));
     uri_path(path).filter(|_| here)
 }
 
-/// The machine's name, where it can be read.
+/// The machine's name, as its shells put it in an OSC 7.
+#[cfg(unix)]
 fn own_name() -> Option<String> {
-    std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+    let system = rustix::system::uname();
+    system.nodename().to_str().ok().map(str::to_owned)
+}
+
+/// Labby runs no terminals here.
+#[cfg(not(unix))]
+fn own_name() -> Option<String> {
+    None
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { scriptedAgentHost } from '../testing/agent-host-script.ts'
-import { PhoenixAgentHost, agentHostAttachments } from './phoenix-agent-host.ts'
+import { PhoenixAgentHost, STEER_UNANSWERED, agentHostAttachments } from './phoenix-agent-host.ts'
 import { canComplete, phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
 import { NO_MESSAGE, completedMessage, completedText, editedMessage, intoFolder, messageAhead, messageWithout, trimmedMessage, type MarkedMessage } from './phoenix-mentions.ts'
 import { projectAgentHostChat } from './phoenix-agent-host-projection.ts'
@@ -134,6 +134,24 @@ test('guidance with a chat that the host refuses is not lost without a word', as
   assert.equal(await send(), 'steered')
   assert.deepEqual((host.dispatched[0].action.message as { attachments: unknown }).attachments, [file('a.rs')])
   assert.match(await send('that chat is not yours'), /refused this message: that chat is not yours/)
+})
+
+test('guidance that the host does not answer is not said to have arrived', async (t) => {
+  const { host, phoenix } = await openHost(t, {})
+  const { mentions } = completedMessage(NO_MESSAGE, item('a.rs', 0, 0))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let said: string | undefined
+  const steering = phoenix.steer('ahp-session:/s1', '@a.rs', mentions).then(({ status }) => { said = status }, (reason: Error) => { said = reason.message })
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(setImmediate) }
+  await settle()
+  assert.equal(host.dispatched.length, 1)
+  // The host waits ten seconds for the chat before it refuses the message.
+  t.mock.timers.tick(11_000)
+  await settle()
+  assert.equal(said, undefined)
+  t.mock.timers.tick(4_000)
+  await steering
+  assert.equal(said, STEER_UNANSWERED)
 })
 
 test('a sent message lists what went with it, once', () => {

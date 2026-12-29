@@ -762,6 +762,7 @@ code:
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
 | Mentions in one answer | 40 files and folders, 10 chats | the best matches are listed; typing more narrows them |
 | Files looked through for mentions | 32 MiB of names from git, 64 MiB with those of their folders; where git does not list them, 100,000 names and 5 seconds for a folder | the rest cannot be found by name |
+| A folder that does not answer when mentions are looked up, as on a hung disk | 10 seconds | it offers no names until it answers; other folders do |
 | [Attached chats](#attached-chats) of a message | 16 | the message is refused |
 | Text of the attached chats of a message | the newest 100,000 characters of each are kept, and the agent gets as many of all of them together | the agent is told that more was left out |
 | Text of attached chats kept for the messages that wait in a chat | 8 MiB for all of them together | the message is refused |

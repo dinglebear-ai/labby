@@ -39,8 +39,10 @@ export function recoveryWaitResult(connected: boolean, opening: boolean, recover
 }
 // How long each try to open a dropped connection waits, about a minute in all.
 const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
-// An answer to guidance takes no longer on a connection that works.
-const STEER_ANSWER_MS = 5_000
+// Longer than the host waits for a chat that guidance attaches (labby-agent-host READ_WAIT, 10 s) before it refuses it.
+const STEER_ANSWER_MS = 15_000
+/** What guidance says that the host has not answered: it may have arrived. */
+export const STEER_UNANSWERED = 'The agent host has not answered, so your guidance may or may not have reached the agent. Check the chat before you send it again.'
 // A connection that lasts this long ends a row of tries.
 const STEADY_MS = 20_000
 
@@ -822,9 +824,9 @@ export class PhoenixAgentHost {
     const id = uuid()
     // The host refuses a chat that is gone or not the caller's, and says so only in its answer.
     const answered = attachments.some(({ type }) => type === 'mention')
-      ? new Promise<string | undefined>((resolve) => {
+      ? new Promise<{ refused?: string } | undefined>((resolve) => {
         const timer = setTimeout(resolve, STEER_ANSWER_MS)
-        this.steered.set(id, (reason) => { clearTimeout(timer); resolve(reason) })
+        this.steered.set(id, (refused) => { clearTimeout(timer); resolve({ refused }) })
       }).finally(() => this.steered.delete(id))
       : undefined
     if (answered) {
@@ -832,8 +834,11 @@ export class PhoenixAgentHost {
       this.unanswered.set(chat, flight)
     }
     client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id, message: userMessage(input, attachments) } as unknown as StateAction)
-    const refused = await answered
-    if (refused) throw new Error(`The agent host refused this message: ${refused}`)
+    if (answered) {
+      const answer = await answered
+      if (!answer) throw new Error(STEER_UNANSWERED)
+      if (answer.refused) throw new Error(`The agent host refused this message: ${answer.refused}`)
+    }
     return { session_id: sessionId, status: 'steered' }
   }
 

@@ -46,7 +46,7 @@ pub(in crate::host) static LOOKS: Semaphore = Semaphore::const_new(8);
 static UNWATCHED: Semaphore = Semaphore::const_new(4);
 
 /// How long a disk may take to show a folder, and then the changed files in it.
-const FOLDER_PATIENCE: Duration = Duration::from_secs(10);
+pub(super) const FOLDER_PATIENCE: Duration = Duration::from_secs(10);
 const FILES_PATIENCE: Duration = Duration::from_secs(60);
 
 /// The folders with a look that was given up and has not come back.
