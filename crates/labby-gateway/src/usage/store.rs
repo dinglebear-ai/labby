@@ -253,49 +253,68 @@ impl UsageStore {
         interval: std::time::Duration,
         drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
     ) {
-        tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            // Tracks consecutive prune failures so a sustained failure (disk
-            // full, permissions) escalates to `error` instead of looking
-            // identical to a single transient blip in the logs.
-            let mut consecutive_failures: u32 = 0;
-            loop {
-                ticker.tick().await;
-                let now_unix = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let cutoff = now_unix.saturating_sub(retention_secs);
-                let Some(result) = self.prune_with_admission(cutoff, drain.as_deref()).await else {
-                    continue;
-                };
-                match result {
-                    Ok(deleted) => {
-                        consecutive_failures = 0;
-                        if deleted > 0 {
-                            tracing::info!(deleted, "pruned stale gateway usage records");
-                        }
+        tokio::spawn(self.run_prune_loop_owned(
+            retention_secs,
+            interval,
+            drain,
+            tokio_util::sync::CancellationToken::new(),
+        ));
+    }
+
+    /// Hosted worker: cancellation only stops the next pass, never abandons
+    /// an admitted SQLite worker. The caller owns the actual future/join.
+    pub async fn run_prune_loop_owned(
+        self: Arc<Self>,
+        retention_secs: i64,
+        interval: std::time::Duration,
+        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Tracks consecutive prune failures so a sustained failure (disk
+        // full, permissions) escalates to `error` instead of looking
+        // identical to a single transient blip in the logs.
+        let mut consecutive_failures: u32 = 0;
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+            let now_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let cutoff = now_unix.saturating_sub(retention_secs);
+            let Some(result) = self.prune_with_admission(cutoff, drain.as_deref()).await else {
+                continue;
+            };
+            match result {
+                Ok(deleted) => {
+                    consecutive_failures = 0;
+                    if deleted > 0 {
+                        tracing::info!(deleted, "pruned stale gateway usage records");
                     }
-                    Err(error) => {
-                        consecutive_failures += 1;
-                        if consecutive_failures >= 3 {
-                            tracing::error!(
-                                error = %error,
-                                consecutive_failures,
-                                "gateway usage prune failed repeatedly"
-                            );
-                        } else {
-                            tracing::warn!(
-                                error = %error,
-                                consecutive_failures,
-                                "gateway usage prune failed"
-                            );
-                        }
+                }
+                Err(error) => {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 3 {
+                        tracing::error!(
+                            error = %error,
+                            consecutive_failures,
+                            "gateway usage prune failed repeatedly"
+                        );
+                    } else {
+                        tracing::warn!(
+                            error = %error,
+                            consecutive_failures,
+                            "gateway usage prune failed"
+                        );
                     }
                 }
             }
-        });
+        }
     }
 
     pub(crate) async fn with_conn<T, F>(&self, op: F) -> Result<T, ToolError>

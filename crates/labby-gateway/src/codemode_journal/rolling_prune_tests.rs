@@ -97,3 +97,39 @@ async fn cancelled_prune_waiter_retains_lease_until_sqlite_worker_exits() {
     .expect("actual worker released its lease");
     assert_eq!(completed.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn owned_prune_loop_joins_after_actual_pass_and_stops_next_tick() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        StepJournalStore::open(dir.path().join("journal.db"))
+            .await
+            .unwrap(),
+    );
+    let completed = Arc::new(AtomicUsize::new(0));
+    let source = Arc::new(Source {
+        open: AtomicBool::new(true),
+        completed: completed.clone(),
+    });
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let worker = tokio::spawn(store.run_prune_loop_owned(
+        100,
+        Duration::from_secs(3600),
+        Some(source),
+        cancel.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while completed.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed.load(Ordering::SeqCst), 1);
+}
