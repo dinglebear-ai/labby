@@ -1542,7 +1542,7 @@ where
         let mut chat = core.plan_chat(conn, &p, instructed.as_deref(), folder.as_deref())?;
         if let Some(message) = &mut p.initial_message {
             crate::map::models::asked_for(message);
-            let attached = core.attach_chats(conn, None, message);
+            let attached = core.attach_to_new(conn, chat.only_reads(), message);
             chat.attach(attached.map_err(|why| rpc_error(rpc_codes::INVALID_PARAMS, why))?);
         }
         if let Some(provider) = chat.copies()

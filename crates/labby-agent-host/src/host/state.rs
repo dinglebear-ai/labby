@@ -2588,7 +2588,7 @@ impl Core {
             return Err(reason);
         }
         if let Some(message) = attached::message_in(&mut *parsed) {
-            let attached = self.attach_chats(conn, Some(channel), message)?;
+            let attached = self.attach_chats(conn, channel, message)?;
             self.keep_attached(channel, attached);
         }
         let parsed = &*parsed;

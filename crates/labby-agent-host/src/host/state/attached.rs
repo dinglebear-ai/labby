@@ -8,12 +8,15 @@
 
 use ahp_types::actions::StateAction;
 use ahp_types::state::{
-    ChatInteractivity, Message, MessageAttachment, MessageChatAttachment, TurnState,
+    ChatInteractivity, ChatState, Message, MessageAttachment, MessageChatAttachment, TurnState,
 };
 use serde_json::Value;
 
 use super::{ConnId, Core, Kind, kind_of};
 use crate::AttachedChat;
+
+/// The most chats that one message attaches.
+const MOST_CHATS: usize = 16;
 
 /// The most text of other chats that is kept for the messages of one chat.
 const MOST_BYTES: usize = 8 << 20;
@@ -41,56 +44,107 @@ pub(super) fn message_in(action: &mut StateAction) -> Option<&mut Message> {
 }
 
 impl Core {
+    /// Whether the agent of a chat or session only reads, as others write there.
+    fn only_reads(&self, channel: &str) -> bool {
+        let entry = self.session_of(channel);
+        let entry = entry.and_then(|uri| self.sessions.get(&uri));
+        entry.is_some_and(|entry| entry.extras.read_only)
+    }
+
     /// Settle where each chat that `message` attaches ends, and return what was
-    /// said there. `chat` is the one the message is for, unless that is new.
-    pub(in crate::host) fn attach_chats(
+    /// said there. `to` is the chat the message is for.
+    pub(super) fn attach_chats(
         &self,
         conn: ConnId,
-        chat: Option<&str>,
+        to: &str,
         message: &mut Message,
     ) -> Result<Vec<AttachedChat>, String> {
-        let held = self.held_for(chat);
+        self.attach(conn, self.held_for(to), self.only_reads(to), message)
+    }
+
+    /// [`Self::attach_chats`] for a new chat's first message. `only_reads` says
+    /// that its agent does.
+    pub(in crate::host) fn attach_to_new(
+        &self,
+        conn: ConnId,
+        only_reads: bool,
+        message: &mut Message,
+    ) -> Result<Vec<AttachedChat>, String> {
+        self.attach(conn, &[], only_reads, message)
+    }
+
+    fn attach(
+        &self,
+        conn: ConnId,
+        held: &[AttachedChat],
+        only_reads: bool,
+        message: &mut Message,
+    ) -> Result<Vec<AttachedChat>, String> {
+        let count = chats_in(message).count();
+        if count > MOST_CHATS {
+            return Err(format!(
+                "a message attaches at most {MOST_CHATS} chats, and this one has {count}"
+            ));
+        }
+        let taken: usize = held.iter().map(|one| one.text.len()).sum();
+        let mut room = MOST_BYTES.saturating_sub(taken);
         let mut new: Vec<AttachedChat> = Vec::new();
         for attachment in message.attachments.iter_mut().flatten() {
             let MessageAttachment::Chat(attached) = attachment else {
                 continue;
             };
-            let end = attached.end_turn.as_deref();
-            let known = |one: &AttachedChat| is_of(one, &attached.resource, end);
+            let is_kept = |attached: &MessageChatAttachment, new: &[AttachedChat]| {
+                let end = attached.end_turn.as_deref();
+                let mut kept = held.iter().chain(new);
+                kept.any(|one| is_of(one, &attached.resource, end))
+            };
             // Set again as clients see it: what it names can be gone by now.
-            if end.is_some() && (held.iter().any(known) || new.iter().any(known)) {
+            if attached.end_turn.is_some() && is_kept(attached, &new) {
                 continue;
             }
-            let read = self.read_attached(conn, attached)?;
-            attached.end_turn.clone_from(&read.end_turn);
-            let known = |one: &AttachedChat| is_of(one, &read.resource, read.end_turn.as_deref());
-            if !held.iter().any(known) && !new.iter().any(known) {
-                new.push(read);
+            let state = self.attachable(conn, only_reads, attached)?;
+            if attached.end_turn.is_none() {
+                attached.end_turn = state.turns.last().map(|turn| turn.id.clone());
             }
-        }
-        let size = |kept: &[AttachedChat]| kept.iter().map(|one| one.text.len()).sum::<usize>();
-        if !new.is_empty() && size(held) + size(&new) > MOST_BYTES {
-            return Err(
-                "the chats attached to the messages of this chat take no more than 8 MiB together; let some messages go out or remove them first"
-                    .to_owned(),
-            );
+            if is_kept(attached, &new) {
+                continue;
+            }
+            let end = attached.end_turn.as_deref();
+            let said = end.and_then(|end| crate::side_chat::said_until(state, end));
+            let (text, cut) = said.unwrap_or_default();
+            room = room.checked_sub(text.len()).ok_or(
+                "the chats attached to the messages of this chat take no more than 8 MiB together; let some messages go out or remove them first",
+            )?;
+            new.push(AttachedChat {
+                resource: attached.resource.clone(),
+                end_turn: attached.end_turn.clone(),
+                text,
+                cut,
+            });
         }
         Ok(new)
     }
 
-    fn read_attached(
+    /// The chat that `attached` names, or why a message cannot have it.
+    fn attachable(
         &self,
         conn: ConnId,
+        only_reads: bool,
         attached: &MessageChatAttachment,
-    ) -> Result<AttachedChat, String> {
+    ) -> Result<&ChatState, String> {
         let uri = &attached.resource;
+        let label = &attached.label;
         let shown = kind_of(uri) == Some(Kind::Chat) && self.visible_inc(conn, uri).is_some();
         // Another person's chat is not there either.
         let chat = self.chats.get(uri).filter(|_| shown);
         let chat = chat.ok_or_else(|| format!("there is no chat {uri} to attach"))?;
+        if self.only_reads(uri) && !only_reads {
+            return Err(format!(
+                "the attached chat {label:?} is a webhook's, where others can write, so its agent only reads; what was said there does not go to an agent that can do more"
+            ));
+        }
         let entry = self.sessions.get(&chat.session);
         if let Some(entry) = entry.filter(|entry| entry.unread || entry.reading) {
-            let label = &attached.label;
             return Err(if entry.reading {
                 format!(
                     "the messages of the attached chat {label:?} are still being read; send this again in a moment"
@@ -115,22 +169,12 @@ impl Core {
                 format!("the attached chat has no turn {id}")
             });
         }
-        let last = || state.turns.last().map(|turn| turn.id.clone());
-        let end_turn = attached.end_turn.clone().or_else(last);
-        let said = end_turn
-            .as_ref()
-            .and_then(|id| crate::side_chat::said_until(state, id));
-        let (text, cut) = said.unwrap_or_default();
-        Ok(AttachedChat {
-            resource: uri.clone(),
-            end_turn,
-            text,
-            cut,
-        })
+        Ok(state)
     }
 
-    fn held_for(&self, chat: Option<&str>) -> &[AttachedChat] {
-        let entry = chat.and_then(|chat| self.sessions.get(&self.session_of(chat)?));
+    fn held_for(&self, chat: &str) -> &[AttachedChat] {
+        let entry = self.session_of(chat);
+        let entry = entry.and_then(|uri| self.sessions.get(&uri));
         entry.map_or(&[], |entry| &entry.extras.waiting.attached)
     }
 
@@ -180,14 +224,17 @@ impl Core {
         chat: &str,
         message: &Message,
     ) -> Vec<AttachedChat> {
-        let held = self.held_for(Some(chat));
+        let held = self.held_for(chat);
+        let only_reads = self.only_reads(chat);
         let read = |one: &MessageChatAttachment| {
             let end = one.end_turn.as_deref();
             if let Some(kept) = held.iter().find(|kept| is_of(kept, &one.resource, end)) {
                 return Some(kept.clone());
             }
             let state = &self.chats.get(&one.resource)?.state;
-            if self.channel_owner(&one.resource) != self.channel_owner(chat) {
+            if self.channel_owner(&one.resource) != self.channel_owner(chat)
+                || (self.only_reads(&one.resource) && !only_reads)
+            {
                 return None;
             }
             let (text, cut) = match end {
@@ -201,7 +248,17 @@ impl Core {
                 cut,
             })
         };
-        chats_in(message).filter_map(read).collect()
+        // Each once: they share the room.
+        let mut named: Vec<&MessageChatAttachment> = Vec::new();
+        for one in chats_in(message) {
+            let is_same = |other: &&MessageChatAttachment| {
+                other.resource == one.resource && other.end_turn == one.end_turn
+            };
+            if !named.iter().any(is_same) {
+                named.push(one);
+            }
+        }
+        named.into_iter().filter_map(read).collect()
     }
 
     /// The chats that a client's `action` attaches and may see, whose history is
@@ -250,7 +307,8 @@ impl Core {
     /// case, with those titles: the ones that start with it before the rest, and
     /// each time the newest first. `channel` is the chat a client writes in, or
     /// its session. Without a finished turn a chat has nothing to attach, but
-    /// that shows only once its history is read.
+    /// that shows only once its history is read. One whose agent only reads is
+    /// there for another such agent.
     pub(in crate::host) fn chats_titled(
         &self,
         conn: ConnId,
@@ -262,9 +320,11 @@ impl Core {
             Some(Kind::Session) => self.default_chat(channel),
             _ => Some(channel.to_owned()),
         };
+        let only_reads = self.only_reads(channel);
         let mut found = Vec::new();
         for (uri, chat) in &self.chats {
             if own.as_ref() == Some(uri)
+                || (self.only_reads(uri) && !only_reads)
                 || chat.state.interactivity == Some(ChatInteractivity::ReadOnly)
                 || self.visible_inc(conn, uri).is_none()
             {

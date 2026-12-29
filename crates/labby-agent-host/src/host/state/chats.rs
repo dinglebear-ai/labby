@@ -41,6 +41,11 @@ impl NewChat {
         self.extras.waiting.attached = chats;
     }
 
+    /// Whether its agent only reads.
+    pub(in crate::host) fn only_reads(&self) -> bool {
+        self.extras.read_only
+    }
+
     /// Whose chat it copies, if it does.
     pub(in crate::host) fn copies(&self) -> Option<ProviderKind> {
         self.fork.as_ref().map(|_| self.provider)

@@ -369,3 +369,46 @@ async fn a_waiting_message_has_its_attached_chat_after_a_restart() {
     }
     assert_eq!(kept.len(), 0);
 }
+
+/// One long chat, named again and again, is one chat.
+#[tokio::test]
+async fn a_message_has_each_attached_chat_once_and_not_too_many() {
+    let mut agent = two_chats(false).await;
+    let one = agent.chat.clone();
+    let long = format!("the start {}", "x".repeat(60_000));
+    assert_eq!(
+        agent
+            .dispatch(&one, turn("t1", message(&long, json!([]))))
+            .await,
+        None
+    );
+    ended(&agent, &one, 1).await;
+    let twice = json!([chat(&one, None), chat(&one, Some("t1"))]);
+    assert_eq!(
+        agent.dispatch(TWO, turn("u1", message("see", twice))).await,
+        None
+    );
+    ended(&agent, TWO, 1).await;
+    let sent = last_prompt(&agent);
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[1].contains("the start"),
+        "it shares its room with itself"
+    );
+
+    let many = |count: usize| json!(vec![chat(&one, None); count]);
+    for action in [
+        turn("u2", message("see", many(17))),
+        queued("q1", message("see", many(17))),
+    ] {
+        let refused = agent.dispatch(TWO, action).await;
+        let refused = refused.expect("too many");
+        assert!(refused.contains("at most 16 chats"), "{refused}");
+    }
+    assert_eq!(
+        agent
+            .dispatch(TWO, turn("u2", message("see", many(16))))
+            .await,
+        None
+    );
+}

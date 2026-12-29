@@ -286,3 +286,62 @@ async fn a_chat_that_was_not_read_since_a_restart_is_offered() {
     assert_eq!(labels(&found), ["Earlier"]);
     assert_eq!(found[0]["attachment"]["resource"], unread);
 }
+
+/// Strangers write in a webhook's session, so its agent only reads. What they
+/// wrote does not get to an agent that can do more.
+#[tokio::test]
+async fn a_chat_that_only_reads_is_attached_only_to_another_one() {
+    let mut desk = desk().await;
+    let reader = "ahp-session:/hook";
+    let hook = ready_session(&mut desk.alice, reader).await;
+    let titled = json!({"type": "session/titleChanged", "title": "Hooked"});
+    desk.alice.dispatch(reader, 1, titled).await;
+    desk.alice.call("subscribe", json!({"channel": hook})).await;
+    desk.alice.dispatch(&hook, 2, turn("h1")).await;
+    desk.alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    let only_reads = |uri: &str| {
+        let core = desk.host.dispatcher();
+        let mut core = core.lock();
+        core.sessions.get_mut(uri).unwrap().extras.read_only = true;
+    };
+    only_reads(reader);
+
+    let chat = desk.chat.clone();
+    let none = completed(&mut desk.alice, &chat, "@hook").await;
+    assert_eq!(none, Vec::<Value>::new());
+    assert_eq!(completed(&mut desk.alice, SESSION, "@hook").await, none);
+    let mut queued = attaching("t1", &hook)["message"].clone();
+    queued =
+        json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q1", "message": queued});
+    for (seq, action) in [(3, attaching("t1", &hook)), (4, queued)] {
+        let kind = action["type"].as_str().unwrap().to_owned();
+        desk.alice.dispatch(&chat, seq, action).await;
+        let sent = |m: &Value| action_of(m, &kind) && m["params"]["channel"] == chat.as_str();
+        let answer = desk.alice.wait(sent).await;
+        let why = answer["params"]["rejectionReason"].as_str();
+        assert!(
+            why.is_some_and(|why| why.contains("only reads")),
+            "{answer}"
+        );
+    }
+    let new = |session: &str, chat: &str| json!({"channel": session, "chat": chat, "initialMessage": attaching("t1", &hook)["message"]});
+    let refused = desk
+        .alice
+        .call("createChat", new(SESSION, "ahp-chat:/new"))
+        .await;
+    assert!(
+        refused["error"]["message"]
+            .to_string()
+            .contains("only reads"),
+        "{refused}"
+    );
+
+    // Neither does another one that only reads do more with it.
+    let made = desk
+        .alice
+        .call("createChat", new(reader, "ahp-chat:/beside"))
+        .await;
+    assert!(made.get("error").is_none(), "{made}");
+    let found = completed(&mut desk.alice, "ahp-chat:/beside", "@hook").await;
+    assert_eq!(labels(&found), ["Hooked"]);
+}
