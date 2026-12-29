@@ -761,8 +761,10 @@ code:
 | Adapter stdout line | 16 MiB | the adapter is stopped, as if it had exited, with a `_labby/provider_output` notice |
 | Adapter stderr line | 64 KiB | the rest of the line is dropped |
 | Mentions in one answer | 40 files and folders, 10 chats | the best matches are listed; typing more narrows them |
-| Files looked through for mentions, where git does not list them | 100,000 names, 5 seconds for a folder | the rest cannot be found by name |
-| [Attached chats](#attached-chats) of a message | the newest 100,000 characters of all of them; 8 MiB kept for each while the message waits | the agent is told that more was left out |
+| Files looked through for mentions | 32 MiB of names from git, 64 MiB with those of their folders; where git does not list them, 100,000 names and 5 seconds for a folder | the rest cannot be found by name |
+| [Attached chats](#attached-chats) of a message | 16 | the message is refused |
+| Text of the attached chats of a message | the newest 100,000 characters of each are kept, and the agent gets as many of all of them together | the agent is told that more was left out |
+| Text of attached chats kept for the messages that wait in a chat | 8 MiB for all of them together | the message is refused |
 | Moving session | 2 GiB and 10,000 files | the move is refused before anything is copied |
 | Quiet move | 2 minutes without a request | a move that is not committed ends, and the session goes on where it was |
 
@@ -1276,19 +1278,22 @@ Labby on Windows.
   the last commit, in the index too, and deletes a new one. It takes one
   file (`resource`), not a range and not the whole changeset. It cannot be undone,
   so it carries a `confirmation` for the client to show. That is one text for all
-  files, and says that a new one is deleted for good.
-  A link, a file with other hard links and a read-only file are replaced rather
-  than written to, so what they share is not changed.
+  files, and says that a staged version goes too and a new file is deleted for good.
+  The staged version can differ from the file on disk, and the changeset does not show it.
+  A link in the place of a committed file, a file with other hard links and a
+  read-only file are replaced rather than written to, so what they share is not
+  changed.
 - **Newer edits are safe.** Labby looks again before it changes anything. A
   file whose content, staged copy or committed copy is not as the changeset last
   showed is refused with `Conflict`, also when the client sent no `nonce`.
   The nonce is built on the weak `etag` above, and has its limits: an
   edit of the same size in the same tick of the clock, or one by a program in the
   very moment of the write, is not seen.
-- **What is refused.** A file with merge conflicts, a link, a name that is not
-  text, a file whose folder has become a link, and one with a content filter, such as
-  Git LFS. The answer says why and the file stays as
-  it was.
+- **What is refused.** A file with merge conflicts, a new or a committed link, a
+  name that is not text, a file whose folder has become a link, and one with a
+  content filter, such as Git LFS. The answer says why and the file stays as
+  it was. When the disk or a permission stops Labby halfway, the answer
+  says how the file is now.
 - **Reviewed marks** (`changeset/filesReviewChanged`) are shared by the owner's
   clients. A mark goes when its file changes, and all go when Labby restarts.
 - **Nothing that a repository or `git` configuration names runs.** Labby's
@@ -1381,7 +1386,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `session/metaChanged` `_meta.acpAuth` | the answer to `auth/status`, asked at each start when the agent offers it, then `auth/status_update`. Not asked for a Claude account whose token Labby gives each session: the process's own login says nothing about it. An agent process that sessions of several owners share is not asked either, and what its first owner was shown goes away when a second one joins |
 | `session/metaChanged` `_meta.acpQuota` | `quota/status` and `quota/status_update`, the same way |
 | `model` of a message | `session/set_config_option` first, see [The model of a message](#the-model-of-a-message) |
-| a `chat` attachment of a message | text ahead of the message, see [Attached chats](#attached-chats) |
+| a `chat` attachment of a message | text behind the message's own, see [Attached chats](#attached-chats) |
 | the `completions` command, at an `@` | nothing: the host's own, see [Mentions](#mentions) |
 | the `completions` command, for a message that starts with `/` | `available_commands_update`; each item inserts the command and carries it whole under its attachment's `_meta.acpCommand`. The list is kept across an idle stop, and the update still reaches clients under `_meta.acp` |
 | `session/metaChanged` `_meta.acpSuggestions` | `prompt_suggestions_update` (the host advertises `session.promptSuggestions`): up to 8 suggestions of up to 8 KiB each, kept until the agent replaces them or starts again |
@@ -1610,37 +1615,46 @@ can go on with what is in it.
   text with a slash the whole path counts. Case does not matter.
 - **Files** are those git tracks or would add, so nothing it ignores, and never
   `.git`. Repositories in the folder that it does not track are listed the same
-  way; of a submodule only the folder shows. Without git or a repository Labby
-  walks the folder, up to [a limit](#files-and-limits). Only what
+  way, also when they were cloned into a session's own folder; of a submodule only
+  the folder shows. Without git or a repository Labby
+  walks the folder, up to [a limit](#files-and-limits). When git fails for another
+  reason, such as a repository of another OS user, no file of that repository is
+  offered, since nothing says which ones it ignores. Only what
   [a client can read](#session-files) is offered: nothing behind a link that leads
-  out, and nothing of Labby's own. A name with a quote or a line break in it is
-  left out. A list is used again for some seconds, longer where it took long to
+  out, and nothing of Labby's own. A name with a quote, a line break or a character
+  that turns the direction of the text is left out. A list is used again for some seconds, longer where it took long to
   make, so a new file can take that long to show.
 - **Several working directories.** A name in another than the first starts with
   the name of its folder.
 - **Chats** are found by title. One in which no turn has ended yet is not
   offered, as there is nothing to attach. One that Labby has not read since it
-  started is, since that does not show yet.
+  started is, since that does not show yet. A webhook's chat that only reads is
+  offered only in another such chat.
 - **On Windows** only chats are offered.
 
 ### Attached chats
 
 A message can carry any chat of its owner as a `chat` attachment. The agent gets
-what was said there as text ahead of the message, marked as an earlier
+what was said there as text behind the message's own, marked as an earlier
 conversation that is there for context. It is written down as for a side chat:
 text only, and of an attachment or a tool call, just the name. So a chat
 attached to a message in it is only named. Several chats share the 100,000
-characters.
+characters, and one that is attached twice up to the same turn counts once.
 
 - **Up to where.** The host sets `endTurn` to the last turn that has ended when it
   takes the message, unless the client named one. Clients see it in the state. A
   message that waits keeps what was said up to then, whatever happens to that
   chat later. A chat where no turn has ended is attached as an empty one.
 - **Refused, with the reason:** a chat that does not exist or is another
-  owner's, which reads the same, and an `endTurn` that is not an ended turn of
-  it. An [automation](#automations) cannot attach chats.
+  owner's, which reads the same, an `endTurn` that is not an ended turn of
+  it, and more than 16 chats. An [automation](#automations) cannot attach chats.
+- **A [webhook's](#automations) chat that only reads** can be attached only to
+  a message in another such chat, a new chat's first and queued ones included. What
+  strangers wrote there would otherwise get to an agent that can change things.
 - **A chat Labby has not read since it started** is read from its agent first. The
-  message waits for that up to 10 seconds, and is then refused.
+  message waits for that up to 10 seconds, and is then refused. What the same
+  connection sends after it waits as long, in other chats too, and also a stop
+  or an approval; another connection's does not.
 - **After a restart** an agent that reads its history out gives the text back.
   Clients see the attachment in its place, without `endTurn`.
 
@@ -1728,7 +1742,15 @@ agent are set the same way.
 - **It never goes to another model.** A model or key the agent does not offer is
   refused. If the agent refuses the change, answers with another model or
   exits, or a client chooses another model meanwhile, the turn ends with a
-  `chat/error` that says so.
+  `chat/error` that says so. After an exit the chat has the model from before the
+  message.
+- **The agent's own name** for a model will do: asked for `large`, one can say that it
+  has `large-2026`. The chat then shows that name, and a message that asks for
+  `large` again goes out without another change. Labby keeps such names with the
+  session, and asks again once the agent lists other models.
+- **After a change that got no answer** in 30 seconds, clients see the model
+  before it, but the agent can still take the change. So the next message has
+  the model that clients see set again first. The same goes for other settings.
 - **Queued messages** switch when their turn comes, not before.
 - **Steering messages** go into the turn that runs, whose model cannot change. One
   that names another is refused.
@@ -1736,9 +1758,12 @@ agent are set the same way.
   offers. The message is then checked once it runs, and ends with the `errorType`
   `modelChanged` if the agent does not have the model. A steering message stays
   pending with the reason under `_meta.acp`.
-- **In the state** every turn's message says the model it went to. Where the client
+- **In the state** a turn's message says the model it went to. Where the client
   named none, the host adds it, with `recordedModel` under `_meta.labby`. Such a
-  turn goes to the chat's current model when it is resumed.
+  turn goes to the chat's current model when it is resumed, and the message then
+  says that one. AHP has no action for that, so a client that has the chat
+  open sees it when it subscribes again. A turn that an agent read back, as after a
+  restart, names no model, nor does one of an agent without a model setting.
 
 ### What an agent offers
 
