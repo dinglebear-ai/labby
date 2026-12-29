@@ -80,15 +80,10 @@ async fn legacy_google_dotenv_keeps_the_issuer_callback_and_access_list() {
         state.config.public_url.as_ref().unwrap().as_str(),
         "https://app.example.test/"
     );
-    let labby_auth::oauth_provider::InboundProviderRuntime::Google(google) =
-        state.inbound_provider.as_ref()
-    else {
-        panic!("expected Google sign-in");
-    };
-    assert_eq!(
-        google.redirect_uri.as_str(),
-        "https://app.example.test/auth/google/callback"
-    );
+    assert!(matches!(state.inbound_provider.as_ref(),
+        labby_auth::oauth_provider::InboundProviderRuntime::Google(google)
+            if google.redirect_uri.as_str() == "https://app.example.test/auth/google/callback"
+    ));
 }
 
 #[test]
@@ -108,16 +103,52 @@ fn defaults_and_both_ends_of_every_numeric_range_fit_lab_config() {
         }
         for (case, value) in cases {
             let mut file = json!({});
-            if !value.is_null() && row.key != "auth.provider" {
+            if row.key == "auth.provider" {
+                assert_eq!(value, "token");
+                assert_eq!(
+                    crate::config::resolve_auth_with_env(
+                        None,
+                        [("HOME".into(), std::env::temp_dir().display().to_string())]
+                    )
+                    .unwrap()
+                    .mode,
+                    labby_auth::config::AuthMode::Bearer
+                );
+            } else if !value.is_null() {
                 let mut leaf = &mut file;
                 for part in row.key.split('.') {
                     leaf = &mut leaf[part];
                 }
                 *leaf = value;
             }
-            let valid =
-                serde_json::from_value::<LabConfig>(file).is_ok_and(|cfg| cfg.validate().is_ok());
-            if !valid {
+            let valid = |file| {
+                serde_json::from_value::<LabConfig>(file).is_ok_and(|cfg| cfg.validate().is_ok())
+            };
+            // A single file must fit a user's quota, which must fit the whole
+            // instance. Check the invalid combination too before pairing bounds.
+            let related = match (row.key, case) {
+                ("file_stash.principal_quota_bytes", "min") => json!({"max_file_bytes":1}),
+                ("file_stash.principal_quota_bytes", "max") => {
+                    json!({"instance_quota_bytes":107_374_182_400_u64})
+                }
+                ("file_stash.instance_quota_bytes", "min") => {
+                    json!({"max_file_bytes":1, "principal_quota_bytes":1})
+                }
+                ("file_stash.max_live_files_per_instance", "min") => {
+                    json!({"max_live_files_per_principal":1})
+                }
+                ("proxy.port_range_end", "min") => json!({"port_range_start":1024}),
+                _ => Value::Null,
+            };
+            if let Some(related) = related.as_object() {
+                assert!(!valid(file.clone()), "unpaired bound for {}", row.key);
+                let section = row.key.split('.').next().unwrap();
+                file[section]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(related.clone());
+            }
+            if !valid(file) {
                 failures.push(format!("{} {case} rejected", row.key));
             }
         }

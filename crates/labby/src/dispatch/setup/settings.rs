@@ -492,6 +492,13 @@ pub fn state_response(
         values.insert(field.key.to_string(), value);
         sources.insert(field.key.to_string(), source);
     }
+    // The dedicated services toggle still reads this state, outside the settings form.
+    if section == "features" {
+        values.insert(
+            "services.built_in_upstream_apis_enabled".into(),
+            json!(cfg.services.built_in_upstream_apis_enabled),
+        );
+    }
     Ok(SettingsStateResponse {
         schema_version: SETTINGS_SCHEMA_VERSION,
         config_path,
