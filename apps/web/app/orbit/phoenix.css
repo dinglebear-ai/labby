@@ -580,7 +580,7 @@
 .phoenix-diff { max-height: 62svh; overflow: auto; border: 1px solid var(--aurora-border-default); border-radius: 8px; background: var(--aurora-control-surface); }
 .phoenix-diff table { min-width: 100%; border-collapse: collapse; font: 400 12px/1.55 var(--font-mono); tab-size: 4; }
 .phoenix-diff td { padding: 0; vertical-align: top; }
-.phoenix-diff .phoenix-diff-number { min-width: 3ch; padding: 0 4px; color: var(--aurora-text-muted); font-size: 10.5px; line-height: 18.6px; text-align: right; user-select: none; }
+.phoenix-diff .phoenix-diff-number { min-width: 3ch; padding: 0 4px; color: color-mix(in srgb, var(--aurora-text-muted) 80%, var(--aurora-text-primary)); font-size: 10.5px; line-height: 18.6px; text-align: right; user-select: none; }
 .phoenix-diff .phoenix-diff-sign { width: 2ch; font-weight: 700; text-align: center; user-select: none; }
 .phoenix-diff .phoenix-diff-text { width: 100%; padding-right: 12px; white-space: pre; }
 .phoenix-diff em { color: var(--aurora-text-muted); font: italic 500 11px/1 var(--font-sans); user-select: none; }
@@ -598,6 +598,7 @@
 }
 @media (pointer: coarse) {
   .phoenix-changes-entry, .phoenix-change, .phoenix-diff tr[data-line='fold'] button { min-height: 44px; }
+  .phoenix-changes-entry { margin-bottom: 0; }
 }
 @media (max-width: 480px) {
   /* The sign of a new or deleted file is in its counts too, so the path gets the room. */

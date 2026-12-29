@@ -183,7 +183,7 @@ function DiscardDialog({ host, asked: { folder, file, label, question }, folders
       {stop ? <p role="alert" className="phoenix-agent-error">{problem ? `Not discarded: ${problem}` : stop}</p> : online ? null : <p role="status" className="phoenix-meta">Wait until the connection to the agent host is back.</p>}
       <AlertDialogFooter>
         <AlertDialogCancel disabled={busy}>{stop ? 'Go back' : 'Cancel'}</AlertDialogCancel>
-        {stop ? null : <AlertDialogAction disabled={busy || !online || !known} onClick={(event) => { event.preventDefault(); void discard() }} className="bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/30">{busy ? 'Discarding…' : label}</AlertDialogAction>}
+        {stop ? null : <AlertDialogAction disabled={busy || !online || !known} onClick={(event) => { event.preventDefault(); void discard() }} className="bg-destructive text-destructive-foreground hover:bg-destructive/90 focus-visible:ring-destructive/30">{busy ? 'Discarding…' : label}</AlertDialogAction>}
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>
