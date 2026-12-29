@@ -255,6 +255,15 @@ async fn labby_is_a_conforming_agent_host() {
     let labby = LiveLabbyBuilder::new()
         .config(config)
         .env("LABBY_MCP_HTTP_TOKEN", &token)
+        // One that tells of its commands, where it is there.
+        .env(
+            "SHELL",
+            if cfg!(target_os = "macos") {
+                "/bin/zsh"
+            } else {
+                "/bin/bash"
+            },
+        )
         .start()
         .await
         .expect("start Labby");
