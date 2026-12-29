@@ -149,6 +149,64 @@ async fn configured_oauth_gateway_initializes_same_provider_while_fenced() {
     configured_gateway_candidate(true).await;
 }
 
+/// Real ordinary CLI on the same live, isolated installation. This is a
+/// positive terminal receipt for a genuinely local-only manager, not an
+/// activation or release-pair qualification.
+#[cfg(feature = "skills")]
+#[tokio::test]
+async fn actual_local_skill_catalog_settles_exact_owner_with_daemon_running() {
+    let owned_parent = std::env::temp_dir().join("labby-live-e2e");
+    fs::create_dir_all(&owned_parent).unwrap();
+    let fixture = tempfile::Builder::new()
+        .prefix("rolling-local-cli-")
+        .tempdir_in(&owned_parent)
+        .unwrap();
+    let root = fixture.path();
+    let home = root.join("labby-home");
+    let daemon = live_labby::LiveLabbyBuilder::new()
+        .existing_root(root)
+        .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .config("gateway_import_mode = \"off\"\n[gateway]\nauto_reconnect = false\n")
+        .start()
+        .await
+        .expect("owned local-only gateway");
+    let before = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+    assert_eq!(before["baseline_known"], true);
+    assert_eq!(before["external_local_clear"], true);
+    for args in [vec!["skill", "list"], vec!["skill", "search", "fixture"]] {
+        let mut command =
+            tokio::process::Command::from(live_labby::isolated_command(&root.join("home")));
+        command
+            .env("LABBY_HOME", &home)
+            .env("TMPDIR", root.join("tmp"))
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .args(&args)
+            .arg("--json");
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("local skill CLI deadline")
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            evidence::sanitize(&String::from_utf8_lossy(&output.stderr))
+        );
+        let _: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(home.join("rolling-local-cli.json")).unwrap())
+                .unwrap();
+        assert_eq!(receipt["pending"], json!([]));
+        assert_eq!(receipt["unresolved"], false);
+        let after = control(&home, json!({"action":"status","id":TRANSACTION})).await;
+        assert_eq!(after["external_local_clear"], true);
+        assert_eq!(after["baseline_known"], true);
+        assert_eq!(after["pid"], before["pid"]);
+        assert_eq!(after["handoff_ready"], false);
+    }
+    assert!(daemon.finish().await.is_clean());
+}
+
 async fn configured_gateway_candidate(oauth: bool) {
     let owned_parent = std::env::temp_dir().join("labby-live-e2e");
     fs::create_dir_all(&owned_parent).unwrap();
