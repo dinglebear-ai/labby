@@ -508,8 +508,9 @@ async fn input_nobody_reads_is_bounded() {
 async fn ctrl_c_stops_a_program() {
     let (host, ..) = host(Limits::default());
     let mut alice = with_terminal(&host, "alice").await;
+    // The program says it: between two, a shell can lose what is typed next.
     alice
-        .dispatch(T1, 1, input("echo sta''rted; sleep 60\r"))
+        .dispatch(T1, 1, input("sh -c 'echo sta\"\"rted; exec sleep 60'\r"))
         .await;
     shows(&mut alice, T1, "started\r\n").await;
     alice.dispatch(T1, 2, input("\u{3}")).await;
