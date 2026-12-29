@@ -24,10 +24,15 @@ export interface TypedMessage {
 /** Longer messages are not completed: each key would send the whole text to the host. */
 const LONGEST_COMPLETED = 16_384
 
+/** A name in quotes that is still being typed, which can have spaces. The host looks for one of up to 256 characters. */
+const QUOTED_NAME = /(?:^|\s)@"[^"\n]{0,256}$/
+
 /** Whether the cursor is in or after a word that starts with one of `triggers`, which the host may complete. */
 export function canComplete({ text, offset }: TypedMessage, triggers: string[] = ['/', '@']): boolean {
   if (text.length > LONGEST_COMPLETED) return false
-  const word = /(?:^|\s)(\S+)$/.exec(text.slice(0, offset))?.[1]
+  const before = text.slice(0, offset)
+  if (triggers.includes('@') && QUOTED_NAME.test(before)) return true
+  const word = /(?:^|\s)(\S+)$/.exec(before)?.[1]
   return word !== undefined && triggers.some((trigger) => trigger && word.startsWith(trigger))
 }
 
@@ -56,9 +61,19 @@ export function isWholeWord(item: PhoenixCompletion, text: string): boolean {
   return item.end > item.start && text.slice(item.start, item.end) === item.insert.trimEnd()
 }
 
-/** Whether `item` only adds to the whole word it replaces. A host also lists items that merely contain what was typed. */
-export function continuesWord(item: PhoenixCompletion, text: string): boolean {
-  return item.insert.toLowerCase().startsWith(text.slice(item.start, item.end).toLowerCase())
+/**
+ * Whether `item` only adds to the whole word it replaces. A host also lists
+ * items that merely contain what was typed. What is attached can be typed
+ * without its quotes, and a file or a folder by its name without the path.
+ */
+export function continuesWord({ insert, start, end, attachment }: PhoenixCompletion, text: string): boolean {
+  const typed = text.slice(start, end).toLowerCase()
+  const whole = insert.toLowerCase()
+  if (!attachment || whole.startsWith(typed)) return whole.startsWith(typed)
+  const bare = (name: string) => name.replace(/^@"?|"$/g, '')
+  const path = bare(whole)
+  const names = String(attachment.type) === 'resource' ? [path, path.slice(path.lastIndexOf('/') + 1)] : [path]
+  return names.some((name) => name.startsWith(bare(typed)))
 }
 
 /**
@@ -70,7 +85,7 @@ export function continuesWord(item: PhoenixCompletion, text: string): boolean {
 export function stillFitting(items: PhoenixCompletion[], asked: TypedMessage, now: TypedMessage): PhoenixCompletion[] {
   if (asked.text === now.text && asked.offset === now.offset) return items
   const delta = now.text.length - asked.text.length
-  const name = (text: string) => text.toLowerCase().replace(/^[/@]/, '')
+  const name = (text: string) => text.toLowerCase().replace(/^(?:\/|@"?)/, '')
   const place = (item: PhoenixCompletion) => {
     const typed = name(now.text.slice(item.start, now.offset))
     const at = name(item.label).indexOf(typed)

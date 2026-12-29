@@ -3,6 +3,7 @@
 import { memo, useMemo } from 'react'
 import { Clipboard, Pencil, RefreshCw } from 'lucide-react'
 import type { PhoenixEvent, PhoenixMessage } from '@/lib/api/phoenix-client'
+import { visible } from './phoenix-approval-card'
 import { CompletionIcon } from './phoenix-completions'
 import { PhoenixEventTimeline, formatPhoenixDuration, isPhoenixAgentDelta, isPhoenixToolCallEvent, phoenixAgentDelta, phoenixEventTime, phoenixToolCalls } from './phoenix-event-timeline'
 
@@ -125,7 +126,7 @@ export const PhoenixConversation = memo(function PhoenixConversation({ messages,
         </div>
       }
       const message = chunk.message
-      if (message.role === 'user') return <div data-phoenix-message="user" key={chunk.id} className="group flex shrink-0 flex-col items-end gap-[3px]"><div className="phoenix-msg-user">{message.text}</div>{message.attachments?.length ? <ul aria-label="Sent with this message" className="phoenix-sent-with">{message.attachments.map(({ name, kind }, place) => <li key={place} title={name}><CompletionIcon kind={kind} size={12}/><span>{name}</span></li>)}</ul> : null}<Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy} onEdit={onEdit}/></div>
+      if (message.role === 'user') return <div data-phoenix-message="user" key={chunk.id} className="group flex shrink-0 flex-col items-end gap-[3px]"><div className="phoenix-msg-user">{message.text}</div>{message.attachments?.length ? <ul aria-label="Sent with this message" className="phoenix-sent-with">{message.attachments.map(({ name, kind }, place) => <li key={place} title={visible(name)}><CompletionIcon kind={kind} size={12}/><span>{visible(name)}</span></li>)}</ul> : null}<Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy} onEdit={onEdit}/></div>
       return <div data-phoenix-message="assistant" key={chunk.id} className="phoenix-msg-bot group"><p>{message.text}</p><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy}/></div>
     })}
   </>

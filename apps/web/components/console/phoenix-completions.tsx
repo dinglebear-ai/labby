@@ -6,6 +6,7 @@ import { Bot, File, Folder, MessageSquareText, Terminal } from 'lucide-react'
 import type { PhoenixHost } from '@/lib/api/phoenix-agent-host'
 import { completedText, type PhoenixMention } from '@/lib/api/phoenix-mentions'
 import { canComplete, continuesWord, isWholeWord, stillFitting, type PhoenixCompletion, type TypedMessage } from '@/lib/api/phoenix-completions'
+import { visible } from './phoenix-approval-card'
 
 const NOTHING: PhoenixCompletion[] = []
 
@@ -117,7 +118,7 @@ export function PhoenixCompletionMenu({ completions: { items, chosen, insert, di
     <div className="flex items-center justify-between px-2 py-1.5"><strong className="text-[10px] uppercase tracking-[.14em] text-aurora-text-muted">{commands ? 'Commands' : 'Mentions'}</strong><span className="text-[10px] text-aurora-text-muted">↵ {chosen ? 'insert' : 'send'} · esc dismiss</span></div>
     {items.map((item, index) => <button type="button" role="option" id={optionId(index)} aria-selected={item === chosen} key={index} onClick={() => insert(item)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-aurora-hover-bg aria-[selected=true]:bg-aurora-accent-primary/10">
       <span className="grid size-7 shrink-0 place-items-center rounded-lg border border-aurora-accent-primary/40 text-aurora-accent-strong"><CompletionIcon kind={item.kind}/></span>
-      <span className="min-w-0 flex-1"><strong className="block truncate text-[12.5px]">{item.label}</strong>{item.detail ? <small className="block truncate text-[11px] text-aurora-text-muted">{item.detail}</small> : null}</span>
+      <span className="min-w-0 flex-1"><strong className="block truncate text-[12.5px]">{visible(item.label)}</strong>{item.detail ? <small className="block truncate text-[11px] text-aurora-text-muted">{visible(item.detail)}</small> : null}</span>
       {item.kind ? <span className="rounded-md border border-aurora-border-default px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-aurora-text-muted">{KIND_NAMES[item.kind] ?? item.kind}</span> : null}
     </button>)}
   </div>

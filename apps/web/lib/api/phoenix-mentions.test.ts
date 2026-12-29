@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { scriptedAgentHost } from '../testing/agent-host-script.ts'
 import { PhoenixAgentHost, agentHostAttachments } from './phoenix-agent-host.ts'
 import { canComplete, phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
-import { NO_MESSAGE, completedMessage, completedText, editedMessage, messageAhead, messageWithout, trimmedMessage, type MarkedMessage } from './phoenix-mentions.ts'
+import { NO_MESSAGE, completedMessage, completedText, editedMessage, intoFolder, messageAhead, messageWithout, trimmedMessage, type MarkedMessage } from './phoenix-mentions.ts'
 import { projectAgentHostChat } from './phoenix-agent-host-projection.ts'
 
 const file = (path: string) => ({ type: 'resource', uri: `file:///work/${path}`, label: path, displayKind: 'document' })
@@ -24,6 +24,8 @@ test('a picked file goes with the message for as long as its name stands in it',
   assert.deepEqual(names(editedMessage(message, 'look at and @b/c.rs ')), [['@b/c.rs', 12]])
   assert.deepEqual(names(editedMessage(message, 'look at @a.r and @b/c.rs ')), [['@b/c.rs', 17]])
   assert.deepEqual(names(editedMessage(message, 'look at @a.rs and @b/c.rs.bak ')), [['@a.rs', 8]], 'a longer name is another file')
+  for (const end of ['..', '...', '.)', '.”', '…']) assert.deepEqual(names(editedMessage(message, `look at @a.rs and @b/c.rs${end}`)), [['@a.rs', 8], ['@b/c.rs', 18]], end)
+  for (const more of ['..bak', './x', '.-1']) assert.deepEqual(names(editedMessage(message, `look at @a.rs and @b/c.rs${more}`)), [['@a.rs', 8]], more)
   assert.deepEqual(names(editedMessage(message, 'look at@a.rs and @b/c.rs ')), [['@b/c.rs', 17]])
   assert.deepEqual(names(editedMessage(message, '')), [])
 })
@@ -59,6 +61,19 @@ test('a space ends the name of a file, and not that of a folder, which can go on
   const inside = editedMessage(named, 'see @src/a')
   assert.deepEqual(names(inside), [], 'something in the folder is not the folder')
   assert.deepEqual(names(completedMessage(inside, item('src/a.rs', 4, 10))), [['@src/a.rs', 4]])
+})
+
+test('a folder in quotes goes on inside them', () => {
+  const quoted = { ...folder('my docs', 4, 7), insert: '@"my docs"' }
+  const picked = completedMessage(editedMessage(NO_MESSAGE, 'see @my now'), quoted)
+  assert.deepEqual([picked.text, names(picked)], ['see @"my docs" now', [['@"my docs"', 4]]])
+  const on = intoFolder(picked, 'see @"my docs"/ now', 15)
+  assert.deepEqual(on, { text: 'see @"my docs/" now', cursor: 14 })
+  assert.deepEqual(names(editedMessage(picked, on!.text)), [])
+  assert.equal(intoFolder(picked, 'see @"my docs" now/', 19), undefined)
+  assert.equal(intoFolder(NO_MESSAGE, 'see @"my docs"/', 15), undefined, 'one that was only typed is left alone')
+  const file = completedMessage(NO_MESSAGE, { ...item('my notes', 0, 0), insert: '@"my notes"' })
+  assert.equal(intoFolder(file, '@"my notes"/', 12), undefined)
 })
 
 test('taking a chip away takes the name out of the text', () => {

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { PhoenixAgentHost, type AgentHostClient } from './phoenix-agent-host.ts'
-import { canComplete, phoenixCompletions, stillFitting, type PhoenixCompletion } from './phoenix-completions.ts'
+import { canComplete, continuesWord, phoenixCompletions, stillFitting, type PhoenixCompletion } from './phoenix-completions.ts'
 
 const typed = (text: string, offset = text.length) => ({ text, offset })
 
@@ -47,6 +47,20 @@ test('only a word that starts with / or @ is asked about, and no very long messa
   for (const message of [typed(''), typed('and/or'), typed('a@b.c'), typed('/web cats'), typed('/web', 0), typed('x'.repeat(20_000) + ' /')]) assert.equal(canComplete(message), false, message.text.slice(0, 20))
 })
 
+test('a name in quotes is asked about with its spaces, up to its second quote', () => {
+  for (const message of [typed('@"my fi'), typed('see @"my docs/a b'), typed('see @"my docs/"', 14), typed('see @"')]) assert.equal(canComplete(message), true, message.text)
+  for (const message of [typed('@"my file" and'), typed('@"my\nfile here'), typed('a@"my fi'), typed('"my fi'), typed('@"' + 'long '.repeat(60))]) assert.equal(canComplete(message), false, message.text)
+  assert.equal(canComplete(typed('@"my fi'), ['/']), false)
+})
+
+test('a file or folder also goes on from the last part of its path, and a quote does not matter', () => {
+  const named = (label: string, type = 'resource', start = 0): PhoenixCompletion => ({ label, detail: '', kind: '', insert: /\s/.test(label) ? `@"${label}"` : `@${label}`, start, end: 99, attachment: { type, label } as never })
+  for (const [label, text] of [['src/main.rs', '@main'], ['src/main.rs', '@SRC/m'], ['docs/my notes.md', '@my'], ['docs/my notes.md', '@"my no'], ['docs/my notes.md', '@"docs/my"'], ['src', '@']]) assert.equal(continuesWord(named(label), text), true, text)
+  for (const [label, text] of [['src/main.rs', '@ain'], ['src/main.rs', '@src/x'], ['src/main.rs', '@rs']]) assert.equal(continuesWord(named(label), text), false, text)
+  assert.deepEqual(['@ear', '@"earlier t', '@or'].map((text) => continuesWord(named('Earlier talk and/or more', 'chat'), text)), [true, true, false], 'a title has no path')
+  assert.equal(continuesWord({ ...named('/fetch/etc'), insert: '/fetch/etc', attachment: undefined }, '/etc'), false)
+})
+
 test('an answer stays only while the rest of the message is unchanged and the word still names its items', () => {
   const item = (name: string): PhoenixCompletion => ({ label: `/${name}`, detail: '', kind: 'command', insert: `/${name}`, start: 0, end: 2 })
   const items = [item('preview'), item('Review')]
@@ -62,4 +76,10 @@ test('an answer stays only while the rest of the message is unchanged and the wo
   const file = (label: string) => ({ ...item(label), label, kind: 'document', attachment: { type: 'resource', uri: `file:///${label}`, label } as never })
   const files = [file('src/attached_tests.rs'), file('src/attst.rs'), file('src/other.rs')]
   assert.deepEqual(stillFitting(files, typed('@a'), typed('@attst')).map(({ label }) => label), ['src/attst.rs', 'src/attached_tests.rs'])
+})
+
+test('an answer for a name in quotes stays while the name goes on', () => {
+  const item: PhoenixCompletion = { label: 'my notes.md', detail: '', kind: 'document', insert: '@"my notes.md"', start: 0, end: 4, attachment: { type: 'resource' } as never }
+  assert.deepEqual(stillFitting([item], typed('@"my'), typed('@"my no')).map(({ end }) => end), [7])
+  assert.deepEqual(stillFitting([item], typed('@"my'), typed('@"my x')), [])
 })

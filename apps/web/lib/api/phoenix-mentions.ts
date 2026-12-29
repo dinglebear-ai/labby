@@ -28,7 +28,7 @@ export const NO_MESSAGE: MarkedMessage = { text: '', mentions: [] }
 function standsAt(text: string, start: number, name: string): boolean {
   return text.startsWith(name, start)
     && /(?:^|\s)$/.test(text.slice(0, start))
-    && /^(?:$|[^\p{L}\p{N}_/.@-]|\.(?:\s|$))/u.test(text.slice(start + name.length))
+    && /^\.*(?:$|[^\p{L}\p{N}_/.@-])/u.test(text.slice(start + name.length))
 }
 
 /** The message after its text became `text`. A name that was changed, or went, takes its attachment along. */
@@ -63,6 +63,15 @@ export function completedText(text: string, { start, end, insert, kind, attachme
   const name = attachment ? insert.trimEnd() : insert
   const space = ends && !rest.startsWith(' ') ? ' ' : ''
   return { text: text.slice(0, start) + name + space + rest, cursor: start + name.length + (ends ? 1 : 0) }
+}
+
+/**
+ * The message once a “/” was typed, before `offset` of `text`, right after a
+ * picked folder in quotes. The folder then goes on inside them.
+ */
+export function intoFolder({ mentions }: MarkedMessage, text: string, offset: number): { text: string; cursor: number } | undefined {
+  const goesOn = mentions.some(({ kind, text: name, start }) => kind === 'directory' && name.endsWith('"') && start + name.length + 1 === offset && text.startsWith(`${name}/`, start))
+  return goesOn ? { text: `${text.slice(0, offset - 2)}/"${text.slice(offset)}`, cursor: offset - 1 } : undefined
 }
 
 /** The message with a completion in place of the word that was typed. */
