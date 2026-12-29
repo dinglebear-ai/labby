@@ -1768,7 +1768,10 @@ fn env_file_value(
     Ok(Some(json!(raw)))
 }
 
-fn env_file_value_by_name(path: &std::path::Path, name: &str) -> Result<Option<String>, ToolError> {
+pub(super) fn env_file_value_by_name(
+    path: &std::path::Path,
+    name: &str,
+) -> Result<Option<String>, ToolError> {
     let iter = match dotenvy::from_path_iter(path) {
         Ok(iter) => iter,
         Err(error) if error.not_found() => return Ok(None),

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 use crate::config::env_merge::{self, EnvEntry, MergeRequest};
@@ -26,88 +27,170 @@ pub struct OAuthEncryptionKeyOutcome {
 /// Ensure an existing OAuth environment has its mandatory at-rest key before
 /// a service install/restart. The key itself is never returned or logged.
 pub fn ensure_oauth_encryption_key_at(env: &Path) -> Result<OAuthEncryptionKeyOutcome, ToolError> {
-    if !env.exists() {
-        return Ok(OAuthEncryptionKeyOutcome {
-            changed: false,
-            backup_path: None,
-        });
-    }
-    let entries = dotenvy::from_path_iter(env).map_err(|error| ToolError::Sdk {
-        sdk_kind: "oauth_encryption_preflight_failed".into(),
-        message: format!(
-            "could not inspect OAuth environment {}",
-            labby_runtime::dotenv::describe_file_error(env, &error)
-        ),
-    })?;
-    let mut oauth = false;
-    let mut configured_key = None;
-    for entry in entries {
-        let (key, value) = entry.map_err(|error| ToolError::Sdk {
+    let config = crate::config::load_toml_from_fixed_root(&[env.with_file_name("config.toml")])
+        .map_err(|_| ToolError::Sdk {
             sdk_kind: "oauth_encryption_preflight_failed".into(),
-            message: format!(
-                "could not inspect OAuth environment {}",
-                labby_runtime::dotenv::describe_file_error(env, &error)
-            ),
+            message: "Could not check the authorization store location in config.toml".into(),
         })?;
-        if key == "LABBY_AUTH_MODE" {
-            oauth = value.trim().eq_ignore_ascii_case("oauth");
-        } else if key == TOKEN_ENCRYPTION_KEY_ENV {
-            configured_key = Some(value);
+    ensure_encryption_keys(env, &config, false)
+}
+
+const UPSTREAM_KEY: &str = "LABBY_OAUTH_ENCRYPTION_KEY";
+
+fn locked_rows(path: &Path, upstream: bool) -> anyhow::Result<bool> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        result => {
+            result?;
         }
     }
-    if !oauth {
-        return Ok(OAuthEncryptionKeyOutcome {
-            changed: false,
-            backup_path: None,
-        });
-    }
-    let replace_confirmed_empty = configured_key
-        .as_deref()
-        .is_some_and(|key| key.trim().is_empty());
-    if let Some(key) = configured_key
-        .as_deref()
-        .filter(|key| !key.trim().is_empty())
-    {
-        labby_auth::at_rest::TokenEncryptionKey::from_encoded(key).map_err(|_| ToolError::Sdk {
-            sdk_kind: "oauth_encryption_key_invalid".into(),
-            message: format!(
-                "{TOKEN_ENCRYPTION_KEY_ENV} is invalid; refusing to restart OAuth service"
+    let mut db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = db.transaction()?;
+    // Older stores may predate one or more of these tables.
+    let checks: &[(&str, &str)] = if upstream {
+        &[("upstream_oauth_credentials", "1")]
+    } else {
+        &[
+            (
+                "google_provider_credentials",
+                "access_token GLOB 'enc:*' OR access_token GLOB 'enc2:*' OR refresh_token GLOB 'enc:*' OR refresh_token GLOB 'enc2:*'",
             ),
-        })?;
-        return Ok(OAuthEncryptionKeyOutcome {
-            changed: false,
-            backup_path: None,
-        });
+            (
+                "refresh_tokens",
+                "provider_refresh_token GLOB 'enc:*' OR provider_refresh_token GLOB 'enc2:*'",
+            ),
+            (
+                "authorization_codes",
+                "provider_refresh_token GLOB 'enc:*' OR provider_refresh_token GLOB 'enc2:*'",
+            ),
+            (
+                "refresh_token_replays",
+                "expires_at > unixepoch() AND (response GLOB 'enc:*' OR response GLOB 'enc2:*')",
+            ),
+        ]
+    };
+    for &(table, condition) in checks {
+        if tx.table_exists(None, table)?
+            && tx.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE {condition})"),
+                [],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(true);
+        }
     }
+    Ok(false)
+}
 
-    let outcome = env_merge::merge(
-        env,
-        MergeRequest {
-            entries: vec![EnvEntry::new(
-                TOKEN_ENCRYPTION_KEY_ENV,
-                generate_mcp_token(),
-            )],
-            // Overwrite only when this preflight just parsed the existing key
-            // and confirmed that its value is empty. Missing keys remain an
-            // append, while non-empty keys returned above without mutation.
-            force: replace_confirmed_empty,
-            expected_mtime: env_merge::snapshot_mtime(env),
-        },
-    )
-    .map_err(map_merge_err)?;
-    if outcome.written != 1 {
-        return Err(ToolError::Sdk {
-            sdk_kind: "oauth_encryption_key_provision_failed".into(),
-            message: format!(
-                "failed to provision {TOKEN_ENCRYPTION_KEY_ENV}; refusing to restart OAuth service"
-            ),
-        });
+pub(crate) fn ensure_encryption_keys(
+    env: &Path,
+    config: &crate::config::LabConfig,
+    hosted: bool,
+) -> Result<OAuthEncryptionKeyOutcome, ToolError> {
+    let expected_mtime = env_merge::snapshot_mtime(env);
+    let read = |key| super::settings::env_file_value_by_name(env, key);
+    let process = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let auth = config.auth.as_ref();
+    let mode = if hosted {
+        process("LABBY_AUTH_MODE")
+    } else {
+        None
+    }
+    .or(read("LABBY_AUTH_MODE")?)
+    .or_else(|| auth.and_then(|a| a.mode.clone()));
+    let oauth = mode.is_some_and(|m| m.trim().eq_ignore_ascii_case("oauth"));
+    let db = process("LABBY_AUTH_SQLITE_PATH")
+        .or(read("LABBY_AUTH_SQLITE_PATH")?)
+        .map(PathBuf::from)
+        .or_else(|| auth.and_then(|a| a.sqlite_path.clone()))
+        .unwrap_or_else(|| env.with_file_name("auth.db"));
+    let mut entries = Vec::new();
+    let mut exports = Vec::new();
+    for (name, needed) in [(TOKEN_ENCRYPTION_KEY_ENV, oauth), (UPSTREAM_KEY, hosted)] {
+        if !needed {
+            continue;
+        }
+        let file = read(name)?;
+        let value = process(name).or_else(|| file.clone().filter(|v| !v.trim().is_empty()));
+        let key = if let Some(key) = value {
+            if name == TOKEN_ENCRYPTION_KEY_ENV {
+                labby_auth::at_rest::TokenEncryptionKey::from_encoded(&key).map_err(|_| {
+                    ToolError::Sdk {
+                        sdk_kind: "oauth_encryption_key_invalid".into(),
+                        message: format!("{name} is invalid; refusing to restart OAuth service"),
+                    }
+                })?;
+            }
+            key
+        } else {
+            if !matches!(locked_rows(&db, name == UPSTREAM_KEY), Ok(false)) {
+                let message = format!(
+                    "Cannot rule out encrypted data in the authorization store. Restore the original {name}."
+                );
+                tracing::error!("{message}");
+                return Err(ToolError::Sdk {
+                    sdk_kind: "oauth_encryption_preflight_failed".into(),
+                    message,
+                });
+            }
+            let key = if name == UPSTREAM_KEY {
+                let mut bytes = [0; 32];
+                getrandom::fill(&mut bytes).expect("OS RNG unavailable");
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            } else {
+                generate_mcp_token()
+            };
+            let entry = EnvEntry::new(name, &key);
+            entries.push(if file.is_some() { entry.force() } else { entry });
+            key
+        };
+        if hosted && process(name).is_none() {
+            exports.push((name, key));
+        }
+    }
+    let changed = !entries.is_empty();
+    let mut backup_path = None;
+    if changed {
+        let count = entries.len();
+        let outcome = env_merge::merge(
+            env,
+            MergeRequest {
+                entries,
+                force: false,
+                expected_mtime,
+            },
+        )
+        .map_err(map_merge_err)?;
+        if outcome.written != count {
+            return Err(ToolError::Sdk {
+                sdk_kind: "oauth_encryption_key_provision_failed".into(),
+                message: "Encryption keys changed during setup. Check .env and try again.".into(),
+            });
+        }
+        backup_path = outcome.backup_path;
+    }
+    for (name, key) in exports {
+        if !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+            || dotenvy::from_read_override(format!("{name}={key}").as_bytes()).is_err()
+        {
+            return Err(ToolError::Sdk {
+                sdk_kind: "oauth_encryption_key_invalid".into(),
+                message: format!("Cannot load {name}"),
+            });
+        }
     }
     Ok(OAuthEncryptionKeyOutcome {
-        changed: true,
-        backup_path: outcome.backup_path,
+        changed,
+        backup_path,
     })
 }
+
+#[cfg(test)]
+mod key_tests;
 
 /// Result of a first-run bootstrap attempt.
 ///

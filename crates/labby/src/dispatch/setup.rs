@@ -39,6 +39,7 @@ pub use access_bootstrap::{
     cleanup_prepare, complete_prepare, consume_prepare, inspect_prepare, prepare_access_bootstrap,
     recover_prepare, revoke_prepare, status_prepare,
 };
+pub(crate) use bootstrap::ensure_encryption_keys;
 pub use bootstrap::{
     BootstrapOutcome, bootstrap, bootstrap_action, ensure_oauth_encryption_key_at, should_bootstrap,
 };

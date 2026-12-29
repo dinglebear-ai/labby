@@ -616,6 +616,10 @@ async fn run_server(
             ),
         );
     }
+    if !stdio_mode {
+        crate::dispatch::setup::ensure_encryption_keys(&dotenv_path()?, &config, true)
+            .map_err(|error| anyhow::anyhow!("{}", error.user_message()))?;
+    }
     let mut bearer_token = http_token();
     let auth_config =
         resolve_auth_for_config(&config).context("invalid HTTP auth configuration")?;
