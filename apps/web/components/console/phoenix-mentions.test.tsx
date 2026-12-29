@@ -23,7 +23,7 @@ async function openChat(t: TestContext, triggers = ['/', '@']) {
     const { text, offset } = params as unknown as { text: string; offset: number }
     const start = text.lastIndexOf('@', offset - 1)
     const typed = text.slice(start + 1, offset).toLowerCase()
-    return { items: [MAIN, FOLDER, EARLIER].filter(({ label }) => label.toLowerCase().includes(typed)).map((attachment) => ({ insertText: `@${attachment.label} `, rangeStart: start, rangeEnd: offset, attachment })) }
+    return { items: [MAIN, FOLDER, EARLIER].filter(({ label }) => label.toLowerCase().includes(typed)).map((attachment) => ({ insertText: `@${attachment.label}`, rangeStart: start, rangeEnd: offset, attachment })) }
   }
   const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
   __setPhoenixHostForTests(phoenix)
@@ -106,6 +106,18 @@ test('taking the name out of the text or pressing its chip takes the attachment 
   assert.equal(document.activeElement === chat.field(), true)
   await chat.press('Send message')
   assert.deepEqual(chat.said(), { text: 'see', origin: { kind: 'user' } })
+})
+
+test('a folder that is picked can go on with what is in it', async (t) => {
+  const chat = await openChat(t)
+  await chat.write('see @sr')
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent === 'srcfolder')?.click())
+  await chat.settle()
+  assert.deepEqual([chat.field().value, chat.field().selectionStart, chat.chips()], ['see @src', 8, ['src']])
+  await chat.write('see @src/')
+  assert.deepEqual([chat.options(), chat.chips()], [['src/main.rsfile'], []])
+  await chat.enter()
+  assert.deepEqual([chat.field().value, chat.field().selectionStart, chat.chips()], ['see @src/main.rs ', 17, ['src/main.rs']])
 })
 
 test('a name that is typed in full is still picked, once', async (t) => {

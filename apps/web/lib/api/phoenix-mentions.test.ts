@@ -4,11 +4,12 @@ import assert from 'node:assert/strict'
 import { scriptedAgentHost } from '../testing/agent-host-script.ts'
 import { PhoenixAgentHost, agentHostAttachments } from './phoenix-agent-host.ts'
 import { canComplete, phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
-import { NO_MESSAGE, completedMessage, editedMessage, messageAhead, messageWithout, trimmedMessage, type MarkedMessage } from './phoenix-mentions.ts'
+import { NO_MESSAGE, completedMessage, completedText, editedMessage, messageAhead, messageWithout, trimmedMessage, type MarkedMessage } from './phoenix-mentions.ts'
 import { projectAgentHostChat } from './phoenix-agent-host-projection.ts'
 
 const file = (path: string) => ({ type: 'resource', uri: `file:///work/${path}`, label: path, displayKind: 'document' })
-const item = (path: string, start: number, end: number): PhoenixCompletion => ({ label: path, detail: '', kind: 'document', insert: `@${path} `, start, end, attachment: file(path) as never })
+const item = (path: string, start: number, end: number): PhoenixCompletion => ({ label: path, detail: '', kind: 'document', insert: `@${path}`, start, end, attachment: file(path) as never })
+const folder = (path: string, start: number, end: number): PhoenixCompletion => ({ ...item(path, start, end), kind: 'directory' })
 const names = (message: MarkedMessage) => message.mentions.map(({ text, start }) => [text, start])
 
 /** “look at @a.rs and @b/c.rs ”, picked from the menu. */
@@ -37,7 +38,27 @@ test('a file that is named twice is attached once, and one picked over another r
   const message = two()
   const again = completedMessage(editedMessage(message, message.text + '@a'), item('a.rs', 26, 28))
   assert.deepEqual([again.text, names(again)], ['look at @a.rs and @b/c.rs @a.rs ', [['@a.rs', 8], ['@b/c.rs', 18]]])
-  assert.deepEqual(names(completedMessage(message, item('d.rs', 8, 13))), [['@d.rs', 8], ['@b/c.rs', 19]])
+  assert.deepEqual(names(completedMessage(message, item('d.rs', 8, 13))), [['@d.rs', 8], ['@b/c.rs', 18]])
+})
+
+test('a space ends the name of a file, and not that of a folder, which can go on', () => {
+  const typed = 'see @a now'
+  assert.deepEqual(completedText(typed, item('a.rs', 4, 6)), { text: 'see @a.rs now', cursor: 10 }, 'the one that is there')
+  assert.deepEqual(completedText('see @a', item('a.rs', 4, 6)), { text: 'see @a.rs ', cursor: 10 })
+  assert.deepEqual(completedText('see @a\nnow', item('a.rs', 4, 6)), { text: 'see @a.rs \nnow', cursor: 10 })
+  assert.deepEqual(completedText('see @s', folder('src', 4, 6)), { text: 'see @src', cursor: 8 })
+  assert.deepEqual(completedText(typed, folder('src', 4, 6)), { text: 'see @src now', cursor: 8 })
+  const command: PhoenixCompletion = { label: '/web', detail: '', kind: 'command', insert: '/web ', start: 0, end: 2 }
+  assert.deepEqual(completedText('/w', command), { text: '/web ', cursor: 5 }, 'a command brings its own')
+  // An older host puts the space into the name.
+  assert.equal(completedText(typed, { ...item('a.rs', 4, 6), insert: '@a.rs ' }).text, 'see @a.rs now')
+  assert.equal(completedText('see @s', { ...folder('src', 4, 6), insert: '@src ' }).text, 'see @src')
+
+  const named = completedMessage(editedMessage(NO_MESSAGE, 'see @s'), folder('src', 4, 6))
+  assert.deepEqual(names(named), [['@src', 4]])
+  const inside = editedMessage(named, 'see @src/a')
+  assert.deepEqual(names(inside), [], 'something in the folder is not the folder')
+  assert.deepEqual(names(completedMessage(inside, item('src/a.rs', 4, 10))), [['@src/a.rs', 4]])
 })
 
 test('taking a chip away takes the name out of the text', () => {
@@ -59,7 +80,7 @@ test('a message keeps what it names when it is trimmed, or comes back in front o
 
 test('an attachment goes back to the host as it was offered', () => {
   const chat = { type: 'chat', resource: 'ahp-chat:/x', label: 'Earlier', _meta: { labby: { any: 1 } } }
-  const [offered] = phoenixCompletions([{ insertText: '@Earlier ', rangeStart: 0, rangeEnd: 1, attachment: chat } as never], 1)
+  const [offered] = phoenixCompletions([{ insertText: '@Earlier', rangeStart: 0, rangeEnd: 1, attachment: chat } as never], 1)
   assert.deepEqual([offered.kind, offered.attachment], ['chat', chat])
   assert.deepEqual(agentHostAttachments(completedMessage(NO_MESSAGE, offered).mentions), [chat])
   const [command] = phoenixCompletions([{ insertText: '/web ', attachment: { type: 'simple', label: '/web', displayKind: 'command' } } as never], 1)

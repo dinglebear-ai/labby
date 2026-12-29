@@ -52,9 +52,23 @@ export function editedMessage(message: MarkedMessage, text: string): MarkedMessa
   }
 }
 
+/**
+ * `text` with a completion in place of the word that was typed, and where the
+ * cursor goes. A space ends the name of a file or a chat, which is no part of
+ * the name. A folder gets none, as it can go on with what is in it.
+ */
+export function completedText(text: string, { start, end, insert, kind, attachment }: PhoenixCompletion): { text: string; cursor: number } {
+  const rest = text.slice(end)
+  const ends = attachment !== undefined && kind !== 'directory'
+  const name = attachment ? insert.trimEnd() : insert
+  const space = ends && !rest.startsWith(' ') ? ' ' : ''
+  return { text: text.slice(0, start) + name + space + rest, cursor: start + name.length + (ends ? 1 : 0) }
+}
+
 /** The message with a completion in place of the word that was typed. */
-export function completedMessage(message: MarkedMessage, { start, end, insert, label, kind, attachment }: PhoenixCompletion): MarkedMessage {
-  const edited = editedMessage(message, message.text.slice(0, start) + insert + message.text.slice(end))
+export function completedMessage(message: MarkedMessage, completion: PhoenixCompletion): MarkedMessage {
+  const { start, insert, label, kind, attachment } = completion
+  const edited = editedMessage(message, completedText(message.text, completion).text)
   const name = insert.trimEnd()
   // Naming a thing again attaches it once more only when its first name is gone.
   if (!attachment) return edited

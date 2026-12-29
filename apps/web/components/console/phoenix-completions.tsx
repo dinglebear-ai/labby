@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { Bot, File, Folder, MessageSquareText, Terminal } from 'lucide-react'
 import type { PhoenixHost } from '@/lib/api/phoenix-agent-host'
-import type { PhoenixMention } from '@/lib/api/phoenix-mentions'
+import { completedText, type PhoenixMention } from '@/lib/api/phoenix-mentions'
 import { canComplete, continuesWord, isWholeWord, stillFitting, type PhoenixCompletion, type TypedMessage } from '@/lib/api/phoenix-completions'
 
 const NOTHING: PhoenixCompletion[] = []
@@ -62,8 +62,8 @@ export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: 
     setTyped((known) => offset !== selectionEnd ? undefined : known?.text === text && known.offset === offset ? known : { text, offset })
   }
   const insert = (item: PhoenixCompletion) => {
+    const { cursor } = completedText(message, item)
     flushSync(() => onInsert(item))
-    const cursor = item.start + item.insert.length
     field.current?.focus()
     field.current?.setSelectionRange(cursor, cursor)
   }

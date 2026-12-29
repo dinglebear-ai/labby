@@ -28,8 +28,6 @@ pub(super) struct Word {
     /// What a mention replaces, in UTF-16 units.
     pub(super) start: usize,
     pub(super) end: usize,
-    /// The text does not go on with a space, so the mention brings one.
-    pub(super) room: bool,
 }
 
 /// The mention at `offset` of `text`, in UTF-16 units: a word that starts with
@@ -79,7 +77,6 @@ pub(super) fn word(text: &str, offset: usize) -> Option<Word> {
         typed: typed.to_lowercase(),
         start: units(start),
         end: units(end),
-        room: end == chars.len() || !is_space(end),
     })
 }
 
@@ -93,12 +90,13 @@ pub(super) fn asked(params: &Value) -> Option<Word> {
 
 impl Word {
     /// A completion that puts `name` in the message and `attachment` beside it.
+    /// What follows the name is the client's: after a folder a person can go on
+    /// with what is in it.
     fn item(&self, name: &str, attachment: Value) -> Value {
         let quotes = name.starts_with('"') || name.contains(char::is_whitespace);
         let quote = if quotes { "\"" } else { "" };
-        let space = if self.room { " " } else { "" };
         json!({
-            "insertText": format!("@{quote}{name}{quote}{space}"),
+            "insertText": format!("@{quote}{name}{quote}"),
             "rangeStart": self.start,
             "rangeEnd": self.end,
             "attachment": attachment,

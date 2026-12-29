@@ -92,7 +92,7 @@ async fn files_come_by_their_names_and_then_by_their_paths() {
     let uri = file_uri(&desk.top.join("work/src/main.rs"));
     assert_eq!(
         found[1],
-        json!({"insertText": "@src/main.rs ", "rangeStart": 8, "rangeEnd": 13,
+        json!({"insertText": "@src/main.rs", "rangeStart": 8, "rangeEnd": 13,
             "attachment": {"type": "resource", "uri": uri, "label": "src/main.rs", "displayKind": "document"}})
     );
     // The folders are the session's too.
@@ -106,7 +106,7 @@ async fn files_come_by_their_names_and_then_by_their_paths() {
         labels(&found),
         ["src/mainly", "src/main.rs", "src/my notes.md"]
     );
-    assert_eq!(found[2]["insertText"], "@\"src/my notes.md\" ");
+    assert_eq!(found[2]["insertText"], "@\"src/my notes.md\"");
     let found = completed(&mut desk.alice, &chat, "@\"src/my no").await;
     assert_eq!(labels(&found), ["src/my notes.md"]);
     let found = completed(&mut desk.alice, &chat, "@sr").await;
@@ -114,7 +114,7 @@ async fn files_come_by_their_names_and_then_by_their_paths() {
         found[0]["attachment"]["displayKind"], "directory",
         "{found:?}"
     );
-    assert_eq!(found[0]["insertText"], "@src ");
+    assert_eq!(found[0]["insertText"], "@src");
     // The closest first, when nothing is typed yet.
     let found = completed(&mut desk.alice, &chat, "@").await;
     assert_eq!(labels(&found)[..2], ["src", "domain.rs"]);
@@ -193,7 +193,7 @@ async fn ones_own_other_chats_come_after_the_files() {
         ["Mainly \"docs\"", "The main one"],
         "{found:?}"
     );
-    assert_eq!(found[3]["insertText"], "@\"Mainly 'docs'\" ");
+    assert_eq!(found[3]["insertText"], "@\"Mainly 'docs'\"");
     assert_eq!(found[3]["attachment"]["resource"], chats[0]);
 
     // Another person has neither her chats nor her files.
