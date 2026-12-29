@@ -1,7 +1,7 @@
 //! Durable ownership for independent local CLI managers. The transition
 //! exclusion covers the process-global manager even after a caller is
-//! cancelled. The receipt records uncertainty across process exit; none of
-//! today's direct manager commands can establish a complete terminal proof.
+//! cancelled. The receipt records uncertainty across process exit; only a
+//! scoped manager owner with actual terminal evidence may settle its own ID.
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -127,10 +127,10 @@ pub(super) fn clean(root: &Path, installation: &str) -> bool {
 
 #[cfg(feature = "gateway")]
 struct LocalOwner {
-    _lease: bridge_lock::BridgeLease,
+    lease: bridge_lock::BridgeLease,
     // Keep the exact installation and registration alive for the process.
     installation: String,
-    _id: String,
+    id: Option<String>,
 }
 
 #[cfg(feature = "gateway")]
@@ -141,43 +141,100 @@ impl LocalOwner {
         // may overlap the lifetime of an admitted local manager.
         let lease = bridge_lock::BridgeLease::acquire(paths)
             .context("local CLI ownership deferred; no local manager was started")?;
-        let (installation, id) = bridge_lock::with_local_cli_journal(paths, || {
-            let installation = identity::installation_id(paths)?;
+        let installation = identity::installation_id(paths)
+            .context("cannot identify local CLI installation; no local manager was started")?;
+        let mut owner = Self {
+            lease,
+            installation,
+            id: None,
+        };
+        owner.register(paths)?;
+        Ok(owner)
+    }
+
+    fn matches(&self, paths: &InstallationPaths) -> Result<()> {
+        ensure!(
+            self.lease.root() == paths.root()
+                && identity::existing_installation_id(paths)? == self.installation,
+            "local CLI installation changed; no new local manager was started"
+        );
+        Ok(())
+    }
+
+    fn register(&mut self, paths: &InstallationPaths) -> Result<()> {
+        self.matches(paths)?;
+        if self.id.is_some() {
+            return Ok(());
+        }
+        let id = bridge_lock::with_local_cli_journal(paths, || {
             let id = ulid::Ulid::new().to_string();
-            let mut record =
-                read(paths.root(), &installation)?.unwrap_or_else(|| Record::empty(&installation));
+            let mut record = read(paths.root(), &self.installation)?.unwrap_or_else(|| {
+                let mut record = Record::empty(&self.installation);
+                // A local manager is not entitled to declare older missing
+                // installation history clean, even if it later settles.
+                record.unresolved = true;
+                record
+            });
             record.register(id.clone())?;
             write(paths, &record)?;
-            Ok((installation, id))
+            Ok(id)
         })
         .context("cannot durably register local CLI work; no local manager was started")?;
-        Ok(Self {
-            _lease: lease,
-            installation,
-            _id: id,
-        })
+        self.id = Some(id);
+        Ok(())
+    }
+
+    /// Invoked only by the exact local-only manager terminal owner, after it
+    /// has actually disposed of its exclusive manager and all admitted work.
+    /// A record of any other owner is never cleared by this operation.
+    fn settle(&mut self, paths: &InstallationPaths) -> Result<()> {
+        self.matches(paths)?;
+        let id = self.id.as_ref().context("local CLI receipt not active")?;
+        bridge_lock::with_local_cli_journal(paths, || {
+            let mut record =
+                read(paths.root(), &self.installation)?.context("local CLI receipt missing")?;
+            let index = record
+                .pending
+                .iter()
+                .position(|other| other == id)
+                .context("local CLI receipt no longer exact")?;
+            record.pending.remove(index);
+            write(paths, &record)
+        })?;
+        self.id = None;
+        Ok(())
     }
 }
+
+#[cfg(feature = "gateway")]
+static OWNER: std::sync::Mutex<Option<LocalOwner>> = std::sync::Mutex::new(None);
 
 /// All direct manager construction converges here; the manager is global and
 /// may outlive the command future. Do not clear the receipt on successful
 /// return, cancellation, or process exit without its actual terminal proof.
 #[cfg(feature = "gateway")]
 pub(crate) fn ensure_owner(paths: &InstallationPaths) -> Result<()> {
-    static OWNER: std::sync::Mutex<Option<LocalOwner>> = std::sync::Mutex::new(None);
     let mut owner = OWNER
         .lock()
         .map_err(|_| anyhow::anyhow!("local CLI owner unavailable"))?;
-    if let Some(existing) = owner.as_ref() {
-        ensure!(
-            existing._lease.root() == paths.root()
-                && identity::existing_installation_id(paths)? == existing.installation,
-            "local CLI installation changed; no new local manager was started"
-        );
+    if let Some(existing) = owner.as_mut() {
+        existing.register(paths)?;
     } else {
         *owner = Some(LocalOwner::acquire(paths)?);
     }
     Ok(())
+}
+
+/// Terminal receipt belongs to the exact local command owner. Keep the
+/// transition exclusion through process exit even after durable settlement.
+#[cfg(feature = "gateway")]
+pub(crate) fn settle_local_owner(paths: &InstallationPaths) -> Result<()> {
+    OWNER
+        .lock()
+        .map_err(|_| anyhow::anyhow!("local CLI owner unavailable"))?
+        .as_mut()
+        .context("local CLI owner was never registered")?
+        .settle(paths)
 }
 
 #[cfg(all(test, feature = "gateway"))]

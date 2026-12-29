@@ -144,3 +144,44 @@ fn missing_existing_history_and_wrong_installation_cannot_be_qualified() {
     assert!(read(paths.root(), "other-installation").is_err());
     assert!(initialize(&paths, "other-installation", true).is_err());
 }
+
+#[test]
+fn exact_terminal_receipt_never_clears_another_owner_or_reopens_admission() {
+    let (_dir, paths, _lifecycle, installation) = fixture();
+    assert!(initialize(&paths, &installation, true).unwrap());
+    let mut first = LocalOwner::acquire(&paths).unwrap();
+    let mut second = LocalOwner::acquire(&paths).unwrap();
+    let second_id = second.id.clone().unwrap();
+    first.settle(&paths).unwrap();
+    assert!(!clean(paths.root(), &installation));
+    assert_eq!(
+        read(paths.root(), &installation).unwrap().unwrap().pending,
+        vec![second_id]
+    );
+    assert!(first.settle(&paths).is_err());
+    second.settle(&paths).unwrap();
+    assert!(clean(paths.root(), &installation));
+    // Both actual local owners remain live until their process exits.
+    assert!(
+        bridge_lock::TransitionLease::acquire(paths.root(), nix::unistd::Uid::effective()).is_err()
+    );
+    first.register(&paths).unwrap();
+    assert!(!clean(paths.root(), &installation));
+    first.settle(&paths).unwrap();
+    drop(first);
+    drop(second);
+    assert!(
+        bridge_lock::TransitionLease::acquire(paths.root(), nix::unistd::Uid::effective()).is_ok()
+    );
+}
+
+#[test]
+fn settling_new_owner_preserves_missing_legacy_history() {
+    let (_dir, paths, _lifecycle, installation) = fixture();
+    let mut owner = LocalOwner::acquire(&paths).unwrap();
+    owner.settle(&paths).unwrap();
+    let record = read(paths.root(), &installation).unwrap().unwrap();
+    assert!(record.pending.is_empty());
+    assert!(record.unresolved);
+    assert!(!record.clean());
+}
