@@ -10,7 +10,7 @@ import { setupApi, SetupApiError } from '@/lib/api/setup-client'
 import { readKeptDraft, updateKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { buildDirtyEntriesByBackend, collectFieldInputErrors, valueAsInputString } from '@/lib/settings/schema'
 import { collectUnsavedEdits, restoreUnsavedEdits, withoutSavedEdits, type UnsavedEdits } from '@/lib/settings/unsaved-edits'
-import { SettingsCard, SettingsRowStrip } from './SettingsChrome'
+import { SettingsCard, SettingsRowStrip, SettingsToggle } from './SettingsChrome'
 import { SettingsScalarField } from './SettingsScalarField'
 
 /** The text a control shows for a value; a switch that was never set shows as off. */
@@ -122,27 +122,61 @@ export function SettingsScalarSection({
     }
   }
 
+  const [advanced, setAdvanced] = useState(section === 'advanced')
+  const visible = fields.filter((field) => (advanced || !field.advanced || changedKeys.has(field.key))
+    && (field.key !== 'LABBY_AUTHELIA_CLIENT_SECRET' || values['auth.provider'] === 'authelia')
+    && (field.key !== 'LABBY_GOOGLE_CLIENT_SECRET' || values['auth.provider'] !== 'authelia'))
+  const groups = Map.groupBy(visible, (field) => field.group ?? '')
+  const current = (field: SettingsFieldSpec) => changedKeys.has(field.key) ? values[field.key] : values[field.key] ?? field.default
+
+  function edit(keys: string[], value: unknown) {
+    if (savingRef.current) keys.forEach((key) => editedWhileSavingRef.current.add(key))
+    setValues((prev) => ({ ...prev, ...Object.fromEntries(keys.map((key) => [key, value])) }))
+    setChangedKeys((prev) => new Set([...prev, ...keys]))
+    setConfirmed(false)
+  }
+
   return (
     <SettingsCard
       title={title}
       description={description}
       action={<span aria-live="polite" className="text-[11px] text-aurora-text-muted">{changedKeys.size > 0 ? 'Unsaved changes' : null}</span>}
     >
-      {fields.map((field) => (
-        <SettingsScalarField
-          key={field.key}
-          field={field}
-          value={values[field.key]}
-          state={state}
-          error={errors[field.key]}
-          onChange={(key, value) => {
-            if (savingRef.current) editedWhileSavingRef.current.add(key)
-            setValues((prev) => ({ ...prev, [key]: value }))
-            setChangedKeys((prev) => new Set(prev).add(key))
-            setConfirmed(false)
-          }}
-        />
-      ))}
+      {section !== 'advanced' && fields.some((field) => field.advanced) ? (
+        <SettingsRowStrip>
+          <span>Advanced</span>
+          <SettingsToggle checked={advanced} label="Advanced" onChange={setAdvanced} />
+        </SettingsRowStrip>
+      ) : null}
+      {[...groups].map(([group, rows]) => {
+        const skills = group === 'How chats find skills' && rows.length === 2 && !advanced
+        const pages = group === 'Pages chats can open'
+        return (
+          <fieldset key={group} className="min-w-0">
+            {group ? <legend className="px-4 pt-4 text-sm font-semibold">{group}</legend> : null}
+            {pages ? (
+              <div className="grid gap-3 p-4 sm:grid-cols-2">
+                {rows.map((field) => (
+                  <label key={field.key} className="flex items-center gap-2 text-sm">
+                    <Checkbox checked={Boolean(current(field))} disabled={Boolean(state.sources[field.key]?.overridden_by_env)}
+                      onCheckedChange={(checked) => edit([field.key], checked === true)} />
+                    {field.label}
+                  </label>
+                ))}
+              </div>
+            ) : (skills ? rows.slice(0, 1) : rows).map((field) => (
+              <SettingsScalarField
+                key={field.key}
+                field={skills ? { ...field, label: 'Claude and Codex chats', description: 'Choose for both chats, or use Advanced to set them separately.', example: 'Different for each chat' } : field}
+                value={skills && current(rows[0]) !== current(rows[1]) ? null : current(field)}
+                state={state}
+                error={errors[field.key]}
+                onChange={(key, value) => edit(skills ? rows.map((row) => row.key) : [key], value)}
+              />
+            ))}
+          </fieldset>
+        )
+      })}
       <SettingsRowStrip style={{ flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10 }}>
         {errors._form ? (
           <p

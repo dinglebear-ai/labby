@@ -329,7 +329,7 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
     // Authentication keys (for example the administrator list) are reserved
     // for the operator on this path exactly as on draft.set/draft.commit.
     caller.ensure_may_write(entries.iter().map(|entry| entry.key.as_str()))?;
-    let env_entries = super::settings::env_entries_from_updates(&entries)?;
+    let env_entries = super::settings::env_entries_from_updates(caller, &entries)?;
     let env = env_path();
     let expected_mtime = snapshot_mtime(&env);
     super::settings::validate_env_previous(&entries, &env)?;

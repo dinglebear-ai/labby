@@ -388,6 +388,45 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         }
         fields.push(field);
     }
+    for (key, label, description) in [
+        (
+            "LABBY_MCP_HTTP_TOKEN",
+            "Gateway token",
+            "Programs use this token to connect. Changing it disconnects clients using the old one.",
+        ),
+        (
+            "LABBY_GOOGLE_CLIENT_SECRET",
+            "Google client secret",
+            "Use the secret from your Google sign-in app.",
+        ),
+        (
+            "LABBY_AUTHELIA_CLIENT_SECRET",
+            "Authelia client secret",
+            "Use the secret from your Authelia sign-in app.",
+        ),
+        (
+            "LABBY_RECOVERY_KEY_PATH",
+            "Recovery key file",
+            "Enter the path to the separate key file used for backups. Keep the file itself private.",
+        ),
+    ] {
+        let mut field = readonly(
+            "authentication",
+            key,
+            label,
+            description,
+            SettingsRisk::SecuritySensitive,
+            SettingsWritePolicy::Editable,
+        );
+        field.secret = true;
+        field.operator_only = true;
+        field.advanced = false;
+        field.group = "Passwords and keys";
+        field.backend = SettingsBackend::Env;
+        field.control = SettingsControl::Text;
+        field.apply_mode = SettingsApplyMode::Restart;
+        fields.push(field);
+    }
     fields.extend([
         readonly("advanced", "auth", "Auth config", "Sign-in configuration with secrets hidden.",
             SettingsRisk::SecuritySensitive, SettingsWritePolicy::SecretWriteOnlyFuture),
@@ -500,6 +539,19 @@ fn value_for_field(
         || crate::config::config_json_value_for_path(cfg, field.key),
         |(_, value)| value.clone(),
     );
+    if field.key == "auth.provider"
+        && let Ok(auth) = crate::config::resolve_auth_for_config(cfg)
+    {
+        value = if auth.mode == labby_auth::config::AuthMode::OAuth {
+            json!(
+                auth.resolved_inbound_provider()
+                    .ok()
+                    .map(|provider| provider.as_str())
+            )
+        } else {
+            json!("token")
+        };
+    }
     if field.control == SettingsControl::ReadOnly {
         value = redact_value(value);
         value = cap_readonly_value(value, 0);
@@ -1033,6 +1085,7 @@ fn validate_string_list_field(
 }
 
 pub fn env_entries_from_updates(
+    caller: super::SetupCaller,
     entries: &[SettingsUpdateEntry],
 ) -> Result<Vec<crate::dispatch::setup::DraftEntry>, ToolError> {
     let fields = settings_fields_by_key();
@@ -1053,6 +1106,12 @@ pub fn env_entries_from_updates(
                     entry.key
                 ),
                 param: entry.key.clone(),
+            });
+        }
+        if field.secret && caller != super::SetupCaller::Operator {
+            return Err(ToolError::Forbidden {
+                message: "Only the operator can change credentials".into(),
+                required_scopes: Vec::new(),
             });
         }
         if env_process_override(field).is_some() {
@@ -1088,6 +1147,12 @@ pub fn env_entries_from_updates(
                     .trim()
                     .to_string();
                 validate_string_field(field, &raw)?;
+                if field.secret && (raw.is_empty() || raw.contains(['\r', '\n'])) {
+                    return Err(invalid_field(field, "must be a nonempty single line"));
+                }
+                if field.key == "LABBY_MCP_HTTP_TOKEN" && raw.len() < 32 {
+                    return Err(invalid_field(field, "must contain at least 32 characters"));
+                }
                 raw
             }
             SettingsControl::StringList => env_string_list_value(field, &entry.value)?,
@@ -1520,7 +1585,11 @@ mod tests {
                     assert_eq!(value, json!(["a@example.com", "b@example.com"]));
                     assert_eq!(source.source, SettingsSourceKind::Env);
                     assert_eq!(source.overridden_by_env.as_deref(), Some(ADMIN_EMAILS_KEY));
-                    let error = env_entries_from_updates(&update()).unwrap_err();
+                    let error = env_entries_from_updates(
+                        crate::dispatch::setup::SetupCaller::Delegated,
+                        &update(),
+                    )
+                    .unwrap_err();
                     assert_eq!(error.kind(), "invalid_param");
                     assert!(error.to_string().contains("process environment"), "{error}");
                 },
@@ -1533,7 +1602,10 @@ mod tests {
             let (value, source) = value_for_field(&cfg, field, &explicit, &env).unwrap();
             assert_eq!(value, json!(["a@example.com"]));
             assert_eq!(source.overridden_by_env, None);
-            assert!(env_entries_from_updates(&update()).is_ok());
+            assert!(
+                env_entries_from_updates(crate::dispatch::setup::SetupCaller::Delegated, &update())
+                    .is_ok()
+            );
         });
     }
 
@@ -1792,7 +1864,9 @@ mod tests {
             unset: false,
             previous_present: true,
         }];
-        let parsed = env_entries_from_updates(&entries).unwrap();
+        let parsed =
+            env_entries_from_updates(crate::dispatch::setup::SetupCaller::Delegated, &entries)
+                .unwrap();
         assert_eq!(parsed[0].key, "LABBY_MCP_HTTP_PORT");
         assert_eq!(parsed[0].value, "8766");
 
@@ -1803,7 +1877,10 @@ mod tests {
             unset: false,
             previous_present: true,
         }];
-        assert!(env_entries_from_updates(&rejected).is_err());
+        assert!(
+            env_entries_from_updates(crate::dispatch::setup::SetupCaller::Delegated, &rejected)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1821,7 +1898,10 @@ mod tests {
                 unset: false,
                 previous_present: true,
             };
-            assert!(env_entries_from_updates(&[entry]).is_err());
+            assert!(
+                env_entries_from_updates(crate::dispatch::setup::SetupCaller::Delegated, &[entry])
+                    .is_err()
+            );
         }
     }
 

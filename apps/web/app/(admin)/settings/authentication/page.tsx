@@ -89,8 +89,8 @@ export default function AuthenticationPage(): React.ReactElement {
       {error ? <p role="alert" className="text-[11.5px] text-destructive">{error}</p> : null}
       {settings ? (
         <SettingsScalarSection
-          title="Administrators"
-          description="Everyone listed here gets full admin access after signing in. Changes apply after a restart. Only the operator (a listed administrator or a local operator credential) can save them."
+          title="Administrators and sign-in"
+          description="Changes take effect after a restart. Only an operator can save them."
           section="authentication"
           state={settings}
           fields={fields}
