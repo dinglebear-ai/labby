@@ -118,3 +118,20 @@ fn what_labby_cannot_run_is_listed_with_the_reason() {
     let text = serde_json::to_string(&servers).expect("json");
     assert!(!text.contains("secret"));
 }
+
+#[test]
+fn a_text_answer_does_not_hide_an_updated_script() {
+    let plugin = repo(&[(
+        ".mcp.json",
+        r#"{"notes":{"command":"node","args":["notes.js","${PROJECT}"]}}"#,
+    )]);
+    let home = tempfile::tempdir().unwrap();
+    let mut listed = servers(home.path(), plugin.path(), "team");
+    let mut made: UpstreamConfig = serde_json::from_value(listed[0].spec.clone()).unwrap();
+    made.args[1] = "studio".into();
+    find_upstreams(&mut listed, std::slice::from_ref(&made));
+    assert!(!listed[0].upstream.as_ref().unwrap().outdated);
+    made.args[0] = "previous/notes.js".into();
+    find_upstreams(&mut listed, &[made]);
+    assert!(listed[0].upstream.as_ref().unwrap().outdated);
+}

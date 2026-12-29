@@ -129,15 +129,27 @@ pub(crate) fn find_upstreams(servers: &mut [PluginServer], upstreams: &[Upstream
             })
         });
         server.upstream = made.map(|made| {
-            let filled = server.asks.iter().any(|ask| ask.goes_to == Goes::Text);
-            let args = server.spec.get("args").cloned().unwrap_or(json!([]));
+            // Compare each field separately. A value supplied by the operator
+            // in one argument must not hide a new plugin path in another.
+            let changed = |spec: &Value, actual: Option<&str>| match (spec.as_str(), actual) {
+                (Some(template), Some(value)) => {
+                    template != value && open_names(template).is_empty()
+                }
+                (expected, actual) => expected != actual,
+            };
+            let args = server.spec["args"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
             Made {
                 name: made.name.clone(),
                 enabled: made.enabled,
-                outdated: !filled
-                    && (server.spec["command"] != json!(made.command)
-                        || server.spec["url"] != json!(made.url)
-                        || args != json!(made.args)),
+                outdated: changed(&server.spec["command"], made.command.as_deref())
+                    || changed(&server.spec["url"], made.url.as_deref())
+                    || args.len() != made.args.len()
+                    || args
+                        .iter()
+                        .zip(&made.args)
+                        .any(|(arg, value)| changed(arg, Some(value))),
             }
         });
         let name = server.spec["name"].as_str().unwrap_or_default();

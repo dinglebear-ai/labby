@@ -4,6 +4,7 @@ import * as React from 'react'
 import { toast } from 'sonner'
 import { Bot, Brain, Check, Loader2, Package, Plus, RefreshCw } from 'lucide-react'
 
+import { useIsMobile } from '@/hooks/use-mobile'
 import { AppHeader } from '@/components/app-header'
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -36,7 +37,7 @@ async function turnServerOn(server: PluginServer, values: Record<string, string>
     await gatewayAction('gateway.add', confirmGatewayParams(params))
     return
   }
-  if (made.outdated) {
+  if (made.enabled && made.outdated) {
     const { command = null, args = [], url = null } = params.spec
     await gatewayAction('gateway.update', confirmGatewayParams({ name: made.name, patch: { command, args, url } }))
   }
@@ -45,6 +46,7 @@ async function turnServerOn(server: PluginServer, values: Record<string, string>
 
 /** Gateway · Plugins: what every added repository holds, and what clients and chats get of it. */
 export function PluginsPage() {
+  const mobile = useIsMobile()
   const [sources, setSources] = React.useState<SkillSource[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -133,7 +135,10 @@ export function PluginsPage() {
     { id: 'servers', label: 'Servers on', width: '.7fr', render: (plugin) => <span>{countOf(plugin.servers.map((server) => server.upstream?.enabled ?? false))}</span> },
   ]
   const moreColumns: OrbitColumn<RemotePlugin>[] = [
-    { id: 'plugin', label: 'Plugin', width: '1fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">{plugin.name}</OrbitCellName> },
+    { id: 'plugin', label: 'Plugin', width: '1fr', render: (plugin) => <OrbitCellName icon={<Package />} tone="pink">
+      {plugin.name}
+      {mobile ? <span className="orbit-muted block whitespace-normal py-1 text-xs font-normal [overflow-wrap:anywhere]">{plugin.url}</span> : null}
+    </OrbitCellName> },
     { id: 'description', label: 'Description', width: '2fr', render: (plugin) => <span className="orbit-muted" title={plugin.description}>{plugin.description ?? '—'}</span> },
     { id: 'from', label: 'From', width: '1.3fr', render: (plugin) => <span className="orbit-mono orbit-muted" title={`${plugin.url}${plugin.root ? ` · ${plugin.root}` : ''} · listed by ${plugin.marketplace}`}>{plugin.url.replace(/^https:\/\/(github\.com\/)?/, '').replace(/\.git$/, '')}</span> },
   ]
@@ -157,7 +162,9 @@ export function PluginsPage() {
         </OrbitToolbar>
         {view === 'have' ? (
           <OrbitTable
-            columns={columns}
+            columns={mobile ? columns.slice(0, 2) : columns}
+            minWidth={mobile ? 0 : undefined}
+            inspect={false}
             rows={rows}
             rowKey={(plugin) => `${plugin.source}/${plugin.name}`}
             rowLabel={(plugin) => `${plugin.name} from ${plugin.source}`}
@@ -166,7 +173,9 @@ export function PluginsPage() {
           />
         ) : (
           <OrbitTable
-            columns={moreColumns}
+            columns={mobile ? moreColumns.slice(0, 1) : moreColumns}
+            minWidth={mobile ? 0 : undefined}
+            trailingWidth="92px"
             rows={moreRows}
             rowKey={(plugin) => `${plugin.url} ${plugin.root ?? ''}`}
             rowLabel={(plugin) => plugin.name}

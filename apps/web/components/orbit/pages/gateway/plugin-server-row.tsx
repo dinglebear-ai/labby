@@ -23,7 +23,7 @@ export function PluginServerRow({ server, busy, disabled, onTurnOn, onTurnOff }:
   const [values, setValues] = React.useState<Record<string, string>>({})
   const made = server.upstream
   const on = made?.enabled ?? false
-  const fields = made ? [] : server.asks.filter((ask) => ask.goes_to !== 'labby_env')
+  const fields = server.asks.filter((ask) => made ? on && made.outdated && ask.goes_to === 'text' : ask.goes_to !== 'labby_env')
   const outside = server.asks.filter((ask) => ask.goes_to === 'labby_env').map((ask) => ask.name)
   const target = serverTarget(server)
   const env = Object.entries(server.spec?.env ?? {}).map(([name, value]) => `${name}=${value}`).join(' ')
@@ -45,7 +45,7 @@ export function PluginServerRow({ server, busy, disabled, onTurnOn, onTurnOff }:
         {server.refusal ? <span className="text-xs text-aurora-text-muted">Labby cannot run it: {server.refusal}.</span> : null}
         {on && made?.outdated ? <span className="text-xs text-aurora-text-muted">The plugin has changed. The version you turned on keeps running.</span> : null}
       </label>
-      {on && made?.outdated ? <OrbitButton disabled={disabled} onClick={start}>Update</OrbitButton> : null}
+      {on && made?.outdated && !asking ? <OrbitButton disabled={disabled} onClick={() => fields.length ? setAsking(true) : start()}>Update</OrbitButton> : null}
       {busy ? <Loader2 className="size-4 animate-spin" aria-label="Saving" /> : null}
       <Switch
         id={id}
@@ -72,7 +72,7 @@ export function PluginServerRow({ server, busy, disabled, onTurnOn, onTurnOff }:
           onChange={(event) => { const { value } = event.currentTarget; setValues((known) => ({ ...known, [name]: value })) }}
         />
       </label>)}
-      <OrbitButton type="submit" disabled={disabled}>Turn on</OrbitButton>
+      <OrbitButton type="submit" disabled={disabled}>{on ? 'Update' : 'Turn on'}</OrbitButton>
     </form> : null}
   </li>
 }
