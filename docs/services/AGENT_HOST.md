@@ -2305,7 +2305,13 @@ both. A sender that fixes the key itself cannot be used.
   `{"tool": "upstream::tool", "arguments": {}}`. You write the tool and its
   arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
   number of the event, and `{"$answer": true}` for the answer. Neither can choose
-  the tool or add an argument. A call is made once and never again, since a
+  the tool or add an argument. `$event` also takes a list of pointers and uses
+  the first that is there: `{"$event": ["/data/threadTimestamp",
+  "/data/timestamp"]}` is a message's thread, or the message itself. Two things
+  can stand beside it: `"$time": "microseconds"` (or `milliseconds`, `seconds`)
+  writes a number out as an RFC 3339 time, and `"$optional": true` leaves the
+  argument out when the event does not have the field. An event that lacks any
+  other field, or has something there that cannot be used, is refused. A call is made once and never again, since a
   repeat could post twice, so one that fails, takes over 30 seconds or is cut off
   by a restart is lost. No answer is sent when somebody wrote to the agent or
   answered its question while it worked, since it may be for them, when the
