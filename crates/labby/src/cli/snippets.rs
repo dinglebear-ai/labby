@@ -264,9 +264,16 @@ async fn dispatch_direct_store(
     #[cfg(target_os = "linux")]
     if let Some(paths) = local_owner
         && let Ok(report) = &result
-        && direct_metadata_completed(action, report)
-        && crate::dispatch::gateway::current_gateway_manager().is_none()
     {
+        if !direct_metadata_completed(action, report)
+            || crate::dispatch::gateway::current_gateway_manager().is_some()
+        {
+            tracing::warn!(
+                reason = "local_snippet_terminal_evidence_unavailable",
+                "local snippet receipt remains unsettled; result unchanged"
+            );
+            return result;
+        }
         // The actual scoped filesystem worker returned. Some metadata
         // operations also compile (never execute) a snippet in a retained
         // parser child. Reap and join that exact local owner before retiring

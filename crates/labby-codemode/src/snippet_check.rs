@@ -205,7 +205,7 @@ struct Checker {
     /// Closed once the runner stopped answering.
     replies: Receiver<String>,
     relay: Option<std::thread::JoinHandle<()>>,
-    reaped_for_receipt: bool,
+    terminal_cleanup_attempted: bool,
 }
 
 impl Checker {
@@ -228,7 +228,7 @@ impl Checker {
             requests: Some(requests),
             replies,
             relay: None,
-            reaped_for_receipt: false,
+            terminal_cleanup_attempted: false,
         };
         let (Some(stdin), Some(stdout)) =
             (checker.runner.stdin.take(), checker.runner.stdout.take())
@@ -262,24 +262,25 @@ impl Checker {
     /// snippet body. Closing its request pipe wakes an idle relay; reaping the
     /// actual child closes its response pipe. A missing/late relay is unknown.
     fn finish_for_receipt(mut self) -> bool {
+        // Unlike ordinary failure cleanup, this follows already completed
+        // user work, so it must never block indefinitely on child exit.
+        self.terminal_cleanup_attempted = true;
         drop(self.requests.take());
-        let reaped = if self.runner.kill().is_ok() {
-            self.runner.wait().is_ok()
-        } else {
-            self.runner.try_wait().is_ok_and(|status| status.is_some())
-        };
-        if !reaped {
-            return false;
-        }
-        self.reaped_for_receipt = true;
-        let Some(relay) = self.relay.take() else {
-            return false;
-        };
+        self.runner.kill().ok();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !relay.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        let observed = poll_until(deadline, || match self.runner.try_wait() {
+            Ok(Some(_)) => Some(true),
+            Ok(None) => None,
+            Err(_) => Some(false),
+        }) && self.relay.take().is_some_and(|relay| {
+            poll_until(deadline, || relay.is_finished().then_some(true)) && relay.join().is_ok()
+        });
+        if !observed {
+            // Drop must not fall back to an unbounded wait. The durable
+            // direct owner stays unresolved and no terminal receipt is made.
+            CHECKER_EXIT_UNOBSERVED.store(true, Ordering::Release);
         }
-        relay.is_finished() && relay.join().is_ok()
+        observed
     }
 
     /// One that died while it was idle says nothing about the next snippet.
@@ -335,9 +336,23 @@ impl Checker {
     }
 }
 
+/// Bounded terminal observation: unknown or timed-out work never qualifies.
+fn poll_until(deadline: Instant, mut observe: impl FnMut() -> Option<bool>) -> bool {
+    loop {
+        if let Some(observed) = observe() {
+            return observed;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
 impl Drop for Checker {
     fn drop(&mut self) {
-        if !self.reaped_for_receipt {
+        if !self.terminal_cleanup_attempted {
             // Preserve the ordinary checker cache/failure cleanup behavior;
             // it is not a joined relay receipt and can never qualify a
             // later standalone terminal observation.

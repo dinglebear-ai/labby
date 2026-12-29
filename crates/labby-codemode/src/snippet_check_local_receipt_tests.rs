@@ -23,3 +23,11 @@ fn local_terminal_checker_reaps_exact_child_and_joins_idle_relay() {
     assert!(checker.finish_for_receipt());
     assert!(nix::sys::signal::kill(pid, None).is_err());
 }
+
+#[test]
+fn terminal_observation_has_bounded_unknown_and_exact_success() {
+    let deadline = Instant::now();
+    assert!(!poll_until(deadline, || None));
+    assert!(!poll_until(deadline, || Some(false)));
+    assert!(poll_until(deadline, || Some(true)));
+}
