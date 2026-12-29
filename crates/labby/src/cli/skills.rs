@@ -92,6 +92,12 @@ async fn run_inner(args: SkillsArgs, format: OutputFormat, config: &LabConfig) -
     #[cfg(feature = "gateway")]
     {
         let manager = crate::cli::gateway::build_manager(config, true).await?;
+        #[cfg(target_os = "linux")]
+        let local_terminal_eligible = local_catalog_only(
+            &action,
+            config.upstream.is_empty(),
+            manager.current_config().await.upstream.is_empty(),
+        );
         let access = if manager.code_mode_enabled().await {
             crate::skills::aggregate::ToolAccess::CodeModeOnly
         } else {
@@ -101,8 +107,9 @@ async fn run_inner(args: SkillsArgs, format: OutputFormat, config: &LabConfig) -
             Some(crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT.to_string()),
             access,
         );
-        return run_action_command("skills", action, params, format, move |action, params| {
-            let manager = std::sync::Arc::clone(&manager);
+        let action_manager = std::sync::Arc::clone(&manager);
+        let result = run_action_command("skills", action, params, format, move |action, params| {
+            let manager = std::sync::Arc::clone(&action_manager);
             let scope = scope.clone();
             async move {
                 let registry =
@@ -111,6 +118,28 @@ async fn run_inner(args: SkillsArgs, format: OutputFormat, config: &LabConfig) -
             }
         })
         .await;
+        #[cfg(target_os = "linux")]
+        if local_terminal_eligible
+            && matches!(&result, Ok(exit) if *exit == ExitCode::SUCCESS)
+            && manager.current_config().await.upstream.is_empty()
+        {
+            // With no configured upstreams, list/search only load and
+            // project the first-party catalog. Startup SQLite open workers
+            // and the catalog's blocking codec are awaited. There is no
+            // runner execution, probe task or get/read usage write here.
+            // Retire the exact global manager, not a successful response or
+            // an empty queue, before claiming the local terminal result.
+            if let Ok(paths) = crate::installation::InstallationPaths::resolve()
+                && crate::dispatch::gateway::retire_exclusive_local_gateway_manager(manager)
+            {
+                if crate::update_drain::external_local::settle_local_owner(&paths).is_err() {
+                    tracing::warn!(
+                        "local skill catalog receipt unavailable; execution result unchanged"
+                    );
+                }
+            }
+        }
+        return result;
     }
 
     #[cfg(not(feature = "gateway"))]
@@ -210,3 +239,14 @@ mod tests {
         assert_ne!(old_value["digest"], new_value["digest"]);
     }
 }
+
+// Get/read record usage asynchronously; those operations and any configured
+// upstream topology deliberately remain outside this no-detached-work proof.
+#[cfg(all(feature = "gateway", target_os = "linux"))]
+fn local_catalog_only(action: &str, input_empty: bool, published_empty: bool) -> bool {
+    input_empty && published_empty && matches!(action, "skills.list" | "skills.search")
+}
+
+#[cfg(all(test, feature = "gateway", target_os = "linux"))]
+#[path = "skills_local_receipt_tests.rs"]
+mod local_receipt_tests;
