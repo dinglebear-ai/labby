@@ -115,6 +115,33 @@ test('a refused move says why, and can be tried again', async () => {
   } finally { await panel.close() }
 })
 
+test('a chat whose account is not there waits until one is picked', async () => {
+  const panel = await openPanel({ machines: ['tootie', 'steamy'] })
+  try {
+    await panel.openChat()
+    await panel.click(MOVE)
+    await panel.click('tootie')
+    const body = {
+      kind: 'agent_host_move_account', message: 'nothing moved: the session runs on the Claude account `work`, which the Labby `tootie` does not have. Choose the account it goes on with there: `home`, `spare`',
+      provider: 'claude', account: { id: 'w', label: 'work' }, choices: [{ id: 'h', label: 'home', about: 'At its limit until Dec 30, 14:00 UTC' }, { id: 's', label: 'spare' }],
+    }
+    panel.server.answer = () => new Response(JSON.stringify(body), { status: 409 })
+    await panel.click('Move to tootie')
+    assert.match(panel.alert() ?? '', /nothing moved.*`work`/)
+    assert.match(panel.menu(), /home \(At its limit until Dec 30, 14:00 UTC\)/)
+    assert.equal(panel.submit()!.disabled, true, 'nobody picks for the person')
+    await panel.click('spare')
+    assert.equal(panel.submit()!.disabled, false)
+    // The accounts of one machine say nothing of another.
+    await panel.click('steamy')
+    assert.doesNotMatch(panel.menu(), /spare/)
+    await panel.click('tootie')
+    await panel.click('spare')
+    await panel.click('Move to tootie')
+    assert.deepEqual(panel.server.asked, [{ session: CHAT, to: 'tootie' }, { session: CHAT, to: 'tootie', accounts: { claude: 's' } }])
+  } finally { await panel.close() }
+})
+
 test('a move outlives the call that asked for it', async () => {
   const panel = await openPanel()
   try {

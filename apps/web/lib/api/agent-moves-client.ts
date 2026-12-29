@@ -1,4 +1,4 @@
-import { agentHostAction, isDroppedCall } from './agent-accounts-client.ts'
+import { AgentAccountsApiError, agentHostAction, isDroppedCall } from './agent-accounts-client.ts'
 import { listAgentDevices } from './agent-devices-client.ts'
 import { readAgentRelay } from './agent-relay-client.ts'
 import { gatewayAction } from './gateway-client.ts'
@@ -19,6 +19,30 @@ export interface AgentSessionMove {
   copied_bytes: number
   total_bytes: number
   error?: { kind: string; message: string }
+}
+
+/** What a move that did not begin needs to know: the account a chat goes on with, because the other machine does not have the one it runs on. */
+export interface AccountToPick {
+  /** The agent whose chats need one. */
+  provider: string
+  account: { id: string | null; label: string | null }
+  /** `about` says for example that it is at its limit. */
+  choices: { id: string; label: string; about?: string }[]
+}
+
+export function accountToPick(reason: unknown): AccountToPick | undefined {
+  if (!(reason instanceof AgentAccountsApiError) || reason.code !== 'agent_host_move_account') return undefined
+  const { provider, account, choices } = (reason.body ?? {}) as Partial<AccountToPick>
+  return provider && account && choices?.length ? { provider, account, choices } : undefined
+}
+
+/** What to ask for. `accounts` names one on the other machine by agent; without it each chat keeps its own. */
+export interface WantedMove {
+  session: string
+  to?: string
+  from?: string
+  working_directory?: string
+  accounts?: Record<string, string>
 }
 
 /** The caller's moves under way, unfinished, or over a few minutes ago. The newest is first. */
@@ -65,7 +89,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  * is on the other machine. A long move can outlive the call that asked for it,
  * so when that drops, the server's list says how it went.
  */
-export async function moveAgentSession(wanted: { session: string; to?: string; from?: string; working_directory?: string }, pollMs = 1_000): Promise<void> {
+export async function moveAgentSession(wanted: WantedMove, pollMs = 1_000): Promise<void> {
   const latest = (moves?: AgentSessionMove[]) => moves?.find((entry) => entry.session === wanted.session)
   // An earlier move of the session can still be listed.
   const earlier = latest(await listAgentSessionMoves().catch(() => undefined))?.id
@@ -83,7 +107,7 @@ export async function moveAgentSession(wanted: { session: string; to?: string; f
       if (!move || move.id === earlier) throw reason
       if (move.state === 'moving') { misses = 0; continue }
       if (move.state === 'done') return
-      throw move.error ? new Error(move.error.message) : reason
+      throw move.error ? new AgentAccountsApiError(move.error.message, 409, move.error.kind, undefined, move.error) : reason
     }
     throw reason
   }

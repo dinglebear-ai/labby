@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import type { PhoenixHost } from '@/lib/api/phoenix-agent-host'
-import { forgetAgentSessionMove, listMoveMachines, moveAgentSession, type AgentSessionMove } from '@/lib/api/agent-moves-client'
+import { accountToPick, forgetAgentSessionMove, listMoveMachines, moveAgentSession, type AccountToPick, type AgentSessionMove, type WantedMove } from '@/lib/api/agent-moves-client'
 import { getErrorMessage } from '@/lib/utils'
 
 const POLL_MS = 1_000
@@ -30,16 +30,19 @@ export interface PhoenixMoves {
   open: AgentSessionMove[]
   /** Why the last try did not work, by session. */
   problems: Record<string, string>
+  /** The account that the last try needs on the other machine, by session. */
+  needs: Record<string, AccountToPick | undefined>
   busy: (session: string) => boolean
   forget: (session: string) => void
-  move: (wanted: { session: string; to?: string; from?: string; working_directory?: string }) => void
+  move: (wanted: WantedMove) => void
 }
 
 /** The caller's moves, kept up to date while `active`. `onMoved` hears of each session that moved, whoever asked for it. */
 export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: string, onMoved: (move: { session: string; to?: string; from?: string }) => void): PhoenixMoves {
   // Another person's moves do not carry over.
-  const [known, setKnown] = useState<{ identity: string; moves: AgentSessionMove[]; problems: Record<string, string>; asked: string[] }>({ identity, moves: [], problems: {}, asked: [] })
-  const current = known.identity === identity ? known : { identity, moves: [], problems: {}, asked: [] }
+  const nothing: { identity: string; moves: AgentSessionMove[]; problems: Record<string, string>; needs: PhoenixMoves['needs']; asked: string[] } = { identity, moves: [], problems: {}, needs: {}, asked: [] }
+  const [known, setKnown] = useState(nothing)
+  const current = known.identity === identity ? known : nothing
   const moved = useRef(onMoved)
   const person = useRef(identity)
   // Tries whose end the person knows, and sessions whose move this page waits for itself.
@@ -49,7 +52,7 @@ export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: st
   const change = useCallback((next: (before: typeof known) => Partial<typeof known>) => {
     if (person.current !== identity) return
     setKnown((before) => {
-      const own = before.identity === identity ? before : { identity, moves: [], problems: {}, asked: [] }
+      const own = before.identity === identity ? before : { identity, moves: [], problems: {}, needs: {}, asked: [] }
       return { ...own, ...next(own) }
     })
   }, [identity])
@@ -82,14 +85,14 @@ export function usePhoenixMoves(host: PhoenixHost, active: boolean, identity: st
   const move: PhoenixMoves['move'] = (wanted) => {
     if (current.asked.includes(wanted.session)) return
     over.current.own.add(wanted.session)
-    change((before) => ({ asked: [...before.asked, wanted.session], problems: { ...before.problems, [wanted.session]: '' } }))
+    change((before) => ({ asked: [...before.asked, wanted.session], problems: { ...before.problems, [wanted.session]: '' }, needs: { ...before.needs, [wanted.session]: undefined } }))
     moveAgentSession(wanted).then(
       () => { if (person.current === identity) moved.current(wanted) },
-      (reason: unknown) => change((before) => ({ problems: { ...before.problems, [wanted.session]: getErrorMessage(reason, 'The chat could not be moved.') } })),
+      (reason: unknown) => change((before) => ({ problems: { ...before.problems, [wanted.session]: getErrorMessage(reason, 'The chat could not be moved.') }, needs: { ...before.needs, [wanted.session]: accountToPick(reason) } })),
     ).then(() => load()).finally(() => { over.current.own.delete(wanted.session); change((before) => ({ asked: before.asked.filter((session) => session !== wanted.session) })) })
   }
   const forget = (session: string) => { void forgetAgentSessionMove(session).then((moves) => change(() => ({ moves })), (reason: unknown) => change((before) => ({ problems: { ...before.problems, [session]: getErrorMessage(reason, 'The move could not be taken off the list.') } }))) }
-  return { open: current.moves.filter(isOpen), problems: current.problems, busy: (session) => current.asked.includes(session), forget, move }
+  return { open: current.moves.filter(isOpen), problems: current.problems, needs: current.needs, busy: (session) => current.asked.includes(session), forget, move }
 }
 
 function OpenMove({ move, moves }: { move: AgentSessionMove; moves: PhoenixMoves }) {
@@ -116,6 +119,9 @@ export function PhoenixMoveMenu({ menuRef, session, title, working, from = '', m
   const [machinesError, setMachinesError] = useState<string>()
   const [machine, setMachine] = useState('')
   const [folder, setFolder] = useState('')
+  // By agent. They are of one machine, so another one starts without.
+  const [accounts, setAccounts] = useState<Record<string, string>>({})
+  const [refusedBy, setRefusedBy] = useState('')
 
   useEffect(() => {
     if (from) return
@@ -134,23 +140,29 @@ export function PhoenixMoveMenu({ menuRef, session, title, working, from = '', m
   const wanted = from ? { from } : machine ? { to: machine } : undefined
   const offered = session && !moves.open.some((move) => move.session === session)
   const busy = session ? moves.busy(session) : false
-  const problem = session ? moves.problems[session] : ''
+  const isHere = refusedBy === (from || machine)
+  const problem = session && (isHere || !refusedBy) ? moves.problems[session] : ''
+  const need = session && isHere ? moves.needs[session] : undefined
+  const unpicked = need !== undefined && !need.choices.some((choice) => choice.id === accounts[need.provider])
   return <section ref={menuRef} aria-label="Move chat" className="phoenix-menu grid gap-4 p-3">
     {moves.open.map((move) => <OpenMove key={move.session} move={move} moves={moves} />)}
-    {offered ? <form className="grid gap-3 text-xs" onSubmit={(event) => { event.preventDefault(); if (wanted && !busy && !working) moves.move({ session, ...wanted, ...(folder.trim() ? { working_directory: folder.trim() } : {}) }) }}>
+    {offered ? <form className="grid gap-3 text-xs" onSubmit={(event) => { event.preventDefault(); if (wanted && !busy && !working && !unpicked) { setRefusedBy(from || machine); moves.move({ session, ...wanted, ...(folder.trim() ? { working_directory: folder.trim() } : {}), ...(Object.keys(accounts).length ? { accounts } : {}) }) } }}>
       <h3 className="text-[10px] font-bold uppercase tracking-[.14em] text-aurora-text-muted">Move this chat</h3>
       {machinesError ? <p role="alert" className="phoenix-agent-error">{machinesError}</p>
         : !machines && !from ? <p role="status" className="phoenix-meta">Looking for your machines…</p>
           : machines?.length === 0 ? <p className="phoenix-meta">There is no other machine yet. <Link href="/settings/devices/" className="font-semibold text-aurora-accent-strong hover:underline">Add a device</Link>, or link another Labby as a server.</p>
             : <>
-              {machines ? <ToggleGroup.Root type="single" role="radiogroup" aria-label="Machine" value={machine} disabled={busy} onValueChange={(value) => { if (value) setMachine(value) }} className="phoenix-choice-chips">
+              {machines ? <ToggleGroup.Root type="single" role="radiogroup" aria-label="Machine" value={machine} disabled={busy} onValueChange={(value) => { if (value && value !== machine) { setMachine(value); setAccounts({}) } }} className="phoenix-choice-chips">
                 {machines.map((name) => <ToggleGroup.Item key={name} value={name}>{name}</ToggleGroup.Item>)}
               </ToggleGroup.Root> : null}
               <label className="flex flex-col gap-1"><span className="text-aurora-text-muted">Folder there</span><Input aria-label="Folder there" placeholder="Same folder as here" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} value={folder} onChange={(event) => setFolder(event.target.value)} /></label>
               <p className="phoenix-meta">“{title}” stops here and goes on there, with its whole history and the session’s other chats. Project files are not copied, so the folder must be there already.</p>
               {problem ? <p role="alert" className="phoenix-agent-error">{problem}</p> : null}
+              {need ? <ToggleGroup.Root type="single" role="radiogroup" aria-label="Account there" value={accounts[need.provider] ?? ''} disabled={busy} onValueChange={(value) => { if (value) setAccounts({ ...accounts, [need.provider]: value }) }} className="phoenix-choice-chips">
+                {need.choices.map(({ id, label, about }) => <ToggleGroup.Item key={id} value={id}>{label}{about ? <span className="phoenix-meta"> ({about})</span> : null}</ToggleGroup.Item>)}
+              </ToggleGroup.Root> : null}
               {working ? <p role="status" className="phoenix-meta">You can move it once the agent is done.</p> : null}
-              <Button data-visible-label type="submit" size="sm" disabled={!wanted || busy || working}>{busy ? 'Moving…' : wanted ? `Move to ${from ? 'this machine' : machine}` : 'Choose a machine'}</Button>
+              <Button data-visible-label type="submit" size="sm" disabled={!wanted || busy || working || unpicked}>{busy ? 'Moving…' : wanted ? `Move to ${from ? 'this machine' : machine}` : 'Choose a machine'}</Button>
             </>}
     </form> : null}
   </section>

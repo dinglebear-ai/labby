@@ -81,13 +81,16 @@ export class AgentAccountsApiError extends Error implements ServiceActionError {
   status: number
   code?: string
   param?: string
+  /** All that the server said. */
+  body?: object
 
-  constructor(message: string, status: number, code?: string, param?: string) {
+  constructor(message: string, status: number, code?: string, param?: string, body?: object) {
     super(message)
     this.name = 'AgentAccountsApiError'
     this.status = status
     this.code = code
     this.param = param
+    this.body = body
   }
 }
 
@@ -130,7 +133,7 @@ export function agentHostAction<T>(action: string, params: object, { device, sig
     signal,
     serviceLabel: 'Agent host',
     url: device === undefined ? agentHostActionUrl() : agentHostPeerActionUrl(typeof device === 'string' ? device : device.machine),
-    createError: (message, status, code, param) => new AgentAccountsApiError(message, status, code, param),
+    createError: (message, status, code, param, body) => new AgentAccountsApiError(message, status, code, param, body),
   })
 }
 

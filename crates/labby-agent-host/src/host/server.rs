@@ -808,6 +808,7 @@ where
                     continue;
                 }
                 let event = name_refused_login(&inner, &uri, event).await;
+                let event = name_limited_account(&inner, &uri, event).await;
                 let context = MapContext {
                     provider: &inner.provider,
                     dispatcher: &inner.dispatcher,
@@ -3581,6 +3582,53 @@ where
     // In line before the turn ends, as for a limit.
     let job = Job::LoginRefused(account, began);
     inner.dispatcher.lock().enqueue(uri, job);
+    event
+}
+
+/// When a prompt was refused because its account is at a limit, say in its error
+/// which account that is: a person can have several, and a session that moved
+/// can be under another one than those they look at.
+async fn name_limited_account<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+    mut event: ProviderEvent,
+) -> ProviderEvent
+where
+    A: AccountResolver,
+{
+    let ProviderEvent::Notification { method, params, .. } = &mut event else {
+        return event;
+    };
+    // ACP v2 has the reason in an answer that is no error itself.
+    let is_refused = |params: &Value| {
+        params[crate::map::AT_LIMIT] == json!(true)
+            || crate::accounts::refused_at_limit(&params["result"])
+    };
+    if method != crate::map::PROMPT_RESULT_METHOD || !is_refused(params) {
+        return event;
+    }
+    let running = {
+        let core = inner.dispatcher.lock();
+        let record = core
+            .sessions
+            .get(uri)
+            .and_then(|entry| entry.record.as_ref());
+        record.and_then(|record| Some((record.owner.clone(), record.account.clone()?)))
+    };
+    let Some((owner, account)) = running else {
+        return event;
+    };
+    let Some(label) = inner.accounts.label_of(&owner, &account).await else {
+        return event;
+    };
+    let place = match params.pointer_mut("/result/error/message") {
+        Some(message) => message,
+        None => &mut params["error"],
+    };
+    if let Some(said) = place.as_str() {
+        let said = said.trim_end_matches('.');
+        *place = json!(format!("{said}. This chat runs on your account `{label}`"));
+    }
     event
 }
 

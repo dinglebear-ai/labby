@@ -22,6 +22,11 @@
 //! A session's other chats run in agent sessions of their own, and move with it
 //! as one: all are held, copied and given up, or none.
 //!
+//! `offer` also says which account each chat runs on, and `receive` takes one for
+//! each. The host that gets them cannot know another one's accounts, so it uses
+//! what it is told, or the owner's default where it is told nothing: the caller
+//! has to compare the two and ask the person before it names another.
+//!
 //! `commit` answers with a `CONFLICT` only when the session stayed. After any
 //! other error, or none at all, it may be given up, and the copy must stay.
 
@@ -813,7 +818,10 @@ struct Receive {
     extras: Value,
     /// `file:` URIs of folders here, instead of the ones worked out.
     working_directories: Option<Vec<String>>,
+    /// For the chats of the session's own agent.
     account: Option<String>,
+    /// One for each of the manifest's chats, before `account`.
+    accounts: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -911,7 +919,10 @@ where
             ..chat.extras.clone()
         });
         let extras: Vec<_> = extras.collect();
-        let offer = json!({"manifest": manifest, "extras": extras, "skipped": skipped});
+        let accounts: Vec<_> = leaving.iter().map(|chat| &chat.record.account).collect();
+        let offer = json!({
+            "manifest": manifest, "extras": extras, "skipped": skipped, "accounts": accounts,
+        });
         if offer.to_string().len() > OFFER_BYTES {
             return Err(refused(
                 "the list of the session's files and settings is too long to send",
@@ -1449,6 +1460,7 @@ where
             extras,
             working_directories,
             account,
+            accounts,
         } = asked;
         let manifest: Manifest = known(&manifest)?;
         let mut extras: Vec<SessionExtras> = known(&extras)?;
@@ -1456,6 +1468,17 @@ where
             return Err(rpc_error(rpc_codes::INVALID_PARAMS, "not a move"));
         }
         self.check_chats(&manifest, &extras)?;
+        let accounts: Option<Vec<_>> =
+            accounts.map(|named| named.into_iter().map(AccountId::new).collect());
+        if accounts
+            .as_ref()
+            .is_some_and(|named| named.len() != manifest.chats.len())
+        {
+            return Err(rpc_error(
+                rpc_codes::INVALID_PARAMS,
+                "name one account for each chat",
+            ));
+        }
         // It may have left from here, and a restart brought some of it back.
         restore(self.inner, Some(self.owner.clone())).await?;
         let turn = self.inner.moves.turn.lock().await;
@@ -1472,21 +1495,33 @@ where
         let account = account.map(AccountId::new);
         let own = self.provider(&manifest.chats[0].provider)?;
         let mut places = Vec::with_capacity(manifest.chats.len());
-        for (chat, extras) in manifest.chats.iter().zip(&extras) {
+        for (at, (chat, extras)) in manifest.chats.iter().zip(&extras).enumerate() {
             let provider = self.provider(&chat.provider)?;
             crate::provider::check_agent_options(provider, &extras.agent_options)
                 .map_err(from_host)?;
             self.is_free(&chat.session, provider, &chat.agent_session)
                 .await?;
             // One of another agent cannot have the account that was named.
-            let account = account.as_ref().filter(|_| provider == own);
-            let launch = placed(&self.inner.accounts, &self.owner, provider, account).await?;
+            let account = match &accounts {
+                Some(named) => Some(&named[at]),
+                None => account.as_ref().filter(|_| provider == own),
+            };
+            // So that the caller can ask for another one.
+            let of_account = |mut error: RpcError| {
+                if account.is_some() {
+                    error.data = Some(json!({"accountOfChat": at}));
+                }
+                error
+            };
+            let launch = placed(&self.inner.accounts, &self.owner, provider, account)
+                .await
+                .map_err(of_account)?;
             let history = self
                 .inner
                 .provider
                 .history(provider, &launch)
                 .ok_or_else(|| cannot_move(provider))?;
-            goes_on_with(chat, &history)?;
+            goes_on_with(chat, &history).map_err(of_account)?;
             places.push(ChatPlace {
                 provider,
                 account: launch.account_id,
@@ -1582,6 +1617,12 @@ where
         .await;
         match begun {
             Ok(received) => {
+                let accounts: Vec<_> = received
+                    .records
+                    .iter()
+                    .map(|record| &record.account)
+                    .collect();
+                let accounts = json!(accounts);
                 let folders: Vec<String> = received.records[0]
                     .working_directories
                     .iter()
@@ -1590,7 +1631,9 @@ where
                 if let Some(coming) = lock(&self.inner.moves.coming).get_mut(self.uri) {
                     coming.waiting = Some(Arc::new(received));
                 }
-                Ok(json!({"workingDirectories": folders, "droppedComments": dropped}))
+                Ok(json!({
+                    "workingDirectories": folders, "droppedComments": dropped, "accounts": accounts,
+                }))
             }
             Err(error) => {
                 forget_received(self.inner, &self.session).await;

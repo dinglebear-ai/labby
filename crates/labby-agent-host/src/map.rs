@@ -83,6 +83,9 @@ pub(crate) const NOTICE_TURN: &str = "notice-";
 /// Set in a [`PROMPT_RESULT_METHOD`] whose error says that the provider does not
 /// take the account's login: the agent's reason, or an empty text.
 pub(crate) const LOGIN_REFUSED: &str = "loginRefused";
+/// Set in a [`PROMPT_RESULT_METHOD`] whose error says that the account is at a
+/// limit of its plan.
+pub(crate) const AT_LIMIT: &str = "atLimit";
 /// The answer to a steering request the mapper sent, delivered the same way.
 pub const STEER_RESULT_METHOD: &str = "_labby/steer_result";
 /// The answer to a settings change the mapper sent, delivered the same way.
@@ -1033,9 +1036,14 @@ impl AcpMapper {
                     // code that says so.
                     if answer_method == PROMPT_RESULT_METHOD
                         && let crate::AgentHostError::Provider(said) = &error
-                        && let Some(why) = crate::accounts::login_refused(said)
                     {
-                        tag[LOGIN_REFUSED] = json!(why);
+                        if let Some(why) = crate::accounts::login_refused(said) {
+                            tag[LOGIN_REFUSED] = json!(why);
+                        }
+                        let error = serde_json::from_str(said).unwrap_or(Value::Null);
+                        if crate::accounts::refused_at_limit(&json!({"error": error})) {
+                            tag[AT_LIMIT] = json!(true);
+                        }
                     }
                     // The host logs an exit.
                     if !matches!(error, crate::AgentHostError::ProviderExited(_)) {

@@ -786,6 +786,8 @@ code:
   agent host, or your sign-in there lacks `lab:admin`: you must be an
   administrator there. The relay also sends the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
+- **`agent_host_move_account`** (HTTP 409): the other Labby does not have the account that the
+  session runs on, so nothing moved. Pick one of `choices`, see [Moving a session](#moving-a-session).
 - **`agent_host_move_unfinished`**: the session stopped on one Labby and did not
   start on the other yet. Ask for the same move again; see
   [Moving a session](#moving-a-session).
@@ -1051,7 +1053,16 @@ same id, title, history, options, instructions and MCP servers. Only the Labby t
 | `session` | the session's id or `ahp-session:` URI |
 | `to` or `from` | the name of the link, device or machine; give one of the two |
 | `working_directory` | an existing folder on the machine that gets the session. Without it, the same path below the home folder there, else the same path |
-| `account_id` | your account there. Without it, your default. A Codex chat needs one with [its kind of sign-in](#continue-with-chatgpt), else the move is refused before anything leaves |
+| `account_id` | your account there for the chats of the session's own agent. Without it, the account the session runs on now. A Codex chat needs one with [its kind of sign-in](#continue-with-chatgpt), else the move is refused before anything leaves |
+| `accounts` | the same by agent, such as `{"codex": "…"}`, for a session whose [other chats](#several-chats-in-a-session) run other agents |
+
+A session keeps its account. Machines that share an account know it by the same id, so it is found
+there also when it is not your default. Where the other machine does not have it, or cannot use it,
+nothing stops and nothing moves: the error `agent_host_move_account` (HTTP 409) names the account,
+and has the ones to pick from in `choices`, each with its `id`, its `label` and in `about` whether
+it is at its limit. Ask again with the one you want. This machine's own login is never taken for
+that of another machine, because the two can be signed in to different accounts. The answer of a
+move has the account in `account`. In the UI, the move menu lets you pick.
 
 Project files are not copied: the folder must be there already, for example as a checkout of
 the same repository. A session with no working directory takes its own folder along, without
@@ -1068,8 +1079,7 @@ settings, it refuses the session: update it first.
 The session must be at rest: no turn, question or queued message, and not open in another
 Claude Code. [Its other chats](#several-chats-in-a-session) move with it, all of them or none, so
 that holds for each. A chat that runs in one of the session's folders gets the folder that one
-becomes. `account_id` is for the chats of the session's own agent; those of another agent get your
-default account there. It stops first, and a message sent to it during the move waits. Its history is
+becomes. It stops first, and a message sent to it during the move waits. Its history is
 then copied and checked, the first Labby gives it up, and only then can the other start it, so
 two agents never go on with one session. If anything fails before it is given up, the session
 goes on where it was. If something fails after that, the error is
