@@ -1177,6 +1177,30 @@ mod tests {
         ));
         let in_a_run = labby_codemode::holding_runner(call()).await;
         assert_eq!(in_a_run.ok(), Some(7));
+
+        // The run's own time limit ends the wait, and nothing was sent.
+        let _held = pool.acquire_upstream_call_permit("fixture").await.unwrap();
+        let sent = AtomicBool::new(false);
+        let waiting = labby_codemode::holding_runner(timed_capability_call_with_timeout(
+            &pool,
+            Duration::from_millis(50),
+            "fixture",
+            UpstreamCapability::Tools,
+            UpstreamRequestLog::tool("fixture", "forge", false),
+            Instant::now(),
+            async {
+                sent.store(true, Ordering::SeqCst);
+                Ok::<_, rmcp::ServiceError>(7)
+            },
+            |_| 0,
+            None,
+            |error| error.to_string(),
+            "timed out".to_owned(),
+            None,
+        ));
+        let run = tokio::time::timeout(Duration::from_millis(200), waiting).await;
+        assert!(run.is_err(), "it waits past its own timeout");
+        assert!(!sent.load(Ordering::SeqCst));
     }
 
     #[tokio::test(start_paused = true)]
