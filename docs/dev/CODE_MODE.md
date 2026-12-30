@@ -177,9 +177,17 @@ separate. In practice sharing applies to one stdio session of a standalone
 
 Separate runs do not remove the limits that protect upstreams. Each upstream
 serves at most 8 calls at once across all runs (`LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`,
-1 through 128); further calls queue within their request timeout. The number of
+1 through 128); further calls queue. The wait does not count against a call's
+request timeout: the run's own time limit ends it. A direct call, outside a run,
+queues within its request timeout. The number of
 live runner processes is bounded by `LABBY_CODE_MODE_POOL_SIZE` plus
 `LABBY_CODE_MODE_POOL_MAX_OVERFLOW`.
+
+While all runners are taken, a freed one goes to the waiting caller with the
+fewest running. Runs of a client named in `LABBY_CODE_MODE_PRIORITY_CLIENTS` (VML by
+default) go before all of these, and their calls before the others at each
+upstream: a person waits for VML's pages while other clients' long commands fill
+the line.
 
 ### Tool descriptions
 
@@ -1360,7 +1368,7 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
   - `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` — executions before a runner is recycled
     (default `100`).
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — cap on simultaneous ephemeral overflow
-    runners (default `8`).
+    runners (default `64`, which is also the maximum).
 
 ### Experimental disposable workloads
 

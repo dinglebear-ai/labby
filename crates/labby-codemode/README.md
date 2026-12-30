@@ -116,7 +116,7 @@ error, timeouts, and protocol faults evict the process without replay. A pooled
 process that exits before any valid protocol activity gets one attempt on a
 fresh runner; activity followed by a crash does not trigger automatic replay.
 
-Pool defaults are two slots, recycle after 100 executions, and eight overflow
+Pool defaults are two slots, recycle after 100 executions, and 64 overflow
 runners. Terminal eviction and recycling return the response while the existing
 lease retires the process and refills its slot. A checkout waiting for refill
 uses its own admission deadline. Shutdown drains these leases.
