@@ -17,6 +17,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
+use labby_codemode::file_handles::RunArtifacts;
 use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider;
 use labby_gateway::upstream::tool_error::mcp_error_data_kind;
 use labby_runtime::error::ToolError;
@@ -192,6 +193,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
         token: &'a str,
         mut call: CallToolRequestParams,
         scope_restricted: bool,
+        artifacts: Option<RunArtifacts>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let native = request(token)?;
@@ -222,6 +224,9 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
             call.meta = caller_meta(&native.context);
             let mut context = native.context.clone();
             context.extensions.insert(NativeCodeModeDispatch);
+            if let Some(artifacts) = artifacts {
+                context.extensions.insert(artifacts);
+            }
             native
                 .server
                 .boxed_call_tool_response_impl(call, context)

@@ -103,8 +103,7 @@ async fn releasing_a_reservation_waits_for_a_busy_metadata_writer() {
     store
         .set_upload_metadata(
             reservation.upload_id.clone(),
-            String::new(),
-            "text/plain".into(),
+            crate::file_stash::UploadMetadata::default(),
         )
         .await
         .expect("describing an admitted upload waits its turn");

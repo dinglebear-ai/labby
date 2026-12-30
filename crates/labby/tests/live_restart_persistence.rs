@@ -630,3 +630,129 @@ async fn context_documents_keep_text_and_uri_across_surfaces_move_and_restart() 
         }
     }
 }
+
+/// Runs the exact `curl` command a one-time link hands out, against the
+/// running daemon rather than the public address that fronts it.
+#[cfg(target_os = "linux")]
+async fn run_link_command(
+    command: &str,
+    base: &str,
+    directory: &std::path::Path,
+) -> std::process::Output {
+    tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(command.replace(LINK_ORIGIN, base))
+        .env("NO_PROXY", "*")
+        .current_dir(directory)
+        .output()
+        .await
+        .expect("run curl")
+}
+
+#[cfg(target_os = "linux")]
+const LINK_ORIGIN: &str = "https://labby.example.test";
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn one_time_stash_links_move_a_real_file_with_curl_alone() {
+    let identity = live_identity::LiveIdentity::bootstrap_with_policy_scopes_and_env(
+        "stash-link-owner",
+        &live_identity::policy(&["lab:read", "lab:admin"]),
+        &["lab:read", "lab:admin"],
+        &[("LABBY_PUBLIC_URL", LINK_ORIGIN)],
+    )
+    .await
+    .expect("bootstrap owner");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let stash = async |action: &str, params: Value| -> Value {
+        client
+            .post(format!("{}/mcp", identity.base()))
+            .bearer_auth(identity.credential_for_request())
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "stash")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "stash",
+                    "arguments": {"action": action, "params": params},
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "stash-link", "version": "1"},
+                        "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
+                    }
+                }
+            }))
+            .send()
+            .await
+            .expect("stash call")
+            .json()
+            .await
+            .expect("stash response")
+    };
+    let data = |response: &Value| response["result"]["structuredContent"]["data"].clone();
+
+    let directory = tempfile::tempdir().expect("link files");
+    let bytes: Vec<u8> = (0..=255_u8).cycle().take(3 * 1024 * 1024 + 7).collect();
+    std::fs::write(directory.path().join("FILE"), &bytes).expect("source file");
+
+    let response = stash(
+        "stash.upload_link",
+        serde_json::json!({"filename": "frame grab.png", "expires_in_seconds": 3600}),
+    )
+    .await;
+    let link = data(&response);
+    let command = link["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("upload link: {response}"));
+    let sent = run_link_command(command, identity.base(), directory.path()).await;
+    assert!(sent.status.success(), "{sent:?}");
+    let saved: Value = serde_json::from_slice(&sent.stdout).expect("saved file");
+    let file_id = saved["file_id"].as_str().expect("file id");
+    let response = stash("stash.metadata", serde_json::json!({"file_id": file_id})).await;
+    let kept = data(&response);
+    assert_eq!(
+        kept["expires_at"].as_i64().expect("expiry"),
+        kept["created_at"].as_i64().expect("creation") + 3600,
+        "{response}"
+    );
+    let again = run_link_command(command, identity.base(), directory.path()).await;
+    assert!(!again.status.success(), "a link works once: {again:?}");
+
+    let response = stash(
+        "stash.download_link",
+        serde_json::json!({"file_id": file_id}),
+    )
+    .await;
+    let link = data(&response);
+    let command = link["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("download link: {response}"));
+    let output = tempfile::tempdir().expect("download directory");
+    let received = run_link_command(command, identity.base(), output.path()).await;
+    assert!(received.status.success(), "{received:?}");
+    let names: Vec<_> = std::fs::read_dir(output.path())
+        .expect("downloaded files")
+        .map(|entry| entry.expect("downloaded file").path())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert_eq!(std::fs::read(&names[0]).expect("downloaded bytes"), bytes);
+    let again = run_link_command(command, identity.base(), output.path()).await;
+    assert!(!again.status.success(), "a link works once: {again:?}");
+
+    let response = stash("stash.delete", serde_json::json!({"file_id": file_id})).await;
+    assert_eq!(
+        response["result"]["resultType"], "input_required",
+        "{response}"
+    );
+    assert!(
+        response["result"]["inputRequests"]
+            .to_string()
+            .contains("frame grab.png"),
+        "{response}"
+    );
+
+    let cleanup = identity.cleanup().await.expect("cleanup");
+    assert!(cleanup.is_clean(), "cleanup: {:?}", cleanup.failures);
+}

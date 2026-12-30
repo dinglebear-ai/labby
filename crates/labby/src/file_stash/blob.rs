@@ -496,14 +496,56 @@ impl BlobStore {
         Ok(damaged)
     }
 
-    /// Roll back expired uploads. One that fails does not stop the others; the
-    /// first error is returned after the batch.
+    /// Delete every file that has reached its own expiry, and unused links that
+    /// have run out. The metadata goes first, so a blob that cannot be removed
+    /// here is unreferenced and the hygiene pass reclaims it.
+    async fn delete_expired_files(&self) -> Result<()> {
+        loop {
+            let batch = self
+                .store
+                .delete_expired(self.limits.janitor_batch_size)
+                .await?;
+            let finished = batch.len() < self.limits.janitor_batch_size;
+            self.remove_blobs(batch).await;
+            if finished {
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Remove blobs whose metadata is already gone, leaving any failure to the
+    /// hygiene pass.
+    pub(crate) async fn remove_blobs(&self, blob_keys: Vec<String>) {
+        if blob_keys.is_empty() {
+            return;
+        }
+        let blobs = Arc::clone(&self.blobs);
+        let removed = tokio::task::spawn_blocking(move || {
+            let mut outcome = Ok(());
+            for blob_key in &blob_keys {
+                let result = validate_blob_key(blob_key)
+                    .and_then(|()| remove_regular_if_exists(&blobs, blob_key));
+                outcome = outcome.and(result);
+            }
+            outcome.and(sync_directory(&blobs))
+        })
+        .await
+        .unwrap_or(Err(FileStashStoreError::Unavailable));
+        if let Err(error) = removed {
+            tracing::warn!(error_kind = %error, "file stash deleted metadata; blob reclamation deferred");
+        }
+    }
+
+    /// Delete expired files and roll back expired uploads. One that fails does
+    /// not stop the others; the first error is returned after the batch.
     pub(crate) async fn cleanup_expired(&self) -> Result<usize> {
+        let files = self.delete_expired_files().await;
         let expired = self
             .store
             .expired_pending(unix_now(), self.limits.janitor_batch_size)
             .await?;
-        let mut outcome = Ok(expired.len());
+        let mut outcome = files.map(|()| expired.len());
         for pending in &expired {
             if self
                 .active_uploads
@@ -1807,8 +1849,11 @@ mod tests {
         store
             .set_upload_metadata(
                 published.upload_id.clone(),
-                "repo".into(),
-                "text/markdown".into(),
+                crate::file_stash::UploadMetadata {
+                    folder: "repo".into(),
+                    content_type: "text/markdown".into(),
+                    retain_seconds: None,
+                },
             )
             .await
             .unwrap();

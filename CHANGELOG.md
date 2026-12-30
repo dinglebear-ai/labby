@@ -13,6 +13,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **stash:** `stash.save_file` stores a picture or any other file as it is, from a
+  Code Mode artifact or base64, and MCP reads return it with its own media type.
+  Files can delete themselves (`expires_in_seconds`), and `stash.upload_link` and
+  `stash.download_link` make one-time addresses that move a file with plain
+  `curl`. One `stash.delete` covers several files or a whole folder.
+  The Stash database moves to schema v4, which older binaries cannot open; back up
+  the whole Stash root first.
+
 - **mcp/codemode:** an upstream tool's MCP elicitation (`input_required`)
   raised inside a Code Mode run is now forwarded to the caller over HTTP and
   stdio instead of failing the call. Tasks-capable clients answer through
@@ -69,6 +77,12 @@ identifiers were removed. Commit links remain the authoritative historical recor
   coverage with drift tests.
 
 ### Fixed
+
+- **stash:** the number of files is no longer limited; bytes bound a Stash, and
+  `max_live_files_per_principal` and `max_live_files_per_instance` limit a count
+  only if they are set. Search covers every file instead of one page at a time.
+  The MCP question before a delete names the files, and sharing a file asks
+  first. A page size that is too large is answered with the largest one.
 
 - **config:** an enabled protected route that still lists a built-in service
   removed in this release (`agents`, `artifact_publish`, `bundles`,

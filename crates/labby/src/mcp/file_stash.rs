@@ -8,7 +8,7 @@ use rmcp::{ErrorData, RoleServer};
 use tokio::io::AsyncReadExt;
 
 use crate::dispatch::error::ToolError;
-use crate::dispatch::file_stash::{FileStashService, FileView, parse_stash_uri};
+use crate::dispatch::file_stash::{FileStashService, FileView, Question, parse_stash_uri};
 use crate::file_stash::PrincipalId;
 use crate::mcp::agent_error::protocol_error_data;
 use crate::mcp::context::{
@@ -99,26 +99,72 @@ impl LabMcpServer {
             .ok_or_else(forbidden)
     }
 
+    /// What the person is asked before an agent's stash action runs; `None` for
+    /// an action that needs no question. An action that cannot succeed fails
+    /// here with its own error, so nobody is asked about it.
+    pub(crate) async fn file_stash_question(
+        &self,
+        action: &str,
+        params: &serde_json::Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Option<Question>, ToolError> {
+        if !matches!(action, "stash.delete" | "stash.grants.create") {
+            return Ok(None);
+        }
+        let identity = verified_identity_from_extensions(&context.extensions)
+            .cloned()
+            .ok_or_else(forbidden)?;
+        let (kind, id) = self.route_stash_owner(
+            params.get("owner_kind").and_then(serde_json::Value::as_str),
+            params.get("owner_id").and_then(serde_json::Value::as_str),
+        )?;
+        let owner = crate::dispatch::file_stash::authorize_owner(
+            &self.access_runtime,
+            identity.clone(),
+            self.authority_ceiling(context)?,
+            kind,
+            id,
+            action,
+        )
+        .await?;
+        let service = self.file_stash_service();
+        if action == "stash.delete" {
+            return service
+                .delete_question(&owner, params.clone())
+                .await
+                .map(Some);
+        }
+        let (_, recipient, _lease) = self
+            .access_runtime
+            .resolve_and_lease_file_stash_participants(identity, grantee(params)?.to_owned())
+            .await
+            .map_err(|_| forbidden())?;
+        let name = self
+            .access_runtime
+            .file_stash_recipient_name(recipient.clone())
+            .await
+            .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
+        service
+            .share_question(
+                &owner,
+                params.clone(),
+                name.as_deref().unwrap_or(recipient.as_str()),
+            )
+            .await
+            .map(Some)
+    }
+
     pub(crate) async fn dispatch_caller_bound_service(
         &self,
         service: &str,
         action: &str,
-        params: serde_json::Value,
+        mut params: serde_json::Value,
         context: &RequestContext<RoleServer>,
     ) -> Result<serde_json::Value, ToolError> {
         match service {
             "stash" => {
                 let recipient = if action == "stash.grants.create" {
-                    Some(
-                        params
-                            .get("grantee_principal_id")
-                            .and_then(serde_json::Value::as_str)
-                            .ok_or_else(|| ToolError::InvalidParam {
-                                param: "grantee_principal_id".into(),
-                                message: "invalid File Stash parameter".into(),
-                            })?
-                            .to_owned(),
-                    )
+                    Some(grantee(&params)?.to_owned())
                 } else {
                     None
                 };
@@ -154,7 +200,10 @@ impl LabMcpServer {
                     .await
                     .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
                 let service = self.file_stash_service();
-                if action == "stash.save_text" {
+                if action == "stash.save_file" {
+                    params = with_run_artifact(params, context).await?;
+                }
+                if crate::dispatch::file_stash::saves_a_file(action) {
                     let action = action.to_owned();
                     return tokio::spawn(async move {
                         checked_stash_action(
@@ -351,7 +400,7 @@ impl LabMcpServer {
                         base64::engine::general_purpose::STANDARD.encode(bytes),
                         uri.to_owned(),
                     )
-                    .with_mime_type("application/octet-stream")
+                    .with_mime_type(metadata.content_type)
                 };
                 Ok(ReadResourceResult::new(vec![contents]).into())
             },
@@ -359,6 +408,59 @@ impl LabMcpServer {
         .await
         .map_err(|error| map_resource_read_error(&error, uri))
     }
+}
+
+fn grantee(params: &serde_json::Value) -> Result<&str, ToolError> {
+    params
+        .get("grantee_principal_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ToolError::InvalidParam {
+            param: "grantee_principal_id".into(),
+            message: "invalid File Stash parameter".into(),
+        })
+}
+
+/// Replace `stash.save_file`'s `artifact` with the artifact's bytes. Only a
+/// Code Mode run carries artifacts, and it opens none but the caller's own.
+async fn with_run_artifact(
+    params: serde_json::Value,
+    context: &RequestContext<RoleServer>,
+) -> Result<serde_json::Value, ToolError> {
+    #[cfg(feature = "gateway")]
+    if let Some(id) = params.get("artifact")
+        && let Some(artifacts) = context
+            .extensions
+            .get::<labby_codemode::file_handles::RunArtifacts>()
+    {
+        let invalid = |message: &str| ToolError::InvalidParam {
+            param: "artifact".into(),
+            message: message.into(),
+        };
+        if params.get("data").is_some() {
+            return Err(invalid("give either artifact or data, not both"));
+        }
+        // `{artifact: id}` is how Code Mode passes a file to any other tool.
+        let id = id
+            .as_str()
+            .or_else(|| id.get("artifact").and_then(serde_json::Value::as_str))
+            .ok_or_else(|| invalid("must be an artifact ID"))?;
+        let file = artifacts.open(id).await?;
+        let bytes = tokio::fs::read(&file.path)
+            .await
+            .map_err(|_| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "the artifact could not be read".into(),
+            })?;
+        return Ok(crate::dispatch::file_stash::with_artifact(
+            params,
+            &file.name,
+            &file.content_type,
+            &bytes,
+        ));
+    }
+    #[cfg(not(feature = "gateway"))]
+    let _ = context;
+    Ok(params)
 }
 
 /// Keep the caller and any grantee leases alive through the shared commit gate.
@@ -541,6 +643,9 @@ fn forbidden() -> ToolError {
         ],
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "gateway"))]
+mod agent_tests;
 
 #[cfg(test)]
 mod tests {

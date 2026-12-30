@@ -18,7 +18,7 @@ async () => {
 }
 ```
 
-Labby's own services (`gateway`, `snippets`, `stash`, `server_logs`, and the rest you may call) are the `labby` upstream: start with `callTool("labby::gateway", { action: "help" })`, then call `{ action, params }`.
+Labby's own services (`gateway`, `snippets`, `stash`, `server_logs`, and the rest you may call) are the `labby` upstream: start with `callTool("labby::gateway", { action: "help" })`, then call `{ action, params }`. To hand a file to another agent or a later run, save it with `writeArtifact`, then keep it as it is with `callTool("labby::stash", { action: "stash.save_file", params: { artifact: receipt.artifact_id, folder, expires_in_seconds } })`; the other side reads the returned `stash://` URI.
 
 Call a confirmed target through `callTool("<upstream>::<tool>", params)` or its confirmed generated helper. Keep return values bounded and decision relevant. Use `codemode.batch()` for independent calls when partial success is useful; run dependent calls in order.
 

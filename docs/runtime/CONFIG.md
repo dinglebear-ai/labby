@@ -864,7 +864,9 @@ limits. `download_idle_seconds` (default 30, 1 to 30) ends an HTTP download whos
 client stops reading, and `download_total_seconds` (default 600, at most 600 and
 at least the idle value) ends any download still running. Defaults and accepted
 maxima are defined in
-[the File Stash service contract](../services/STASH.md). Invalid or internally
+[the File Stash service contract](../services/STASH.md). `max_live_files_per_principal`
+and `max_live_files_per_instance` are unset by default, which means no limit on the
+number of files. Invalid or internally
 inconsistent values fail configuration validation; there are no environment
 aliases for these settings.
 

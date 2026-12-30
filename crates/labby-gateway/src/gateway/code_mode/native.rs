@@ -15,6 +15,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use labby_codemode::file_handles::RunArtifacts;
 use labby_codemode::{CodeModeSurface, ToolScope};
 use labby_runtime::error::ToolError;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, Tool};
@@ -41,12 +42,14 @@ pub trait CodeModeNativeProvider: Send + Sync {
     /// says the calling run is narrowed (namespaces, tools, read-only, or a
     /// snippet's declared tools): the host must then refuse any native action
     /// that starts a nested Code Mode execution, because that execution would
-    /// rebuild its scope from the route and escape the narrowing.
+    /// rebuild its scope from the route and escape the narrowing. `artifacts`
+    /// opens the artifacts of the calling run, for an action that takes one.
     fn call<'a>(
         &'a self,
         token: &'a str,
         request: CallToolRequestParams,
         scope_restricted: bool,
+        artifacts: Option<RunArtifacts>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>;
 }
 
@@ -213,6 +216,7 @@ mod tests {
             token: &'a str,
             request: CallToolRequestParams,
             _scope_restricted: bool,
+            _artifacts: Option<RunArtifacts>,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async move {
@@ -360,6 +364,7 @@ mod tests {
                 _: &'a str,
                 _: CallToolRequestParams,
                 _: bool,
+                _: Option<RunArtifacts>,
             ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
             {
                 Box::pin(async {

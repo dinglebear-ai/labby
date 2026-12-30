@@ -2145,10 +2145,12 @@ pub struct FileStashPreferences {
     pub principal_quota_bytes: u64,
     #[serde(default = "default_stash_instance_bytes")]
     pub instance_quota_bytes: u64,
-    #[serde(default = "default_stash_live_files")]
-    pub max_live_files_per_principal: u32,
-    #[serde(default = "default_stash_instance_live_files")]
-    pub max_live_files_per_instance: u32,
+    /// Optional caps on how many files may be stored. Unset, the default,
+    /// means only the byte quotas limit a Stash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_files_per_principal: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_files_per_instance: Option<u32>,
     #[serde(default = "default_stash_page_size")]
     pub page_size: u16,
     #[serde(default = "default_stash_query_bytes")]
@@ -2196,8 +2198,8 @@ impl Default for FileStashPreferences {
             max_file_bytes: default_stash_file_bytes(),
             principal_quota_bytes: default_stash_principal_bytes(),
             instance_quota_bytes: default_stash_instance_bytes(),
-            max_live_files_per_principal: default_stash_live_files(),
-            max_live_files_per_instance: default_stash_instance_live_files(),
+            max_live_files_per_principal: None,
+            max_live_files_per_instance: None,
             page_size: default_stash_page_size(),
             max_query_bytes: default_stash_query_bytes(),
             max_header_bytes: default_stash_header_bytes(),
@@ -2229,12 +2231,6 @@ fn default_stash_principal_bytes() -> u64 {
 }
 fn default_stash_instance_bytes() -> u64 {
     10_737_418_240
-}
-fn default_stash_live_files() -> u32 {
-    1_000
-}
-fn default_stash_instance_live_files() -> u32 {
-    100_000
 }
 fn default_stash_page_size() -> u16 {
     50
@@ -2295,9 +2291,10 @@ impl FileStashPreferences {
             && (self.max_file_bytes..=107_374_182_400).contains(&self.principal_quota_bytes)
             && (self.principal_quota_bytes..=1_099_511_627_776)
                 .contains(&self.instance_quota_bytes)
-            && (1..=100_000).contains(&self.max_live_files_per_principal)
-            && (self.max_live_files_per_principal..=1_000_000)
-                .contains(&self.max_live_files_per_instance)
+            && self.max_live_files_per_principal != Some(0)
+            && self.max_live_files_per_instance.is_none_or(|instance| {
+                instance >= self.max_live_files_per_principal.unwrap_or(1).max(1)
+            })
             && (1..=200).contains(&self.page_size)
             && (1..=1_024).contains(&self.max_query_bytes)
             && (1..=65_536).contains(&self.max_header_bytes)
@@ -5338,7 +5335,9 @@ assets_dir = "/tmp/labby"
         assert_eq!(config.file_stash.max_file_bytes, 104_857_600);
         assert_eq!(config.file_stash.principal_quota_bytes, 1_073_741_824);
         assert_eq!(config.file_stash.instance_quota_bytes, 10_737_418_240);
-        assert_eq!(config.file_stash.max_live_files_per_instance, 100_000);
+        // Bytes bound a Stash; a count does only when someone asks for one.
+        assert_eq!(config.file_stash.max_live_files_per_principal, None);
+        assert_eq!(config.file_stash.max_live_files_per_instance, None);
         assert_eq!(config.file_stash.queue_capacity, 64);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_principal, 2);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_instance, 8);
@@ -5369,8 +5368,16 @@ assets_dir = "/tmp/labby"
         invalid!(max_file_bytes, 0);
         invalid!(principal_quota_bytes, 0);
         invalid!(instance_quota_bytes, 0);
-        invalid!(max_live_files_per_principal, 0);
-        invalid!(max_live_files_per_instance, 1);
+        invalid!(max_live_files_per_principal, Some(0));
+        invalid!(max_live_files_per_instance, Some(0));
+        let mut counted: LabConfig = toml::from_str(
+            "[file_stash]\nmax_live_files_per_principal = 1000\nmax_live_files_per_instance = 100000\n",
+        )
+        .expect("a config that sets the old defaults still loads");
+        assert_eq!(counted.file_stash.max_live_files_per_principal, Some(1_000));
+        assert!(counted.validate().is_ok());
+        counted.file_stash.max_live_files_per_instance = Some(999);
+        assert!(counted.validate().is_err());
         invalid!(page_size, 0);
         invalid!(max_query_bytes, 0);
         invalid!(max_header_bytes, 0);
@@ -5394,8 +5401,6 @@ assets_dir = "/tmp/labby"
         invalid!(max_file_bytes, 1_073_741_825);
         invalid!(principal_quota_bytes, 107_374_182_401);
         invalid!(instance_quota_bytes, 1_099_511_627_777);
-        invalid!(max_live_files_per_principal, 100_001);
-        invalid!(max_live_files_per_instance, 1_000_001);
         invalid!(page_size, 201);
         invalid!(max_query_bytes, 1_025);
         invalid!(max_header_bytes, 65_537);

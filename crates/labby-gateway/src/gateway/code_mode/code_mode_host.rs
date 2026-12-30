@@ -1366,7 +1366,12 @@ impl GatewayManager {
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
-                .call(token, request.clone(), scope.is_scoped())
+                .call(
+                    token,
+                    request.clone(),
+                    scope.is_scoped(),
+                    ctx.artifacts.clone(),
+                )
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {

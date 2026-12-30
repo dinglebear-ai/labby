@@ -36,6 +36,17 @@ fn confirmation_codec() -> Option<&'static RequestStateCodec> {
         .as_ref()
 }
 
+/// The question for an action that says nothing more about itself. Most action
+/// names already start with their service.
+pub(crate) fn default_question(service: &str, action: &str) -> String {
+    let name = if action.starts_with(&format!("{service}.")) {
+        action.to_owned()
+    } else {
+        format!("{service}.{action}")
+    };
+    format!("Action `{name}` is destructive and cannot be undone.")
+}
+
 pub(crate) enum DestructiveConfirmation {
     Proceed,
     InputRequired(InputRequiredResult),
@@ -48,11 +59,11 @@ pub(crate) enum DestructiveConfirmation {
 /// The server issues opaque, expiring `requestState` bound to the complete
 /// authorization and request context supplied by the caller. A retry consumes
 /// that state before validating the response, so mismatches and replays fail
-/// closed and cannot execute the destructive operation.
+/// closed and cannot execute the destructive operation. `question` is what the
+/// person reads.
 pub(crate) fn destructive_confirmation(
     request: &CallToolRequestParams,
-    service: &str,
-    action: &str,
+    question: &str,
     binding: &str,
     owner: &str,
 ) -> DestructiveConfirmation {
@@ -124,10 +135,7 @@ pub(crate) fn destructive_confirmation(
     };
     let params = ElicitRequestParams::FormElicitationParams {
         meta: None,
-        message: format!(
-            "Action `{service}.{action}` is destructive and cannot be undone. \
-             Set `confirm` to true to proceed."
-        ),
+        message: format!("{question} Set `confirm` to true to proceed."),
         requested_schema: schema,
     };
     let requests = InputRequests::from([(
@@ -204,8 +212,7 @@ mod tests {
     fn destructive_confirmation_state_uses_sdk_signed_format() {
         let DestructiveConfirmation::InputRequired(challenge) = destructive_confirmation(
             &elicitation_request(),
-            "danger",
-            "danger.delete",
+            "Delete it?",
             "signed-binding",
             "signed-owner",
         ) else {
@@ -217,13 +224,9 @@ mod tests {
     #[test]
     fn destructive_confirmation_verifies_signature_even_with_matching_pending_entry() {
         let mut request = elicitation_request();
-        let DestructiveConfirmation::InputRequired(challenge) = destructive_confirmation(
-            &request,
-            "danger",
-            "danger.delete",
-            "tamper-binding",
-            "tamper-owner",
-        ) else {
+        let DestructiveConfirmation::InputRequired(challenge) =
+            destructive_confirmation(&request, "Delete it?", "tamper-binding", "tamper-owner")
+        else {
             panic!("expected confirmation");
         };
         let original = challenge.request_state.unwrap();
@@ -242,13 +245,7 @@ mod tests {
             json!({"action":"accept", "content":{"confirm":true}}),
         )]));
         assert!(matches!(
-            destructive_confirmation(
-                &request,
-                "danger",
-                "danger.delete",
-                "tamper-binding",
-                "tamper-owner",
-            ),
+            destructive_confirmation(&request, "Delete it?", "tamper-binding", "tamper-owner",),
             DestructiveConfirmation::Refused
         ));
         assert!(
@@ -260,11 +257,34 @@ mod tests {
     }
 
     #[test]
+    fn a_question_names_the_action_once_and_reaches_the_person() {
+        assert_eq!(
+            super::default_question("stash", "stash.delete"),
+            "Action `stash.delete` is destructive and cannot be undone."
+        );
+        assert_eq!(
+            super::default_question("gateway", "remove"),
+            "Action `gateway.remove` is destructive and cannot be undone."
+        );
+        let DestructiveConfirmation::InputRequired(result) =
+            destructive_confirmation(&elicitation_request(), "Delete it?", "asked", "asker")
+        else {
+            panic!("expected input_required");
+        };
+        let requests = serde_json::to_value(result.input_requests).unwrap();
+        assert!(
+            requests
+                .to_string()
+                .contains("Delete it? Set `confirm` to true to proceed.")
+        );
+    }
+
+    #[test]
     fn destructive_confirmation_uses_server_owned_request_state() {
         let request = elicitation_request();
 
         let DestructiveConfirmation::InputRequired(result) =
-            destructive_confirmation(&request, "danger", "danger.delete", "binding-a", "owner-a")
+            destructive_confirmation(&request, "Delete it?", "binding-a", "owner-a")
         else {
             panic!("expected input_required");
         };
@@ -279,7 +299,7 @@ mod tests {
     fn destructive_confirmation_accepts_the_retried_elicitation_response() {
         let mut request = elicitation_request();
         let DestructiveConfirmation::InputRequired(challenge) =
-            destructive_confirmation(&request, "danger", "danger.delete", "binding-b", "owner-b")
+            destructive_confirmation(&request, "Delete it?", "binding-b", "owner-b")
         else {
             panic!("expected input_required");
         };
@@ -290,11 +310,11 @@ mod tests {
         )]));
 
         assert!(matches!(
-            destructive_confirmation(&request, "danger", "danger.delete", "binding-b", "owner-b"),
+            destructive_confirmation(&request, "Delete it?", "binding-b", "owner-b"),
             DestructiveConfirmation::Proceed
         ));
         assert!(matches!(
-            destructive_confirmation(&request, "danger", "danger.delete", "binding-b", "owner-b"),
+            destructive_confirmation(&request, "Delete it?", "binding-b", "owner-b"),
             DestructiveConfirmation::Refused
         ));
     }
@@ -307,8 +327,7 @@ mod tests {
         for index in 0..MAX_CONFIRMATIONS_PER_OWNER {
             let DestructiveConfirmation::InputRequired(challenge) = destructive_confirmation(
                 &request,
-                "danger",
-                "danger.delete",
+                "Delete it?",
                 &format!("binding-{index}"),
                 &owner,
             ) else {
@@ -317,18 +336,12 @@ mod tests {
             states.push((challenge.request_state.unwrap(), format!("binding-{index}")));
         }
         assert!(matches!(
-            destructive_confirmation(&request, "danger", "danger.delete", "overflow", &owner),
+            destructive_confirmation(&request, "Delete it?", "overflow", &owner),
             DestructiveConfirmation::AtCapacity
         ));
         let other_owner = format!("other-owner-{}", ulid::Ulid::new());
         assert!(matches!(
-            destructive_confirmation(
-                &request,
-                "danger",
-                "danger.delete",
-                "other-binding",
-                &other_owner
-            ),
+            destructive_confirmation(&request, "Delete it?", "other-binding", &other_owner),
             DestructiveConfirmation::InputRequired(_)
         ));
 
@@ -340,7 +353,7 @@ mod tests {
                 json!({"action": "decline"}),
             )]));
             assert!(matches!(
-                destructive_confirmation(&response, "danger", "danger.delete", &binding, &owner),
+                destructive_confirmation(&response, "Delete it?", &binding, &owner),
                 DestructiveConfirmation::Refused
             ));
         }
@@ -349,13 +362,9 @@ mod tests {
     #[test]
     fn destructive_confirmation_burns_state_on_binding_mismatch() {
         let mut request = elicitation_request();
-        let DestructiveConfirmation::InputRequired(challenge) = destructive_confirmation(
-            &request,
-            "danger",
-            "danger.delete",
-            "binding-original",
-            "owner-c",
-        ) else {
+        let DestructiveConfirmation::InputRequired(challenge) =
+            destructive_confirmation(&request, "Delete it?", "binding-original", "owner-c")
+        else {
             panic!("expected input_required");
         };
         request.request_state = challenge.request_state;
@@ -364,23 +373,11 @@ mod tests {
             json!({"action": "accept", "content": {"confirm": true}}),
         )]));
         assert!(matches!(
-            destructive_confirmation(
-                &request,
-                "danger",
-                "danger.delete",
-                "binding-changed",
-                "owner-c"
-            ),
+            destructive_confirmation(&request, "Delete it?", "binding-changed", "owner-c"),
             DestructiveConfirmation::Refused
         ));
         assert!(matches!(
-            destructive_confirmation(
-                &request,
-                "danger",
-                "danger.delete",
-                "binding-original",
-                "owner-c"
-            ),
+            destructive_confirmation(&request, "Delete it?", "binding-original", "owner-c"),
             DestructiveConfirmation::Refused
         ));
     }
@@ -390,7 +387,7 @@ mod tests {
         let request = CallToolRequestParams::new("danger");
 
         assert!(matches!(
-            destructive_confirmation(&request, "danger", "danger.delete", "binding-c", "owner-d"),
+            destructive_confirmation(&request, "Delete it?", "binding-c", "owner-d"),
             DestructiveConfirmation::Refused
         ));
     }
@@ -398,13 +395,9 @@ mod tests {
     #[test]
     fn destructive_confirmation_refuses_expired_request_state() {
         let mut request = elicitation_request();
-        let DestructiveConfirmation::InputRequired(challenge) = destructive_confirmation(
-            &request,
-            "danger",
-            "danger.delete",
-            "binding-expired",
-            "owner-expired",
-        ) else {
+        let DestructiveConfirmation::InputRequired(challenge) =
+            destructive_confirmation(&request, "Delete it?", "binding-expired", "owner-expired")
+        else {
             panic!("expected input_required");
         };
         let state = challenge.request_state.expect("request state");
@@ -423,13 +416,7 @@ mod tests {
         )]));
 
         assert!(matches!(
-            destructive_confirmation(
-                &request,
-                "danger",
-                "danger.delete",
-                "binding-expired",
-                "owner-expired"
-            ),
+            destructive_confirmation(&request, "Delete it?", "binding-expired", "owner-expired"),
             DestructiveConfirmation::Refused
         ));
     }

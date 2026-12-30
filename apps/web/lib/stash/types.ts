@@ -7,6 +7,8 @@ export interface StashFile {
   size_bytes: number
   created_at: number
   updated_at: number
+  /** When the file deletes itself, in Unix seconds; absent for one that stays. */
+  expires_at?: number
   owned: boolean
   owner_ref?: string
 }

@@ -43,6 +43,41 @@ pub(crate) enum FileStashStoreError {
     Unavailable,
 }
 
+/// A file that is stored, committed, and not past its own expiry. An expired
+/// file is gone for every caller at once; the janitor reclaims it later.
+const LIVE: &str = "ready=1 AND (expires_at IS NULL OR expires_at>unixepoch())";
+
+/// What an upload stores beside its bytes.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct UploadMetadata {
+    pub(crate) folder: String,
+    pub(crate) content_type: String,
+    /// Delete the file this many seconds after it is stored.
+    pub(crate) retain_seconds: Option<u32>,
+}
+
+/// One use of the Stash by whoever holds the link. Consuming it removes it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct StashLink {
+    pub(crate) owner_principal_id: String,
+    pub(crate) target: LinkTarget,
+    pub(crate) expires_at: i64,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LinkTarget {
+    Download {
+        file_id: String,
+    },
+    Upload {
+        display_name: String,
+        folder: String,
+        /// The type to store; `None` takes it from the upload.
+        content_type: Option<String>,
+        retain_seconds: Option<u32>,
+        max_bytes: u64,
+    },
+}
+
 /// Metadata changes that must remain unpublished until the caller gate passes.
 pub(crate) enum MetadataMutation {
     Rename {
@@ -52,7 +87,6 @@ pub(crate) enum MetadataMutation {
     Move {
         folder: String,
     },
-    Delete,
     CreateGrant {
         grantee: String,
     },
@@ -62,7 +96,6 @@ pub(crate) enum MetadataMutation {
 }
 pub(crate) enum MetadataReceipt {
     File(StashFile),
-    Deleted(String),
     Grant(StashGrant),
     Revoked,
 }
@@ -94,6 +127,7 @@ pub(crate) struct StashFile {
     pub(crate) blob_key: String,
     pub(crate) created_at: i64,
     pub(crate) updated_at: i64,
+    pub(crate) expires_at: Option<i64>,
     pub(crate) owned: bool,
     pub(crate) owner_ref: String,
 }
@@ -134,11 +168,35 @@ impl OwnerRefs {
             owner_ref: self.owner_ref(viewer, &owner),
             folder: row.get(7)?,
             content_type: row.get(8)?,
+            expires_at: row.get(9)?,
         })
+    }
+
+    /// Signs a one-time link's random part, so that a made-up link is refused
+    /// without a database read.
+    fn link_tag(&self, random: &[u8]) -> [u8; 16] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.0.as_bytes())
+            .expect("HMAC accepts keys of any length");
+        mac.update(b"labby-file-stash-link-v1\0");
+        mac.update(random);
+        let mut tag = [0; 16];
+        tag.copy_from_slice(&mac.finalize().into_bytes()[..16]);
+        tag
     }
 }
 
-const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type";
+const LINK_RANDOM_BYTES: usize = 32;
+
+/// How many unused links one owner may hold at once. They live an hour at
+/// most, so this only bounds a runaway caller.
+const MAX_OPEN_LINKS: i64 = 1_000;
+
+fn link_token_hash(token: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type,f.expires_at";
 
 impl StashFile {
     pub(crate) fn uri(&self) -> String {
@@ -399,8 +457,8 @@ impl FileStashStore {
         expires_at: i64,
         principal_quota: u64,
         instance_quota: u64,
-        max_live_files: u32,
-        max_instance_live_files: u32,
+        max_live_files: Option<u32>,
+        max_instance_live_files: Option<u32>,
     ) -> Result<UploadReservation> {
         let upload_id = ulid::Ulid::new().to_string();
         self.with_connection(move |connection| {
@@ -422,8 +480,8 @@ impl FileStashStore {
                 )
                 .map_err(FileStashStoreError::sqlite)?;
             let declared = i64::try_from(declared_bytes).map_err(|_| FileStashStoreError::QuotaExceeded)?;
-            if live_files.saturating_add(pending_files) >= i64::from(max_live_files)
-                || instance_live_files >= i64::from(max_instance_live_files)
+            if max_live_files.is_some_and(|max| live_files.saturating_add(pending_files) >= i64::from(max))
+                || max_instance_live_files.is_some_and(|max| instance_live_files >= i64::from(max))
                 || principal_committed.saturating_add(principal_reserved).saturating_add(declared)
                     > i64::try_from(principal_quota).unwrap_or(i64::MAX)
                 || instance_used.saturating_add(declared)
@@ -432,6 +490,7 @@ impl FileStashStore {
                 return Err(FileStashStoreError::QuotaExceeded);
             }
             let now = unix_now();
+            release_expired_names(&tx, &owner)?;
             tx.execute(
                 "INSERT INTO pending_uploads(upload_id,owner_principal_id,display_name,collision_key,reserved_bytes,state,expires_at,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'pending',?6,?7,?7)",
                 params![upload_id, owner, display_name, collision_key, declared, expires_at, now],
@@ -462,8 +521,8 @@ impl FileStashStore {
             expires_at,
             principal_quota,
             instance_quota,
-            max_live_files,
-            u32::MAX,
+            Some(max_live_files),
+            None,
         )
         .await
     }
@@ -471,11 +530,10 @@ impl FileStashStore {
     pub(crate) async fn set_upload_metadata(
         &self,
         upload_id: String,
-        folder: String,
-        content_type: String,
+        metadata: UploadMetadata,
     ) -> Result<()> {
         self.with_settling_connection(move |connection| {
-            let changed = connection.execute("UPDATE pending_uploads SET folder=?2,content_type=?3 WHERE upload_id=?1 AND state='pending'", params![upload_id,folder,content_type]).map_err(FileStashStoreError::sqlite)?;
+            let changed = connection.execute("UPDATE pending_uploads SET folder=?2,content_type=?3,retain_seconds=?4 WHERE upload_id=?1 AND state='pending'", params![upload_id,metadata.folder,metadata.content_type,metadata.retain_seconds]).map_err(FileStashStoreError::sqlite)?;
             if changed == 1 { Ok(()) } else { Err(FileStashStoreError::Integrity) }
         }).await
     }
@@ -493,18 +551,18 @@ impl FileStashStore {
     pub(crate) async fn commit_upload(&self, upload_id: String) -> Result<String> {
         self.with_settling_connection(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(FileStashStoreError::sqlite)?;
-            let pending: Option<(String,String,String,i64,String,String,String)> = tx.query_row(
-                "SELECT owner_principal_id,display_name,collision_key,reserved_bytes,state,folder,content_type FROM pending_uploads WHERE upload_id=?1",
+            let pending: Option<(String,String,String,i64,String,String,String,Option<i64>)> = tx.query_row(
+                "SELECT owner_principal_id,display_name,collision_key,reserved_bytes,state,folder,content_type,retain_seconds FROM pending_uploads WHERE upload_id=?1",
                 [&upload_id],
-                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
+                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)),
             ).optional().map_err(FileStashStoreError::sqlite)?;
-            let Some((owner,name,key,size,state,folder,content_type)) = pending else { return Err(FileStashStoreError::Integrity) };
+            let Some((owner,name,key,size,state,folder,content_type,retain_seconds)) = pending else { return Err(FileStashStoreError::Integrity) };
             if state != "blob_published" { return Err(FileStashStoreError::Integrity); }
             // Delete pending first so its cross-table name claim is released in this transaction.
             tx.execute("DELETE FROM pending_uploads WHERE upload_id=?1", [&upload_id]).map_err(FileStashStoreError::sqlite)?;
             tx.execute(
-                "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type) VALUES(?1,?2,?3,?4,?5,?1,1,unixepoch(),unixepoch(),?6,?7)",
-                params![upload_id,owner,name,key,size,folder,content_type],
+                "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,expires_at) VALUES(?1,?2,?3,?4,?5,?1,1,unixepoch(),unixepoch(),?6,?7,unixepoch()+?8)",
+                params![upload_id,owner,name,key,size,folder,content_type,retain_seconds],
             ).map_err(map_constraint)?;
             tx.commit().map_err(FileStashStoreError::sqlite)?;
             Ok(upload_id)
@@ -542,7 +600,7 @@ impl FileStashStore {
     pub(crate) async fn usage(&self, owner: String) -> Result<StashUsage> {
         self.with_read_connection(move |connection| {
             connection.query_row(
-                "SELECT COALESCE((SELECT committed_bytes FROM stash_usage WHERE owner_principal_id=?1),0),COALESCE((SELECT reserved_bytes FROM stash_usage WHERE owner_principal_id=?1),0),COALESCE((SELECT live_files FROM stash_usage WHERE owner_principal_id=?1),0),COALESCE((SELECT COUNT(*) FROM files f WHERE f.owner_principal_id=?1 AND f.ready=1 AND EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.state='active')),0)",
+                &format!("SELECT COALESCE((SELECT committed_bytes FROM stash_usage WHERE owner_principal_id=?1),0),COALESCE((SELECT reserved_bytes FROM stash_usage WHERE owner_principal_id=?1),0),COALESCE((SELECT live_files FROM stash_usage WHERE owner_principal_id=?1),0),COALESCE((SELECT COUNT(*) FROM files f WHERE f.owner_principal_id=?1 AND {LIVE} AND EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.state='active')),0)"),
                 [&owner],
                 |r| Ok(StashUsage { committed_bytes: r.get::<_, i64>(0)? as u64, reserved_bytes: r.get::<_, i64>(1)? as u64, live_files: r.get::<_, i64>(2)? as u64, owned_shared_file_count: r.get::<_, i64>(3)? as u64 }),
             ).map_err(FileStashStoreError::sqlite)
@@ -555,16 +613,19 @@ impl FileStashStore {
         after: Option<StashCursor>,
         limit: usize,
     ) -> Result<Vec<StashFile>> {
-        self.list_files_in_folder(principal, after, limit, None)
+        self.list_files_in_folder(principal, after, limit, None, None)
             .await
     }
 
+    /// `search` is a case-folded part of the display name. It is matched here,
+    /// so a page is full of matches instead of being what is left of one.
     pub(crate) async fn list_files_in_folder(
         &self,
         principal: String,
         after: Option<StashCursor>,
         limit: usize,
         folder: Option<String>,
+        search: Option<String>,
     ) -> Result<Vec<StashFile>> {
         let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
@@ -573,13 +634,15 @@ impl FileStashStore {
                 .unwrap_or((i64::MAX, String::new()));
             let mut statement = connection.prepare(&format!(
                 "SELECT {FILE_COLUMNS} \
-                 FROM files f WHERE f.ready=1 \
+                 FROM files f WHERE {LIVE} \
                  AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active')) \
                  AND (f.created_at<?2 OR (f.created_at=?2 AND (?3='' OR f.file_id<?3))) \
-                 AND (?5 IS NULL OR f.folder=?5) ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4"
+                 AND (?5 IS NULL OR f.folder=?5) \
+                 AND (?6 IS NULL OR instr(CASE WHEN f.folder='' THEN f.collision_key ELSE substr(f.collision_key,length(f.folder)+2) END,?6)>0) \
+                 ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4"
             )).map_err(FileStashStoreError::sqlite)?;
             let rows = statement.query_map(
-                params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),folder],
+                params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),folder,search],
                 |row| owner_refs.file(&principal, row),
             ).map_err(FileStashStoreError::sqlite)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(FileStashStoreError::sqlite)
@@ -594,7 +657,7 @@ impl FileStashStore {
         let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
             connection.query_row(
-                &format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.file_id=?2 AND f.ready=1 AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))"),
+                &format!("SELECT {FILE_COLUMNS} FROM files f WHERE f.file_id=?2 AND {LIVE} AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))"),
                 params![principal,file_id],
                 |row| owner_refs.file(&principal, row),
             ).optional().map_err(FileStashStoreError::sqlite)?.ok_or(FileStashStoreError::NotFound)
@@ -613,11 +676,35 @@ impl FileStashStore {
         check: impl FnOnce() -> std::result::Result<G, E> + Send + 'static,
     ) -> Result<std::result::Result<MetadataReceipt, E>> {
         let owner_refs = self.owner_refs.clone();
+        self.stage_checked(
+            move |tx| stage_metadata_mutation(tx, &owner_refs, &owner, &file_id, mutation),
+            check,
+        )
+        .await
+    }
+
+    /// Delete an owner's files together, behind the same gate, and return their
+    /// blob keys. An ID that names none of them fails the whole delete.
+    pub(crate) async fn delete_files_checked<E: Send + 'static, G: Send + 'static>(
+        &self,
+        owner: String,
+        file_ids: Vec<String>,
+        check: impl FnOnce() -> std::result::Result<G, E> + Send + 'static,
+    ) -> Result<std::result::Result<Vec<String>, E>> {
+        self.stage_checked(move |tx| stage_deletes(tx, &owner, &file_ids), check)
+            .await
+    }
+
+    async fn stage_checked<T: Send + 'static, E: Send + 'static, G: Send + 'static>(
+        &self,
+        stage: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+        check: impl FnOnce() -> std::result::Result<G, E> + Send + 'static,
+    ) -> Result<std::result::Result<T, E>> {
         self.with_connection(move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(FileStashStoreError::sqlite)?;
-            let receipt = stage_metadata_mutation(&tx, &owner_refs, &owner, &file_id, mutation)?;
+            let receipt = stage(&tx)?;
             let authority_guard = match check() {
                 Ok(guard) => guard,
                 Err(error) => return Ok(Err(error)),
@@ -694,18 +781,175 @@ impl FileStashStore {
         self.with_read_connection(move |connection| {
             // Enumerate owned and granted rows through their existing indexes.
             // UNION retains one row per file even if visibility sources overlap.
-            let mut statement = connection.prepare("SELECT folder,COUNT(*) FROM (SELECT file_id,folder FROM files WHERE ready=1 AND owner_principal_id=?1 UNION SELECT f.file_id,f.folder FROM grants g JOIN files f ON f.file_id=g.file_id WHERE g.grantee_principal_id=?1 AND g.state='active' AND f.ready=1) WHERE (?2 IS NULL OR folder>?2) GROUP BY folder ORDER BY folder LIMIT ?3").map_err(FileStashStoreError::sqlite)?;
+            let mut statement = connection.prepare(&format!("SELECT folder,COUNT(*) FROM (SELECT file_id,folder FROM files WHERE {LIVE} AND owner_principal_id=?1 UNION SELECT f.file_id,f.folder FROM grants g JOIN files f ON f.file_id=g.file_id WHERE g.grantee_principal_id=?1 AND g.state='active' AND {LIVE}) WHERE (?2 IS NULL OR folder>?2) GROUP BY folder ORDER BY folder LIMIT ?3")).map_err(FileStashStoreError::sqlite)?;
             let rows = statement.query_map(params![principal,after,limit as i64], |row| Ok((row.get(0)?,row.get::<_,i64>(1)? as u64))).map_err(FileStashStoreError::sqlite)?;
             rows.collect::<std::result::Result<Vec<_>,_>>().map_err(FileStashStoreError::sqlite)
         }).await
     }
     pub(crate) async fn delete_file(&self, owner: String, file_id: String) -> Result<String> {
         match self
-            .mutate_metadata(owner, file_id, MetadataMutation::Delete)
+            .delete_files_checked(owner, vec![file_id], || {
+                Ok::<(), std::convert::Infallible>(())
+            })
             .await?
         {
-            MetadataReceipt::Deleted(blob_key) => Ok(blob_key),
-            _ => Err(FileStashStoreError::Integrity),
+            Ok(mut blob_keys) => blob_keys.pop().ok_or(FileStashStoreError::NotFound),
+            Err(never) => match never {},
+        }
+    }
+
+    /// The owner's own files by ID, in the order asked for; `None` for an ID
+    /// that names none of them.
+    pub(crate) async fn owned_files(
+        &self,
+        owner: String,
+        file_ids: Vec<String>,
+    ) -> Result<Vec<Option<StashFile>>> {
+        let owner_refs = self.owner_refs.clone();
+        self.with_read_connection(move |connection| {
+            let mut statement = connection
+                .prepare(&format!(
+                    "SELECT {FILE_COLUMNS} FROM files f WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE}"
+                ))
+                .map_err(FileStashStoreError::sqlite)?;
+            file_ids
+                .iter()
+                .map(|file_id| {
+                    statement
+                        .query_row(params![owner, file_id], |row| owner_refs.file(&owner, row))
+                        .optional()
+                        .map_err(FileStashStoreError::sqlite)
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Every file the owner keeps in exactly this folder, oldest first.
+    pub(crate) async fn owned_files_in_folder(
+        &self,
+        owner: String,
+        folder: String,
+    ) -> Result<Vec<StashFile>> {
+        let owner_refs = self.owner_refs.clone();
+        self.with_read_connection(move |connection| {
+            let mut statement = connection
+                .prepare(&format!(
+                    "SELECT {FILE_COLUMNS} FROM files f WHERE f.owner_principal_id=?1 AND f.folder=?2 AND {LIVE} ORDER BY f.created_at,f.file_id"
+                ))
+                .map_err(FileStashStoreError::sqlite)?;
+            let rows = statement
+                .query_map(params![owner, folder], |row| owner_refs.file(&owner, row))
+                .map_err(FileStashStoreError::sqlite)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(FileStashStoreError::sqlite)
+        })
+        .await
+    }
+
+    /// Remove files past their own expiry and links nobody used in time.
+    /// Returns the blobs that nothing refers to any more.
+    pub(crate) async fn delete_expired(&self, limit: usize) -> Result<Vec<String>> {
+        self.with_connection(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(FileStashStoreError::sqlite)?;
+            tx.execute("DELETE FROM links WHERE expires_at<=unixepoch()", [])
+                .map_err(FileStashStoreError::sqlite)?;
+            let expired = tx
+                .prepare("DELETE FROM files WHERE file_id IN(SELECT file_id FROM files WHERE expires_at IS NOT NULL AND expires_at<=unixepoch() ORDER BY expires_at,file_id LIMIT ?1) RETURNING blob_key")
+                .and_then(|mut statement| {
+                    statement
+                        .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()
+                })
+                .map_err(FileStashStoreError::sqlite)?;
+            tx.commit().map_err(FileStashStoreError::sqlite)?;
+            Ok(expired)
+        })
+        .await
+    }
+
+    /// Store a link and return its token, which is kept only as a hash.
+    pub(crate) async fn create_link(&self, link: StashLink) -> Result<String> {
+        let mut bytes = vec![0; LINK_RANDOM_BYTES];
+        getrandom::fill(&mut bytes).map_err(|_| FileStashStoreError::Unavailable)?;
+        bytes.extend(self.owner_refs.link_tag(&bytes));
+        let token = hex::encode(bytes);
+        let token_hash = link_token_hash(&token);
+        self.with_connection(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(FileStashStoreError::sqlite)?;
+            let open: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM links WHERE owner_principal_id=?1 AND expires_at>unixepoch()",
+                    [&link.owner_principal_id],
+                    |row| row.get(0),
+                )
+                .map_err(FileStashStoreError::sqlite)?;
+            if open >= MAX_OPEN_LINKS {
+                return Err(FileStashStoreError::QuotaExceeded);
+            }
+            insert_link(&tx, &token_hash, &link)?;
+            tx.commit().map_err(FileStashStoreError::sqlite)
+        })
+        .await?;
+        Ok(token)
+    }
+
+    /// Put a link back that was taken but not used.
+    pub(crate) async fn restore_link(&self, token: &str, link: StashLink) -> Result<()> {
+        let token_hash = self.issued_link(token)?;
+        self.with_settling_connection(move |connection| insert_link(connection, &token_hash, &link))
+            .await
+    }
+
+    /// The link behind `token`, if it was issued here, is unused, and has not
+    /// expired. Reading it does not use it.
+    pub(crate) async fn find_link(&self, token: &str) -> Result<StashLink> {
+        let token_hash = self.issued_link(token)?;
+        self.with_read_connection(move |connection| {
+            connection
+                .query_row(
+                    &format!("SELECT {LINK_COLUMNS} FROM links WHERE token_hash=?1 AND expires_at>unixepoch()"),
+                    [token_hash],
+                    link_from_row,
+                )
+                .optional()
+                .map_err(FileStashStoreError::sqlite)?
+                .ok_or(FileStashStoreError::NotFound)
+        })
+        .await
+    }
+
+    /// Use the link up. Of several callers with the same token, one gets it.
+    pub(crate) async fn take_link(&self, token: &str) -> Result<StashLink> {
+        let token_hash = self.issued_link(token)?;
+        self.with_connection(move |connection| {
+            connection
+                .query_row(
+                    &format!("DELETE FROM links WHERE token_hash=?1 AND expires_at>unixepoch() RETURNING {LINK_COLUMNS}"),
+                    [token_hash],
+                    link_from_row,
+                )
+                .optional()
+                .map_err(FileStashStoreError::sqlite)?
+                .ok_or(FileStashStoreError::NotFound)
+        })
+        .await
+    }
+
+    fn issued_link(&self, token: &str) -> Result<String> {
+        use subtle::ConstantTimeEq as _;
+        let bytes = hex::decode(token).map_err(|_| FileStashStoreError::NotFound)?;
+        let (random, tag) = bytes
+            .split_at_checked(LINK_RANDOM_BYTES)
+            .ok_or(FileStashStoreError::NotFound)?;
+        if bool::from(self.owner_refs.link_tag(random).ct_eq(tag)) {
+            Ok(link_token_hash(&token.to_ascii_lowercase()))
+        } else {
+            Err(FileStashStoreError::NotFound)
         }
     }
     pub(crate) async fn create_grant(
@@ -745,7 +989,7 @@ impl FileStashStore {
         limit: usize,
     ) -> Result<Vec<StashGrant>> {
         self.with_read_connection(move|connection|{
-            let owns:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND ready=1)",params![owner,file_id],|r|r.get(0)).map_err(FileStashStoreError::sqlite)?;
+            let owns:bool=connection.query_row(&format!("SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE})"),params![owner,file_id],|r|r.get(0)).map_err(FileStashStoreError::sqlite)?;
             if !owns{return Err(FileStashStoreError::NotFound)}
             let mut statement=connection.prepare("SELECT grant_id,file_id,grantee_principal_id,created_at FROM grants WHERE file_id=?1 AND state='active' AND grant_id>?2 ORDER BY grant_id LIMIT ?3").map_err(FileStashStoreError::sqlite)?;
             let rows=statement.query_map(params![file_id,after,i64::try_from(limit).unwrap_or(i64::MAX)],|r|Ok(StashGrant{grant_id:r.get(0)?,file_id:r.get(1)?,grantee_principal_id:r.get(2)?,created_at:r.get(3)?})).map_err(FileStashStoreError::sqlite)?;
@@ -836,6 +1080,21 @@ impl FileStashStore {
         .await
     }
 
+    /// Let a file reach its own expiry, as if its time had passed.
+    #[cfg(test)]
+    pub(crate) async fn expire_file_now(&self, file_id: String) {
+        self.with_connection(move |connection| {
+            connection
+                .execute(
+                    "UPDATE files SET expires_at=unixepoch() WHERE file_id=?1",
+                    [&file_id],
+                )
+                .map_err(FileStashStoreError::sqlite)
+        })
+        .await
+        .unwrap();
+    }
+
     pub(crate) async fn expire_upload_now(&self, upload_id: String) -> Result<()> {
         self.with_settling_connection(move |connection| {
             connection.execute("UPDATE pending_uploads SET expires_at=0,updated_at=unixepoch() WHERE upload_id=?1", [&upload_id]).map_err(FileStashStoreError::sqlite)?;
@@ -868,6 +1127,78 @@ fn unix_now() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+const LINK_COLUMNS: &str = "owner_principal_id,file_id,display_name,folder,content_type,retain_seconds,max_bytes,expires_at";
+
+fn link_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StashLink> {
+    let target = match row.get::<_, Option<String>>(1)? {
+        Some(file_id) => LinkTarget::Download { file_id },
+        None => LinkTarget::Upload {
+            display_name: row.get(2)?,
+            folder: row.get(3)?,
+            content_type: row.get(4)?,
+            retain_seconds: row.get(5)?,
+            max_bytes: row.get::<_, Option<i64>>(6)?.unwrap_or_default() as u64,
+        },
+    };
+    Ok(StashLink {
+        owner_principal_id: row.get(0)?,
+        target,
+        expires_at: row.get(7)?,
+    })
+}
+
+fn insert_link(c: &Connection, token_hash: &str, link: &StashLink) -> Result<()> {
+    let owner = &link.owner_principal_id;
+    match &link.target {
+        LinkTarget::Download { file_id } => c.execute(
+            "INSERT INTO links(token_hash,kind,owner_principal_id,file_id,display_name,folder,expires_at,created_at) VALUES(?1,'download',?2,?3,'','',?4,unixepoch())",
+            params![token_hash, owner, file_id, link.expires_at],
+        ),
+        LinkTarget::Upload {
+            display_name,
+            folder,
+            content_type,
+            retain_seconds,
+            max_bytes,
+        } => c.execute(
+            "INSERT INTO links(token_hash,kind,owner_principal_id,display_name,folder,content_type,retain_seconds,max_bytes,expires_at,created_at) VALUES(?1,'upload',?2,?3,?4,?5,?6,?7,?8,unixepoch())",
+            params![token_hash, owner, display_name, folder, content_type, retain_seconds, i64::try_from(*max_bytes).unwrap_or(i64::MAX), link.expires_at],
+        ),
+    }
+    .map(|_| ())
+    .map_err(map_constraint)
+}
+
+/// Free the names of the owner's expired files ahead of the janitor, so that a
+/// name nobody can see is not refused as taken. Their blobs become ordinary
+/// orphans.
+fn release_expired_names(c: &Connection, owner: &str) -> Result<()> {
+    c.execute(
+        "DELETE FROM files WHERE owner_principal_id=?1 AND expires_at IS NOT NULL AND expires_at<=unixepoch()",
+        [owner],
+    )
+    .map(|_| ())
+    .map_err(FileStashStoreError::sqlite)
+}
+
+fn stage_deletes(c: &Connection, owner: &str, file_ids: &[String]) -> Result<Vec<String>> {
+    let mut statement = c
+        .prepare(&format!(
+            "DELETE FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE} RETURNING blob_key"
+        ))
+        .map_err(FileStashStoreError::sqlite)?;
+    file_ids
+        .iter()
+        .map(|file_id| {
+            statement
+                .query_row(params![owner, file_id], |row| row.get(0))
+                .optional()
+                .map_err(FileStashStoreError::sqlite)?
+                .ok_or(FileStashStoreError::NotFound)
+        })
+        .collect()
+}
+
 fn stage_metadata_mutation(
     c: &Connection,
     owner_refs: &OwnerRefs,
@@ -880,28 +1211,24 @@ fn stage_metadata_mutation(
             display_name,
             collision_key,
         } => {
-            let changed = c.execute("UPDATE files SET display_name=?3,collision_key=CASE WHEN folder='' THEN ?4 ELSE folder||'/'||?4 END,updated_at=unixepoch() WHERE file_id=?2 AND owner_principal_id=?1 AND ready=1", params![owner,file_id,display_name,collision_key]).map_err(map_constraint)?;
+            release_expired_names(c, owner)?;
+            let changed = c.execute(&format!("UPDATE files SET display_name=?3,collision_key=CASE WHEN folder='' THEN ?4 ELSE folder||'/'||?4 END,updated_at=unixepoch() WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE}"), params![owner,file_id,display_name,collision_key]).map_err(map_constraint)?;
             if changed != 1 {
                 return Err(FileStashStoreError::NotFound);
             }
         }
         MetadataMutation::Move { folder } => {
-            let changed = c.execute("UPDATE files SET collision_key=(CASE WHEN ?3='' THEN '' ELSE ?3||'/' END)||(CASE WHEN folder='' THEN collision_key ELSE substr(collision_key,length(folder)+2) END),folder=?3,updated_at=unixepoch() WHERE file_id=?2 AND owner_principal_id=?1 AND ready=1", params![owner,file_id,folder]).map_err(map_constraint)?;
+            release_expired_names(c, owner)?;
+            let changed = c.execute(&format!("UPDATE files SET collision_key=(CASE WHEN ?3='' THEN '' ELSE ?3||'/' END)||(CASE WHEN folder='' THEN collision_key ELSE substr(collision_key,length(folder)+2) END),folder=?3,updated_at=unixepoch() WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE}"), params![owner,file_id,folder]).map_err(map_constraint)?;
             if changed != 1 {
                 return Err(FileStashStoreError::NotFound);
             }
-        }
-        MetadataMutation::Delete => {
-            let key = c.query_row("SELECT blob_key FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND ready=1", params![owner,file_id], |row| row.get(0)).optional().map_err(FileStashStoreError::sqlite)?.ok_or(FileStashStoreError::NotFound)?;
-            c.execute("DELETE FROM files WHERE file_id=?1", [file_id])
-                .map_err(FileStashStoreError::sqlite)?;
-            return Ok(MetadataReceipt::Deleted(key));
         }
         MetadataMutation::CreateGrant { grantee } => {
             if owner == grantee {
                 return Err(FileStashStoreError::Conflict);
             }
-            let owns: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND ready=1)", params![owner,file_id], |row| row.get(0)).map_err(FileStashStoreError::sqlite)?;
+            let owns: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE})"), params![owner,file_id], |row| row.get(0)).map_err(FileStashStoreError::sqlite)?;
             if !owns {
                 return Err(FileStashStoreError::NotFound);
             }
@@ -916,7 +1243,7 @@ fn stage_metadata_mutation(
             }));
         }
         MetadataMutation::RevokeGrant { grant_id } => {
-            let changed = c.execute("UPDATE grants SET state='revoked',revoked_at=unixepoch() WHERE grant_id=?3 AND file_id=?2 AND state='active' AND EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND ready=1)", params![owner,file_id,grant_id]).map_err(FileStashStoreError::sqlite)?;
+            let changed = c.execute(&format!("UPDATE grants SET state='revoked',revoked_at=unixepoch() WHERE grant_id=?3 AND file_id=?2 AND state='active' AND EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE})"), params![owner,file_id,grant_id]).map_err(FileStashStoreError::sqlite)?;
             return if changed == 1 {
                 Ok(MetadataReceipt::Revoked)
             } else {
@@ -1217,8 +1544,8 @@ mod tests {
                 i64::MAX,
                 10,
                 20,
-                10,
-                1,
+                Some(10),
+                Some(1),
             )
             .await
             .unwrap();
@@ -1232,12 +1559,261 @@ mod tests {
                     i64::MAX,
                     10,
                     20,
-                    10,
-                    1,
+                    Some(10),
+                    Some(1),
                 )
                 .await,
             Err(FileStashStoreError::QuotaExceeded)
         ));
+    }
+
+    #[tokio::test]
+    async fn without_a_count_limit_only_bytes_are_limited() {
+        let (_temp, store) = store().await;
+        let reserve = |n: u32, bytes| {
+            store.reserve_upload_with_instance_limit(
+                "owner".into(),
+                n.to_string(),
+                n.to_string(),
+                bytes,
+                i64::MAX,
+                1_500,
+                20_000,
+                None,
+                None,
+            )
+        };
+        for n in 0..1_200 {
+            reserve(n, 1).await.unwrap();
+        }
+        reserve(1_200, 300).await.unwrap();
+        assert!(matches!(
+            reserve(1_201, 1).await,
+            Err(FileStashStoreError::QuotaExceeded)
+        ));
+    }
+
+    /// Store a file whose name is `folder/name`, as an upload would.
+    async fn stored(
+        store: &FileStashStore,
+        owner: &str,
+        folder: &str,
+        name: &str,
+        retain_seconds: Option<u32>,
+    ) -> String {
+        let key = if folder.is_empty() {
+            name.to_lowercase()
+        } else {
+            format!("{folder}/{}", name.to_lowercase())
+        };
+        let pending = store
+            .reserve_upload(owner.into(), name.into(), key, 1, i64::MAX, 100, 100, 100)
+            .await
+            .unwrap();
+        let metadata = UploadMetadata {
+            folder: folder.into(),
+            content_type: "image/png".into(),
+            retain_seconds,
+        };
+        store
+            .set_upload_metadata(pending.upload_id.clone(), metadata)
+            .await
+            .unwrap();
+        store
+            .mark_blob_published(pending.upload_id.clone())
+            .await
+            .unwrap();
+        store.commit_upload(pending.upload_id).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn search_covers_every_file_and_only_its_name() {
+        let (_temp, store) = store().await;
+        let old = stored(&store, "owner", "Needles", "Relay-Page.png", None).await;
+        let loose = stored(&store, "owner", "", "relay-page.txt", None).await;
+        for n in 0..40 {
+            stored(&store, "owner", "Needles", &format!("{n}.png"), None).await;
+        }
+        let find = |query: &str, folder: Option<&str>, limit| {
+            store.list_files_in_folder(
+                "owner".into(),
+                None,
+                limit,
+                folder.map(Into::into),
+                Some(query.into()),
+            )
+        };
+        // Both are older than a page of others and still come back at once.
+        let found = find("relay-page", None, 2).await.unwrap();
+        let ids: HashSet<_> = found.iter().map(|file| file.file_id.clone()).collect();
+        assert_eq!(ids, HashSet::from([old.clone(), loose]));
+        let found = find("relay-page", Some("Needles"), 5).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file_id, old);
+        // A folder's name is no part of its files' names, and nothing in a
+        // query is a pattern.
+        assert_eq!(find("needles", None, 5).await.unwrap().len(), 0);
+        assert_eq!(find("%", None, 5).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_expired_file_is_gone_for_everyone_before_it_is_reclaimed() {
+        let (_temp, store) = store().await;
+        let kept = stored(&store, "owner", "work", "kept.png", None).await;
+        let short = stored(&store, "owner", "work", "short.png", Some(60)).await;
+        let owner = || "owner".to_owned();
+        store
+            .create_grant(owner(), short.clone(), "reader".into())
+            .await
+            .unwrap();
+        let before = store.authorized_file(owner(), short.clone()).await.unwrap();
+        assert_eq!(before.expires_at, Some(before.created_at + 60));
+        assert_eq!(
+            store
+                .authorized_file(owner(), kept.clone())
+                .await
+                .unwrap()
+                .expires_at,
+            None
+        );
+        assert_eq!(store.delete_expired(10).await.unwrap().len(), 0);
+
+        store.expire_file_now(short.clone()).await;
+        for principal in ["owner", "reader"] {
+            assert!(matches!(
+                store.authorized_file(principal.into(), short.clone()).await,
+                Err(FileStashStoreError::NotFound)
+            ));
+        }
+        let listed = store.list_files(owner(), None, 10).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            store.list_folders(owner(), None, 10).await.unwrap(),
+            [("work".to_owned(), 1)]
+        );
+        assert!(matches!(
+            store.delete_file(owner(), short.clone()).await,
+            Err(FileStashStoreError::NotFound)
+        ));
+        assert!(matches!(
+            store.move_file(owner(), short.clone(), String::new()).await,
+            Err(FileStashStoreError::NotFound)
+        ));
+        assert_eq!(store.delete_expired(10).await.unwrap(), [short]);
+        let usage = store.usage(owner()).await.unwrap();
+        assert_eq!((usage.live_files, usage.committed_bytes), (1, 1));
+        store.authorized_file(owner(), kept).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_expired_name_is_free_at_once() {
+        let (_temp, store) = store().await;
+        let old = stored(&store, "owner", "work", "same.png", Some(60)).await;
+        store.expire_file_now(old).await;
+        let new = stored(&store, "owner", "work", "same.png", Some(60)).await;
+        store.expire_file_now(new).await;
+        let other = stored(&store, "owner", "work", "other.png", None).await;
+        store
+            .rename_file("owner".into(), other, "same.png".into(), "same.png".into())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn several_files_are_deleted_together_or_not_at_all() {
+        let (_temp, store) = store().await;
+        let ids = [
+            stored(&store, "owner", "work", "a.png", None).await,
+            stored(&store, "owner", "work", "b.png", None).await,
+        ];
+        let foreign = stored(&store, "other", "work", "c.png", None).await;
+        let delete = |ids: Vec<String>, allowed: bool| {
+            store.delete_files_checked("owner".into(), ids, move || {
+                if allowed { Ok(()) } else { Err("denied") }
+            })
+        };
+        let mut mixed = ids.to_vec();
+        mixed.push(foreign.clone());
+        assert!(matches!(
+            delete(mixed, true).await,
+            Err(FileStashStoreError::NotFound)
+        ));
+        assert!(matches!(
+            delete(ids.to_vec(), false).await,
+            Ok(Err("denied"))
+        ));
+        assert_eq!(store.usage("owner".into()).await.unwrap().live_files, 2);
+        let folder = store
+            .owned_files_in_folder("owner".into(), "work".into())
+            .await
+            .unwrap();
+        assert_eq!(folder.len(), 2, "another owner's file is not in it");
+        assert_eq!(delete(ids.to_vec(), true).await.unwrap().unwrap(), ids);
+        assert_eq!(store.usage("owner".into()).await.unwrap().live_files, 0);
+        store
+            .authorized_file("other".into(), foreign)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_link_is_used_once_and_kept_only_as_a_hash() {
+        let (_temp, store) = store().await;
+        let file_id = stored(&store, "owner", "", "a.png", None).await;
+        let link = |expires_at| StashLink {
+            owner_principal_id: "owner".into(),
+            target: LinkTarget::Download {
+                file_id: file_id.clone(),
+            },
+            expires_at,
+        };
+        let token = store.create_link(link(i64::MAX)).await.unwrap();
+        assert_eq!(token.len(), 96);
+        store.find_link(&token).await.unwrap();
+        let (one, other) = tokio::join!(store.take_link(&token), store.take_link(&token));
+        assert_eq!(usize::from(one.is_ok()) + usize::from(other.is_ok()), 1);
+        assert!(store.find_link(&token).await.is_err());
+        store
+            .restore_link(&token, one.or(other).unwrap())
+            .await
+            .unwrap();
+        let mut forged = token.clone().into_bytes();
+        forged[0] = if forged[0] == b'0' { b'1' } else { b'0' };
+        for unknown in [
+            String::from_utf8(forged).unwrap(),
+            "zz".into(),
+            String::new(),
+        ] {
+            assert!(matches!(
+                store.take_link(&unknown).await,
+                Err(FileStashStoreError::NotFound)
+            ));
+        }
+        let hash = link_token_hash(&token);
+        let stored: String = store
+            .with_connection(|connection| {
+                connection
+                    .query_row("SELECT token_hash FROM links", [], |row| row.get(0))
+                    .map_err(FileStashStoreError::sqlite)
+            })
+            .await
+            .unwrap();
+        assert_eq!(stored, hash);
+
+        let late = store.create_link(link(1)).await.unwrap();
+        assert!(store.take_link(&late).await.is_err());
+        store.delete_expired(1).await.unwrap();
+        // A link goes with its file.
+        store.delete_file("owner".into(), file_id).await.unwrap();
+        let left: i64 = store
+            .with_connection(|connection| {
+                connection
+                    .query_row("SELECT COUNT(*) FROM links", [], |row| row.get(0))
+                    .map_err(FileStashStoreError::sqlite)
+            })
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]

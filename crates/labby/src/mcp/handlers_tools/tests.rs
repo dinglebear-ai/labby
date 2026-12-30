@@ -2707,6 +2707,7 @@ async fn code_mode_snippets_router_preserves_cli_discovery_and_contract() {
             guard.token(),
             request,
             false,
+            None,
         ),
     )
     .await
@@ -2831,6 +2832,7 @@ async fn code_mode_labby_namespace_replaces_native_routers_only_where_it_is_reac
             guard.token(),
             exec,
             true,
+            None,
         ),
     )
     .await
@@ -2864,6 +2866,7 @@ async fn code_mode_labby_namespace_replaces_native_routers_only_where_it_is_reac
             guard.token(),
             remove,
             false,
+            None,
         ),
     )
     .await
