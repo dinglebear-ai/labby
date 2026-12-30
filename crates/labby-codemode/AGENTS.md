@@ -170,7 +170,7 @@ stdio frames: a fresh heap does not remove replies already in the pipes.
     (byte-identical to the pre-pool path).
   - `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` — executions before recycle (default 100).
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — max simultaneous ephemeral runners
-    (default 8).
+    (default 64, which is also the maximum).
 - **Optional microVM boundary.** `LABBY_CODE_MODE_RUNNER_BACKEND=microsandbox`
   requires absolute `LABBY_CODE_MODE_MICROSANDBOX_EXE` and an already-cached
   `LABBY_CODE_MODE_MICROSANDBOX_IMAGE`. Each process is created as a restricted,

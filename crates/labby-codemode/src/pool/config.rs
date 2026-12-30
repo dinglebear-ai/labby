@@ -25,8 +25,10 @@ const MAX_POOL_SIZE: usize = 16;
 /// insurance against native-side fragmentation/leaks in the long-lived process.
 const DEFAULT_RECYCLE_AFTER: u64 = 100;
 /// Default cap on simultaneous overflow (ephemeral) runners. Bounds total
-/// concurrent runner processes to `pool_size + max_overflow`.
-const DEFAULT_MAX_OVERFLOW: usize = 8;
+/// concurrent runner processes to `pool_size + max_overflow`. A run holds its
+/// runner while it waits for upstream calls, so a handful of slow runs could
+/// fill a lower cap and leave short reads, such as VML's issue pages, queued.
+const DEFAULT_MAX_OVERFLOW: usize = 64;
 /// Hard ceiling on overflow runners so a typo cannot permit unbounded process
 /// fan-out. The disabled-pool path must still honor lower explicit values.
 pub(crate) const MAX_OVERFLOW: usize = 64;
@@ -106,6 +108,8 @@ mod tests {
         assert!(!cfg.is_disabled());
         assert_eq!(cfg.size, 2);
         assert_eq!(cfg.recycle_after, 100);
+        assert_eq!(cfg.max_overflow, 64);
+        assert_eq!(cfg.capacity(), 66);
     }
 
     #[test]

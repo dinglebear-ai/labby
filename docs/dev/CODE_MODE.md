@@ -1360,7 +1360,7 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
   - `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` — executions before a runner is recycled
     (default `100`).
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — cap on simultaneous ephemeral overflow
-    runners (default `8`).
+    runners (default `64`, which is also the maximum).
 
 ### Experimental disposable workloads
 
