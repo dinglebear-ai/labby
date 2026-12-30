@@ -495,6 +495,7 @@ pub(super) fn execution_caller_for_mcp(
             upstream_private_token: None,
             shared_subject: false,
             installation_sign_ins: false,
+            goes_first: false,
         },
     }
 }
@@ -563,6 +564,11 @@ impl LabMcpServer {
             && let CodeModeCaller::Scoped { host_context, .. } = &mut caller
         {
             host_context.shared_subject = true;
+        }
+        if let CodeModeCaller::Scoped { host_context, .. } = &mut caller {
+            host_context.goes_first = context
+                .client_info()
+                .is_some_and(|client| labby_codemode::client_goes_first(&client.name));
         }
         // On a Team's route the subject above is the Team's, and stays.
         if self.route_scope.bound_team_id().is_none()

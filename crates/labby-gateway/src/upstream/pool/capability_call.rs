@@ -692,6 +692,11 @@ where
     // Enforce one wall-clock budget across peer acquisition, bulkhead wait, and
     // the RPC itself. Waiting for a permit must not extend the configured
     // upstream timeout, and queue pressure must not poison connection health.
+    // A Code Mode run has a time limit of its own, which ends the wait too. Its
+    // calls get their whole timeout once they have a permit: with more runs than
+    // permits, a call that waited was sent with little of it left and cut off
+    // while it ran.
+    let in_run = labby_codemode::in_code_mode_run();
     let gate_remaining = request_timeout.saturating_sub(start.elapsed());
     if gate_remaining.is_zero() {
         log_upstream_request_error(
@@ -719,8 +724,13 @@ where
     // the upstream having been contacted yet, so honour cancellation here too
     // — the relay path already does (`RelayPermitOutcome::Cancelled`). Nothing
     // needs telling upstream: no request has been sent.
+    let waiting = Instant::now();
     let permit_wait = tokio::time::timeout(
-        gate_remaining,
+        if in_run {
+            Duration::MAX
+        } else {
+            gate_remaining
+        },
         pool.acquire_upstream_call_permit_observed(upstream_name),
     );
     let permit_outcome = match cancel {
@@ -790,6 +800,11 @@ where
         }
     };
 
+    let start = if in_run {
+        start + waiting.elapsed()
+    } else {
+        start
+    };
     let outcome = poll_rpc_after_admission(
         pool,
         acquired,
@@ -1126,6 +1141,42 @@ mod tests {
             status[0].1,
             crate::upstream::types::UpstreamHealth::Healthy
         ));
+    }
+
+    #[tokio::test]
+    async fn a_code_mode_call_that_waited_for_a_permit_keeps_its_whole_timeout() {
+        let pool = Arc::new(UpstreamPool::new().with_upstream_call_concurrency(1));
+        let call = || async {
+            let held = pool.acquire_upstream_call_permit("fixture").await.unwrap();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                drop(held);
+            });
+            timed_capability_call_with_timeout(
+                &pool,
+                Duration::from_millis(200),
+                "fixture",
+                UpstreamCapability::Tools,
+                UpstreamRequestLog::tool("fixture", "forge", false),
+                Instant::now(),
+                async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok::<_, rmcp::ServiceError>(7)
+                },
+                |_| 0,
+                None,
+                |error| error.to_string(),
+                "timed out".to_owned(),
+                None,
+            )
+            .await
+        };
+        assert!(matches!(
+            call().await,
+            Err(CapabilityCallError::QueueSaturated { .. })
+        ));
+        let in_a_run = labby_codemode::holding_runner(call()).await;
+        assert_eq!(in_a_run.ok(), Some(7));
     }
 
     #[tokio::test(start_paused = true)]

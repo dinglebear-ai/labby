@@ -11,6 +11,8 @@ pub(crate) const POOL_SIZE_ENV: &str = "LABBY_CODE_MODE_POOL_SIZE";
 pub(crate) const RECYCLE_AFTER_ENV: &str = "LABBY_CODE_MODE_POOL_RECYCLE_AFTER";
 /// Max concurrent ephemeral (overflow) runners spawned when the pool is saturated.
 pub(crate) const MAX_OVERFLOW_ENV: &str = "LABBY_CODE_MODE_POOL_MAX_OVERFLOW";
+/// Client names whose executions go before the others', by how the names start.
+pub(crate) const PRIORITY_CLIENTS_ENV: &str = "LABBY_CODE_MODE_PRIORITY_CLIENTS";
 /// Process-wide cap on live Microsandbox-backed runners. Unlike the ordinary
 /// pool knobs, this is aggregate across every `RunnerPool` in the process.
 pub(crate) const MICROSANDBOX_MAX_RUNNERS_ENV: &str = "LABBY_CODE_MODE_MICROSANDBOX_MAX_RUNNERS";
@@ -79,6 +81,29 @@ impl PoolConfig {
     }
 }
 
+/// Whether executions of the client that calls itself NAME go before the
+/// others'. The name is what the client says, so this orders work and grants
+/// nothing. VML's by default: a person waits for its pages.
+#[must_use]
+pub fn client_goes_first(name: &str) -> bool {
+    static FIRST: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        name_starts(&std::env::var(PRIORITY_CLIENTS_ENV).unwrap_or_else(|_| "vml".to_owned()))
+    });
+    starts_with_any(name, &FIRST)
+}
+
+fn name_starts(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|one| one.trim().to_lowercase())
+        .filter(|one| !one.is_empty())
+        .collect()
+}
+
+fn starts_with_any(name: &str, starts: &[String]) -> bool {
+    let name = name.trim().to_lowercase();
+    starts.iter().any(|start| name.starts_with(start))
+}
+
 fn parse_env(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
@@ -96,6 +121,22 @@ fn parse_env_u64(name: &str, default: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_goes_first_by_how_its_name_starts() {
+        let starts = name_starts(" VML, ,studio ");
+        assert_eq!(starts, ["vml", "studio"]);
+        for name in ["vml", "vml-next-dashboard", "VML dashboard", "Studio 2"] {
+            assert!(starts_with_any(name, &starts), "{name}");
+        }
+        for name in ["", "claude-code", "not-vml"] {
+            assert!(!starts_with_any(name, &starts), "{name}");
+        }
+        assert!(
+            !starts_with_any("vml", &name_starts("")),
+            "set empty, none does"
+        );
+    }
 
     #[test]
     fn default_pool_config_is_conservative() {

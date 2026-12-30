@@ -3186,6 +3186,7 @@ mod tests {
                 }),
                 shared_subject: false,
                 installation_sign_ins: false,
+                goes_first: false,
             },
         };
         let auth = propagated_caller_auth(&caller);

@@ -160,7 +160,9 @@ stdio frames: a fresh heap does not remove replies already in the pipes.
   an indefinite queue. Overflow is logged at `action = "pool.overflow"`.
 - **Turns.** `RunnerPool::checkout_for` admits executions through
   `pool/admission.rs`: at once while capacity (`size + max_overflow`) is free,
-  otherwise the waiting caller (subject) with the fewest running goes first. The
+  otherwise the waiting caller (subject) with the fewest running goes first. Clients in
+  `LABBY_CODE_MODE_PRIORITY_CLIENTS` (default `vml`) pass that line, here and at each
+  upstream's call slots (`UpstreamCallSlots` in labby-gateway), and find an eighth kept free. The
   lease holds the turn until the runner is available again. An execution started
   by one that holds a runner bypasses the turns, or it would come last while its
   own parents wait for it.
