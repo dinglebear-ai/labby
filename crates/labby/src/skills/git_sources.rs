@@ -153,6 +153,14 @@ fn checkout_root(
     })
 }
 
+/// Why a fetched commit of `source` has no root to scan.
+fn missing_path(source: &GitSkillSourceConfig, commit: &str) -> String {
+    format!(
+        "commit {commit} has no folder `{}`, the configured path",
+        source.path.as_deref().unwrap_or_default()
+    )
+}
+
 /// Whether `path` is a directory and not a symlink.
 fn real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
@@ -897,6 +905,9 @@ impl Runtime {
         record: &Current,
     ) -> Result<(), String> {
         let _held = self.publish.lock().await;
+        if checkout_root(&self.home, source, record).is_none() {
+            return Err(missing_path(source, &record.commit));
+        }
         let roots = self
             .prefs()
             .sources
@@ -959,6 +970,13 @@ impl Runtime {
                 "commit {} was fetched but not published ({reason}); {kept}",
                 record.commit
             ));
+        }
+        // The path can have changed without a new commit.
+        if matches!(result, Ok(SyncOutcome::Unchanged))
+            && cached_root(&self.home, &source).is_none()
+            && let Some(current) = read_current(&Layout::new(&self.home, name))
+        {
+            result = Err(missing_path(&source, &current.commit));
         }
         match &result {
             Ok(SyncOutcome::Updated(record)) => {

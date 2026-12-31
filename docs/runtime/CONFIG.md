@@ -353,7 +353,9 @@ interval_secs = 300   # optional; default 300, minimum 30
 The daemon fetches each source with the host's `git` (shallow, no tags, no
 submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves every
 directory under `path` that holds a `SKILL.md`, with the same loader, limits,
-and publication as `$LABBY_HOME/skills`. A new commit is published without a
+and publication as `$LABBY_HOME/skills`. When a commit does not have the
+configured `path`, the sync fails with that reason and the source stays on its
+previous commit. A new commit is published without a
 restart and reaches clients as `notifications/resources/list_changed`; skills
 removed upstream disappear. Skills from git sources share the `skill://labby/`
 namespace: a skill in `$LABBY_HOME/skills` wins a name collision, then
