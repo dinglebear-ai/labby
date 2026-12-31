@@ -338,12 +338,20 @@ async fn save_artifact(store: &FileStashStore, bytes: u64) -> String {
 }
 
 #[tokio::test]
-async fn an_artifact_is_not_saved_over_and_its_older_version_can_come_back() {
+async fn an_artifact_is_not_saved_over_by_agents_and_its_older_version_can_come_back() {
     let (_temp, store) = store().await;
     let id = save_artifact(&store, 3).await;
     assert_eq!(save_artifact(&store, 4).await, id);
-    // Its name is taken for every other save, by an agent or a person.
-    for reader in [Reader::Agent, Reader::Person] {
+    // Also when the owner turned it on for them, which lets them read it.
+    for allowed in [false, true] {
+        store
+            .mutate_metadata(
+                "owner".into(),
+                id.clone(),
+                MetadataMutation::SetAgentAccess { allowed },
+            )
+            .await
+            .unwrap();
         let reserved = store
             .reserve_upload_within(
                 "owner".into(),
@@ -352,7 +360,7 @@ async fn an_artifact_is_not_saved_over_and_its_older_version_can_come_back() {
                 9,
                 i64::MAX,
                 roomy(),
-                UploadKind::Replace(reader),
+                UploadKind::Replace(Reader::Agent),
             )
             .await;
         assert!(matches!(reserved, Err(FileStashStoreError::Conflict)));
