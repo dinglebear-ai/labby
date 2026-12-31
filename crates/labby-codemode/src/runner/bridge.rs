@@ -11,7 +11,6 @@ pub(super) fn wrap_code_mode(code: &str, proxy: &str) -> String {
     format!(
         r#"
 globalThis.__labPendingToolCalls = new Map();
-globalThis.__labSnippetStack = [];
 globalThis.__labSnippetResolveCount = 0;
 globalThis.__labSnippetResolvedBytes = 0;
 globalThis.__labSnippetMaxDepth = 8;
@@ -53,17 +52,18 @@ globalThis.writeArtifact = (path, content, options = {{}}) => {{
     globalThis.__labPendingToolCalls.set(seq, {{ kind: "artifact", resolve, reject }});
   }});
 }};
-globalThis.__labRunSnippet = (name, input = {{}}) => {{
+// `stack` names the snippets that this one runs inside of, outermost first.
+globalThis.__labRunSnippet = (name, input = {{}}, stack = []) => {{
   if (typeof name !== "string" || name.trim() === "") {{
     return Promise.reject(new Error(JSON.stringify({{kind: "bad_snippet_name", message: "codemode.run name must be a non-empty string"}})));
   }}
   if (input === null || typeof input !== "object" || Array.isArray(input)) {{
     return Promise.reject(new Error(JSON.stringify({{kind: "invalid_param", message: "codemode.run input must be a JSON object"}})));
   }}
-  if (globalThis.__labSnippetStack.indexOf(name) !== -1) {{
+  if (stack.indexOf(name) !== -1) {{
     return Promise.reject(new Error(JSON.stringify({{kind: "snippet_recursion_limit", message: "snippet recursion detected for `" + name + "`"}})));
   }}
-  if (globalThis.__labSnippetStack.length >= globalThis.__labSnippetMaxDepth) {{
+  if (stack.length >= globalThis.__labSnippetMaxDepth) {{
     return Promise.reject(new Error(JSON.stringify({{kind: "snippet_depth_exceeded", message: "snippet depth limit exceeded"}})));
   }}
   if (globalThis.__labSnippetResolveCount >= globalThis.__labSnippetMaxResolves) {{
@@ -72,8 +72,15 @@ globalThis.__labRunSnippet = (name, input = {{}}) => {{
   globalThis.__labSnippetResolveCount++;
   return new Promise((resolve, reject) => {{
     const seq = globalThis.__labEmitSnippetResolve(name, __labEncodeResult(input));
-    globalThis.__labPendingToolCalls.set(seq, {{ kind: "snippet", name, resolve, reject }});
+    globalThis.__labPendingToolCalls.set(seq, {{ kind: "snippet", stack: [...stack, name], resolve, reject }});
   }});
+}};
+// Snippets can run side by side, so each one gets a `codemode` of its own, whose
+// `run` knows where it was called from.
+globalThis.__labEvalSnippet = (code, stack) => {{
+  const codemode = Object.defineProperties({{}}, Object.getOwnPropertyDescriptors(globalThis.codemode || {{}}));
+  codemode.run = (name, input) => globalThis.__labRunSnippet(name, input == null ? {{}} : input, stack);
+  return eval("(" + code + ")");
 }};
 globalThis.__labCodemodeStep = (name, fn) => {{
   if (typeof fn !== "function") {{
@@ -144,14 +151,9 @@ globalThis.__labSettlePendingOperation = (message) => {{
       pending.reject(new Error(JSON.stringify({{kind: "snippet_budget_exceeded", message: "resolved snippet code budget exceeded"}})));
       return;
     }}
-    Promise.resolve().then(async () => {{
-      globalThis.__labSnippetStack.push(pending.name);
-      try {{
-        return await (eval("(" + input.code + ")"))(__labDecodeResult(input.input));
-      }} finally {{
-        globalThis.__labSnippetStack.pop();
-      }}
-    }}).then(pending.resolve, pending.reject);
+    Promise.resolve()
+      .then(() => globalThis.__labEvalSnippet(input.code, pending.stack)(__labDecodeResult(input.input)))
+      .then(pending.resolve, pending.reject);
     return;
   }}
   if (input.type === "tool_error") {{
