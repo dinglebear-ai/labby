@@ -29,7 +29,7 @@ use crate::gateway::manager::linked;
 use crate::gateway::palette::CapabilityContract;
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
 use crate::upstream::pool::linked::is_linked_tool;
-use crate::upstream::pool::linked_wire::mark_hops;
+use crate::upstream::pool::linked_wire::mark;
 use crate::upstream::pool::{CapabilityCallError, CheckedToolCallError};
 use crate::upstream::tool_error::mcp_error_data_kind;
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
@@ -419,6 +419,27 @@ impl GatewayManager {
     }
 }
 
+/// What a call tells a linked Labby about the run it comes from.
+#[derive(Debug, Clone, Copy, Default)]
+struct LinkCall {
+    /// Links the run itself already came through.
+    hops: u64,
+    read_only: bool,
+    /// It runs code there, which can call on in turn.
+    runs_code: bool,
+    response_bytes: Option<u64>,
+}
+
+impl LinkCall {
+    fn of(scope: &ToolScope) -> Self {
+        Self {
+            hops: scope.link_hops(),
+            read_only: scope.is_read_only(),
+            ..Self::default()
+        }
+    }
+}
+
 impl CodeModeHost for GatewayManager {
     async fn list_tools(
         &self,
@@ -638,7 +659,7 @@ impl CodeModeHost for GatewayManager {
                 correlation.as_ref(),
                 input_handle,
                 files.as_ref(),
-                None,
+                LinkCall::of(scope),
             )
             .await
             .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
@@ -813,7 +834,10 @@ impl CodeModeHost for GatewayManager {
             Some(_) => None,
             None => self.linked_namespace(upstream, caller, scope).await?,
         };
-        let linked = linked.map(|(link, remote)| (link, format!("{remote}/{native_name}")));
+        let linked = linked.map(|(link, address)| {
+            let prefix = linked::prompt_prefix(&address);
+            (link, format!("{prefix}{native_name}"))
+        });
         let (upstream, native_name) = linked
             .as_ref()
             .map_or((upstream, native_name), |(link, name)| {
@@ -1779,13 +1803,14 @@ impl GatewayManager {
             None,
             None,
             None,
-            None,
+            LinkCall::default(),
         )
         .await
     }
 
     /// Run CODE through the `codemode` tool of the linked Labby LINK, asking
     /// for RESPONSE_BYTES of answer when it takes such a request.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_code_on_link(
         &self,
         link: &str,
@@ -1793,6 +1818,7 @@ impl GatewayManager {
         response_bytes: Option<u64>,
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
+        scope: &ToolScope,
         ctx: &labby_codemode::ExecCtx,
     ) -> Result<ToolCallOutcome, ToolError> {
         let owner = runtime_owner(caller, surface);
@@ -1826,7 +1852,11 @@ impl GatewayManager {
                     .as_ref()
                     .map(|input| (input, input_prefix.as_str())),
                 None,
-                response_bytes,
+                LinkCall {
+                    runs_code: true,
+                    response_bytes,
+                    ..LinkCall::of(scope)
+                },
             )
             .await?
             .outcome;
@@ -1851,7 +1881,7 @@ impl GatewayManager {
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&super::files::CodeModeFiles>,
-        response_bytes: Option<u64>,
+        link: LinkCall,
     ) -> Result<CheckedToolCallOutcome, ToolError> {
         self.execute_upstream_tool_checked_inner(
             upstream,
@@ -1869,7 +1899,7 @@ impl GatewayManager {
             correlation,
             input,
             files,
-            response_bytes,
+            link,
         )
         .await
         .map_err(|error| CodeModeCallError::into_contract_tool_error(*error))
@@ -1892,7 +1922,7 @@ impl GatewayManager {
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&super::files::CodeModeFiles>,
-        response_bytes: Option<u64>,
+        link: LinkCall,
     ) -> Result<CheckedToolCallOutcome, Box<CodeModeCallError>> {
         let id = format!("{upstream}::{tool}");
         let arguments =
@@ -2002,10 +2032,14 @@ impl GatewayManager {
         }
         // Tells a linked Labby that the name is one it listed as behind it.
         let linked = is_linked_tool(&previewed_tool.tool).then_some(&previewed_tool);
-        if linked.is_some() {
-            mark_hops(&mut upstream_params.meta, 1);
+        if linked.is_some() || link.runs_code {
+            mark(
+                &mut upstream_params.meta,
+                link.hops.saturating_add(1),
+                link.read_only,
+            );
         }
-        if let Some(bytes) = response_bytes {
+        if let Some(bytes) = link.response_bytes {
             upstream_params
                 .meta
                 .get_or_insert_with(rmcp::model::RequestMetaObject::default)

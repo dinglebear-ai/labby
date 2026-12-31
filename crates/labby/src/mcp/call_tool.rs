@@ -1902,7 +1902,10 @@ impl LabMcpServer {
                 upstream_request.meta.as_ref(),
             )
         {
-            match Box::pin(self.resolve_marked_call(&service, hops, &context)).await {
+            let read_only = labby_gateway::upstream::pool::linked_wire::marked_read_only(
+                upstream_request.meta.as_ref(),
+            );
+            match Box::pin(self.resolve_marked_call(&service, hops, read_only, &context)).await {
                 Ok(resolved) => resolved_upstream_tool = Some(resolved),
                 Err(err) => {
                     let envelope = tool_error_envelope(&service, "call_tool", &err);
@@ -3038,7 +3041,8 @@ fn classify_widget_callback_candidates(
 /// (see `GatewayManager::sole_trusted_app_upstream`). Labby aggregates every
 /// widget under one connection, so with several trusted UI upstreams the
 /// "the human is the caller" argument below no longer identifies *which*
-/// upstream's widget the human is driving.
+/// upstream's widget the human is driving. The same goes for a linked Labby: it
+/// is one upstream with the widgets of many servers behind it.
 ///
 /// This is authorization only. Labby does not confirm proxied upstream tools
 /// on any path; an upstream that wants confirmation asks for it through MRTR.
@@ -3048,7 +3052,9 @@ fn app_only_destructive_callback_exempt(
     tool: &rmcp::model::Tool,
     sole_trusted_app_upstream: Option<&str>,
 ) -> bool {
-    sole_trusted_app_upstream == Some(upstream) && upstream_tool_is_app_only(tool)
+    sole_trusted_app_upstream == Some(upstream)
+        && upstream_tool_is_app_only(tool)
+        && !labby_gateway::upstream::pool::linked_wire::is_linked_tool(tool)
 }
 
 /// True when an upstream tool declares itself callable only by its MCP App

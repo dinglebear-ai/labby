@@ -25,6 +25,9 @@ pub const LINKED_EXTENSION_KEY: &str = "ai.dinglebear.labby/linked";
 pub const LINKED_LIST_METHOD: &str = "ai.dinglebear.labby/linked/list";
 /// Most Labbys a marked call may pass through.
 pub const MAX_LINK_HOPS: u64 = 8;
+/// Revision of the empty answer of a Labby that lists nothing this way, since
+/// its `tools/list` already has what there is.
+pub const NOT_LISTED_REVISION: &str = "empty";
 /// Longest namespace, tool or snippet name taken from a linked Labby.
 pub const MAX_LINKED_NAME_BYTES: usize = 256;
 
@@ -77,6 +80,10 @@ pub enum LinkedEntry {
     Tool {
         namespace: String,
         tool: Tool,
+        /// Upstream names that lead to the namespace from the answering Labby,
+        /// for its prompts and resources. Empty when it is its own upstream.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        address: Vec<String>,
         /// Instance ids of the Labbys behind the answering one, nearest first.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         path: Vec<String>,
@@ -131,12 +138,25 @@ pub fn marked_hops(meta: Option<&RequestMetaObject>) -> Option<u64> {
     Some(marker.get("hops").and_then(Value::as_u64).unwrap_or(1))
 }
 
-/// Mark META as a call that has passed through HOPS Labbys.
-pub fn mark_hops(meta: &mut Option<RequestMetaObject>, hops: u64) {
+/// Whether a marked request comes from a read-only run. It only takes away: the
+/// Labby that gets it cannot tell from the credential alone.
+#[must_use]
+pub fn marked_read_only(meta: Option<&RequestMetaObject>) -> bool {
+    meta.and_then(|meta| meta.0.0.get(LINKED_EXTENSION_KEY)?.get("readOnly"))
+        == Some(&Value::Bool(true))
+}
+
+/// Mark META as a call that has passed through HOPS Labbys, from a run that may
+/// only read when READ_ONLY.
+pub fn mark(meta: &mut Option<RequestMetaObject>, hops: u64, read_only: bool) {
+    let mut marker = json!({ "hops": hops });
+    if read_only {
+        marker["readOnly"] = Value::Bool(true);
+    }
     meta.get_or_insert_with(RequestMetaObject::default)
         .0
         .0
-        .insert(LINKED_EXTENSION_KEY.to_owned(), json!({ "hops": hops }));
+        .insert(LINKED_EXTENSION_KEY.to_owned(), marker);
 }
 
 /// Whether TOOL is a descriptor from behind a linked Labby.

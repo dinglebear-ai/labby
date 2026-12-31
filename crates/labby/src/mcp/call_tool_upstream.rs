@@ -31,7 +31,7 @@
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
 use labby_gateway::trace_context::inject_outbound_tool_trace;
-use labby_gateway::upstream::pool::linked_wire::{clear_mark, mark_hops, marked_hops};
+use labby_gateway::upstream::pool::linked_wire::{clear_mark, mark, marked_hops, marked_read_only};
 use labby_gateway::upstream::pool::{CapabilityCallError, TaskRouteAuthorization, UpstreamPool};
 use labby_gateway::upstream::tool_error::{mcp_error_data_kind, safety_hints_from_annotations};
 use labby_runtime::agent_error::sanitize_error_text;
@@ -46,12 +46,13 @@ use tracing::Instrument as _;
 use crate::dispatch::error::ToolError as DispatchToolError;
 use crate::mcp::context::{
     auth_context_from_extensions, oauth_upstream_subject_for_request, redacted_oauth_subject_label,
-    tool_execute_scope_allowed, upstream_tool_allowed_for_scope,
+    tool_execute_scope_allowed, upstream_tool_allowed_for_scope, upstream_tool_is_read_only,
 };
 use crate::mcp::envelope::{build_error, build_error_extra};
 use crate::mcp::error::canonical_kind;
 use crate::mcp::files_extension;
 use crate::mcp::handlers_tools::strip_resource_backed_ui_meta;
+use crate::mcp::linked_labby::LINKED_ROUTE;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::result_format::{
     error_result_from_envelope, estimate_tokens, estimate_tokens_args, format_dispatch_result,
@@ -674,9 +675,17 @@ impl LabMcpServer {
                 labby_gateway::upstream::pool::linked_wire::is_linked_tool(&tool.tool)
             });
         let mut upstream_request = upstream_request;
+        // The credential of the link can do more than the run behind the call.
+        let read_only_run = matches!(&raw_resolved, Some(Ok((_, _, route))) if *route == LINKED_ROUTE)
+            && (marked_read_only(upstream_request.meta.as_ref())
+                || !tool_execute_scope_allowed(auth_context_from_extensions(&context.extensions)));
         if linked {
             let hops = marked_hops(upstream_request.meta.as_ref()).unwrap_or(0);
-            mark_hops(&mut upstream_request.meta, hops.saturating_add(1));
+            mark(
+                &mut upstream_request.meta,
+                hops.saturating_add(1),
+                read_only_run,
+            );
         } else {
             clear_mark(&mut upstream_request.meta);
         }
@@ -763,7 +772,8 @@ impl LabMcpServer {
                 Err(err) => Err(err),
             };
             if let Ok(current) = &current
-                && !upstream_tool_allowed_for_scope(caller_auth, &current.tool)
+                && (read_only_run && !upstream_tool_is_read_only(&current.tool)
+                    || !upstream_tool_allowed_for_scope(caller_auth, &current.tool))
                 && !(widget_resolved
                     && current.tool.annotations == resolved_tool.tool.annotations
                     && current.tool.meta == resolved_tool.tool.meta)

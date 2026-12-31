@@ -215,13 +215,17 @@ codemode.search = async function(input) {{
   //   even when it is the best one.
   // - `semantic` places the cosine similarity between the last and the first
   //   ranked entry. Raw similarities sit in a narrow band that depends on the
-  //   embedding model, so their absolute value says little.
+  //   embedding model, so their absolute value says little. A ranking that
+  //   hardly tells its entries apart, or finds nothing near, counts for less in
+  //   proportion: its first entry is no good match either.
   //
   // Blend: the stronger signal decides, and agreement of both adds a little.
   // `blend_weight` caps the semantic signal: 0 ignores it, the default 0.5 puts
   // the best semantic match just under a complete lexical one, and from 0.56 on
   // they count the same. An entry whose name or path is the query comes first.
   var AGREEMENT = 0.25;
+  var CLEAR_SPREAD = 0.05;
+  var CLEAR_SIMILARITY = 0.3;
   var BLEND_WEIGHT = {blend_weight};
   var semanticCap = Math.min(1, BLEND_WEIGHT * 1.8);
   var rarity = tokenEntries.map(function(count) {{ return Math.log(1 + searched / (count + 1)); }});
@@ -232,10 +236,12 @@ codemode.search = async function(input) {{
     best = Math.max(best, ranked[w].score);
     worst = Math.min(worst, ranked[w].score);
   }}
+  var confidence = Math.max(0, Math.min(1, best / CLEAR_SIMILARITY));
+  if (ranked.length > 1) confidence *= Math.min(1, (best - worst) / CLEAR_SPREAD);
   var semanticById = Object.create(null);
   for (var r = 0; r < ranked.length; r++) {{
     var rid = ranked[r].id;
-    semanticById[rid] = best > worst ? (ranked[r].score - worst) / (best - worst) : 1;
+    semanticById[rid] = confidence * (best > worst ? (ranked[r].score - worst) / (best - worst) : 1);
     if (lexicalById[rid]) continue;
     // Semantic-only match: not found by lexical scoring at all (e.g. the
     // synonym case with zero token overlap). `ranked` can only ever contain ids

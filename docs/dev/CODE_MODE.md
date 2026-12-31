@@ -282,6 +282,7 @@ Search orders results by the stronger of two signals, each between 0 and 1. The
 lexical one is the share of the query an entry contains, where a rare word counts
 for more than a common one and a name for more than a description. The semantic
 one is the entry's place between the last and the best of the 50 closest entries.
+It counts for less when the closest entries hardly differ or none is near.
 Agreement of both adds a little, and an entry whose name or path is the query
 comes first. `[code_mode.semantic_search]` `blend_weight` caps the semantic
 signal: `0` ignores it, the default `0.5` puts the best semantic match just under

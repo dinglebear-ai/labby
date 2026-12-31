@@ -8,6 +8,7 @@ use labby_runtime::error::ToolError;
 use serde_json::{Value, json};
 
 use crate::gateway::manager::GatewayManager;
+use crate::gateway::manager::linked::resource_prefix;
 
 use super::code_mode_host::{oauth_subject, runtime_owner};
 use super::native::CodeModeNativeProvider;
@@ -188,7 +189,7 @@ pub(super) async fn list_resources(
     };
     let behind = linked
         .as_ref()
-        .map(|(link, remote)| format!("lab://upstream/{link}/lab://upstream/{remote}/"));
+        .map(|(link, address)| format!("lab://upstream/{link}/{}", resource_prefix(address)));
     let upstream = linked.as_ref().map_or(upstream, |(link, _)| link.as_str());
     // Check scope before inspecting configuration or establishing a connection.
     if !scope.allows_resources()

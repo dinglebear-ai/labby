@@ -10,12 +10,13 @@
 //! Labby that is slow or gone costs a run a bounded wait and never the run. A
 //! failed refresh keeps the last list for naming (a call can then say which
 //! Labby is unreachable) but reports the failure, and discovery leaves the rows
-//! out until a refresh works again.
+//! out until a refresh works again. The names outlive the list itself: what a
+//! name means must not change because a link lost its connection.
 //!
 //! Lists are kept per OAuth subject: each is what the linked Labby shows that
 //! one identity.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -31,7 +32,7 @@ use tokio::sync::Mutex;
 use super::super::types::UpstreamTool;
 use super::UpstreamPool;
 use super::helpers::DISCOVERY_TIMEOUT;
-use super::linked_wire::LINKED_EXTENSION_KEY;
+use super::linked_wire::{LINKED_EXTENSION_KEY, NOT_LISTED_REVISION};
 
 mod fetch;
 use fetch::Fetched;
@@ -42,6 +43,8 @@ const FRESH: Duration = Duration::from_secs(30);
 const PARTIAL_FRESH: Duration = Duration::from_secs(2);
 /// Oldest list served while its refresh runs behind it.
 const STALE_LIMIT: Duration = Duration::from_mins(10);
+/// How long after a failed fetch the next one is not waited for.
+const FAILURE_HOLD: Duration = Duration::from_mins(1);
 /// Wait after a failed fetch before the next one.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// A list this young is not asked for again, even for a name it lacks.
@@ -62,10 +65,13 @@ pub(crate) struct LinkedTool {
     pub(crate) tool: UpstreamTool,
     /// Instance ids of the Labbys a call goes through, nearest first.
     pub(crate) path: Vec<String>,
+    /// Size of the row as it was sent.
+    pub(crate) bytes: usize,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct LinkedSnippet {
+    pub(crate) bytes: usize,
     pub(crate) description: Option<String>,
     pub(crate) tags: Vec<String>,
     pub(crate) inputs: BTreeMap<String, SnippetInputSpec>,
@@ -75,13 +81,37 @@ pub(crate) struct LinkedSnippet {
 /// Everything one linked Labby shows one caller.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LinkedCatalog {
-    revision: String,
-    /// The linked Labby was still building its list.
-    pub(crate) partial: bool,
+    pub(crate) revision: String,
     pub(crate) max_programmatic_response_bytes: u64,
     /// Tools by the linked Labby's namespace, then by tool name.
     pub(crate) namespaces: BTreeMap<String, BTreeMap<String, LinkedTool>>,
+    /// Upstream names that lead to a namespace from the linked Labby, for the
+    /// ones that are not its own upstreams.
+    pub(crate) addresses: BTreeMap<String, Vec<String>>,
     pub(crate) snippets: BTreeMap<String, LinkedSnippet>,
+}
+
+impl LinkedCatalog {
+    /// Whether the linked Labby lists what is behind it. One without Code Mode
+    /// answers too, but has every tool in its `tools/list`.
+    pub(crate) fn lists(&self) -> bool {
+        self.revision != NOT_LISTED_REVISION
+    }
+
+    #[cfg(test)]
+    pub(crate) fn not_listed() -> Self {
+        Self {
+            revision: NOT_LISTED_REVISION.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// The names in a linked Labby's last list.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkedNames {
+    pub(crate) namespaces: BTreeSet<String>,
+    pub(crate) snippets: BTreeSet<String>,
 }
 
 /// How far a lookup goes to get a list.
@@ -111,6 +141,12 @@ impl LinkedLookup {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LinkedState {
     pub(crate) catalog: Option<Arc<LinkedCatalog>>,
+    /// What it last listed, also when the list itself is gone.
+    pub(crate) names: Option<Arc<LinkedNames>>,
+    /// The linked Labby was still building its list.
+    pub(crate) partial: bool,
+    /// The list is recent enough to be used without asking again.
+    pub(crate) current: bool,
     /// The connection to it is open.
     pub(crate) connected: bool,
     /// The server is a Labby that lists what is behind it.
@@ -121,12 +157,25 @@ pub(crate) struct LinkedState {
     pub(crate) failure: Option<String>,
 }
 
+impl LinkedState {
+    /// Nothing is known yet of what is behind it, and an answer is due.
+    pub(crate) fn waiting(&self) -> bool {
+        self.names.is_none()
+            && self.failure.is_none()
+            && self.catalog.is_none()
+            && (self.pending || self.connected && self.labby)
+    }
+}
+
 /// Upstream, configuration fingerprint, OAuth subject. The fingerprint makes a
 /// changed address or exposure a different list.
 type LinkedKey = (String, String, Option<String>);
 
 struct CachedCatalog {
     catalog: Option<Arc<LinkedCatalog>>,
+    /// Set once it has shown that it is a linked Labby.
+    names: Option<Arc<LinkedNames>>,
+    partial: bool,
     /// When the last fetch that worked ended, and the last one at all.
     fetched_at: Instant,
     asked_at: Instant,
@@ -138,8 +187,8 @@ struct CachedCatalog {
 #[derive(Default)]
 pub(super) struct LinkedCatalogs {
     entries: DashMap<LinkedKey, CachedCatalog>,
-    /// Held by the one fetch that runs for a key.
-    fetching: DashMap<LinkedKey, Arc<Mutex<()>>>,
+    /// Held by the one fetch that runs for a key, with the time it began.
+    fetching: DashMap<LinkedKey, (Arc<Mutex<()>>, Instant)>,
     /// Moves on when lists are forgotten, so that a fetch which started before
     /// cannot bring one back.
     generation: AtomicU64,
@@ -153,11 +202,11 @@ impl LinkedCatalogs {
         entry.last_used = Instant::now();
         LinkedState {
             catalog: entry.catalog.clone(),
+            names: entry.names.clone(),
+            partial: entry.partial,
+            current: entry.failure.is_none() && Instant::now() < entry.next_fetch,
             failure: entry.failure.clone(),
-            labby: entry
-                .catalog
-                .as_ref()
-                .is_some_and(|catalog| !catalog.revision.is_empty()),
+            labby: entry.names.is_some(),
             ..LinkedState::default()
         }
     }
@@ -177,11 +226,13 @@ impl LinkedCatalogs {
             let now = Instant::now();
             (
                 now < entry.next_fetch,
-                // After a failure the next answer is not waited for either: a
-                // linked Labby that is down costs a wait once.
-                entry.failure.is_some()
-                    || entry.catalog.is_some()
-                        && now.duration_since(entry.fetched_at) < STALE_LIMIT,
+                // After a failure the next answers are not waited for either: a
+                // linked Labby that is down costs a wait now and then.
+                if entry.failure.is_some() {
+                    now.duration_since(entry.asked_at) < FAILURE_HOLD
+                } else {
+                    entry.catalog.is_some() && now.duration_since(entry.fetched_at) < STALE_LIMIT
+                },
             )
         })
     }
@@ -193,6 +244,8 @@ impl LinkedCatalogs {
         let now = Instant::now();
         let mut entry = self.entries.entry(key).or_insert_with(|| CachedCatalog {
             catalog: None,
+            names: None,
+            partial: false,
             fetched_at: now,
             asked_at: now,
             next_fetch: now,
@@ -202,17 +255,20 @@ impl LinkedCatalogs {
         entry.asked_at = now;
         match fetched {
             Ok(fetched) => {
-                let partial = match fetched {
-                    Fetched::New(catalog) => {
-                        let partial = catalog.partial;
-                        entry.catalog = Some(Arc::new(catalog));
-                        partial
-                    }
-                    Fetched::Unchanged { partial } => partial,
-                };
+                let (Fetched::New(_, partial) | Fetched::Unchanged { partial }) = fetched;
+                if let Fetched::New(catalog, _) = fetched {
+                    entry.names = names_after(entry.names.take(), &catalog, partial);
+                    entry.catalog = Some(Arc::new(catalog));
+                }
+                entry.partial = partial;
                 entry.fetched_at = now;
                 entry.failure = None;
-                entry.next_fetch = now + if partial { PARTIAL_FRESH } else { FRESH };
+                entry.next_fetch = match (&entry.catalog, partial) {
+                    // The list that did not change was dropped meanwhile.
+                    (None, _) => now,
+                    (Some(_), true) => now + PARTIAL_FRESH,
+                    (Some(_), false) => now + FRESH,
+                };
             }
             Err(error) => {
                 entry.failure = Some(error);
@@ -221,17 +277,41 @@ impl LinkedCatalogs {
         }
         drop(entry);
         if self.entries.len() > MAX_LISTS {
-            self.entries
-                .retain(|_, entry| now.duration_since(entry.last_used) < IDLE);
-            self.fetching.retain(|_, gate| Arc::strong_count(gate) > 1);
+            self.make_room(now);
         }
     }
 
-    /// Forget what NAME showed SUBJECT, or everyone when `None`.
+    /// Drop idle lists, and the longest unused ones above `MAX_LISTS`.
+    fn make_room(&self, now: Instant) {
+        self.entries
+            .retain(|_, entry| now.duration_since(entry.last_used) < IDLE);
+        let mut used = self
+            .entries
+            .iter()
+            .map(|entry| (entry.last_used, entry.key().clone()))
+            .collect::<Vec<_>>();
+        used.sort_unstable();
+        for (_, key) in used.iter().take(used.len().saturating_sub(MAX_LISTS)) {
+            self.entries.remove(key);
+        }
+        self.fetching
+            .retain(|_, (gate, _)| Arc::strong_count(gate) > 1);
+    }
+
+    /// Forget what NAME showed SUBJECT, or everyone when `None`. Only the names
+    /// stay, so that no other link takes them while NAME is away.
     pub(super) fn forget(&self, name: &str, subject: Option<&str>) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.entries.retain(|(upstream, _, owner), _| {
-            upstream != name || subject.is_some_and(|subject| owner.as_deref() != Some(subject))
+        self.entries.retain(|(upstream, _, owner), entry| {
+            if upstream != name || subject.is_some_and(|subject| owner.as_deref() != Some(subject))
+            {
+                return true;
+            }
+            entry.catalog = None;
+            entry.failure = None;
+            entry.partial = false;
+            entry.next_fetch = Instant::now();
+            entry.names.is_some()
         });
     }
 
@@ -239,6 +319,25 @@ impl LinkedCatalogs {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.entries.clear();
     }
+}
+
+/// The names a link holds once it listed CATALOG. A list that is still being
+/// built does not give up any that were there BEFORE.
+fn names_after(
+    before: Option<Arc<LinkedNames>>,
+    catalog: &LinkedCatalog,
+    partial: bool,
+) -> Option<Arc<LinkedNames>> {
+    if catalog.revision.is_empty() {
+        return None;
+    }
+    let mut names = match before {
+        Some(before) if partial => (*before).clone(),
+        _ => LinkedNames::default(),
+    };
+    names.namespaces.extend(catalog.namespaces.keys().cloned());
+    names.snippets.extend(catalog.snippets.keys().cloned());
+    Some(Arc::new(names))
 }
 
 /// Whether the server at PEER is a Labby that lists what is behind it.
@@ -265,6 +364,9 @@ impl UpstreamPool {
             (true, None) => return LinkedState::default(),
             (false, _) => None,
         };
+        // Read before the connection is taken: a list from a connection that is
+        // replaced meanwhile must not be kept.
+        let generation = self.linked.generation.load(Ordering::Acquire);
         let peer = self.connected_peer(config, subject).await;
         let connected = peer.is_some();
         if peer.as_ref().is_some_and(|peer| !declares_linked(peer)) {
@@ -295,15 +397,24 @@ impl UpstreamPool {
             return state(connected, false);
         }
 
-        let gate = Arc::clone(&self.linked.fetching.entry(key.clone()).or_default());
+        let gate = Arc::clone(
+            &self
+                .linked
+                .fetching
+                .entry(key.clone())
+                .or_insert_with(|| (Arc::default(), Instant::now()))
+                .0,
+        );
         if let Ok(turn) = Arc::clone(&gate).try_lock_owned() {
+            if let Some(mut fetch) = self.linked.fetching.get_mut(&key) {
+                fetch.1 = Instant::now();
+            }
             let pool = self.clone();
             let config = config.clone();
             let key = key.clone();
             let cancel = self.skills_refresh_cancel.clone();
             self.skills_refresh_tasks.spawn(async move {
                 let _turn = turn;
-                let generation = pool.linked.generation.load(Ordering::Acquire);
                 let fetched = tokio::select! {
                     () = cancel.cancelled() => return,
                     fetched = tokio::time::timeout(
@@ -332,7 +443,13 @@ impl UpstreamPool {
         if usable && !refresh {
             return state(connected, true);
         }
-        let pending = tokio::time::timeout(lookup.wait(), gate.lock())
+        // One run can ask several times; together they wait once.
+        let running = self
+            .linked
+            .fetching
+            .get(&key)
+            .map_or(Duration::ZERO, |fetch| fetch.1.elapsed());
+        let pending = tokio::time::timeout(lookup.wait().saturating_sub(running), gate.lock())
             .await
             .is_err();
         let peer = self.connected_peer(config, key.2.as_deref()).await;
@@ -352,10 +469,7 @@ impl UpstreamPool {
             let (name, _, owner) = entry.key();
             *name == config.name
                 && owner.as_deref() == subject.filter(|_| config.oauth.is_some())
-                && entry
-                    .catalog
-                    .as_ref()
-                    .is_some_and(|catalog| !catalog.revision.is_empty())
+                && entry.names.is_some()
         })
     }
 
@@ -404,6 +518,8 @@ pub(crate) fn is_linked_tool(tool: &Tool) -> bool {
 
 /// The linked Labby's own tool that runs Code Mode.
 pub(crate) const CODE_MODE_TOOL: &str = "codemode";
+/// The same for a caller that may only read.
+pub(crate) const CODE_MODE_READ_TOOL: &str = "codemode_read";
 
 #[cfg(test)]
 #[path = "linked_tests.rs"]

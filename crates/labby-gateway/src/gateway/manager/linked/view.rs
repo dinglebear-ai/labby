@@ -9,9 +9,30 @@ use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::snippets::LinkedSnippetTarget;
-use crate::gateway::linked_names::qualified;
-use crate::upstream::pool::linked::{LinkedCatalog, LinkedState, LinkedTool};
+use crate::gateway::linked_names::{leading_link, public_names, qualified};
+use crate::upstream::pool::linked::{
+    CODE_MODE_READ_TOOL, CODE_MODE_TOOL, LinkedCatalog, LinkedState, LinkedTool,
+};
 use crate::upstream::types::UpstreamTool;
+
+/// Most of the linked rows in one catalog, by the size they were sent in. The
+/// catalog of a run has a limit too, and what is configured here goes first.
+const DISCOVERY_BYTES: usize = 8 * 1024 * 1024;
+
+/// What is left of [`DISCOVERY_BYTES`] for each link. Small links are served
+/// first, so a very large one only costs itself.
+pub(crate) struct DiscoveryRoom(BTreeMap<String, usize>);
+
+impl DiscoveryRoom {
+    fn take(&mut self, link: &str, bytes: usize) -> bool {
+        let Some(left) = self.0.get_mut(link) else {
+            return false;
+        };
+        let fits = bytes <= *left;
+        *left = left.saturating_sub(bytes);
+        fits
+    }
+}
 
 /// One namespace behind a linked Labby.
 pub(crate) struct LinkedNamespace {
@@ -32,6 +53,102 @@ pub(crate) struct LinkedView {
 }
 
 impl LinkedView {
+    /// The view of a caller that may use the links in ALLOWED (all of them when
+    /// `None`). CONFIGURED are the names of every upstream, STATES what is known
+    /// of the usable ones.
+    pub(super) fn new(
+        configured: &[String],
+        states: Vec<(UpstreamConfig, LinkedState)>,
+        allowed: Option<&BTreeSet<String>>,
+    ) -> Self {
+        // Names are worked out over every link, so what a name means does not
+        // depend on who asks. Then only the caller's own links are kept.
+        let known = states
+            .iter()
+            .filter_map(|(upstream, state)| {
+                let names = state.names.as_ref()?;
+                Some((
+                    upstream.name.clone(),
+                    names.namespaces.iter().cloned().collect(),
+                ))
+            })
+            .collect();
+        let waiting = states
+            .iter()
+            .filter(|(_, state)| state.waiting())
+            .map(|(upstream, _)| upstream.name.as_str())
+            .collect();
+        let configured = configured.iter().map(String::as_str).collect::<Vec<_>>();
+        let names = public_names(&configured, &known, &waiting);
+        let links = states
+            .into_iter()
+            .filter(|(upstream, _)| allowed.is_none_or(|allowed| allowed.contains(&upstream.name)))
+            .map(|(upstream, state)| (upstream.name.clone(), (upstream, state)))
+            .collect::<BTreeMap<_, _>>();
+        let namespaces = names
+            .into_iter()
+            .filter_map(|((link, remote), name)| {
+                let catalog = links.get(&link)?.1.catalog.clone().unwrap_or_default();
+                Some(LinkedNamespace {
+                    name,
+                    link,
+                    remote,
+                    catalog,
+                })
+            })
+            .collect();
+        Self { links, namespaces }
+    }
+
+    /// Whether the list of LINK needs no refresh.
+    pub(super) fn current(&self, link: &str) -> bool {
+        self.links.get(link).is_some_and(|(_, state)| state.current)
+    }
+
+    pub(crate) fn room(&self) -> DiscoveryRoom {
+        self.room_in(DISCOVERY_BYTES)
+    }
+
+    pub(super) fn room_in(&self, mut left: usize) -> DiscoveryRoom {
+        let mut sizes = self
+            .links
+            .iter()
+            .filter_map(|(link, (_, state))| {
+                let catalog = state.catalog.as_ref()?;
+                let tools = catalog.namespaces.values().flatten();
+                let bytes = tools.map(|(_, tool)| tool.bytes).sum::<usize>()
+                    + catalog
+                        .snippets
+                        .values()
+                        .map(|snippet| snippet.bytes)
+                        .sum::<usize>();
+                Some((bytes, link))
+            })
+            .collect::<Vec<_>>();
+        sizes.sort_unstable();
+        DiscoveryRoom(
+            sizes
+                .into_iter()
+                .map(|(bytes, link)| {
+                    let share = bytes.min(left);
+                    left -= share;
+                    if share < bytes {
+                        tracing::warn!(
+                            surface = "dispatch",
+                            service = "gateway",
+                            action = "linked.discovery",
+                            upstream = %link,
+                            bytes,
+                            share,
+                            "search leaves out part of what is behind a linked Labby: it is too large"
+                        );
+                    }
+                    (link.clone(), share)
+                })
+                .collect(),
+        )
+    }
+
     pub(super) fn failure(&self, link: &str) -> Option<&str> {
         self.links.get(link)?.1.failure.as_deref()
     }
@@ -45,9 +162,15 @@ impl LinkedView {
         })
     }
 
-    /// Whether NAME is a link to another Labby.
-    pub(crate) fn is_labby(&self, name: &str) -> bool {
-        self.links.get(name).is_some_and(|(_, state)| state.labby)
+    /// Whether TOOL, which upstream NAME lists itself, is left out for a Labby
+    /// that asks: the entry tools of a linked Labby, and all of them when it also
+    /// lists what is behind it.
+    pub(super) fn leaves_out(&self, name: &str, tool: &str) -> bool {
+        self.links.get(name).is_some_and(|(_, state)| {
+            state.labby
+                && (matches!(tool, CODE_MODE_TOOL | CODE_MODE_READ_TOOL)
+                    || state.catalog.as_ref().is_none_or(|catalog| catalog.lists()))
+        })
     }
 
     /// Whether some list is missing or was still being built.
@@ -55,7 +178,7 @@ impl LinkedView {
         self.links.values().any(|(_, state)| {
             state.labby
                 && state.failure.is_none()
-                && (state.pending || state.catalog.as_ref().is_none_or(|catalog| catalog.partial))
+                && (state.pending || state.connected && (state.catalog.is_none() || state.partial))
         })
     }
 
@@ -65,10 +188,10 @@ impl LinkedView {
     pub(super) fn find(&self, requested: &str) -> Result<Option<&LinkedNamespace>, ToolError> {
         let mut known = BTreeMap::new();
         for namespace in &self.namespaces {
-            known.insert(namespace.name.clone(), namespace);
-            known
-                .entry(qualified(&namespace.link, &namespace.remote))
-                .or_insert(namespace);
+            known.insert(qualified(&namespace.link, &namespace.remote), namespace);
+        }
+        for namespace in &self.namespaces {
+            known.entry(namespace.name.clone()).or_insert(namespace);
         }
         match labby_codemode::resolve_namespace_alias(requested, known.keys().map(String::as_str)) {
             NamespaceResolution::Resolved(name) => Ok(known.get(name).copied()),
@@ -89,7 +212,11 @@ impl LinkedView {
     }
 
     /// Rows for the Code Mode catalog, under this Labby's names.
-    pub(crate) fn discovery_tools(&self, shown: &BTreeSet<&str>) -> Vec<UpstreamTool> {
+    pub(crate) fn discovery_tools(
+        &self,
+        shown: &BTreeSet<&str>,
+        room: &mut DiscoveryRoom,
+    ) -> Vec<UpstreamTool> {
         let mut rows = Vec::new();
         for namespace in &self.namespaces {
             if !self.listed(&namespace.link, shown) {
@@ -97,6 +224,9 @@ impl LinkedView {
             }
             let upstream: Arc<str> = Arc::from(namespace.name.as_str());
             for (name, linked) in namespace.tools() {
+                if !room.take(&namespace.link, linked.bytes) {
+                    continue;
+                }
                 let mut row = linked.tool.clone();
                 row.upstream_name = Arc::clone(&upstream);
                 row.tool.name = name.clone().into();
@@ -124,15 +254,11 @@ impl LinkedView {
 
     /// Every snippet behind the links as (this Labby's name for it, link, its
     /// name there). LOCAL snippets keep their names; a taken name is reached as
-    /// `<link>.<name>`.
+    /// `<link>.<name>`, which no other link's snippet can have.
     pub(super) fn snippet_names(&self, local: &BTreeSet<String>) -> Vec<(String, &str, &str)> {
         let mut owners = BTreeMap::<&str, usize>::new();
         for (_, state) in self.links.values() {
-            for name in state
-                .catalog
-                .iter()
-                .flat_map(|catalog| catalog.snippets.keys())
-            {
+            for name in state.names.iter().flat_map(|names| &names.snippets) {
                 *owners.entry(name).or_default() += 1;
             }
         }
@@ -146,8 +272,10 @@ impl LinkedView {
                     .map(move |name| (link.as_str(), name.as_str()))
             })
             .map(|(link, name)| {
-                let taken =
-                    local.contains(name) || owners.get(name).is_some_and(|count| *count > 1);
+                let taken = local.contains(name)
+                    || owners.get(name).is_some_and(|count| *count > 1)
+                    || self.links.values().any(|(_, state)| state.waiting())
+                    || leading_link(self.links.keys().map(String::as_str), name).is_some();
                 let shown = if taken {
                     qualified(link, name)
                 } else {
@@ -163,6 +291,7 @@ impl LinkedView {
         &self,
         shown: &BTreeSet<&str>,
         local: &BTreeSet<String>,
+        room: &mut DiscoveryRoom,
     ) -> Vec<CatalogDescriptor> {
         self.snippet_names(local)
             .into_iter()
@@ -175,7 +304,8 @@ impl LinkedView {
                     .catalog
                     .as_ref()?
                     .snippets
-                    .get(remote)?;
+                    .get(remote)
+                    .filter(|snippet| room.take(link, snippet.bytes))?;
                 Some(CatalogDescriptor::snippet(&SnippetInfo {
                     content_digest: None,
                     tools: None,
@@ -197,6 +327,12 @@ impl LinkedView {
     /// namespace behind it under that namespace. Their `prompt:` and `uri:`
     /// tags keep the full address, which still works.
     pub(crate) fn name_metadata(&self, entries: &mut [CatalogDescriptor]) {
+        let places = self
+            .namespaces
+            .iter()
+            .map(|namespace| (namespace, resource_prefix(&namespace.address())))
+            .map(|(namespace, uri)| (namespace, uri, prompt_prefix(&namespace.address())))
+            .collect::<Vec<_>>();
         for entry in entries {
             let kind = match entry.kind {
                 CodeModeCatalogKind::Resource => "resource",
@@ -209,41 +345,71 @@ impl LinkedView {
             else {
                 continue;
             };
-            let native = native.strip_prefix("lab://upstream/").unwrap_or(native);
-            let Some((remote, rest)) = native.split_once('/') else {
-                continue;
-            };
-            if let Some(namespace) = self
-                .namespaces
-                .iter()
-                .find(|namespace| namespace.link == entry.namespace && namespace.remote == remote)
-            {
+            if let Some((namespace, rest)) = places.iter().find_map(|(namespace, uri, prompt)| {
+                let prefix = if kind == "resource" { uri } else { prompt };
+                (namespace.link == entry.namespace)
+                    .then(|| native.strip_prefix(prefix.as_str()))?
+                    .map(|rest| (namespace, rest))
+            }) {
                 entry.id = format!("{kind}::{}::{rest}", namespace.name);
                 entry.namespace.clone_from(&namespace.name);
             }
         }
     }
 
+    /// The snippets that REQUESTED names: the one of the link it starts with, or
+    /// else each with that name.
     pub(super) fn snippet(&self, requested: &str) -> Vec<LinkedSnippetTarget> {
+        let qualified = self.snippets_where(|link, name| qualified(link, name) == requested);
+        if !qualified.is_empty() || self.links.values().any(|(_, state)| state.waiting()) {
+            return qualified;
+        }
+        self.snippets_where(|_, name| name == requested)
+    }
+
+    fn snippets_where(&self, wanted: impl Fn(&str, &str) -> bool) -> Vec<LinkedSnippetTarget> {
         self.links
             .iter()
             .filter_map(|(link, (_, state))| {
-                let catalog = state.catalog.as_ref()?;
-                let name = catalog.snippets.keys().find(|name| {
-                    name.as_str() == requested || qualified(link, name) == requested
-                })?;
+                let names = &state.names.as_ref()?.snippets;
+                let name = names.iter().find(|name| wanted(link, name))?;
                 Some(LinkedSnippetTarget {
                     link: link.clone(),
                     name: name.clone(),
-                    response_bytes: (catalog.max_programmatic_response_bytes > 0)
-                        .then_some(catalog.max_programmatic_response_bytes),
+                    response_bytes: state
+                        .catalog
+                        .as_ref()
+                        .map(|catalog| catalog.max_programmatic_response_bytes)
+                        .filter(|bytes| *bytes > 0),
                 })
             })
             .collect()
     }
 }
 
+/// How a Labby starts the URIs of the resources at ADDRESS.
+pub(crate) fn resource_prefix(address: &[String]) -> String {
+    address
+        .iter()
+        .map(|name| format!("lab://upstream/{name}/"))
+        .collect()
+}
+
+/// The same for the names of its prompts.
+pub(crate) fn prompt_prefix(address: &[String]) -> String {
+    address.iter().map(|name| format!("{name}/")).collect()
+}
+
 impl LinkedNamespace {
+    /// Upstream names that lead to it from the linked Labby.
+    pub(super) fn address(&self) -> Vec<String> {
+        self.catalog
+            .addresses
+            .get(&self.remote)
+            .cloned()
+            .unwrap_or_else(|| vec![self.remote.clone()])
+    }
+
     pub(super) fn tools(&self) -> impl Iterator<Item = (&String, &LinkedTool)> {
         self.catalog
             .namespaces
@@ -252,3 +418,7 @@ impl LinkedNamespace {
             .flatten()
     }
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;

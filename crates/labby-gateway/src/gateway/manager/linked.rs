@@ -5,7 +5,7 @@
 //! run may see, what a name resolves to, and what this Labby lists in turn to a
 //! Labby that links to it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use labby_codemode::{CodeModeCaller, ToolScope};
@@ -14,7 +14,7 @@ use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::GatewayManager;
 use crate::gateway::code_mode::code_mode_host::oauth_subject;
-use crate::gateway::linked_names::public_names;
+use crate::gateway::linked_names::leading_link;
 use crate::upstream::pool::linked::LinkedLookup;
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
 
@@ -24,9 +24,11 @@ mod snippets;
 mod view;
 
 pub(crate) use snippets::{snippet_call_link, snippet_code};
-use view::{LinkedNamespace, LinkedView};
+use view::LinkedView;
+pub(crate) use view::{prompt_prefix, resource_prefix};
 
-/// How long discovery waits for the first list of a linked Labby.
+/// How long discovery waits for the first list of a linked Labby. These count
+/// from when the list was asked for, so the lookups of one run wait once.
 const DISCOVERY_WAIT: Duration = Duration::from_secs(5);
 /// The same while answering another Labby. Two Labbys linked to each other
 /// would otherwise wait for one another.
@@ -81,10 +83,12 @@ impl GatewayManager {
 
     /// What is behind the linked Labbys among ALLOWED (all of them when
     /// `None`), as SUBJECT sees it. Upstreams in CONNECT are connected for
-    /// this; others are asked only over an open connection.
+    /// this; others are asked only over an open connection. Nothing waits for a
+    /// link that is not allowed, or is not AWAITED when that names one.
     async fn linked_view(
         &self,
         allowed: Option<&BTreeSet<String>>,
+        awaited: Option<&str>,
         subject: Option<&str>,
         lookup: LinkedLookup,
         connect: &BTreeSet<String>,
@@ -106,6 +110,12 @@ impl GatewayManager {
                     let pool = &pool;
                     async move {
                         let lookup = match lookup {
+                            _ if allowed
+                                .is_some_and(|allowed| !allowed.contains(&upstream.name))
+                                || awaited.is_some_and(|link| link != upstream.name) =>
+                            {
+                                LinkedLookup::Connected(Duration::ZERO)
+                            }
                             LinkedLookup::Connected(wait) if connect.contains(&upstream.name) => {
                                 LinkedLookup::Connect(wait)
                             }
@@ -125,37 +135,7 @@ impl GatewayManager {
                 }),
         )
         .await;
-        // Names are worked out over every link, so what a name means does not
-        // depend on who asks. Then only the caller's own links are kept.
-        let known = states
-            .iter()
-            .filter_map(|(upstream, state)| {
-                let catalog = state.catalog.as_ref()?;
-                Some((
-                    upstream.name.clone(),
-                    catalog.namespaces.keys().cloned().collect(),
-                ))
-            })
-            .collect();
-        let names = public_names(configured.iter().map(String::as_str), &known);
-        let links = states
-            .into_iter()
-            .filter(|(upstream, _)| allowed.is_none_or(|allowed| allowed.contains(&upstream.name)))
-            .map(|(upstream, state)| (upstream.name.clone(), (upstream, state)))
-            .collect::<BTreeMap<_, _>>();
-        let namespaces = names
-            .into_iter()
-            .filter_map(|((link, remote), name)| {
-                let catalog = links.get(&link)?.1.catalog.clone()?;
-                Some(LinkedNamespace {
-                    name,
-                    link,
-                    remote,
-                    catalog,
-                })
-            })
-            .collect();
-        LinkedView { links, namespaces }
+        LinkedView::new(&configured, states, allowed)
     }
 
     /// What discovery shows of the linked Labbys. TOOLS is the caller's own
@@ -176,6 +156,7 @@ impl GatewayManager {
         let allowed = self.scope_links(scope).await;
         self.linked_view(
             allowed.as_ref(),
+            None,
             subject,
             LinkedLookup::Connected(DISCOVERY_WAIT),
             &connect,
@@ -197,6 +178,7 @@ impl GatewayManager {
         let linked = self
             .linked_view(
                 allowed.as_ref(),
+                None,
                 subject,
                 LinkedLookup::Connected(DISCOVERY_WAIT),
                 &BTreeSet::new(),
@@ -217,6 +199,7 @@ impl GatewayManager {
     ) -> BTreeSet<String> {
         self.linked_view(
             allowed,
+            None,
             subject,
             LinkedLookup::Connected(DISCOVERY_WAIT),
             &BTreeSet::new(),
@@ -226,21 +209,25 @@ impl GatewayManager {
     }
 
     /// Resolve `<namespace>::<tool>` among what is behind the links in ALLOWED.
-    /// `Ok(Err(view))` when no link has such a namespace.
+    /// `Ok(Err(view))` when no link has such a namespace. A READ_ONLY run needs a
+    /// current descriptor, since that is what says that the tool only reads.
     async fn resolve_linked(
         &self,
         namespace: &str,
         tool: &str,
         allowed: Option<&BTreeSet<String>>,
         subject: Option<&str>,
+        read_only: bool,
     ) -> Result<Result<LinkedTarget, LinkedView>, ToolError> {
         let mut lookup = LinkedLookup::Connected(RESOLVE_WAIT);
+        let mut link = self.named_link(namespace).await;
         loop {
             let view = self
-                .linked_view(allowed, subject, lookup, &BTreeSet::new())
+                .linked_view(allowed, link.as_deref(), subject, lookup, &BTreeSet::new())
                 .await;
             let found = view.find(namespace)?;
             if let Some(found) = found
+                && (!read_only || view.current(&found.link))
                 && let Some((_, linked)) = found.tools().find(|(name, _)| name.as_str() == tool)
             {
                 return Ok(Ok(LinkedTarget {
@@ -253,13 +240,29 @@ impl GatewayManager {
             // no. The pool turns this into nothing for a list just fetched.
             if matches!(lookup, LinkedLookup::Connected(_)) {
                 lookup = LinkedLookup::Refresh(RESOLVE_WAIT);
+                link = found.map(|found| found.link.clone()).or(link);
                 continue;
             }
             let Some(found) = found else {
+                if let Some(link) = &link
+                    && let Some(failure) = view.failure(link)
+                {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "upstream_error".to_string(),
+                        message: format!(
+                            "the linked Labby `{link}` could not be asked for `{}`: {failure}",
+                            labby_codemode::display_name(namespace)
+                        ),
+                    });
+                }
                 return Ok(Err(view));
             };
             let id = labby_codemode::namespaced_tool_id(&found.name, tool);
-            return Err(match view.failure(&found.link) {
+            let failure = view.failure(&found.link).or_else(|| {
+                // No failure, but nothing current either: it is still busy.
+                (!view.current(&found.link)).then_some("it did not answer in time")
+            });
+            return Err(match failure {
                 Some(failure) => ToolError::Sdk {
                     sdk_kind: "upstream_error".to_string(),
                     message: format!(
@@ -293,9 +296,14 @@ impl GatewayManager {
             return Err(not_local);
         }
         let allowed = self.scope_links(scope).await;
-        match self
-            .resolve_linked(namespace, tool, allowed.as_ref(), oauth_subject(caller))
-            .await?
+        match Box::pin(self.resolve_linked(
+            namespace,
+            tool,
+            allowed.as_ref(),
+            oauth_subject(caller),
+            scope.is_read_only(),
+        ))
+        .await?
         {
             Ok(target) => {
                 let name = target.id.split("::").next().unwrap_or(namespace);
@@ -354,9 +362,14 @@ impl GatewayManager {
             Err(_) => {}
         }
         let allowed = self.scope_links(scope).await;
-        match self
-            .resolve_linked(namespace, tool, allowed.as_ref(), subject)
-            .await?
+        match Box::pin(self.resolve_linked(
+            namespace,
+            tool,
+            allowed.as_ref(),
+            subject,
+            scope.is_read_only(),
+        ))
+        .await?
         {
             Ok(target) => Ok((target.link, target.tool)),
             Err(_) => Err(unknown()),
@@ -391,18 +404,32 @@ impl GatewayManager {
             .collect()
     }
 
-    /// The link and name there of namespace NAME, when it is one behind a
-    /// linked Labby that this run may use.
+    /// The configured upstream that NAME starts with, as `<link>.<name>`.
+    async fn named_link(&self, name: &str) -> Option<String> {
+        let config = self.config.read().await;
+        leading_link(
+            config
+                .upstream
+                .iter()
+                .map(|upstream| upstream.name.as_str()),
+            name,
+        )
+        .map(str::to_owned)
+    }
+
+    /// The link of namespace NAME and the upstream names that lead to it from
+    /// there, when it is one behind a linked Labby that this run may use.
     pub(crate) async fn linked_namespace(
         &self,
         name: &str,
         caller: &CodeModeCaller,
         scope: &ToolScope,
-    ) -> Result<Option<(String, String)>, ToolError> {
+    ) -> Result<Option<(String, Vec<String>)>, ToolError> {
         let allowed = self.scope_links(scope).await;
         let view = self
             .linked_view(
                 allowed.as_ref(),
+                self.named_link(name).await.as_deref(),
                 oauth_subject(caller),
                 LinkedLookup::Connected(DISCOVERY_WAIT),
                 &BTreeSet::new(),
@@ -410,7 +437,7 @@ impl GatewayManager {
             .await;
         Ok(view
             .find(name)?
-            .map(|namespace| (namespace.link.clone(), namespace.remote.clone())))
+            .map(|namespace| (namespace.link.clone(), namespace.address())))
     }
 
     /// The linked view used to answer another Labby.
@@ -422,6 +449,7 @@ impl GatewayManager {
         let allowed = self.scope_links(scope).await;
         self.linked_view(
             allowed.as_ref(),
+            None,
             oauth_subject(caller),
             LinkedLookup::Connected(RELAYED_WAIT),
             &BTreeSet::new(),

@@ -7,7 +7,9 @@
 //!   Labby itself (`labby`, `state`, ...). What a name means never depends on
 //!   whether the local server happens to be up.
 //! - Two links with the same namespace: neither gets the bare name. Labby does
-//!   not guess which one a call meant.
+//!   not guess which one a call meant. A link keeps its claim while it is down.
+//! - `<link>.<namespace>` belongs to that link alone. A namespace that is itself
+//!   called so behind another link is shown under that other link.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,17 +34,44 @@ pub(crate) fn qualified(link: &str, namespace: &str) -> String {
     format!("{link}.{namespace}")
 }
 
-/// Name every namespace in LINKS (link, then the namespaces behind it), given
-/// the CONFIGURED upstream names. The result is keyed by link and namespace. A
-/// namespace whose both forms are taken has no name and is left out.
-pub(crate) fn public_names<'a>(
+/// The configured upstream whose `<link>.` starts NAME; the longest one, since
+/// a configured name can have a dot itself.
+pub(crate) fn leading_link<'a>(
     configured: impl IntoIterator<Item = &'a str>,
+    name: &str,
+) -> Option<&'a str> {
+    let starts = name
+        .match_indices('.')
+        .map(|(end, _)| namespace_alias_key(&name[..end]))
+        .collect::<BTreeSet<_>>();
+    configured
+        .into_iter()
+        .filter(|link| starts.contains(&namespace_alias_key(link)))
+        .max_by_key(|link| link.len())
+}
+
+/// Name every namespace in LINKS (link, then the namespaces behind it), given
+/// the CONFIGURED upstream names. WAITING are links that have yet to say what is
+/// behind them; until then only their own namespaces can have a bare name. The
+/// result is keyed by link and namespace. A namespace whose both forms are taken
+/// has no name and is left out.
+pub(crate) fn public_names(
+    configured: &[&str],
     links: &BTreeMap<String, Vec<String>>,
+    waiting: &BTreeSet<&str>,
 ) -> BTreeMap<(String, String), String> {
     let taken = configured
-        .into_iter()
-        .map(namespace_alias_key)
+        .iter()
+        .map(|name| namespace_alias_key(name))
         .chain(reserved().map(namespace_alias_key))
+        .collect::<BTreeSet<String>>();
+    let qualified_forms = links
+        .iter()
+        .flat_map(|(link, namespaces)| {
+            namespaces
+                .iter()
+                .map(|namespace| namespace_alias_key(&qualified(link, namespace)))
+        })
         .collect::<BTreeSet<String>>();
     let mut claims = BTreeMap::<String, BTreeSet<&str>>::new();
     for (link, namespaces) in links {
@@ -58,6 +87,9 @@ pub(crate) fn public_names<'a>(
         for namespace in namespaces {
             let key = namespace_alias_key(namespace);
             let bare = !taken.contains(&key)
+                && !qualified_forms.contains(&key)
+                && leading_link(configured.iter().copied(), namespace).is_none()
+                && waiting.iter().all(|other| other == link)
                 && !namespace
                     .starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
                 && claims.get(&key).is_some_and(|links| links.len() == 1);
@@ -65,7 +97,10 @@ pub(crate) fn public_names<'a>(
                 namespace.clone()
             } else {
                 let name = qualified(link, namespace);
-                if taken.contains(&namespace_alias_key(&name)) {
+                if taken.contains(&namespace_alias_key(&name))
+                    || leading_link(configured.iter().copied(), &name)
+                        .is_some_and(|owner| owner != link)
+                {
                     continue;
                 }
                 name

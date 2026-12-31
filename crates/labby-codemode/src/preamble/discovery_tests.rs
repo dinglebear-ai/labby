@@ -433,6 +433,35 @@ fn a_strong_meaning_match_beats_a_weak_keyword_hit() {
 }
 
 #[test]
+fn a_ranking_that_tells_nothing_apart_does_not_beat_a_keyword_match() {
+    let entries = [
+        discovery_entry("ops", "svc_ctl", "Restart a container on the host"),
+        discovery_entry("mail", "send", "Send a message"),
+        discovery_entry("cal", "list", "List events"),
+    ];
+    for ranked in [
+        // All as near as each other, all far away, and one alone that is far.
+        r#"[{"id": "mail::send", "score": 0.5012}, {"id": "ops::svc_ctl", "score": 0.5003}, {"id": "cal::list", "score": 0.5001}]"#,
+        r#"[{"id": "mail::send", "score": 0.5}, {"id": "ops::svc_ctl", "score": 0.5}]"#,
+        r#"[{"id": "mail::send", "score": 0.05}, {"id": "cal::list", "score": -0.1}]"#,
+        r#"[{"id": "mail::send", "score": 0.01}]"#,
+        r#"[{"id": "mail::send", "score": -0.2}]"#,
+    ] {
+        assert_eq!(
+            search_ids(&entries, ranked, "'restart container'")[0],
+            "ops::svc_ctl",
+            "{ranked}"
+        );
+    }
+    // One near entry is a match also without a shared word.
+    let near = r#"[{"id": "mail::send", "score": 0.8}]"#;
+    assert_eq!(
+        search_ids(&entries, near, "'email somebody'"),
+        ["mail::send"]
+    );
+}
+
+#[test]
 fn an_exact_name_or_path_comes_before_every_other_match() {
     let entries = [
         discovery_entry("github", "issue_write_batch", "Issue write for many issues"),
