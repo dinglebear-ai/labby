@@ -168,3 +168,39 @@ fn a_skill_that_cannot_be_stored_leaves_the_library_as_it_was() {
     create(&reopened, skill).unwrap();
     assert_eq!(reopened.library_snapshot().unwrap().version, 1);
 }
+
+#[test]
+fn an_archived_skill_comes_back_when_it_is_activated() {
+    let (root, source) = (tempdir().unwrap(), tempdir().unwrap());
+    let store = ArtifactStore::new(root.path().join("store")).unwrap();
+    let owner = ownership("org-a", "alice");
+    let (artifact_id, revision_id) = add_skill(&store, &source, "team-a", "demo", &owner, 0);
+    for (version, mutation) in [
+        LibraryMutation::Archive {
+            artifact_id: artifact_id.clone(),
+            updated_at: ts(NOW),
+        },
+        LibraryMutation::Activate {
+            artifact_id: artifact_id.clone(),
+            revision_id: revision_id.clone(),
+            updated_at: ts(NOW),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .mutate_library(
+                &owner_auth(&owner),
+                &owner,
+                version as u64 + 1,
+                idem("again"),
+                mutation,
+                ts(NOW),
+            )
+            .unwrap();
+    }
+    let record = &store.library_snapshot().unwrap().records[&artifact_id];
+    assert!(!record.archived);
+    assert_eq!(record.active_revision_id.as_ref(), Some(&revision_id));
+}

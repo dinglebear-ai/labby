@@ -5142,6 +5142,8 @@ const assert=(value,message)=>{if(!value)throw new Error(message)};
 const summary={active_revision_id:"r2",latest_revision_id:"r3",visibility:"shared"};
 assert(t.deriveViewModel(summary).lifecycle==="Active","active server truth");
 assert(t.deriveViewModel({...summary,archived:true}).lifecycle==="Archived","archive wins");
+const archived=t.deriveViewModel({...summary,archived:true,can_mutate:true,allowed_actions:["artifacts.save","artifacts.activate"]}).affordances;
+assert(archived.activate&&!archived.archive&&!archived.edit,"an archived skill can only be brought back");
 assert(t.deriveViewModel({...summary,active_revision_id:null}).lifecycle==="Deactivated","deactivated truth");
 assert(t.recovery("stale_version").toLowerCase().includes("truth"),"stale recovery reloads truth");
 assert(t.recovery("validation_failed").includes("validate again"),"validation recovery");

@@ -2974,6 +2974,12 @@ mod tests {
                 .await
                 .unwrap_or_else(|error| panic!("{action}: {error:?}"));
             assert_eq!(response["library_version"], 3, "{action}");
+            if action == "artifacts.get" {
+                // Activating it brings it back; it cannot be archived twice.
+                let allowed = response["allowed_actions"].as_array().unwrap();
+                assert!(allowed.contains(&json!("artifacts.activate")));
+                assert!(!allowed.contains(&json!("artifacts.archive")));
+            }
         }
         let durable = after_replay
             .receipts
@@ -3089,6 +3095,26 @@ mod tests {
             )
             .await
             .unwrap();
+        let version = store.library_snapshot().unwrap().version;
+        let activated = service
+            .dispatch(
+                &runtime,
+                caller(),
+                "bootstrap-default",
+                "artifacts.activate",
+                json!({
+                    "artifact_id": artifact_id,
+                    "expected_revision_id": revision_id,
+                    "expected_library_version": version,
+                    "idempotency_key": "bring-back"
+                }),
+                &SkillLibraryCorrelationId::parse("bring-back").unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(activated["outcome"], "committed");
+        let record = &store.library_snapshot().unwrap().records[&artifact_id];
+        assert!(!record.archived && record.active_revision_id.is_some());
     }
 
     #[tokio::test]
