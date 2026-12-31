@@ -557,6 +557,9 @@ impl PeerContract {
         let Some(pool) = manager.current_pool().await else {
             return;
         };
+        manager
+            .recheck_raw_tools(&pool, Some(allowed_upstreams))
+            .await;
         let config = manager.current_config().await;
         let upstreams = config
             .upstream

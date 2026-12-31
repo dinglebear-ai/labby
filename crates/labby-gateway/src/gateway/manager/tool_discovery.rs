@@ -1,6 +1,8 @@
-//! Discovery of raw tools at a cold start.
+//! Discovery of raw tools: cold start, and tools that changed since.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
@@ -11,6 +13,10 @@ use super::GatewayManager;
 use super::code_mode_checks::UpstreamCheck;
 use crate::gateway::types::GatewayCatalogDiff;
 use crate::upstream::pool::{CatalogKnowledge, UpstreamPool, upstream_discovery_concurrency};
+
+/// How long a listing waits for upstreams whose tools it already has. A prompt
+/// answer is still used; a later one is announced.
+const RECHECK_WAIT: Duration = Duration::from_millis(250);
 
 fn shared_upstreams(config: &GatewayConfig) -> impl Iterator<Item = &UpstreamConfig> {
     config
@@ -35,7 +41,8 @@ impl GatewayManager {
     }
 
     /// Contact enabled upstreams whose tools are not known yet, so that the
-    /// first `tools/list` names them without some other request going first.
+    /// first `tools/list` names them without some other request going first,
+    /// and ask the others whether their tools changed.
     ///
     /// The wait is bounded by the configured MCP warm-up budget and applies
     /// only to upstreams that have not been contacted before: one that failed
@@ -47,6 +54,7 @@ impl GatewayManager {
         let budget = super::super::runtime::mcp_runtime_warm_timeout(&config);
         let deadline = tokio::time::Instant::now() + budget;
         let mut first_contacts = self.start_first_contacts(pool, &config).await;
+        self.recheck_raw_tools(pool, None).await;
         while !first_contacts.is_empty() {
             match tokio::time::timeout_at(deadline, first_contacts.next()).await {
                 Ok(Some(Err(failure))) => tracing::warn!(
@@ -104,6 +112,47 @@ impl GatewayManager {
         first_contacts
     }
 
+    /// Ask the upstreams in ALLOWED that have tools for their current ones, as
+    /// each Code Mode run does: a server may have been replaced by another
+    /// version, and nothing else tells. The catalog keeps the old tools until
+    /// an upstream answers.
+    pub async fn recheck_raw_tools(
+        &self,
+        pool: &Arc<UpstreamPool>,
+        allowed: Option<&BTreeSet<String>>,
+    ) {
+        let config = self.current_config().await;
+        let mut rechecks = FuturesUnordered::new();
+        for upstream in shared_upstreams(&config) {
+            if allowed.is_some_and(|allowed| !allowed.contains(&upstream.name))
+                || pool.catalog_knowledge(upstream, None).await != CatalogKnowledge::Serving
+            {
+                continue;
+            }
+            let before = exposed_tools(pool, &upstream.name).await;
+            let (check, _) = self
+                .code_mode_upstream_checks
+                .start(pool, upstream, None, None, None);
+            let pool = Arc::clone(pool);
+            let name = upstream.name.clone();
+            rechecks.push(async move {
+                check.await.is_ok() && exposed_tools(&pool, &name).await != before
+            });
+        }
+        if rechecks.is_empty() {
+            return;
+        }
+        let manager = self.clone();
+        let announced = tokio::spawn(async move {
+            while let Some(changed) = rechecks.next().await {
+                if changed {
+                    manager.announce_changed_tools();
+                }
+            }
+        });
+        drop(tokio::time::timeout(RECHECK_WAIT, announced).await);
+    }
+
     fn announce_changed_tools(&self) {
         self.notify_catalog_changes(
             &GatewayCatalogDiff {
@@ -126,4 +175,9 @@ impl GatewayManager {
             }
         }));
     }
+}
+
+async fn exposed_tools(pool: &UpstreamPool, upstream: &str) -> Vec<rmcp::model::Tool> {
+    let tools = pool.healthy_tools_for_upstream(upstream).await;
+    tools.into_iter().map(|tool| tool.tool).collect()
 }
