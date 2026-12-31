@@ -90,7 +90,8 @@ upstreams, some enabled and others present but disabled:
   refused names. To preview, call `gateway.list` first and compare names.
 
 `labby server import` reads MCP configurations that editors have installed. It
-does not accept a seed file.
+does not accept a seed file. A name that no scanned configuration has is listed
+under `errors`, and the command then exits nonzero.
 
 ### Capability Observation
 

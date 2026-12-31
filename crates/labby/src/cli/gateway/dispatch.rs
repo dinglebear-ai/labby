@@ -774,6 +774,7 @@ pub(super) async fn dispatch_command(
 fn reports_failure(action: &str, result: &Value) -> bool {
     match action {
         "gateway.test" => result["connected"] == false,
+        "gateway.import" => result["errors"].as_array().is_some_and(|e| !e.is_empty()),
         _ => false,
     }
 }
