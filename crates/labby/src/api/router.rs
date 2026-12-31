@@ -963,7 +963,8 @@ pub(crate) fn build_router_with_external_auth(
     // An agent's token is for Labby's tools, so no other route takes one.
     let mcp_auth_layer =
         || {
-            let layer = make_auth_layer(false);
+            // A Project credential is bound to the resource of one route.
+            let layer = make_auth_layer(false).with_product_credential_resource_required(true);
             #[cfg(feature = "gateway")]
             let layer =
                 layer.with_agent_tokens(state.static_agent_tokens.clone().map(

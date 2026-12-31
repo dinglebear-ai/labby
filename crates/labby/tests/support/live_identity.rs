@@ -23,6 +23,17 @@ pub(crate) fn policy(scopes: &[&str]) -> String {
     policy_for_loadout(scopes, LOADOUT_ID)
 }
 
+/// [`policy`] whose route also serves Code Mode and the caller's own Stash,
+/// which a route that belongs to a project does not.
+pub(crate) fn stash_policy(scopes: &[&str]) -> String {
+    policy(scopes)
+        .replace(
+            r#"services = ["gateway"]"#,
+            "services = [\"gateway\", \"stash\"]\nexpose_code_mode = true",
+        )
+        .replace(&format!("project_id = \"{PROJECT_ID}\"\n"), "")
+}
+
 pub(crate) fn policy_for_loadout(scopes: &[&str], loadout_id: &str) -> String {
     let scopes = scopes
         .iter()
@@ -520,11 +531,15 @@ impl LiveIdentity {
         &self,
         token: &str,
     ) -> Result<StatusCode, String> {
-        let request = self
-            .client
-            .post(format!("{}/operator", self.base()))
-            .header(header::HOST, "mcp.example.test");
+        let request = self.protected_mcp_post(&self.client);
         initialize(request, token, "protected MCP initialize").await
+    }
+
+    /// A request to the protected route, which still needs a credential.
+    pub(crate) fn protected_mcp_post(&self, client: &reqwest::Client) -> reqwest::RequestBuilder {
+        client
+            .post(format!("{}/operator", self.base()))
+            .header(header::HOST, "mcp.example.test")
     }
 
     /// Present the credential at Labby's own `/mcp` instead of its route.

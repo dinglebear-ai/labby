@@ -770,7 +770,9 @@ tokens and from `LABBY_MCP_HTTP_TOKEN`. Every request revalidates the source
 credential, project membership, policy epochs, published Loadout/route
 generations, resource, audience, and scopes. Revocation therefore immediately
 denies both the credential and browser sessions derived from it, even if
-best-effort session-row cleanup has not completed.
+best-effort session-row cleanup has not completed. Labby's main MCP address
+accepts such a credential only when it is bound to that address, so one that is
+bound to a protected route works at that route.
 
 `POST /token` continues to exchange OAuth grants only; it never consumes a
 bootstrap proof or issues a project credential. Never edit the access database,

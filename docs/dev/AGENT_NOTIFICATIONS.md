@@ -136,8 +136,8 @@ stdio bridge.
 Subscribe through `events/subscribe` with webhook `delivery` (`mode`, `url`,
 `secret`). The signed HTTPS challenge must succeed before activation. OAuth
 requires a current refresh grant for the same client, identity, scope, and
-resource. Product credentials must still match live access policy. Browser
-cookies do not enroll subscriptions.
+resource. Product credentials must be bound to Labby's main address and still
+match live access policy. Browser cookies do not enroll subscriptions.
 
 Use a secret in Standard Webhooks format. Prefix the standard Base64 encoding
 of 24–64 random bytes with `whsec_`. Verify `webhook-signature` against the
