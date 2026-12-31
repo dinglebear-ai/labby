@@ -148,7 +148,11 @@ fn open_in_browser(url: &str) -> Result<()> {
     anyhow::bail!("opening a browser is not supported on this platform");
 
     let status = std::process::Command::new(launcher).arg(url).status()?;
-    anyhow::ensure!(status.success(), "{launcher} exited with {status}");
+    // Explorer exits with 1 also when it opened the browser.
+    anyhow::ensure!(
+        status.success() || cfg!(target_os = "windows"),
+        "{launcher} exited with {status}"
+    );
     Ok(())
 }
 

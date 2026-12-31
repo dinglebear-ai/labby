@@ -1596,8 +1596,7 @@ async fn run_http(
             .open(&lock_path)
             .with_context(|| format!("open master lock file {}", lock_path.display()))?;
         if let Some(root) = std::env::var_os("LABBY_HOME") {
-            keep_master_lock_private(Path::new(&root))
-                .with_context(|| format!("restrict master lock {}", lock_path.display()))?;
+            keep_master_lock_private(Path::new(&root));
         }
         match lock_file.try_lock() {
             Ok(()) => {}
@@ -2003,7 +2002,8 @@ async fn reload_on_signal() {
 /// Take write access to the lock and its folders in an installation root away
 /// from everybody else. The process umask, or an older Labby, can leave them
 /// group-writable, and `labby state export` refuses a root with such files.
-fn keep_master_lock_private(root: &Path) -> std::io::Result<()> {
+/// Only that export needs it, so a folder of another user is no reason to stop.
+fn keep_master_lock_private(root: &Path) {
     #[cfg(unix)]
     for path in [
         ".local",
@@ -2013,15 +2013,26 @@ fn keep_master_lock_private(root: &Path) -> std::io::Result<()> {
     ] {
         use std::os::unix::fs::PermissionsExt as _;
         let path = root.join(path);
-        let mut permissions = std::fs::metadata(&path)?.permissions();
-        if permissions.mode() & 0o022 != 0 {
+        let restricted = std::fs::metadata(&path).and_then(|metadata| {
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & 0o022 == 0 {
+                return Ok(());
+            }
             permissions.set_mode(permissions.mode() & !0o022);
-            std::fs::set_permissions(&path, permissions)?;
+            std::fs::set_permissions(&path, permissions)
+        });
+        if let Err(error) = restricted {
+            tracing::warn!(
+                subsystem = "startup",
+                phase = "master_lock.restrict",
+                path = %path.display(),
+                %error,
+                "others can write here, so `labby state export` will refuse this installation"
+            );
         }
     }
     #[cfg(not(unix))]
     let _ = root;
-    Ok(())
 }
 
 /// Keep a copy of `config.toml` once serve accepted it, so a later broken edit
