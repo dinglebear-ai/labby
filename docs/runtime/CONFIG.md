@@ -233,9 +233,15 @@ saved `.env` still reloads. Deleting the file while Labby runs applies nothing, 
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
+| Upstream credentials in `.env` | `.env`: `LABBY_MCP_HTTP_*` (with `LABBY_MCP_HTTP_TOKEN`), `LABBY_PUBLIC_URL`, `LABBY_MCP_GATEWAY_URL`, `LABBY_MCP_TRANSPORT`, `LABBY_MCP_UNIX_*`, `LABBY_MCP_ALLOWED_HOSTS`, `LABBY_CORS_ORIGINS`, `LABBY_HOST_VALIDATION_DISABLED`, `LABBY_WEB_*`, `LABBY_MCP_NO_BUNDLED_SKILLS` |
+| | `.env`: `LABBY_AUTH_*`, `LABBY_AUTHELIA_*`, `LABBY_GOOGLE_*`, `LABBY_OIDC_*`, `LABBY_MCP_TEAM_*`, `LABBY_LINEAR_CLIENT_ID`, `LABBY_LINEAR_WORKSPACE_ID`, `LABBY_LINEAR_MCP_UPSTREAM`, `LABBY_LINEAR_MCP_URL`, `LABBY_TOKEN_ENCRYPTION_KEY`, `LABBY_OAUTH_ENCRYPTION_KEY`, `LABBY_ADMIN_ENABLED` |
+| | `.env`: `LABBY_LOG`, `LABBY_LOG_*`, `LABBY_CODE_MODE_*`, `LABBY_CONFIG_WATCH`, `LABBY_GATEWAY_USAGE_DISABLED`, `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS`, `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`, `LABBY_GW_UPSTREAM_STDERR`, `LABBY_MCP_CATALOG_*`, `LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS`, `LABBY_STDIO_OAUTH_CALLBACK_PORT`, `LABBY_STDIO_SANDBOX_*`, `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`, `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` |
 
 When a save changes a section that needs a restart, the daemon logs one warning
-naming those sections, and repeats it only when that set changes. Stdio
+naming those sections, and repeats it only when that set changes. It does the
+same for the `.env` settings above, by name and without their values: until the
+restart the earlier value stays in force, so a replaced `LABBY_MCP_HTTP_TOKEN`
+is still accepted and the new one is not. Stdio
 upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
 Bearer, header and stdio `secret_env` credentials saved in `.env` reconnect
 the upstreams that use them; a stdio child restarts with the new value. That includes the host service, whose unit also loads `.env` through
