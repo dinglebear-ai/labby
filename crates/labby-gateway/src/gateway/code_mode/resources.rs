@@ -1,6 +1,7 @@
 //! Resource discovery reuses the native MCP listing and URI rewriting paths.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use labby_codemode::{CodeModeCaller, CodeModeSurface, ToolScope};
 use labby_runtime::error::ToolError;
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 use crate::gateway::manager::GatewayManager;
 
 use super::code_mode_host::{oauth_subject, runtime_owner};
+use super::native::CodeModeNativeProvider;
 
 impl GatewayManager {
     /// Read a Labby-owned operator resource through the same authorization as Code Mode.
@@ -51,6 +53,31 @@ pub(super) fn validate_read_uri(uri: &str) -> Result<(), ToolError> {
     })
 }
 
+/// The native token and provider for a run that may use Labby's `stash`
+/// service. Stash files come from that service, so a run reaches one, by
+/// resource URI or by file handle, only where it could call the service:
+/// never in a read-only run, and never where `labby::stash` is out of scope.
+pub(super) async fn stash_provider<'a>(
+    manager: &GatewayManager,
+    surface: CodeModeSurface,
+    scope: &'a ToolScope,
+) -> Result<(&'a str, Arc<dyn CodeModeNativeProvider>), ToolError> {
+    use super::native::NATIVE_NAMESPACE;
+    if scope.is_read_only() || !scope.allows(NATIVE_NAMESPACE, "stash") {
+        return Err(ToolError::Sdk {
+            sdk_kind: "forbidden".into(),
+            message: "this Code Mode run cannot use Labby's `stash` service, so it cannot read stash:// files or pass `{stash: id}` file handles; use an unrestricted `codemode` run".into(),
+        });
+    }
+    manager
+        .code_mode_native_token(scope, surface)
+        .await
+        .ok_or_else(|| ToolError::Sdk {
+            sdk_kind: "not_found".into(),
+            message: "Labby's `stash` service is not available to this Code Mode run".into(),
+        })
+}
+
 /// Read a File Stash file as the caller. It comes from Labby's own `stash`
 /// service, so a run reads one only where it could call that service.
 pub(super) async fn read_stash_resource(
@@ -59,19 +86,7 @@ pub(super) async fn read_stash_resource(
     surface: CodeModeSurface,
     scope: &ToolScope,
 ) -> Result<Value, ToolError> {
-    use super::native::NATIVE_NAMESPACE;
-    if scope.is_read_only() || !scope.allows(NATIVE_NAMESPACE, "stash") {
-        return Err(ToolError::Sdk {
-            sdk_kind: "forbidden".into(),
-            message: "this Code Mode run cannot use Labby's `stash` service, so it cannot read stash:// files; use an unrestricted `codemode` run".into(),
-        });
-    }
-    let Some((token, provider)) = manager.code_mode_native_token(scope, surface).await else {
-        return Err(ToolError::Sdk {
-            sdk_kind: "not_found".into(),
-            message: "Labby's `stash` service is not available to this Code Mode run".into(),
-        });
-    };
+    let (token, provider) = stash_provider(manager, surface, scope).await?;
     let result = provider.read_resource(token, uri).await?;
     serde_json::to_value(result).map_err(|error| {
         ToolError::internal_message(format!("failed to serialize resource: {error}"))

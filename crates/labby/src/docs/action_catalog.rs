@@ -158,6 +158,8 @@ const STASH_WEB_ACTION_BINDINGS: &[(&str, &str)] = &[
     ("stash", "stash.rename"),
     ("stash", "stash.search"),
     ("stash", "stash.stats"),
+    ("stash", "stash.versions"),
+    ("stash", "stash.restore_version"),
 ];
 
 #[cfg(test)]

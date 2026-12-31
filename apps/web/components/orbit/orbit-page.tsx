@@ -86,6 +86,7 @@ export function OrbitToolbar({
   chips,
   active,
   onChip,
+  beside,
   children,
 }: {
   search: string
@@ -94,6 +95,8 @@ export function OrbitToolbar({
   chips?: ReadonlyArray<{ id: string; label: string; count?: number }>
   active?: string
   onChip?: (id: string) => void
+  /** A choice that belongs to the search field, right after it. */
+  beside?: React.ReactNode
   children?: React.ReactNode
 }) {
   return (
@@ -102,6 +105,7 @@ export function OrbitToolbar({
         <Search size={16} strokeWidth={1.7} aria-hidden="true" />
         <input className="orbit-input" aria-label={placeholder} placeholder={placeholder} value={search} onChange={(event) => onSearch(event.target.value)} />
       </label>
+      {beside}
       {chips ? (
         <div className="orbit-chips" role="group" aria-label="Filter">
           {chips.map((chip) => (

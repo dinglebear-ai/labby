@@ -1,11 +1,12 @@
 use super::store::{FileStashStoreError, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 pub(super) const APPLICATION_ID: i64 = 0x4c_46_53_31;
-pub(crate) const SCHEMA_VERSION: i64 = 5;
-pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v5-artifacts";
+pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v6-replace-text";
 const V2_FINGERPRINT: &str = "labby-file-stash-v2-20260906-quota-counters";
 const V3_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
 const V4_FINGERPRINT: &str = "labby-file-stash-v4-expiry-links";
+const V5_FINGERPRINT: &str = "labby-file-stash-v5-artifacts";
 pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<()> {
     let found: i64 = connection
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -19,8 +20,10 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute_batch(SCHEMA)
             .map_err(FileStashStoreError::sqlite)?;
-        tx.execute_batch(MIGRATE_V4_TO_V5)
-            .map_err(FileStashStoreError::sqlite)?;
+        for step in [MIGRATE_V4_TO_V5, MIGRATE_V5_TO_V6] {
+            tx.execute_batch(step)
+                .map_err(FileStashStoreError::sqlite)?;
+        }
         tx.execute(
             "INSERT INTO stash_metadata VALUES(1,?1,?2,?3,unixepoch())",
             params![SCHEMA_VERSION, SCHEMA_FINGERPRINT, snapshot_id],
@@ -39,6 +42,7 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             2 => validate_generation(&tx, snapshot_id, 2, V2_FINGERPRINT)?,
             3 => validate_generation(&tx, snapshot_id, 3, V3_FINGERPRINT)?,
             4 => validate_generation(&tx, snapshot_id, 4, V4_FINGERPRINT)?,
+            5 => validate_generation(&tx, snapshot_id, 5, V5_FINGERPRINT)?,
             // v1 databases carry several fingerprints; the checks after the
             // upgrade still reject a foreign or damaged one.
             _ => {}
@@ -48,6 +52,7 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             (2, MIGRATE_V2_TO_V3),
             (3, MIGRATE_V3_TO_V4),
             (4, MIGRATE_V4_TO_V5),
+            (5, MIGRATE_V5_TO_V6),
         ] {
             if found <= from {
                 tx.execute_batch(step)
@@ -202,11 +207,35 @@ CREATE TRIGGER stash_version_usage_delete AFTER DELETE ON file_versions BEGIN UP
 CREATE TRIGGER stash_file_usage_resize AFTER UPDATE OF size_bytes ON files WHEN NEW.ready=1 BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE owner_principal_id=NEW.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE singleton=1; END;
 ";
 
+/// Saving over a file, and searching inside files. An upload remembers the file
+/// it replaces (`pending_uploads.replaces`). An older version keeps what the
+/// file's row said while it was the newest one (`saved_by`, `file_updated_at`,
+/// `file_expires_at`), so that a refused save can be undone exactly, and
+/// `files.content_saved_at` is when the newest one was saved, unset for a file
+/// that was saved once. `file_text` indexes the text of small documents, and
+/// `file_text_state` says from which blob of which file each indexed row is; a
+/// row without `text_rowid` is a file that was looked at and holds no text.
+const MIGRATE_V5_TO_V6: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v5;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4,5,6)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v5;
+DROP TABLE stash_metadata_v5;
+ALTER TABLE pending_uploads ADD COLUMN replaces TEXT;
+ALTER TABLE files ADD COLUMN content_saved_at INTEGER;
+ALTER TABLE file_versions ADD COLUMN saved_by TEXT;
+ALTER TABLE file_versions ADD COLUMN file_updated_at INTEGER;
+ALTER TABLE file_versions ADD COLUMN file_expires_at INTEGER;
+CREATE VIRTUAL TABLE file_text USING fts5(body,tokenize='unicode61');
+CREATE TABLE file_text_state(file_id TEXT PRIMARY KEY REFERENCES files(file_id) ON DELETE CASCADE,text_rowid INTEGER UNIQUE,blob_key TEXT NOT NULL) STRICT;
+CREATE TRIGGER stash_text_state_delete AFTER DELETE ON file_text_state WHEN OLD.text_rowid IS NOT NULL BEGIN DELETE FROM file_text WHERE rowid=OLD.text_rowid; END;
+";
+
 #[cfg(test)]
 #[path = "schema"]
 mod tests {
     mod v3;
     mod v5;
+    mod v6;
 
     use super::*;
 

@@ -4,6 +4,8 @@ mod blob;
 mod runtime;
 mod schema;
 mod store;
+#[cfg(feature = "gateway")]
+mod watches;
 #[allow(unused_imports)]
 pub(crate) use crate::access::AccessPrincipalId as PrincipalId;
 #[allow(unused_imports)]
@@ -20,3 +22,5 @@ pub(crate) use store::{
     Reader, StashCursor, StashFile, StashGrant, StashLink, StashUsage, UploadMetadata,
     UploadReservation, is_temp_folder,
 };
+#[cfg(feature = "gateway")]
+pub(crate) use watches::{WatchRefused, covers};

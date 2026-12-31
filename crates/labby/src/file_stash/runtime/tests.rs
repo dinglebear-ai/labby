@@ -371,6 +371,13 @@ async fn metadata_without_its_marker_is_a_mismatch_and_gets_no_new_marker() {
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn a_populated_stash_from_an_older_schema_keeps_its_blobs() {
+    const TO_V5: &str = "
+DROP TRIGGER stash_text_state_delete; DROP TABLE file_text_state; DROP TABLE file_text;
+ALTER TABLE file_versions DROP COLUMN file_expires_at; ALTER TABLE file_versions DROP COLUMN file_updated_at;
+ALTER TABLE file_versions DROP COLUMN saved_by; ALTER TABLE files DROP COLUMN content_saved_at;
+ALTER TABLE pending_uploads DROP COLUMN replaces;
+UPDATE stash_metadata SET schema_version=5,schema_fingerprint='labby-file-stash-v5-artifacts';
+PRAGMA user_version=5;";
     const TO_V4: &str = "
 DROP TABLE file_versions; DROP TABLE pending_artifacts; DROP TABLE artifacts;
 DROP TRIGGER stash_file_usage_resize; ALTER TABLE files DROP COLUMN agent_access;
@@ -395,10 +402,11 @@ DROP TABLE stash_usage; DROP TABLE stash_instance_usage; DROP TABLE stash_recove
 UPDATE stash_metadata SET schema_version=1,schema_fingerprint='labby-file-stash-v1-20260905-service-3';
 PRAGMA user_version=1;";
     for downgrade in [
-        TO_V4.to_owned(),
-        format!("{TO_V4}{TO_V3}"),
-        format!("{TO_V4}{TO_V3}{TO_V2}"),
-        format!("{TO_V4}{TO_V3}{TO_V2}{TO_V1}"),
+        TO_V5.to_owned(),
+        format!("{TO_V5}{TO_V4}"),
+        format!("{TO_V5}{TO_V4}{TO_V3}"),
+        format!("{TO_V5}{TO_V4}{TO_V3}{TO_V2}"),
+        format!("{TO_V5}{TO_V4}{TO_V3}{TO_V2}{TO_V1}"),
     ] {
         let temp = tempfile::TempDir::new().unwrap();
         let root = root(&temp, "stash");

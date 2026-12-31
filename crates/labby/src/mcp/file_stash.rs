@@ -200,6 +200,14 @@ impl LabMcpServer {
                     .await
                     .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
                 let service = self.file_stash_service();
+                // A watch tells the caller's own inbox, which only the
+                // authenticated connection can name.
+                #[cfg(feature = "gateway")]
+                let service = if action == "stash.watch" {
+                    service.with_inbox(self.stash_watch_inbox(context).await?)
+                } else {
+                    service
+                };
                 if action == "stash.save_file" {
                     params = with_run_artifact(params, context).await?;
                 }
@@ -244,14 +252,51 @@ impl LabMcpServer {
     pub(crate) fn file_stash_service(&self) -> FileStashService {
         let page_limit = self.file_stash_runtime.page_limit();
         let max_query_bytes = self.file_stash_runtime.max_query_bytes();
-        FileStashService::new(
+        let service = FileStashService::new(
             Arc::clone(&self.file_stash_runtime),
             Arc::clone(&self.access_runtime),
             page_limit,
             max_query_bytes,
         )
         // Whoever calls Labby over MCP is an agent.
-        .for_agents()
+        .for_agents();
+        #[cfg(feature = "gateway")]
+        let service = service.with_notices(&self.route_runtime.code_mode_notifications);
+        service
+    }
+
+    /// The caller's notification inbox, made if it has none yet. It is the
+    /// same inbox a Code Mode call registers, so the agent reads stash notices
+    /// where it reads every other notice.
+    #[cfg(feature = "gateway")]
+    async fn stash_watch_inbox(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<String, ToolError> {
+        use crate::dispatch::codemode_notices::NoticeError;
+        use crate::mcp::notice_identity::{legacy_notice_recipient, notice_recipient};
+        let failed = |error: NoticeError| ToolError::Sdk {
+            sdk_kind: error.kind().to_owned(),
+            message: format!("stash.watch found no notification inbox: {error}"),
+        };
+        let store = &self.route_runtime.code_mode_notifications;
+        if !store.is_enabled() {
+            return Err(ToolError::Sdk {
+                sdk_kind: "service_unavailable".to_owned(),
+                message: "stash.watch needs agent notifications, which are off on this Labby"
+                    .to_owned(),
+            });
+        }
+        let recipient =
+            legacy_notice_recipient(self, context).ok_or_else(|| failed(NoticeError::Identity))?;
+        let alternate = notice_recipient(self, context).filter(|verified| *verified != recipient);
+        let (inbox, _) = store
+            .controls_for_recipients(recipient, alternate, true, None)
+            .await
+            .map_err(failed)?;
+        inbox
+            .map(|inbox| inbox.id)
+            .ok_or_else(|| failed(NoticeError::Unavailable))
     }
 
     pub(crate) async fn file_stash_principal(
@@ -349,6 +394,107 @@ impl LabMcpServer {
         .map_err(|error| list_error(&error))
     }
 
+    /// Open a file for an MCP read as the request's caller: resolve the
+    /// Stash principal, authorize `stash.resources.read`, and open the file
+    /// under the MCP read budget. Every MCP path that hands a file's bytes
+    /// to a caller goes through here, so they cannot drift apart.
+    async fn open_file_stash_read(
+        &self,
+        file_id: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(FileView, crate::file_stash::OpenedBlob), ToolError> {
+        let principal = self
+            .file_stash_principal(context, Some(&context.meta))
+            .await?;
+        let opened = self
+            .file_stash_service()
+            .open_download(&principal, file_id, true)
+            .await?;
+        principal
+            .validate_before_commit()
+            .await
+            .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
+        Ok(opened)
+    }
+
+    /// Copy a file the caller may read into a private temporary file, for
+    /// Code Mode to hand to an upstream tool. The checks are those of a
+    /// resource read (see [`Self::open_file_stash_read`]), and so is the size
+    /// limit: the MCP read budget. The copy is removed when the returned
+    /// value is dropped.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn open_file_stash_handover(
+        &self,
+        file_id: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<labby_gateway::gateway::code_mode::native::StashHandover, ToolError> {
+        crate::dispatch::file_stash::observe_result(
+            "mcp",
+            "stash.handover",
+            // Named once the id has passed validation and the checks.
+            None,
+            None,
+            None,
+            false,
+            async {
+                use sha2::Digest as _;
+                use tokio::io::AsyncWriteExt as _;
+                let unavailable = || ToolError::Sdk {
+                    sdk_kind: "service_unavailable".to_owned(),
+                    message: "File Stash operation failed".to_owned(),
+                };
+                let (metadata, mut blob) = self.open_file_stash_read(file_id, context).await?;
+                // `tempfile` creates the file for this user only.
+                let (spool, path) = tokio::task::spawn_blocking(tempfile::NamedTempFile::new)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?
+                    .into_parts();
+                let mut spool = tokio::fs::File::from_std(spool);
+                let mut hasher = sha2::Sha256::new();
+                let mut buffer = vec![0_u8; 64 * 1024];
+                let mut total = 0_u64;
+                // One byte past the size it was admitted at shows a file that
+                // grew; it is refused rather than copied without end.
+                let size = blob.size;
+                let mut reader = (&mut blob).take(size.saturating_add(1));
+                loop {
+                    let read = reader.read(&mut buffer).await.map_err(|_| unavailable())?;
+                    if read == 0 {
+                        break;
+                    }
+                    total += read as u64;
+                    hasher.update(&buffer[..read]);
+                    spool
+                        .write_all(&buffer[..read])
+                        .await
+                        .map_err(|_| unavailable())?;
+                }
+                spool.flush().await.map_err(|_| unavailable())?;
+                if total != size {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "integrity_error".to_owned(),
+                        message: "File Stash operation failed".to_owned(),
+                    });
+                }
+                crate::dispatch::file_stash::capture_observation_details(
+                    Some(file_id),
+                    None,
+                    Some(total),
+                );
+                Ok(labby_gateway::gateway::code_mode::native::StashHandover {
+                    name: metadata.display_name,
+                    content_type: metadata.content_type,
+                    size: total,
+                    sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(hasher.finalize()),
+                    spool: path,
+                })
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn read_file_stash_resource(
         &self,
         uri: &str,
@@ -364,15 +510,7 @@ impl LabMcpServer {
             false,
             async {
                 let file_id = parse_stash_uri(uri)?;
-                let principal = self
-                    .file_stash_principal(context, Some(&context.meta))
-                    .await?;
-                let stash = self.file_stash_service();
-                let (metadata, mut blob) = stash.open_download(&principal, &file_id, true).await?;
-                principal
-                    .validate_before_commit()
-                    .await
-                    .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
+                let (metadata, mut blob) = self.open_file_stash_read(&file_id, context).await?;
                 let capacity = usize::try_from(blob.size).map_err(|_| ToolError::Sdk {
                     sdk_kind: "quota_exceeded".to_owned(),
                     message: "File Stash operation failed".to_owned(),

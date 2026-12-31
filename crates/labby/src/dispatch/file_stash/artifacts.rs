@@ -32,6 +32,8 @@ pub(crate) struct VersionView {
     pub size_bytes: u64,
     pub content_type: String,
     pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_by: Option<String>,
 }
 
 impl From<StashVersion> for VersionView {
@@ -41,6 +43,7 @@ impl From<StashVersion> for VersionView {
             size_bytes: one.size_bytes,
             content_type: one.content_type,
             created_at: one.created_at,
+            saved_by: one.saved_by,
         }
     }
 }

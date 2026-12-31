@@ -18,7 +18,7 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use labby_codemode::file_handles::RunArtifacts;
-use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider;
+use labby_gateway::gateway::code_mode::native::{CodeModeNativeProvider, StashHandover};
 use labby_gateway::upstream::tool_error::mcp_error_data_kind;
 use labby_runtime::error::ToolError;
 use rmcp::RoleServer;
@@ -312,14 +312,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
         uri: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<ReadResourceResult, ToolError>> + Send + 'a>> {
         Box::pin(async move {
-            let native = request(token)?;
-            native.offers("stash").await?;
-            if !native.server.file_stash_resources_visible(&native.context) {
-                return Err(ToolError::Sdk {
-                    sdk_kind: "not_found".to_owned(),
-                    message: "Stash resources are not available here".to_owned(),
-                });
-            }
+            let native = stash_request(token).await?;
             let response = native
                 .server
                 .read_file_stash_resource(uri, &native.context)
@@ -333,6 +326,35 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
             }
         })
     }
+
+    fn open_stash_file<'a>(
+        &'a self,
+        token: &'a str,
+        file_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<StashHandover, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let native = stash_request(token).await?;
+            native
+                .server
+                .open_file_stash_handover(file_id, &native.context)
+                .await
+        })
+    }
+}
+
+/// The registered request, where it may read Stash files at all: the `stash`
+/// service is offered to it and its route shows Stash resources. A resource
+/// read and a file handover both start here.
+async fn stash_request(token: &str) -> Result<Arc<NativeRequest>, ToolError> {
+    let native = request(token)?;
+    native.offers("stash").await?;
+    if !native.server.file_stash_resources_visible(&native.context) {
+        return Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "Stash resources are not available here".to_owned(),
+        });
+    }
+    Ok(native)
 }
 
 #[cfg(test)]

@@ -602,3 +602,141 @@ test('a whole folder is deleted after one confirmation, under the selected owner
     await waitFor(() => assert.equal(button(/Delete folder/), undefined))
   } finally { await view.unmount() }
 })
+
+/** Opens the menu of a row and picks one of its items. */
+async function pick(container: HTMLElement, name: string, item: RegExp) {
+  await act(async () => { container.querySelector(`[aria-label="Actions for ${name}"]`)!.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event) })
+  const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(entry => item.test(entry.textContent || ''))
+  assert.ok(found, `no menu item ${item}`)
+  await act(async () => found.click())
+}
+const inDialog = (label: RegExp) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(item => label.test(item.textContent || ''))
+
+test('a search in contents asks for them and shows the text around the match', async () => {
+  document.body.replaceChildren()
+  const asked: string[] = []
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 1, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    asked.push(url.search)
+    const query = url.searchParams.get('query')
+    if (url.searchParams.get('in') === 'content') return Response.json({ files: query === 'quota' ? [{ ...file('notes'), snippet: 'raise the <b>quota</b> first' }] : [], next_cursor: null })
+    return Response.json({ files: query ? [] : [file('initial')], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    const text = () => view.container.textContent || ''
+    const choice = (label: string) => [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="Search in"] button')].find(item => item.textContent === label)!
+    const search = async (value: string) => act(async () => {
+      const field = view.container.querySelector('input[aria-label="Search the stash"]') as HTMLInputElement
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(field, value)
+      field.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: value }) as unknown as Event)
+    })
+    await waitFor(() => assert.match(text(), /initial\.txt/))
+    await act(async () => choice('Contents').click())
+    assert.equal(choice('Contents').getAttribute('aria-pressed'), 'true')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+    assert.deepEqual(asked, [''], 'without words the choice reads nothing again')
+    await search('quota')
+    await waitFor(() => assert.equal(view.container.querySelector('.ws-snippet')?.textContent, 'raise the <b>quota</b> first'))
+    assert.equal(asked.at(-1), '?query=quota&in=content')
+    await act(async () => choice('Names').click())
+    await waitFor(() => assert.match(text(), /No matches on this page/))
+    assert.equal(asked.at(-1), '?query=quota')
+    await act(async () => choice('Contents').click())
+    await waitFor(() => assert.match(text(), /notes\.txt/))
+    await search('nothing')
+    await waitFor(() => assert.match(text(), /No file contains these words/))
+  } finally { await view.unmount() }
+})
+
+test('older copies are listed for an owned file, and one is restored with the dialog left open', async () => {
+  document.body.replaceChildren()
+  __setBrowserSessionStateForTests({ status: 'authenticated', csrfToken: 'csrf', authority: teamAuthority } as never)
+  const actions: Array<{ action: string; params: Record<string, unknown> }> = []
+  const newest = { version: 3, size_bytes: 1, content_type: 'text/plain', created_at: 300 }
+  let versions = [newest, { version: 2, size_bytes: 2048, content_type: 'text/plain', created_at: 200, saved_by: 'triage' }, { version: 1, size_bytes: 10, content_type: 'text/markdown', created_at: 100 }]
+  let current = { ...file('plan'), content_type: 'text/plain', version_count: 2 }
+  let failing = true
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      actions.push(body)
+      if (body.action === 'stash.versions') {
+        if (failing) { failing = false; return Response.json({ kind: 'busy', message: 'later' }, { status: 429 }) }
+        return Response.json(versions)
+      }
+      versions = [{ version: 4, size_bytes: 10, content_type: 'text/markdown', created_at: 400 }, newest, versions[1]!]
+      current = { ...current, size_bytes: 10, content_type: 'text/markdown', updated_at: 400 }
+      return Response.json(current)
+    }
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 1, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    return Response.json({ files: [current, file('plain')], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.match(view.container.querySelector('article[aria-label="plan.txt"]')?.textContent || '', /2 older copies/))
+    assert.doesNotMatch(view.container.querySelector('article[aria-label="plain.txt"]')?.textContent || '', /older/)
+    await pick(view.container, 'plan.txt', /Older copies \(2\)/)
+    const dialog = () => document.querySelector('[role="dialog"]')?.textContent || ''
+    await waitFor(() => assert.match(dialog(), /Stash is busy/))
+    await act(async () => inDialog(/Try again/)!.click())
+    const rows = () => [...document.querySelectorAll('[role="dialog"] li')].map(row => row.textContent || '')
+    await waitFor(() => assert.equal(rows().length, 2))
+    assert.match(rows()[0]!, /2\.0 KB · Saved by triage/)
+    assert.doesNotMatch(rows()[0]!, /text\/plain/)
+    assert.match(rows()[1]!, /10 B · text\/markdown/)
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')][1]!.click())
+    await waitFor(() => assert.match(rows()[0] || '', /1 B · text\/plain/))
+    assert.match(document.querySelector('[role="dialog"] [role="status"]')?.textContent || '', /plan\.txt is back to the copy from/)
+    assert.match(view.container.querySelector('[role="status"]')?.textContent || '', /plan\.txt is back to the copy from/)
+    assert.deepEqual(actions.find(({ action }) => action === 'stash.restore_version'), { action: 'stash.restore_version', params: { file_id: 'plan', version: 1, owner_kind: 'team', owner_id: 'team-1' } })
+    await waitFor(() => assert.match(view.container.querySelector('article[aria-label="plan.txt"]')?.textContent || '', /10 B/))
+  } finally { await view.unmount() }
+})
+
+test('two pictures are compared side by side, can be swapped, and are both let go', async () => {
+  document.body.replaceChildren()
+  const live = new Set<string>()
+  const { createObjectURL, revokeObjectURL } = URL
+  let made = 0
+  URL.createObjectURL = () => { const url = `blob:labby/${++made}`; live.add(url); return url }
+  URL.revokeObjectURL = url => { live.delete(url) }
+  // Over what a thumbnail reads, so that only the comparison loads them.
+  const picture = (id: string) => ({ ...file(id), display_name: `${id}.png`, content_type: 'image/png', size_bytes: 9 * 1024 * 1024 })
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (url.pathname.endsWith('/content')) return new Response('png')
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 3, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    return Response.json({ files: [picture('old'), picture('new'), file('notes')], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.ok(view.container.querySelector('article[aria-label="old.png"]')))
+    await pick(view.container, 'old.png', /Compare with/)
+    const choices = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Pictures to compare with"] button')]
+    await waitFor(() => assert.equal(choices().length, 1, 'only the other picture'))
+    await act(async () => choices()[0]!.click())
+    const sides = () => [...document.querySelectorAll('[role="dialog"] figure')].map(side => [side.getAttribute('aria-label'), side.querySelector('img')?.getAttribute('alt')])
+    await waitFor(() => assert.deepEqual(sides(), [['Before', 'old.png'], ['After', 'new.png']]))
+    assert.equal(live.size, 2)
+    const shown = document.querySelector('[role="dialog"] figure img') as HTMLImageElement
+    Object.defineProperty(shown, 'naturalWidth', { configurable: true, value: 640 })
+    Object.defineProperty(shown, 'naturalHeight', { configurable: true, value: 480 })
+    await act(async () => { shown.dispatchEvent(new window.Event('load') as unknown as Event) })
+    assert.match(document.querySelector('[role="dialog"] figure')?.textContent || '', /old\.png · 9\.0 MB · 640 × 480 px/)
+    await act(async () => inDialog(/Swap/)!.click())
+    assert.deepEqual(sides(), [['Before', 'new.png'], ['After', 'old.png']])
+    assert.equal(made, 2, 'a swap loads nothing again')
+    await act(async () => inDialog(/^Close$/)!.click())
+    await waitFor(() => assert.equal(document.querySelector('[role="dialog"]'), null))
+    assert.equal(live.size, 0)
+  } finally {
+    await view.unmount()
+    Object.assign(URL, { createObjectURL, revokeObjectURL })
+  }
+})

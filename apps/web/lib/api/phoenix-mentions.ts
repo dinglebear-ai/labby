@@ -1,6 +1,7 @@
 // Files, folders and chats that a message being typed names with "@". Each is an
 // attachment that goes with the message for as long as its name stands in it.
 import type { MessageAttachment } from '@microsoft/agent-host-protocol'
+import type { StashFile } from '../stash/types.ts'
 import type { PhoenixCompletion } from './phoenix-completions.ts'
 
 export interface PhoenixMention {
@@ -14,6 +15,8 @@ export interface PhoenixMention {
   kind: string
   /** What the host offered, which goes back to it unchanged. */
   attachment: MessageAttachment
+  /** Set for a file of the stash: its content can go in place of the link. */
+  stash?: StashFile
 }
 
 /** A message being typed, with what it names. */
@@ -76,14 +79,14 @@ export function intoFolder({ mentions }: MarkedMessage, text: string, offset: nu
 
 /** The message with a completion in place of the word that was typed. */
 export function completedMessage(message: MarkedMessage, completion: PhoenixCompletion): MarkedMessage {
-  const { start, insert, label, kind, attachment } = completion
+  const { start, insert, label, kind, attachment, stash } = completion
   const edited = editedMessage(message, completedText(message.text, completion).text)
   const name = insert.trimEnd()
   // Naming a thing again attaches it once more only when its first name is gone.
   if (!attachment) return edited
   const others = edited.mentions.filter((mention) => mention.start !== start)
   const known = others.some((mention) => mention.text === name && JSON.stringify(mention.attachment) === JSON.stringify(attachment))
-  return { text: edited.text, mentions: known ? others : [...others, { type: 'mention' as const, text: name, start, name: label, kind, attachment }].sort((left, right) => left.start - right.start) }
+  return { text: edited.text, mentions: known ? others : [...others, { type: 'mention' as const, text: name, start, name: label, kind, attachment, ...(stash ? { stash } : {}) }].sort((left, right) => left.start - right.start) }
 }
 
 /** The message without a mention and its name. */

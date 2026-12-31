@@ -24,6 +24,7 @@ async fn stored(
         content_type: "image/png".into(),
         retain_seconds,
         saved_by: Some("triage (test-app)".into()),
+        replace: false,
     };
     store
         .set_upload_metadata(pending.upload_id.clone(), metadata)
@@ -57,7 +58,7 @@ async fn empty_files_use_up_the_quota_and_disk_space_is_kept_free() {
                     keep_free: Some(keep_free),
                 }),
             },
-            None,
+            UploadKind::New,
         )
     };
     let roomy = 100 * FILE_OVERHEAD_BYTES;
@@ -106,7 +107,7 @@ async fn without_a_count_limit_only_bytes_are_limited() {
             bytes,
             i64::MAX,
             within(1_500, 20_000, None, None),
-            None,
+            UploadKind::New,
         )
     };
     for n in 0..1_200 {

@@ -46,9 +46,11 @@ async function shrink(picture: Blob): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob(small => small ? resolve(small) : reject(new Error('no thumbnail')), 'image/png'))
 }
 
-function usePicture(file: StashFile, wanted: boolean, thumbnail: boolean): { url?: string; failed: boolean } {
+/** A file's picture as a local URL, which is let go once it is no longer shown. */
+export function usePicture(file: StashFile, wanted: boolean, thumbnail: boolean): { url?: string; failed: boolean } {
   const [state, setState] = useState<{ url?: string; failed: boolean }>({ failed: false })
-  const { file_id: id, content_type: type } = file
+  // The same file can hold another picture later.
+  const { file_id: id, content_type: type, updated_at: updated } = file
   useEffect(() => {
     if (!wanted) return
     const controller = new AbortController()
@@ -68,7 +70,7 @@ function usePicture(file: StashFile, wanted: boolean, thumbnail: boolean): { url
       if (url) URL.revokeObjectURL(url)
       setState({ failed: false })
     }
-  }, [id, type, wanted, thumbnail])
+  }, [id, type, updated, wanted, thumbnail])
   return state
 }
 

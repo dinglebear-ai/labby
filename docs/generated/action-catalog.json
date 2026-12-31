@@ -7038,6 +7038,54 @@
   },
   {
     "service": "stash",
+    "action": "stash.compare",
+    "description": "Look at two saved pictures side by side, before and after; both arrive as pictures beside the result",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "The picture from before; shown first"
+      },
+      {
+        "name": "other_file_id",
+        "ty": "string",
+        "required": true,
+        "description": "The picture from after; shown second"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashComparison",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
     "action": "stash.delete",
     "description": "Permanently delete one owned file, several, or a whole folder of them",
     "destructive": true,
@@ -7572,6 +7620,54 @@
   },
   {
     "service": "stash",
+    "action": "stash.restore_version",
+    "description": "Make an older version of an owned file the newest one again; what it holds now becomes an older version",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.manage",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "Opaque immutable file ID"
+      },
+      {
+        "name": "version",
+        "ty": "integer",
+        "required": true,
+        "description": "Number of the older version, from stash.versions"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashFile",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
     "action": "stash.save_file",
     "description": "Save a picture or any other file as it is, from a Code Mode artifact or base64",
     "destructive": false,
@@ -7624,6 +7720,12 @@
         "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
       },
       {
+        "name": "replace",
+        "ty": "boolean",
+        "required": false,
+        "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
+      },
+      {
         "name": "owner_kind",
         "ty": "personal|team",
         "required": false,
@@ -7663,7 +7765,7 @@
         "name": "filename",
         "ty": "string",
         "required": true,
-        "description": "Display filename; existing names in the same folder conflict"
+        "description": "Display filename; saving a name again in the same folder keeps what it held as an older version"
       },
       {
         "name": "content",
@@ -7696,6 +7798,12 @@
         "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
       },
       {
+        "name": "replace",
+        "ty": "boolean",
+        "required": false,
+        "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
+      },
+      {
         "name": "owner_kind",
         "ty": "personal|team",
         "required": false,
@@ -7723,7 +7831,7 @@
   {
     "service": "stash",
     "action": "stash.search",
-    "description": "Search every available file by display name",
+    "description": "Search every available file by display name, or inside documents with in=content",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -7741,7 +7849,13 @@
         "name": "query",
         "ty": "string",
         "required": true,
-        "description": "Case-insensitive display-name substring"
+        "description": "Case-insensitive display-name substring, or words to find with in=content"
+      },
+      {
+        "name": "in",
+        "ty": "name|content",
+        "required": false,
+        "description": "Where to look: name (default) matches part of the display name; content matches the text of stored documents, every word of the query as the start of a word, and adds a snippet to each file"
       },
       {
         "name": "cursor",
@@ -7933,7 +8047,7 @@
   {
     "service": "stash",
     "action": "stash.versions",
-    "description": "List the saved versions of an owned file, newest first",
+    "description": "List the versions of an owned file, newest first; the first one is what the file holds now",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -7965,7 +8079,7 @@
       "cli": false,
       "mcp": true,
       "api": true,
-      "web_ui": false
+      "web_ui": true
     },
     "requires_http_subject": false,
     "auth_posture": "uses the selected transport auth and gateway visibility policy",
@@ -8003,6 +8117,54 @@
       }
     ],
     "returns": "StashPicture",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
+    "action": "stash.watch",
+    "description": "Get a notice in your notification inbox when a file lands in a folder, instead of checking over and over",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "folder",
+        "ty": "string",
+        "required": true,
+        "description": "Folder to watch, with the folders inside it; an empty string watches files in no folder"
+      },
+      {
+        "name": "valid_for_seconds",
+        "ty": "integer",
+        "required": false,
+        "description": "How long the watch lasts, from 1 to 86400; defaults to 3600"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashWatch",
     "surface_availability": {
       "cli": false,
       "mcp": true,

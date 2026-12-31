@@ -128,8 +128,10 @@ async fn receive(
                     cancel,
                 )
                 .await;
-            if received.is_err() {
-                stash.return_link(taken).await;
+            match &received {
+                // Stored for good: tell whoever watches the folder.
+                Ok(file) => stash.announce_landed(&owner, &file.file_id),
+                Err(_) => stash.return_link(taken).await,
             }
             received
         })
