@@ -19,6 +19,8 @@ const LOW_SPACE_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Space {
     pub(crate) available_bytes: u64,
+    // Only the Stash budget, which is Linux only, reads this.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) total_bytes: u64,
     /// As `df` shows it: rounded up, without the blocks reserved for root.
     pub(crate) used_percent: u64,

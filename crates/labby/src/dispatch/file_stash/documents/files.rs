@@ -1,6 +1,7 @@
 //! Files, temporary files, pictures, and deletes that cover several files.
 
 use super::*;
+#[cfg(target_os = "linux")]
 use crate::file_stash::{LinkTarget, StashLink};
 
 #[cfg(target_os = "linux")]
