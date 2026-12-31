@@ -823,6 +823,28 @@ async fn oauth_login_shows_the_link_when_no_browser_opened() {
 
 #[cfg(feature = "gateway")]
 #[tokio::test]
+async fn server_test_exits_nonzero_when_the_server_does_not_connect() {
+    for connected in [false, true] {
+        let answer = json!({"name": "docs", "connected": connected});
+        let gateway = daemon_answering("gateway.test", answer.clone()).await;
+        let home = tempfile::tempdir().unwrap();
+        let args = [
+            "--json",
+            "--server",
+            &gateway.uri(),
+            "server",
+            "test",
+            "docs",
+        ];
+        let output = run(home.path(), &args).await;
+        let printed: Value = serde_json::from_slice(&output.stdout).expect("the full result");
+        assert_eq!(printed, answer);
+        assert_eq!(output.status.success(), connected, "{printed}");
+    }
+}
+
+#[cfg(feature = "gateway")]
+#[tokio::test]
 async fn context_pins_daemon_and_team_without_forwarding_another_targets_token() {
     let home = tempfile::tempdir().unwrap();
     let chosen = daemon().await;
