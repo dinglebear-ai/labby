@@ -1474,6 +1474,10 @@ impl HostServiceSnapshot {
             "main enablement",
             restore_captured_unit_file_state(SERVICE_NAME, self.enabled).await,
         );
+        if handoff.stuck() {
+            // Keeps the journal, from which the next command finishes this.
+            failures.push(format!("{SERVICE_NAME} stays stopped"));
+        }
         rollback_result(failures)
     }
 
@@ -3733,7 +3737,7 @@ mod tests {
     fn restart_and_uninstall_join_the_host_service_transaction_boundary() {
         let source = include_str!("host_service.rs");
         for function in [
-            "pub(crate) async fn restart()",
+            "pub(crate) async fn restart(",
             "pub(crate) async fn uninstall()",
         ] {
             let body = &source[source.find(function).unwrap()..];

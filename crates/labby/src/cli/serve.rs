@@ -1703,18 +1703,28 @@ async fn run_http(
     if state.trusted_host_verifier.is_none()
         && let Some(installation) = state.installation_id.as_deref()
     {
-        crate::dispatch::agent_host::relay::start(
-            state.config.agent_host.clone(),
-            agent_tokens.clone(),
-            crate::dispatch::agent_host::automations::AdministratorGate::new(
-                Arc::clone(&state.access_runtime),
-                agent_host_auth.clone(),
-                bearer_token_configured,
-            )
-            .with_stash(Arc::clone(&state.file_stash_runtime)),
-            installation.to_owned(),
-            state.config.public_urls().app,
-        );
+        // A chat over the relay never comes to the door, so it waits here.
+        let door = Arc::clone(&door);
+        let config = state.config.agent_host.clone();
+        let agent_tokens = agent_tokens.clone();
+        let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
+            Arc::clone(&state.access_runtime),
+            agent_host_auth.clone(),
+            bearer_token_configured,
+        )
+        .with_stash(Arc::clone(&state.file_stash_runtime));
+        let installation = installation.to_owned();
+        let app = state.config.public_urls().app;
+        tokio::spawn(async move {
+            door.released().await;
+            crate::dispatch::agent_host::relay::start(
+                config,
+                agent_tokens,
+                gate,
+                installation,
+                app,
+            );
+        });
     }
     #[cfg(target_os = "linux")]
     if let Some(control) = &update_control {
@@ -1885,18 +1895,30 @@ fn state_outside_installation(
     config: &LabConfig,
     paths: &crate::installation::InstallationPaths,
 ) -> Vec<PathBuf> {
+    // Where a link leads counts as well: the copy itself follows none. A
+    // relative path is relative to where the service runs, as it is for those
+    // who open it.
+    let places = |path: PathBuf| {
+        let target = std::fs::canonicalize(&path).ok();
+        std::path::absolute(path).ok().into_iter().chain(target)
+    };
     let mut elsewhere: Vec<PathBuf> = crate::config::file_stash_root_path(config)
         .into_iter()
+        .flat_map(places)
         .collect();
     if let Ok(auth) = resolve_auth_for_config(config) {
-        elsewhere.push(auth.key_path);
-        for end in ["", "-wal", "-shm", "-journal"] {
-            let mut name = auth.sqlite_path.clone().into_os_string();
-            name.push(end);
-            elsewhere.push(name.into());
+        elsewhere.extend(places(auth.key_path));
+        for database in places(auth.sqlite_path) {
+            for end in ["", "-wal", "-shm", "-journal"] {
+                let mut name = database.clone().into_os_string();
+                name.push(end);
+                elsewhere.push(name.into());
+            }
         }
     }
     elsewhere.retain(|path| !path.starts_with(paths.root()));
+    elsewhere.sort();
+    elsewhere.dedup();
     elsewhere
 }
 

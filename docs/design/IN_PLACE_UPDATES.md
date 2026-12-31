@@ -38,14 +38,14 @@ not waited for. They lose their connection and connect again.
 | --- | --- | --- |
 | Request | its arrival | the end of its answer |
 | Code Mode script | it has a runner | it gives it back, also in the background |
-| Agent operation | the operation starts, such as a turn | it ends |
+| Agent turn | a turn is open in a chat, or an agent starts or is asked for something | the turn ends, or it has answered |
 | Event delivery | the delivery is attempted | it succeeded or failed |
 | Terminal command | it is in the terminal's foreground | the prompt is back |
 
 An event stream that a client asked for with `GET`, an MCP `subscriptions/listen`
 and a WebSocket stop counting as requests once they are established, since they
 never end by themselves. What is asked for over them counts as its own kind.
-Jobs in the background of a terminal do not count.
+Jobs in the background of a terminal or an agent do not count.
 
 New work must begin a `Work` where it runs if nothing above covers it.
 Otherwise an update cuts it off.
@@ -61,7 +61,8 @@ Otherwise an update cuts it off.
    that program, and has systemd restart the service.
 4. The new process finds the order. Before it opens any database, it copies the
    state to `~/.labby/update-copy`. Then it starts with its door held: requests
-   wait, and automations, agents and webhooks do not start.
+   wait, and automations, agents, the relay to other Labbys and webhooks do not
+   start.
 5. When the new process could serve, the controller releases it. It deletes the
    order first, and then lets requests in.
 

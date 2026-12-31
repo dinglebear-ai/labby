@@ -27,6 +27,7 @@ use ahp_types::state::{
     MessageKind, ResponsePart, RootState, SessionChatSummary, SessionLifecycle, SessionState,
     SessionSummary, ToolCallState, Turn,
 };
+use labby_runtime::work::{self, Work};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -323,6 +324,8 @@ struct ChatEntry {
     /// session's catalog and the list. The state keeps what AHP's reducer made
     /// of the turn's own time, as every client does.
     changed: Option<String>,
+    /// Counts the open turn as work, for an update of Labby.
+    turn: Option<Work>,
 }
 
 impl ChatEntry {
@@ -1575,6 +1578,7 @@ impl Core {
                     doing: doing::Told::default(),
                     arrived: None,
                     changed: None,
+                    turn: None,
                 },
             );
         }
@@ -3148,6 +3152,11 @@ impl Core {
                 if matches!(outcome, ReduceOutcome::Applied) {
                     chat.note_time(&action, source);
                 }
+                if chat.state.active_turn.is_none() {
+                    chat.turn = None;
+                } else if chat.turn.is_none() {
+                    chat.turn = Some(work::begin(work::Kind::Agent));
+                }
                 outcome
             }
             Kind::AutomationRun => apply_action_to_automation_run(
@@ -4264,6 +4273,7 @@ impl Core {
                 doing: doing::Told::default(),
                 arrived: None,
                 changed: None,
+                turn: None,
             };
             self.chats.insert(uri.to_owned(), entry);
         }

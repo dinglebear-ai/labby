@@ -283,7 +283,7 @@ async fn put_back_as_owner(root: &Path, order: &str) -> Result<(), ToolError> {
     }
     let again = std::env::current_exe().map_err(io_error)?;
     Err(failed(&anyhow::anyhow!(
-        "the state from before the update could not be put back, so Labby stays stopped; once the cause is gone, run `{} host service rollback`: {}",
+        "the state from before the update could not be put back, so Labby stays stopped; once the cause is gone, `{} host service restart --yes` brings the old version back: {}",
         again.display(),
         redact_command_output(&String::from_utf8_lossy(&output.stderr))
     )))
@@ -302,6 +302,7 @@ async fn release(
     let mut heard = start;
     let mut checked = start;
     let mut copied = None;
+    let mut opening = None;
     loop {
         let now = tokio::time::Instant::now();
         if now - checked >= CHECK {
@@ -326,12 +327,22 @@ async fn release(
                         return Ok(());
                     }
                     Position::Held if answer.ready => {
+                        // It says itself that it does not serve yet, also when
+                        // it was asked to before.
+                        released.set(false);
+                        if now - *opening.get_or_insert(now) >= patience.silent {
+                            return Err(not_up(
+                                "it is ready, but cannot take the update's order back",
+                            ));
+                        }
                         // From here on it may serve, whatever we hear.
                         released.set(true);
-                        if let Err(error) = control::ask(root, Ask::Open).await {
-                            tracing::warn!(error = %format!("{error:#}"), "asking again whether the new version serves");
+                        match control::ask(root, Ask::Open).await {
+                            Ok(_) => continue,
+                            Err(error) => {
+                                tracing::warn!(error = %format!("{error:#}"), "asking again whether the new version serves");
+                            }
                         }
-                        continue;
                     }
                     Position::Held => {
                         let since = *copied.get_or_insert(now);

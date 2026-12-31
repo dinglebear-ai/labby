@@ -141,3 +141,20 @@ fn work_is_named_in_words() {
         "1 agent turn, 2 event deliveries, 3 requests"
     );
 }
+
+#[tokio::test]
+async fn one_that_cannot_open_its_door_is_given_up() {
+    let root = root();
+    let (_control, door) = new_version(root.path(), true).await;
+    door.copied();
+    let order = root.path().join(order::FILE);
+    std::fs::remove_file(&order).unwrap();
+    // Not even root can remove this as a file.
+    std::fs::create_dir(&order).unwrap();
+    let released = Cell::new(false);
+    let error = release(root.path(), "new", BRIEF, async || true, &released)
+        .await
+        .unwrap_err();
+    assert!(error.user_message().contains("order"), "{error:?}");
+    assert!(!released.get() && !door.is_released());
+}
