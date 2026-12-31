@@ -168,6 +168,26 @@ pub struct StashFileDoc {
     /// Same code on every file of one owner, as this caller sees them. It
     /// never says who the owner is.
     pub owner_ref: String,
+    /// Whether agents may find and read it.
+    pub agent_access: bool,
+    /// Set for an artifact that Labby saved for the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<StashArtifactDoc>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct StashArtifactDoc {
+    /// The `instanceId` of its canvas, the same for each version.
+    pub artifact_id: String,
+    pub title: String,
+    pub agent: String,
+    /// The `ahp-session:` URI of its session.
+    pub session: String,
+    /// The `ahp-chat:` URI of its chat.
+    pub chat: String,
+    /// The newest version, from 1.
+    pub version: i64,
+    pub saved_at: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -1127,7 +1147,18 @@ pub fn build_stash_paths() -> Vec<(String, PathItem)> {
                 "200",
                 "Raw file bytes",
                 None,
-                file_path(),
+                vec![
+                    path_parameter("file_id"),
+                    ParameterBuilder::new()
+                        .name("version")
+                        .parameter_in(ParameterIn::Query)
+                        .required(Required::False)
+                        .description(Some(
+                            "One of the owner's saved versions; omission gives the newest",
+                        ))
+                        .schema(Some(param_type_to_schema("integer")))
+                        .build(),
+                ],
                 None,
             );
             if let Some(get) = item.get.as_mut() {
@@ -1866,6 +1897,7 @@ fn server_logs_query_parameters() -> Vec<utoipa::openapi::path::Parameter> {
         MutationMetadataResponseDoc,
         LocalSessionResponseDoc,
         StashFileDoc,
+        StashArtifactDoc,
         StashPageDoc,
         StashFolderDoc,
         StashFolderPageDoc,

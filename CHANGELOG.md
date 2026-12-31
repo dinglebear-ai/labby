@@ -7,12 +7,24 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ## Unreleased
 
+### Upgrade notes
+
+- **file stash:** the metadata database moves to schema v5 at the first start.
+  Older binaries cannot open it, so back up the whole Stash root first. See
+  [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
+
 ### Skills
 
 - Consolidate snippet discovery, execution, and authoring into `using-snippets` and add `using-codemode` for live gateway discovery and calls. The plugin and APM package now expose four skills; references to `creating-snippets` should migrate to `using-snippets`.
 
 ### Added
 
+- **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
+  the owner's File Stash by itself, also with no client connected. A new version
+  stays under the same item, which keeps its last 10 (`stash.versions`, download
+  `?version=N`). Items name their session and chat, and a canvas's `instanceId`
+  finds its item. They start off for agents: MCP callers do not see them until the
+  owner allows it with `stash.set_agent_access`.
 - **stash:** `stash.save_file` stores a picture or any other file as it is, from a
   Code Mode artifact or base64, and MCP reads return it with its own media type.
   Files can delete themselves (`expires_in_seconds`), and `stash.upload_link` and
@@ -23,8 +35,6 @@ identifiers were removed. Commit links remain the authoritative historical recor
   `codemode.readResource` opens `stash://` files, and `saved_by` tells the owner
   which agent or task a file is from. The Stash page shows picture previews and
   how much of the quota is used, and deletes a whole folder.
-  The Stash database moves to schema v4, which older binaries cannot open; back up
-  the whole Stash root first.
 
 - **mcp/codemode:** an upstream tool's MCP elicitation (`input_required`)
   raised inside a Code Mode run is now forwarded to the caller over HTTP and

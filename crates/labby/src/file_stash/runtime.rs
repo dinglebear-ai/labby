@@ -187,6 +187,11 @@ impl FileStashRuntime {
     pub(crate) fn max_query_bytes(&self) -> usize {
         self.max_query_bytes
     }
+    /// Whether this Labby has a Stash at all, also one that is blocked by what is
+    /// on its disk.
+    pub(crate) fn is_served(&self) -> bool {
+        cfg!(target_os = "linux") && !self.root.as_os_str().is_empty()
+    }
     pub(crate) async fn status(&self) -> FileStashStatus {
         match &*self.state.lock().await {
             State::Recovering(_) => FileStashStatus::Recovering,

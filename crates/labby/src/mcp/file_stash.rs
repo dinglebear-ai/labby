@@ -250,6 +250,8 @@ impl LabMcpServer {
             page_limit,
             max_query_bytes,
         )
+        // Whoever calls Labby over MCP is an agent.
+        .for_agents()
     }
 
     pub(crate) async fn file_stash_principal(

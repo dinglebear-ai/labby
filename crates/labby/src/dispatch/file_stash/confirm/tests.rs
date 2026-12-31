@@ -14,6 +14,8 @@ fn file(name: &str, folder: &str, size_bytes: u64) -> StashFile {
         saved_by: None,
         owned: true,
         owner_ref: "owner".into(),
+        agent_access: true,
+        artifact: None,
     }
 }
 

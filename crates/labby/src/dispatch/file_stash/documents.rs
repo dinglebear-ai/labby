@@ -109,6 +109,8 @@ pub(crate) struct TextPage {
 #[serde(deny_unknown_fields)]
 struct TextCursor {
     file_id: String,
+    /// The version of the content that `offset` is in.
+    blob_key: String,
     offset: usize,
 }
 
@@ -231,8 +233,8 @@ impl FileStashService {
         cursor: Option<&str>,
     ) -> Result<TextPage, ToolError> {
         let file_id = parse_stash_uri(uri)?;
-        let offset = match cursor {
-            None => 0,
+        let from = match cursor {
+            None => None,
             Some(value) => {
                 if value.len() > 256 {
                     return Err(invalid("cursor"));
@@ -245,10 +247,21 @@ impl FileStashService {
                 if decoded.file_id != file_id {
                     return Err(invalid("cursor"));
                 }
-                decoded.offset
+                Some(decoded)
             }
         };
         let (file, mut blob) = self.open_download(principal, &file_id, true).await?;
+        let offset = match from {
+            None => 0,
+            Some(from) if from.blob_key == file.blob_key => from.offset,
+            // The rest of another version does not continue this text.
+            Some(_) => {
+                return Err(service_error(
+                    "conflict",
+                    "The file has a new version since this cursor; read it again without a cursor",
+                ));
+            }
+        };
         if !is_document_type(&file.content_type) {
             return Err(invalid_because(
                 "uri",
@@ -287,6 +300,7 @@ impl FileStashService {
         let next_cursor = if end < text.len() {
             let encoded = serde_json::to_vec(&TextCursor {
                 file_id,
+                blob_key: file.blob_key.clone(),
                 offset: end,
             })
             .map_err(|_| service_error("internal_error", "Context cursor failed"))?;
@@ -311,7 +325,7 @@ impl FileStashService {
         let after = cursor.map(normalize_folder).transpose()?;
         let (store, _) = self.stores().await?;
         let mut rows = store
-            .list_folders(principal.as_str().to_owned(), after, limit + 1)
+            .list_folders(principal.as_str().to_owned(), after, limit + 1, self.reader)
             .await
             .map_err(map_error)?;
         let next_cursor = if rows.len() > limit {
@@ -623,6 +637,7 @@ mod tests {
         let invalid_cursor = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&TextCursor {
                 file_id: saved.file_id,
+                blob_key: saved.blob_key,
                 offset: TEXT_CHUNK_BYTES,
             })
             .unwrap(),

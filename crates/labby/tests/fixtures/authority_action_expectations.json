@@ -1001,6 +1001,15 @@
       "personal_no_membership": "deny",
       "platform_admin": "allow"
     },
+    "stash:stash.set_agent_access": {
+      "required_capability": "scope.manage",
+      "team_member": "deny",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
     "stash:stash.stats": {
       "required_capability": "scope.read",
       "team_member": "allow",
@@ -1012,6 +1021,15 @@
     },
     "stash:stash.upload_link": {
       "required_capability": "scope.create",
+      "team_member": "allow",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
+    "stash:stash.versions": {
+      "required_capability": "scope.read",
       "team_member": "allow",
       "team_admin": "allow",
       "team_owner": "allow",

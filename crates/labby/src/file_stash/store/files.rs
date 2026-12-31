@@ -57,6 +57,7 @@ async fn empty_files_use_up_the_quota_and_disk_space_is_kept_free() {
                     keep_free: Some(keep_free),
                 }),
             },
+            None,
         )
     };
     let roomy = 100 * FILE_OVERHEAD_BYTES;
@@ -105,6 +106,7 @@ async fn without_a_count_limit_only_bytes_are_limited() {
             bytes,
             i64::MAX,
             within(1_500, 20_000, None, None),
+            None,
         )
     };
     for n in 0..1_200 {
@@ -126,13 +128,13 @@ async fn search_covers_every_file_and_only_its_name() {
         stored(&store, "owner", "Needles", &format!("{n}.png"), None).await;
     }
     let find = |query: &str, folder: Option<&str>, limit| {
-        store.list_files_in_folder(
-            "owner".into(),
-            None,
-            limit,
-            folder.map(Into::into),
-            Some(query.into()),
-        )
+        let filter = ListFilter {
+            reader: Reader::Person,
+            folder: folder.map(Into::into),
+            artifact_id: None,
+            search: Some(query.into()),
+        };
+        store.list_matching_files("owner".into(), None, limit, filter)
     };
     // Both are older than a page of others and still come back at once.
     let found = find("relay-page", None, 2).await.unwrap();
@@ -179,7 +181,10 @@ async fn an_expired_file_is_gone_for_everyone_before_it_is_reclaimed() {
     let listed = store.list_files(owner(), None, 10).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(
-        store.list_folders(owner(), None, 10).await.unwrap(),
+        store
+            .list_folders(owner(), None, 10, Reader::Person)
+            .await
+            .unwrap(),
         [("work".to_owned(), 1)]
     );
     assert!(matches!(
@@ -276,7 +281,7 @@ async fn several_files_are_deleted_together_or_not_at_all() {
     ];
     let foreign = stored(&store, "other", "work", "c.png", None).await;
     let delete = |ids: Vec<String>, allowed: bool| {
-        store.delete_files_checked("owner".into(), ids, move || {
+        store.delete_files_checked("owner".into(), ids, Reader::Person, move || {
             if allowed { Ok(()) } else { Err("denied") }
         })
     };
@@ -292,7 +297,7 @@ async fn several_files_are_deleted_together_or_not_at_all() {
     ));
     assert_eq!(store.usage("owner".into()).await.unwrap().live_files, 2);
     let folder = store
-        .owned_files_in_folder("owner".into(), "work".into())
+        .owned_files_in_folder("owner".into(), "work".into(), Reader::Person)
         .await
         .unwrap();
     assert_eq!(folder.len(), 2, "another owner's file is not in it");

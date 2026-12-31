@@ -649,6 +649,12 @@ where
         self.inner.dispatcher.lock().set_sign_in(provider, spec);
     }
 
+    /// Hand a copy of each artifact that agents make to `keeper`, from now on.
+    pub fn set_keeper(&self, keeper: Arc<dyn super::Keeper>) {
+        let keeping = super::keeping::Keeping::start(keeper);
+        self.inner.dispatcher.lock().keeping = Some(keeping);
+    }
+
     /// Give every agent session a Labby MCP endpoint from `tokens`. Set once,
     /// before the first connection; a later call is ignored.
     pub fn set_mcp_tokens(&self, tokens: Arc<dyn McpTokens>) {

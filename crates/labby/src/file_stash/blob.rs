@@ -136,12 +136,55 @@ impl BlobStore {
             .await
     }
 
+    /// Reserve room for an artifact, as a new item or the next version of the
+    /// one it has.
+    pub(crate) async fn reserve_artifact(
+        &self,
+        owner: &super::PrincipalId,
+        name: String,
+        content_type: String,
+        artifact: super::NewArtifact,
+        bytes: u64,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        let key = super::artifacts::pending_name_key(&ulid::Ulid::new().to_string());
+        let (reservation, admission) = self
+            .reserve_bytes(
+                owner.as_str(),
+                name,
+                key,
+                bytes,
+                Some(artifact.artifact_id.clone()),
+            )
+            .await?;
+        let id = reservation.upload_id.clone();
+        let described = self
+            .store
+            .set_upload_artifact(id.clone(), content_type, artifact);
+        if let Err(error) = described.await {
+            self.release_reserved_metadata(&id).await;
+            return Err(error);
+        }
+        Ok((reservation, admission))
+    }
+
     async fn reserve_for_owner(
         &self,
         owner: &str,
         display_name: String,
         collision_key: String,
         declared_bytes: u64,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(owner, display_name, collision_key, declared_bytes, None)
+            .await
+    }
+
+    async fn reserve_bytes(
+        &self,
+        owner: &str,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+        artifact_id: Option<String>,
     ) -> Result<(UploadReservation, UploadAdmission)> {
         if declared_bytes > self.limits.max_file_bytes {
             return Err(FileStashStoreError::QuotaExceeded);
@@ -169,6 +212,7 @@ impl BlobStore {
                         keep_free: self.limits.min_free_disk_bytes,
                     }),
                 },
+                artifact_id,
             )
             .await?;
         self.active_uploads
@@ -270,11 +314,14 @@ impl BlobStore {
     async fn settle_published(&self, upload_id: String) -> Result<String> {
         let committed = async {
             self.store.mark_blob_published(upload_id.clone()).await?;
-            self.store.commit_upload(upload_id.clone()).await
+            self.store.commit(upload_id.clone()).await
         }
         .await;
         let error = match committed {
-            Ok(file_id) => return Ok(file_id),
+            Ok(committed) => {
+                self.remove_blobs(committed.pruned).await;
+                return Ok(committed.file_id);
+            }
             Err(error) => error,
         };
         // The row goes first: restart recovery refuses a published row whose
@@ -288,15 +335,8 @@ impl BlobStore {
             }
             // The commit can land and still report a failure.
             Release::Absent => {
-                let referenced = self
-                    .store
-                    .referenced_blob_keys(vec![upload_id.clone()])
-                    .await?;
-                if referenced.contains(&upload_id) {
-                    Ok(upload_id)
-                } else {
-                    Err(error)
-                }
+                let file = self.store.file_of_blob(upload_id).await?;
+                file.ok_or(error)
             }
             Release::Deferred => Err(error),
         }
@@ -1921,6 +1961,7 @@ mod tests {
                 reserved_bytes: 0,
                 live_files: 1,
                 owned_shared_file_count: 0,
+                kept_versions: 0,
             }
         );
         let metadata = restarted
@@ -2063,7 +2104,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let blob_key = store.delete_file("owner".into(), file_id).await.unwrap();
+        let blob_key = store
+            .delete_file("owner".into(), file_id)
+            .await
+            .unwrap()
+            .remove(0);
         blobs.remove_blob(&blob_key).unwrap();
         let mut bytes = Vec::new();
         already_open.read_to_end(&mut bytes).await.unwrap();

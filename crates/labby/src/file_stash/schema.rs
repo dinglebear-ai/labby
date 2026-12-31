@@ -1,10 +1,11 @@
 use super::store::{FileStashStoreError, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 pub(super) const APPLICATION_ID: i64 = 0x4c_46_53_31;
-pub(crate) const SCHEMA_VERSION: i64 = 4;
-pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v4-expiry-links";
+pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v5-artifacts";
 const V2_FINGERPRINT: &str = "labby-file-stash-v2-20260906-quota-counters";
 const V3_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
+const V4_FINGERPRINT: &str = "labby-file-stash-v4-expiry-links";
 pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<()> {
     let found: i64 = connection
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -17,6 +18,8 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             .transaction_with_behavior(TransactionBehavior::Exclusive)
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute_batch(SCHEMA)
+            .map_err(FileStashStoreError::sqlite)?;
+        tx.execute_batch(MIGRATE_V4_TO_V5)
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute(
             "INSERT INTO stash_metadata VALUES(1,?1,?2,?3,unixepoch())",
@@ -35,6 +38,7 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
         match found {
             2 => validate_generation(&tx, snapshot_id, 2, V2_FINGERPRINT)?,
             3 => validate_generation(&tx, snapshot_id, 3, V3_FINGERPRINT)?,
+            4 => validate_generation(&tx, snapshot_id, 4, V4_FINGERPRINT)?,
             // v1 databases carry several fingerprints; the checks after the
             // upgrade still reject a foreign or damaged one.
             _ => {}
@@ -43,6 +47,7 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             (1, MIGRATE_V1_TO_V2),
             (2, MIGRATE_V2_TO_V3),
             (3, MIGRATE_V3_TO_V4),
+            (4, MIGRATE_V4_TO_V5),
         ] {
             if found <= from {
                 tx.execute_batch(step)
@@ -95,6 +100,8 @@ fn validate_generation(
         Err(FileStashStoreError::Corrupt)
     }
 }
+/// Schema v3. A new database takes this and then the steps after it.
+/// Schema v4. A new database gets it and then the steps after it.
 const SCHEMA: &str = r"
 CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
 CREATE TABLE name_claims(owner_principal_id TEXT NOT NULL,collision_key TEXT NOT NULL,record_kind TEXT NOT NULL CHECK(record_kind IN('pending','file')),record_id TEXT NOT NULL,PRIMARY KEY(owner_principal_id,collision_key),UNIQUE(record_kind,record_id)) STRICT;
@@ -175,10 +182,31 @@ CREATE TABLE links(token_hash TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN(
 CREATE INDEX stash_links_owner ON links(owner_principal_id,expires_at); CREATE INDEX stash_links_expiry ON links(expires_at); CREATE INDEX stash_links_file ON links(file_id);
 ";
 
+/// Artifacts that Labby saves by itself. `artifact_id` names one artifact of a
+/// chat across its versions; `files` holds the newest version and
+/// `file_versions` the ones before it, which count toward the owner's bytes but
+/// are no files of their own. `agent_access` says whether agents may use a file:
+/// everything that was there before stays as it was.
+const MIGRATE_V4_TO_V5: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v4;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4,5)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v4;
+DROP TABLE stash_metadata_v4;
+ALTER TABLE files ADD COLUMN agent_access INTEGER NOT NULL DEFAULT 1 CHECK(agent_access IN(0,1));
+CREATE TABLE artifacts(file_id TEXT PRIMARY KEY REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL,artifact_id TEXT NOT NULL CHECK(length(artifact_id)>0),title TEXT NOT NULL,agent TEXT NOT NULL,session TEXT NOT NULL,chat TEXT NOT NULL,digest TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),saved_at INTEGER NOT NULL,UNIQUE(owner_principal_id,artifact_id)) STRICT;
+CREATE TABLE pending_artifacts(upload_id TEXT PRIMARY KEY REFERENCES pending_uploads(upload_id) ON DELETE CASCADE,artifact_id TEXT NOT NULL CHECK(length(artifact_id)>0),title TEXT NOT NULL,agent TEXT NOT NULL,session TEXT NOT NULL,chat TEXT NOT NULL,digest TEXT NOT NULL) STRICT;
+CREATE TABLE file_versions(blob_key TEXT PRIMARY KEY,file_id TEXT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),content_type TEXT NOT NULL,created_at INTEGER NOT NULL,UNIQUE(file_id,version)) STRICT;
+CREATE INDEX stash_versions_owner ON file_versions(owner_principal_id);
+CREATE TRIGGER stash_version_usage_insert AFTER INSERT ON file_versions BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes+NEW.size_bytes WHERE owner_principal_id=NEW.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes+NEW.size_bytes WHERE singleton=1; END;
+CREATE TRIGGER stash_version_usage_delete AFTER DELETE ON file_versions BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes-OLD.size_bytes WHERE owner_principal_id=OLD.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes-OLD.size_bytes WHERE singleton=1; END;
+CREATE TRIGGER stash_file_usage_resize AFTER UPDATE OF size_bytes ON files WHEN NEW.ready=1 BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE owner_principal_id=NEW.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE singleton=1; END;
+";
+
 #[cfg(test)]
 #[path = "schema"]
 mod tests {
     mod v3;
+    mod v5;
 
     use super::*;
 
