@@ -60,7 +60,7 @@ function __codemodeNamespaceHasVisibleTools(withheld) {{
 function __codemodeNormalize(value) {{
   return String(value == null ? "" : value)
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{{Alphabetic}}\p{{N}}]+/gu, " ")
     .trim();
 }}
 function __codemodeTokens(value) {{

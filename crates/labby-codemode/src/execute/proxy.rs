@@ -25,11 +25,13 @@ fn render_catalog_sources(
     max_bytes: usize,
 ) -> Result<crate::host::CatalogProxySources, ToolError> {
     let mut json = Vec::from(&b"["[..]);
+    let helper_keys = crate::preamble::HelperKeys::of(catalog.iter().copied());
     for (index, entry) in catalog.iter().enumerate() {
         if index > 0 {
             json.push(b',');
         }
-        let row = CodeModeDiscoveryEntry::from_catalog(entry);
+        let mut row = CodeModeDiscoveryEntry::from_catalog(entry);
+        row.helper = helper_keys.helper_of(entry);
         let remaining = max_bytes.saturating_sub(json.len() + 1);
         crate::protocol::serialized_len_within(&row, remaining).map_err(|_| proxy_too_large())?;
         serde_json::to_writer(&mut json, &row)

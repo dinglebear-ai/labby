@@ -770,6 +770,8 @@ built-in helper or a sanitized key. An upstream named like a built-in `codemode`
 helper gets a trailing underscore: one named `search` is `codemode.search_`.
 Helpers and aliases are ordinary own properties, whatever the upstream or tool
 is called: one named `constructor` or `__proto__` is called like any other.
+When two tools of one upstream would share a sanitized helper, neither gets it,
+and their `helper` is the call by ID: `callTool("<id>", params)`.
 `codemode.search()` results include each tool's `helper`, and
 `codemode.describe()` accepts a returned `path`, `id`, or `helper` exactly.
 
