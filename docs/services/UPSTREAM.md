@@ -737,7 +737,7 @@ annotations as destructive.
 When upstream tools are merged into the lab tool catalog:
 
 1. Built-in and reserved tool names take precedence. An upstream tool with a conflicting name is skipped.
-2. Upstream MCP tools keep their bare names. When several eligible upstreams advertise the same name, the first upstream in alphabetical order wins. Code Mode uses qualified IDs.
+2. Upstream MCP tools keep their bare names. When several eligible upstreams advertise the same name, the first upstream in alphabetical order wins, and a call by that name runs on the same upstream. Call `<upstream>::<tool>` to choose another one. Code Mode uses qualified IDs.
 
 Upstream tools appear alongside built-in tools in `list_tools()`. Callers do not need to know whether a tool is built-in or proxied.
 

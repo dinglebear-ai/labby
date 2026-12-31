@@ -587,27 +587,20 @@ impl GatewayManager {
         owner: Option<&UpstreamRuntimeOwner>,
         oauth_subject: Option<&str>,
     ) -> Result<(String, UpstreamTool), ToolError> {
-        self.resolve_raw_upstream_tool_allowed(tool, None, owner, oauth_subject)
+        self.resolve_raw_upstream_tool_scoped(tool, None, owner, oauth_subject, |_| true)
             .await
     }
 
+    /// Resolve a listed tool name, or `<upstream>::<tool>`. Of the upstreams
+    /// that share a bare name, the one it is listed for answers: the first in
+    /// alphabetical order whose tool `may_use` accepts.
     pub async fn resolve_raw_upstream_tool_scoped(
         &self,
         tool: &str,
         allowed_upstreams: Option<&BTreeSet<String>>,
         owner: Option<&UpstreamRuntimeOwner>,
         oauth_subject: Option<&str>,
-    ) -> Result<(String, UpstreamTool), ToolError> {
-        self.resolve_raw_upstream_tool_allowed(tool, allowed_upstreams, owner, oauth_subject)
-            .await
-    }
-
-    async fn resolve_raw_upstream_tool_allowed(
-        &self,
-        tool: &str,
-        allowed_upstreams: Option<&BTreeSet<String>>,
-        owner: Option<&UpstreamRuntimeOwner>,
-        oauth_subject: Option<&str>,
+        may_use: impl Fn(&rmcp::model::Tool) -> bool + Send,
     ) -> Result<(String, UpstreamTool), ToolError> {
         let selector = ToolExecuteSelector::parse(tool, None)?;
         let (cfg, pool) = self.published_config_and_pool().await;
@@ -708,7 +701,9 @@ impl GatewayManager {
             });
             let mut loading = Vec::new();
             for upstream in possible.clone() {
-                if matches.is_empty()
+                if matches
+                    .first()
+                    .is_none_or(|(first, _)| upstream.name < *first)
                     && let Some(check) = self.code_mode_upstream_checks.in_progress(&pool, upstream)
                     && pool.catalog_knowledge(upstream, None).await == CatalogKnowledge::Unknown
                 {
@@ -759,29 +754,19 @@ impl GatewayManager {
             }
         }
 
-        matches.sort_by(|left, right| left.0.cmp(&right.0));
-        matches.dedup_by(|left, right| left.0 == right.0 && left.1.tool.name == right.1.tool.name);
-
-        if matches.is_empty() {
-            return Err(ToolError::Sdk {
+        // Shared upstreams in alphabetical order, then the caller's own: the
+        // order in which tools/list picks one row for a name.
+        let listed = matches
+            .iter()
+            .position(|(_, tool)| may_use(&tool.tool))
+            .unwrap_or_default();
+        matches
+            .into_iter()
+            .nth(listed)
+            .ok_or_else(|| ToolError::Sdk {
                 sdk_kind: "unknown_tool".to_string(),
                 message: format!("unknown tool `{}`", selector.display_name()),
-            });
-        }
-        if matches.len() > 1 {
-            let valid = matches
-                .iter()
-                .map(|(upstream, tool)| format!("{upstream}::{}", tool.tool.name))
-                .collect::<Vec<_>>();
-            return Err(ToolError::AmbiguousTool {
-                message: format!(
-                    "tool `{}` matched multiple upstream tools",
-                    selector.tool_name
-                ),
-                valid,
-            });
-        }
-        Ok(matches.into_iter().next().expect("checked len"))
+            })
     }
 }
 
