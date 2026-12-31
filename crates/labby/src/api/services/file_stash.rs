@@ -140,9 +140,10 @@ struct PageQuery {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OwnerQuery {
+struct DownloadQuery {
     owner_kind: Option<String>,
     owner_id: Option<String>,
+    version: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,6 +376,7 @@ async fn action_impl(
         request.action.as_str(),
         "stash.rename"
             | "stash.move"
+            | "stash.set_agent_access"
             | "stash.save_text"
             | "stash.delete"
             | "stash.grants.create"
@@ -1156,7 +1158,7 @@ async fn download(
     auth: Option<axum::Extension<AuthContext>>,
     identity: Option<axum::Extension<VerifiedIdentity>>,
     Path(file_id): Path<String>,
-    crate::api::extract::Query(owner): crate::api::extract::Query<OwnerQuery>,
+    crate::api::extract::Query(owner): crate::api::extract::Query<DownloadQuery>,
 ) -> Result<Response, ApiError> {
     let started = std::time::Instant::now();
     let result: Result<Response, ApiError> = async {
@@ -1166,7 +1168,9 @@ async fn download(
         let principal =
             selected_principal(&state, identity, auth.as_ref(), kind, id, "stash.download").await?;
         let stash = service(&state);
-        let (file, opened) = stash.open_download(&principal, &file_id, false).await?;
+        let (file, opened) = stash
+            .open_version(&principal, &file_id, owner.version, false)
+            .await?;
         principal
             .validate_before_commit()
             .await
@@ -2140,6 +2144,13 @@ mod tests {
             serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
                 .unwrap();
         assert_eq!(read["content"], content);
+        for (version, status) in [("1", 200), ("2", 404), ("x", 422)] {
+            let id = saved["file_id"].as_str().unwrap();
+            let uri = format!("/v1/stash/files/{id}/content?version={version}");
+            let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{version}");
+        }
         let response = router
             .clone()
             .oneshot(

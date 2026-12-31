@@ -1565,7 +1565,11 @@ async fn run_http(
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
     #[cfg(feature = "gateway")]
-    let agent_host = (state.config.clone(), Arc::clone(&state.access_runtime));
+    let agent_host = (
+        state.config.clone(),
+        Arc::clone(&state.access_runtime),
+        Arc::clone(&state.file_stash_runtime),
+    );
     // ── Single-master lock ────────────────────────────────────────────────────
     // Only one HTTP master instance may run per device at a time. Exits
     // immediately with a clear error if the lock is already held by another
@@ -1687,7 +1691,8 @@ async fn run_http(
                 Arc::clone(&state.access_runtime),
                 agent_host_auth.clone(),
                 bearer_token_configured,
-            ),
+            )
+            .with_stash(Arc::clone(&state.file_stash_runtime)),
             installation.to_owned(),
             state.config.public_urls().app,
         );
@@ -1736,12 +1741,13 @@ async fn run_http(
     // The agent host is mounted only with credentials configured.
     #[cfg(feature = "gateway")]
     if bearer_token_configured || agent_host_auth.is_some() {
-        let (config, access) = agent_host;
+        let (config, access, stash) = agent_host;
         let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
             access,
             agent_host_auth.clone(),
             bearer_token_configured,
-        );
+        )
+        .with_stash(stash);
         crate::dispatch::agent_host::resume_installation_host(
             &config.agent_host,
             agent_tokens,

@@ -12,6 +12,7 @@
     "stash.folders",
     "stash.move",
     "stash.rename",
+    "stash.set_agent_access",
     "stash.grants.create",
     "stash.grants.list",
     "stash.grants.revoke",
@@ -28,6 +29,7 @@
     "content": "# Matrix context\nExact café 🦀 handoff\n",
     "format": "markdown",
     "folder": "matrix/context",
+    "allowed": true,
     "uri": "stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV"
   },
   "action_params": {}

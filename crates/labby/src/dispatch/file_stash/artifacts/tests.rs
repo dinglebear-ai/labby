@@ -1,0 +1,175 @@
+use super::*;
+use std::io::{Seek as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
+use tokio::io::AsyncReadExt as _;
+
+struct Desk {
+    person: FileStashService,
+    agents: FileStashService,
+    runtime: Arc<FileStashRuntime>,
+    owner: PrincipalId,
+    _temp: tempfile::TempDir,
+}
+
+async fn desk() -> Desk {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let root = temp.path().canonicalize().unwrap().join("stash");
+    let runtime = Arc::new(FileStashRuntime::initialize(root).await);
+    runtime.wait_for_recovery().await;
+    let access = Arc::new(AccessRuntime::blocked_unavailable());
+    let person = FileStashService::new(Arc::clone(&runtime), access, 50, 128);
+    Desk {
+        agents: person.clone().for_agents(),
+        person,
+        runtime,
+        owner: PrincipalId::for_test("owner"),
+        _temp: temp,
+    }
+}
+
+impl Desk {
+    async fn save(
+        &self,
+        text: &str,
+        check: Result<(), ToolError>,
+    ) -> Result<Option<String>, ToolError> {
+        let artifact = NewArtifact {
+            artifact_id: "one".into(),
+            title: "Report".into(),
+            agent: "claude".into(),
+            session: "ahp-session:/s".into(),
+            chat: "ahp-chat:/c".into(),
+            digest: text.into(),
+        };
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        file.rewind().unwrap();
+        let content = ArtifactFile {
+            name: "report.md".into(),
+            content_type: "text/markdown".into(),
+            file,
+            size: text.len() as u64,
+        };
+        self.person
+            .save_artifact(&self.owner, artifact, content, async { check })
+            .await
+    }
+
+    async fn ask(
+        &self,
+        service: &FileStashService,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ToolError> {
+        let allowed = async { Ok::<_, ToolError>(()) };
+        dispatch_with_final_check(service, &self.owner, "test", action, params, None, allowed).await
+    }
+
+    async fn read(&self, id: &str, version: Option<i64>) -> String {
+        let opened = self.person.open_version(&self.owner, id, version, false);
+        let (_, mut blob) = opened.await.unwrap();
+        let mut text = String::new();
+        blob.read_to_string(&mut text).await.unwrap();
+        text
+    }
+}
+
+#[tokio::test]
+async fn an_artifact_is_off_for_agents_until_it_is_turned_on() {
+    let desk = desk().await;
+    let id = desk.save("one", Ok(())).await.unwrap().unwrap();
+    let file = json(&id);
+    let uri = serde_json::json!({"uri": format!("stash://me/files/{id}")});
+    let own = desk.ask(&desk.person, "stash.list", serde_json::json!({}));
+    let own = own.await.unwrap();
+    assert_eq!(own["files"][0]["agent_access"], false);
+    assert_eq!(own["files"][0]["artifact"]["chat"], "ahp-chat:/c");
+
+    for (action, listed) in [("stash.list", "files"), ("stash.folders", "folders")] {
+        let seen = desk.ask(&desk.agents, action, serde_json::json!({}));
+        assert_eq!(seen.await.unwrap()[listed], serde_json::json!([]));
+    }
+    let found = serde_json::json!({"query": "report"});
+    let found = desk.ask(&desk.agents, "stash.search", found).await.unwrap();
+    assert_eq!(found["files"], serde_json::json!([]));
+    for (action, extra) in [
+        ("stash.metadata", None),
+        ("stash.versions", None),
+        ("stash.delete", None),
+        ("stash.grants.list", None),
+        ("stash.move", Some(("folder", "x".into()))),
+        ("stash.rename", Some(("display_name", "x".into()))),
+        ("stash.set_agent_access", Some(("allowed", true.into()))),
+    ] {
+        let mut params = file.clone();
+        if let Some((key, value)) = extra {
+            params[key] = value;
+        }
+        let refused = desk.ask(&desk.agents, action, params).await.unwrap_err();
+        assert_eq!(refused.kind(), "not_found", "{action}");
+    }
+    let refused = desk.ask(&desk.agents, "stash.read_text", uri.clone());
+    assert_eq!(refused.await.unwrap_err().kind(), "not_found");
+
+    let mut on = file.clone();
+    on["allowed"] = true.into();
+    let on = desk.ask(&desk.person, "stash.set_agent_access", on).await;
+    assert_eq!(on.unwrap()["agent_access"], true);
+    // A new version stays on.
+    desk.save("two", Ok(())).await.unwrap();
+    let read = desk.ask(&desk.agents, "stash.read_text", uri).await;
+    assert_eq!(read.unwrap()["content"], "two");
+    desk.runtime.shutdown().await;
+}
+
+fn json(id: &str) -> Value {
+    serde_json::json!({"file_id": id})
+}
+
+#[tokio::test]
+async fn a_new_version_keeps_what_its_owner_changed() {
+    let desk = desk().await;
+    let id = desk.save("one", Ok(())).await.unwrap().unwrap();
+    desk.person
+        .rename(&desk.owner, &id, "mine.md")
+        .await
+        .unwrap();
+    desk.person
+        .move_file(&desk.owner, &id, "kept")
+        .await
+        .unwrap();
+    assert_eq!(desk.save("two", Ok(())).await.unwrap(), Some(id.clone()));
+    // The same content again is no version.
+    assert_eq!(desk.save("two", Ok(())).await.unwrap(), None);
+    let file = desk.person.metadata(&desk.owner, &id).await.unwrap();
+    assert_eq!(
+        (file.folder.as_str(), file.display_name.as_str()),
+        ("kept", "mine.md")
+    );
+    assert_eq!(desk.read(&id, None).await, "two");
+    assert_eq!(desk.read(&id, Some(1)).await, "one");
+    let gone = desk.person.open_version(&desk.owner, &id, Some(3), false);
+    assert_eq!(gone.await.err().unwrap().kind(), "not_found");
+    let versions = desk.person.versions(&desk.owner, &id).await.unwrap();
+    assert_eq!(versions.len(), 2);
+
+    // The chat finds its item by the artifact's ID, and nobody else does.
+    let by_id = serde_json::json!({"artifact_id": "one"});
+    let found = desk.ask(&desk.person, "stash.list", by_id.clone()).await;
+    assert_eq!(found.unwrap()["files"][0]["file_id"], id);
+    let other = PrincipalId::for_test("other");
+    let found = dispatch_for_principal(&desk.person, &other, "test", "stash.list", by_id, None);
+    assert_eq!(found.await.unwrap()["files"], serde_json::json!([]));
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_owner_who_may_no_longer_save_leaves_nothing_behind() {
+    let desk = desk().await;
+    let refused = desk.save("one", Err(service_error("not_found", "gone")));
+    assert_eq!(refused.await.unwrap_err().kind(), "not_found");
+    let stats = desk.person.stats(&desk.owner).await.unwrap();
+    assert_eq!((stats.owned_file_count, stats.owned_reserved_bytes), (0, 0));
+    desk.runtime.shutdown().await;
+}

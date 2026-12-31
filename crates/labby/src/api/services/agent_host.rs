@@ -247,7 +247,8 @@ async fn host(
         Arc::clone(&state.access_runtime),
         state.oauth_state.clone(),
         state.bearer_token.is_some(),
-    );
+    )
+    .with_stash(Arc::clone(&state.file_stash_runtime));
     accounts::installation_host(&state.config.agent_host, state.agent_tokens(), gate).await
 }
 

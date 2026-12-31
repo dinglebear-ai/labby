@@ -284,7 +284,7 @@ impl FileStashService {
         let after = cursor.map(normalize_folder).transpose()?;
         let (store, _) = self.stores().await?;
         let mut rows = store
-            .list_folders(principal.as_str().to_owned(), after, limit + 1)
+            .list_folders(principal.as_str().to_owned(), after, limit + 1, self.reader)
             .await
             .map_err(map_error)?;
         let next_cursor = if rows.len() > limit {

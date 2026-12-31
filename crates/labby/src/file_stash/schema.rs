@@ -1,8 +1,9 @@
 use super::store::{FileStashStoreError, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 pub(super) const APPLICATION_ID: i64 = 0x4c_46_53_31;
-pub(crate) const SCHEMA_VERSION: i64 = 3;
-pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
+pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v4-artifacts";
+const V3_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
 pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<()> {
     let found: i64 = connection
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -15,6 +16,8 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             .transaction_with_behavior(TransactionBehavior::Exclusive)
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute_batch(SCHEMA)
+            .map_err(FileStashStoreError::sqlite)?;
+        tx.execute_batch(MIGRATE_V3_TO_V4)
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute(
             "INSERT INTO stash_metadata VALUES(1,?1,?2,?3,unixepoch())",
@@ -33,6 +36,8 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
         tx.execute_batch(MIGRATE_V1_TO_V2)
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute_batch(MIGRATE_V2_TO_V3)
+            .map_err(FileStashStoreError::sqlite)?;
+        tx.execute_batch(MIGRATE_V3_TO_V4)
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute(
             "UPDATE stash_metadata SET schema_version=?1,schema_fingerprint=?2,updated_at=unixepoch() WHERE singleton=1",
@@ -55,10 +60,28 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
         )?;
         tx.execute_batch(MIGRATE_V2_TO_V3)
             .map_err(FileStashStoreError::sqlite)?;
+        tx.execute_batch(MIGRATE_V3_TO_V4)
+            .map_err(FileStashStoreError::sqlite)?;
         tx.execute(
             "UPDATE stash_metadata SET schema_version=?1,schema_fingerprint=?2,updated_at=unixepoch() WHERE singleton=1",
             params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
         ).map_err(FileStashStoreError::sqlite)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(FileStashStoreError::sqlite)?;
+        validate(&tx, snapshot_id)?;
+        tx.commit().map_err(FileStashStoreError::sqlite)?;
+    } else if found == 3 {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Exclusive)
+            .map_err(FileStashStoreError::sqlite)?;
+        validate_generation(&tx, snapshot_id, 3, V3_FINGERPRINT)?;
+        tx.execute_batch(MIGRATE_V3_TO_V4)
+            .map_err(FileStashStoreError::sqlite)?;
+        tx.execute(
+            "UPDATE stash_metadata SET schema_version=?1,schema_fingerprint=?2,updated_at=unixepoch() WHERE singleton=1",
+            params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
+        )
+        .map_err(FileStashStoreError::sqlite)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(FileStashStoreError::sqlite)?;
         validate(&tx, snapshot_id)?;
@@ -100,6 +123,7 @@ fn validate_generation(
         Err(FileStashStoreError::Corrupt)
     }
 }
+/// Schema v3. A new database takes this and then the steps after it.
 const SCHEMA: &str = r"
 CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
 CREATE TABLE name_claims(owner_principal_id TEXT NOT NULL,collision_key TEXT NOT NULL,record_kind TEXT NOT NULL CHECK(record_kind IN('pending','file')),record_id TEXT NOT NULL,PRIMARY KEY(owner_principal_id,collision_key),UNIQUE(record_kind,record_id)) STRICT;
@@ -158,6 +182,25 @@ ALTER TABLE files ADD COLUMN folder TEXT NOT NULL DEFAULT '';
 ALTER TABLE files ADD COLUMN content_type TEXT NOT NULL DEFAULT 'application/octet-stream';
 ALTER TABLE pending_uploads ADD COLUMN folder TEXT NOT NULL DEFAULT '';
 ALTER TABLE pending_uploads ADD COLUMN content_type TEXT NOT NULL DEFAULT 'application/octet-stream';
+";
+
+/// Artifacts that Labby saves by itself. `artifact_id` names one artifact of a
+/// chat across its versions; `files` holds the newest version and
+/// `file_versions` the ones before it, which count toward the owner's bytes but
+/// are no files of their own. `agent_access` says whether agents may use a file:
+/// everything that was there before stays as it was.
+const MIGRATE_V3_TO_V4: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v3;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v3;
+DROP TABLE stash_metadata_v3;
+ALTER TABLE files ADD COLUMN agent_access INTEGER NOT NULL DEFAULT 1 CHECK(agent_access IN(0,1));
+CREATE TABLE artifacts(file_id TEXT PRIMARY KEY REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL,artifact_id TEXT NOT NULL CHECK(length(artifact_id)>0),title TEXT NOT NULL,agent TEXT NOT NULL,session TEXT NOT NULL,chat TEXT NOT NULL,digest TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),saved_at INTEGER NOT NULL,UNIQUE(owner_principal_id,artifact_id)) STRICT;
+CREATE TABLE pending_artifacts(upload_id TEXT PRIMARY KEY REFERENCES pending_uploads(upload_id) ON DELETE CASCADE,artifact_id TEXT NOT NULL CHECK(length(artifact_id)>0),title TEXT NOT NULL,agent TEXT NOT NULL,session TEXT NOT NULL,chat TEXT NOT NULL,digest TEXT NOT NULL) STRICT;
+CREATE TABLE file_versions(blob_key TEXT PRIMARY KEY,file_id TEXT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),content_type TEXT NOT NULL,created_at INTEGER NOT NULL,UNIQUE(file_id,version)) STRICT;
+CREATE TRIGGER stash_version_usage_insert AFTER INSERT ON file_versions BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes+NEW.size_bytes WHERE owner_principal_id=NEW.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes+NEW.size_bytes WHERE singleton=1; END;
+CREATE TRIGGER stash_version_usage_delete AFTER DELETE ON file_versions BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes-OLD.size_bytes WHERE owner_principal_id=OLD.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes-OLD.size_bytes WHERE singleton=1; END;
+CREATE TRIGGER stash_file_usage_resize AFTER UPDATE OF size_bytes ON files WHEN NEW.ready=1 BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE owner_principal_id=NEW.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE singleton=1; END;
 ";
 
 #[cfg(test)]
@@ -254,6 +297,27 @@ PRAGMA application_id=1279677233; PRAGMA user_version=2;").unwrap();
                 .unwrap(),
             1234
         );
+        migrate(&mut connection, "legacy-snapshot").unwrap();
+    }
+
+    #[test]
+    fn v3_migration_keeps_files_on_for_agents_and_counts_as_they_were() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(SCHEMA).unwrap();
+        connection.execute_batch("INSERT INTO stash_metadata VALUES(1,3,'labby-file-stash-v3-context-folders','legacy-snapshot',1234);
+INSERT INTO files VALUES('file-one','owner-one','notes.md','repo/notes.md',17,'file-one',1,1,1,'repo','text/markdown');
+INSERT INTO grants VALUES('grant-one','file-one','friend','active',1,NULL);
+PRAGMA application_id=1279677233; PRAGMA user_version=3;").unwrap();
+        assert!(migrate(&mut connection, "wrong").is_err());
+        migrate(&mut connection, "legacy-snapshot").unwrap();
+        let kept: (String, i64, i64, i64) = connection
+            .query_row(
+                "SELECT folder,agent_access,(SELECT COUNT(*) FROM grants),(SELECT committed_bytes FROM stash_instance_usage) FROM files",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("repo".into(), 1, 1, 17));
         migrate(&mut connection, "legacy-snapshot").unwrap();
     }
 

@@ -4362,6 +4362,12 @@
               "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
             },
             {
+              "name": "artifact_id",
+              "ty": "string",
+              "required": false,
+              "description": "Only the caller's artifact with this ID, which its canvas has as `instanceId`"
+            },
+            {
               "name": "cursor",
               "ty": "string",
               "required": false,
@@ -4502,6 +4508,68 @@
               "ty": "string",
               "required": true,
               "description": "New display filename"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashFile"
+        },
+        {
+          "name": "stash.versions",
+          "description": "List the saved versions of an owned file, newest first",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashVersion[]"
+        },
+        {
+          "name": "stash.set_agent_access",
+          "description": "Turn an owned file on or off for agents; while it is off, they cannot find or read it",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "Whether agents may find and read the file"
             },
             {
               "name": "owner_kind",

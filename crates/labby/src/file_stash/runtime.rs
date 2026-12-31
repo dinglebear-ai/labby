@@ -52,6 +52,7 @@ pub(crate) struct FileStashRuntime {
     janitor_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     page_limit: usize,
     max_query_bytes: usize,
+    max_file_bytes: u64,
 }
 impl FileStashRuntime {
     pub(crate) fn blocked() -> Self {
@@ -67,6 +68,7 @@ impl FileStashRuntime {
             janitor_task: Mutex::new(None),
             page_limit: usize::from(FileStashPreferences::default().page_size),
             max_query_bytes: FileStashPreferences::default().max_query_bytes,
+            max_file_bytes: FileStashPreferences::default().max_file_bytes,
         }
     }
     pub(crate) async fn initialize(root: PathBuf) -> Self {
@@ -89,6 +91,7 @@ impl FileStashRuntime {
     ) -> Self {
         let page_limit = usize::from(preferences.page_size);
         let max_query_bytes = preferences.max_query_bytes;
+        let max_file_bytes = preferences.max_file_bytes;
         #[cfg(not(target_os = "linux"))]
         {
             drop(preferences);
@@ -105,6 +108,7 @@ impl FileStashRuntime {
                 janitor_task: Mutex::new(None),
                 page_limit,
                 max_query_bytes,
+                max_file_bytes,
             }
         }
         #[cfg(target_os = "linux")]
@@ -147,6 +151,7 @@ impl FileStashRuntime {
                 janitor_task: Mutex::new(janitor_task),
                 page_limit,
                 max_query_bytes,
+                max_file_bytes,
             }
         }
     }
@@ -155,6 +160,9 @@ impl FileStashRuntime {
     }
     pub(crate) fn max_query_bytes(&self) -> usize {
         self.max_query_bytes
+    }
+    pub(crate) fn max_file_bytes(&self) -> u64 {
+        self.max_file_bytes
     }
     pub(crate) async fn status(&self) -> FileStashStatus {
         match &*self.state.lock().await {

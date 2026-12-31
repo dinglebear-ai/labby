@@ -4645,11 +4645,27 @@
     "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
   },
 {
+    "service": "stash", "action": "stash.versions", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_versions", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_readonly", "parameters": {"file_id": "$fixture.file_id"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
+{
     "service": "stash", "action": "stash.rename", "canonical_action": null,
     "applicable_surfaces": ["mcp", "api", "web_ui"],
     "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
     "scenario_kind": "stateful_scenario", "scenario_id": "stateful_scenario::stash::stash_rename", "minimum_evidence": "live_restart_persistence",
     "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.file_id", "display_name": "$fixture.display_name"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "stateful_workflow_runner"
+  },
+{
+    "service": "stash", "action": "stash.set_agent_access", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "stateful_scenario", "scenario_id": "stateful_scenario::stash::stash_set_agent_access", "minimum_evidence": "live_restart_persistence",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.file_id", "allowed": "$fixture.allowed"}},
     "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "stateful_workflow_runner"
   },
 {

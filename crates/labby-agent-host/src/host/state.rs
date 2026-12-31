@@ -486,6 +486,8 @@ pub(super) struct Core {
     watches: HashMap<String, watches::Watch>,
     changesets: HashMap<String, ChangesetEntry>,
     canvases: HashMap<String, canvases::CanvasEntry>,
+    /// Where the artifacts that agents make are kept, if anywhere.
+    pub(super) keeping: Option<super::keeping::Keeping>,
     folders: folders::Folders,
     chores: mpsc::UnboundedSender<Chore>,
     /// What they are read from, until something does them.
@@ -600,6 +602,7 @@ impl Core {
             watches: HashMap::new(),
             changesets: HashMap::new(),
             canvases: HashMap::new(),
+            keeping: None,
             folders: HashMap::new(),
             chores,
             chores_waiting: Some(waiting),

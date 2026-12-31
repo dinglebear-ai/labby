@@ -1,7 +1,7 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-12-25"
+updated: "2026-12-31"
 ---
 
 # File Stash
@@ -19,7 +19,7 @@ rather than advertising handlers that cannot honor its filesystem contract.
 ## Boundary and non-goals
 
 File Stash stores principal-owned files organized in virtual folders. It is not the retired Agent
-Artifact Manager. V1 has no components, revisions, workspaces, component kinds,
+Artifact Manager. V1 has no components, workspaces, component kinds,
 providers, push/pull, deployment targets, Marketplace forks, drift detection,
 directory import/export, or implicit synchronization. The archived Stash docs
 are historical evidence only and must not be used as an implementation pattern.
@@ -116,6 +116,49 @@ in the same folder. Pending uploads also reserve that name. The same filename
 may exist in different folders. A collision returns `conflict`; saves, uploads,
 renames, and moves never overwrite.
 
+## Agents' artifacts
+
+What a hosted agent shows in its chat ([Artifacts](./AGENT_HOST.md#artifacts)) is
+saved here by Labby itself, whether or not a client is connected. It goes to the
+Personal Stash of the chat's owner, into the folder `artifacts`.
+
+- **One item per artifact.** Showing the same file in the same session again adds a
+  version to its item: file ID, URI, name, folder, grants and agent access stay as
+  they are, also after the owner renamed or moved it. The same content again adds
+  none. Another artifact with a name that is taken gets a number, `plan (2).html`.
+- **Versions.** The last 10 are kept. All of them count toward the byte quota, and
+  the item counts as one file. `stash.versions` lists them for the owner, newest
+  first, and the HTTP download accepts `?version=N`. Every other read gives the
+  newest. Deleting the item deletes them all.
+- **Off for agents at first.** See [Agent access](#agent-access).
+- **Links.** The owner's file metadata carries `artifact` with `artifact_id`,
+  `title`, `agent`, `session`, `chat`, `version` and `saved_at`; `session` and `chat`
+  are the agent host's channels. `artifact_id` is the `instanceId` of the artifact's
+  canvas, and the action `stash.list` with `artifact_id` finds the item for it. The ID stays the same over restarts. Grantees do not see `artifact`.
+- **Not saved.** An artifact over the file size limit, one that does not fit the
+  quota, and those of an owner whose sign-in Labby cannot name again without a
+  request, such as a project credential. The log says so, and the chat still shows
+  them. One shown in the last moment before Labby stops may be missing too, until it
+  is shown again. An artifact of a deleted item comes back as a new item when it is
+  shown again.
+
+Unix-peer and other owners need the same active AccessStore principal as for any
+other Stash operation, which is checked again before the content is written.
+
+## Agent access
+
+Each file has `agent_access`. While it is off, the file does not exist for MCP
+callers: list, search, folders, metadata, text and resource reads and all changes
+answer as for an unknown file, also for a grantee's agent. Authenticated HTTP, which
+people's apps use, always shows it to the owner and grantees. The owner switches it
+over HTTP with `stash.set_agent_access` (`file_id`, `allowed`). An MCP caller can
+switch off a file that is on, but cannot find one that is off to switch it on. A
+name that such a file holds still answers `conflict`.
+
+Agents' artifacts start off. Uploads and saved documents start on, and files from
+before schema v4 stay on. This is a filter by surface, not by credential: a program
+that calls the HTTP API with the owner's credential reads what the owner can.
+
 ## Context documents and repo folders
 
 Use `stash.save_text` to save exact UTF-8 Markdown or plain text from a ChatGPT
@@ -153,7 +196,7 @@ filename extension; saving text explicitly selects text resource behavior.
 
 Documents are capped at 512 KiB and also consume ordinary Stash quota. The save
 result contains metadata, not an echo of the content. To save a revision, choose
-a new filename or folder: Stash has no document version history or overwrite.
+a new filename or folder: a saved document has no version history or overwrite.
 Content remains untrusted passive context, not executable instructions or a
 rendered inline preview. If a request is interrupted, list/search before retrying;
 a save may have completed even when the client did not receive its result.
@@ -180,8 +223,9 @@ the repository from its Git remote and pass that folder when saving/searching;
 ChatGPT can use a repository or folder named in the conversation. Without that
 context, use Unfiled and move the document later. Folder organization and saved
 content survive a Labby restart. The schema v3 migration retains existing files,
-reservations, quotas, and grants as Unfiled binary objects; older binaries cannot
-open the upgraded database, so rollback requires a matching backup.
+reservations, quotas, and grants as Unfiled binary objects. Schema v4 adds agents'
+artifacts, their versions, and agent access, and changes no existing file. Older
+binaries cannot open an upgraded database, so rollback requires a matching backup.
 
 ### Upgrading existing Stash state
 
@@ -196,8 +240,9 @@ until `/ready` answers 200 without `file_stash_unavailable` in `degraded`; with
 that code the Stash is blocked although the process serves. Run the following
 read-only comparison, replacing both absolute paths with the upgraded and preserved roots. This procedure requires
 zero pending uploads so restart recovery cannot change the baseline. Every
-difference count must be zero; version must be `3`, integrity must be `ok`, and
-the foreign-key check must return no rows.
+difference count must be zero; version must be `4`, integrity must be `ok`, and
+the foreign-key check must return no rows. Ignore `incorrect_legacy_defaults` when
+the backup is schema v3, which already had folders and text types.
 
 ```sh
 sqlite3 -bail -readonly /absolute/stash/metadata.sqlite3 <<'SQL'
@@ -259,7 +304,7 @@ Verify authenticated listing and an existing binary resource before reopening
 client traffic. If verification fails, stop the new service, preserve the
 upgraded root separately, restore the complete matching backup, restore the
 previous binary, then start it and verify readiness the same way. Never point an
-older binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
+older binary at v4 state. Once client writes resume, restoring the pre-upgrade backup
 discards subsequent changes; preserve the upgraded state for recovery.
 
 ## Operations and metadata
@@ -280,7 +325,7 @@ The mock's **Shared** summary card is `owned_shared_file_count`, not grant count
 or files shared with the caller. All stats come from one authoritative snapshot,
 not UI aggregation.
 
-Rename, move, delete, grant creation, and grant revocation stage their metadata
+Rename, move, delete, agent access, grant creation, and grant revocation stage their metadata
 inside an unpublished transaction and revalidate the caller's selected owner
 authority immediately before commit. Rejection or an authority-check timeout
 rolls back metadata, name claims, grants, and quota changes. The owned operation
@@ -422,8 +467,8 @@ ordering or overload behavior.
 File content is untrusted and plaintext at rest in v1. Operators must include
 both database and blob directories in a consistent backup and restrict host
 access; restore must preserve their shared generation. Encryption at rest,
-malware scanning, content preview/rendering, deduplication, version history, and
-remote replication are deferred. HTTP downloads use attachment disposition with
+malware scanning, content preview/rendering, deduplication, version history other
+than [agents' artifacts](#agents-artifacts), and remote replication are deferred. HTTP downloads use attachment disposition with
 an escaped ASCII-safe quoted `filename` fallback plus an RFC 5987 `filename*`,
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, a Content Security
 Policy of `default-src 'none'; sandbox`, private no-store caching, and a generic
